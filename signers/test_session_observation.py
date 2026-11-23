@@ -1,0 +1,237 @@
+"""Tests for agent-agnostic harness session observation (signers)."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "signers"))
+
+import session_observation as so  # noqa: E402
+
+
+class StoreDispatchTest(unittest.TestCase):
+    def test_uuid_session_routes_to_flowstate(self):
+        sid = "553c98c6-0a19-4a71-b12d-16456dfc7067"
+        self.assertEqual(so._store_for(sid), "flowstate")
+
+    def test_uppercase_uuid_session_routes_to_flowstate(self):
+        sid = "553C98C6-0A19-4A71-B12D-16456DFC7067"
+        self.assertEqual(so._store_for(sid), "flowstate")
+
+    def test_ses_session_routes_to_legacy_store(self):
+        self.assertEqual(so._store_for("ses_abc123"), "opencode")
+
+    def test_uuid7_session_routes_to_pi(self):
+        self.assertEqual(
+            so._store_for("01a1f989-8dd8-7061-9621-50a9cec592e1"), "pi")
+
+    def test_unknown_shape_is_rejected(self):
+        with self.assertRaises(ValueError):
+            so._store_for("not-a-session-id")
+        with self.assertRaises(ValueError):
+            so._store_for("")
+        with self.assertRaises(ValueError):
+            so._store_for("ses_")  # bare prefix is not an id
+
+
+class FlowStateObservationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.sessions = os.path.join(self.tmp, "sessions")
+        self.recordings = os.path.join(self.sessions, "recordings")
+        os.makedirs(self.recordings)
+        self.sid = "553c98c6-0a19-4a71-b12d-16456dfc7067"
+        meta = {"id": self.sid, "agent_id": "coordinator",
+                "created_at": "2026-11-16T17:18:29Z", "durationMs": "7500"}
+        with open(os.path.join(
+                self.sessions, "{0}.meta.json".format(self.sid)),
+                "w", encoding="utf-8") as handle:
+            json.dump(meta, handle)
+        with open(os.path.join(
+                self.recordings, "{0}.jsonl".format(self.sid)),
+                "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "seq": 0, "kind": "event",
+                "event_type": "provider.request",
+                "timestamp": "2026-11-16T17:19:47Z",
+                "data": {"SessionID": self.sid, "AgentID": "executor"}}) + "\n")
+            handle.write(json.dumps({
+                "seq": 1, "kind": "chunk",
+                "timestamp": "2026-11-16T17:19:48Z",
+                "data": {"Content": "head sha abc123 PR 280 reviewed"}}) + "\n")
+        patcher = mock.patch.multiple(
+            so, FLOWSTATE_SESSIONS_DIR=self.sessions,
+            FLOWSTATE_RECORDINGS_DIR=self.recordings)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_load_session_binds_id(self):
+        meta = so.load_session(self.sid)
+        self.assertEqual(meta["id"], self.sid)
+        self.assertEqual(meta["agent_id"], "coordinator")
+
+    def test_missing_session_is_rejected(self):
+        with self.assertRaises(ValueError):
+            so.load_session("11111111-2222-4333-8444-555555555555")
+
+    def test_descriptor_not_binding_id_is_rejected(self):
+        path = os.path.join(
+            self.sessions, "11111111-2222-4333-8444-555555555555.meta.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"id": "other"}, handle)
+        with self.assertRaises(ValueError):
+            so.load_session("11111111-2222-4333-8444-555555555555")
+
+    def test_transcript_contains_recorded_evidence(self):
+        transcript = so.session_transcript(self.sid)
+        self.assertIn("abc123", transcript)
+        self.assertIn("PR 280", transcript)
+
+    def test_agent_label_comes_from_observed_request(self):
+        self.assertEqual(so._session_agent(self.sid), "executor")
+
+    def test_agent_label_falls_back_to_descriptor(self):
+        path = os.path.join(
+            self.recordings, "{0}.jsonl".format(self.sid))
+        os.remove(path)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "seq": 0, "kind": "chunk",
+                "timestamp": "2026-11-16T17:19:48Z",
+                "data": {"Content": "head sha abc123 PR 280"}}) + "\n")
+        self.assertEqual(so._session_agent(self.sid), "coordinator")
+
+    def test_observe_returns_agnostic_identity(self):
+        observed = so.observe("verifier", self.sid, ["abc123", "PR 280"])
+        self.assertEqual(observed["role"], "verifier")
+        self.assertIn("executor", observed["actor_id"])
+        self.assertEqual(observed["session_id"], self.sid)
+        self.assertIn(self.sid, observed["run_id"])
+        self.assertIn("flowstate", observed["identity_evidence"])
+        self.assertNotIn("OpenCode", observed["identity_evidence"])
+
+    def test_observe_rejects_missing_evidence(self):
+        with self.assertRaises(ValueError):
+            so.observe("verifier", self.sid, ["never-mentioned-term"])
+
+    def test_observe_rejects_unknown_session(self):
+        with self.assertRaises(ValueError):
+            so.observe("verifier", "11111111-2222-4333-8444-555555555555", ["x"])
+
+    def test_observe_rejects_bad_id_shape(self):
+        with self.assertRaises(ValueError):
+            so.observe("verifier", "garbage", ["x"])
+
+    def test_empty_transcript_is_rejected(self):
+        path = os.path.join(self.recordings, "{0}.jsonl".format(self.sid))
+        open(path, "w").close()
+        with self.assertRaises(ValueError):
+            so.session_transcript(self.sid)
+
+
+class PiObservationTest(unittest.TestCase):
+    """Pi sessions: one jsonl per session under sessions/<cwd-slug>/."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.sessions = os.path.join(self.tmp, "sessions")
+        self.slug = os.path.join(self.sessions, "--tmp-work--")
+        os.makedirs(self.slug)
+        self.sid = "01a1f989-8dd8-7061-9621-50a9cec592e1"
+        self.path = self._write(self.slug, self.sid, self._entries())
+        patcher = mock.patch.multiple(so, PI_SESSIONS_DIR=self.sessions)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _entries(self, name="QA-Engineer", assistant=True, sid=None):
+        entries = [{"type": "session", "version": 3, "id": sid or self.sid,
+                    "timestamp": "2026-11-20T15:18:24.152Z", "cwd": "/tmp/work"}]
+        if name is not None:
+            entries.append({"type": "session_info", "name": name})
+        entries.append({"type": "message", "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": "review head abc123 PR 280"}]}})
+        if assistant:
+            entries.append({"type": "message", "message": {
+                "role": "assistant", "provider": "anthropic",
+                "model": "claude-sonnet-5-5",
+                "content": [{"type": "text", "text": "APPROVE"}]}})
+        return entries
+
+    def _write(self, directory, sid, entries):
+        path = os.path.join(
+            directory, "2026-11-20T15-18-24-152Z_{0}.jsonl".format(sid))
+        with open(path, "w", encoding="utf-8") as handle:
+            for entry in entries:
+                handle.write(json.dumps(entry) + "\n")
+        return path
+
+    def test_load_session_binds_id(self):
+        self.assertEqual(so.load_session(self.sid)["id"], self.sid)
+
+    def test_missing_session_is_rejected(self):
+        with self.assertRaises(ValueError):
+            so.load_session("01a1f989-8dd8-7061-9621-000000000000")
+
+    def test_header_not_binding_id_is_rejected(self):
+        self._write(self.slug, self.sid, self._entries(
+            sid="01a1f989-8dd8-7061-9621-ffffffffffff"))
+        with self.assertRaises(ValueError):
+            so.load_session(self.sid)
+
+    def test_duplicate_session_files_are_rejected(self):
+        other = os.path.join(self.sessions, "--tmp-other--")
+        os.makedirs(other)
+        self._write(other, self.sid, self._entries())
+        with self.assertRaises(ValueError):
+            so.load_session(self.sid)
+
+    def test_unreadable_session_is_rejected(self):
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write("{not json\n")
+        with self.assertRaises(ValueError):
+            so.load_session(self.sid)
+
+    def test_transcript_contains_recorded_evidence(self):
+        transcript = so.session_transcript(self.sid)
+        self.assertIn("abc123", transcript)
+        self.assertIn("PR 280", transcript)
+
+    def test_session_without_a_model_turn_has_no_transcript(self):
+        self._write(self.slug, self.sid, self._entries(assistant=False))
+        with self.assertRaises(ValueError):
+            so.session_transcript(self.sid)
+
+    def test_agent_label_comes_from_recorded_session_name(self):
+        self.assertEqual(so._session_agent(self.sid), "QA-Engineer")
+
+    def test_unnamed_session_is_the_default_pi_agent(self):
+        self._write(self.slug, self.sid, self._entries(name=None))
+        self.assertEqual(so._session_agent(self.sid), "pi")
+
+    def test_observe_returns_agnostic_identity(self):
+        observed = so.observe("verifier", self.sid, ["abc123", "PR 280"])
+        self.assertEqual(observed["role"], "verifier")
+        self.assertTrue(observed["actor_id"].endswith(":QA-Engineer"))
+        self.assertEqual(observed["session_id"], self.sid)
+        self.assertEqual(
+            observed["run_id"], self.sid + ":2026-11-20T15:18:24.152Z")
+        self.assertIn("local pi harness store", observed["identity_evidence"])
+        self.assertIn(
+            "anthropic/claude-sonnet-5-5", observed["identity_evidence"])
+
+    def test_observe_rejects_missing_evidence(self):
+        with self.assertRaises(ValueError):
+            so.observe("verifier", self.sid, ["never-mentioned-term"])
+
+    def test_observe_rejects_unknown_session(self):
+        with self.assertRaises(ValueError):
+            so.observe(
+                "verifier", "01a1f989-8dd8-7061-9621-000000000000", ["x"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,12 @@
+# Allowlist: only source is tracked. Keys, credentials, state, logs, virtualenvs,
+# the trusted-src checkout and backups stay local and must never be committed.
+*
+!.gitignore
+!README.md
+!signers/
+!signers/*.py
+!runner/
+!runner/*.py
+!app_manifest_flow.py
+__pycache__/
+*.pyc
