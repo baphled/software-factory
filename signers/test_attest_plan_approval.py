@@ -504,6 +504,23 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
     def test_delivered_commit_must_be_a_commit_or_empty(self):
         self.refused("40-character commit", delivered_commit="abc")
 
+    def test_a_non_accept_verdict_is_refused(self):
+        self.refused("accepted packets only", verdict="REJECT")
+
+    def test_an_unresolved_p0_to_p2_finding_is_refused(self):
+        path = write(os.path.join(self.tmp, "open.json"),
+                     json.dumps([{"id": "F1", "severity": "P0", "status": "open"}]))
+        self.refused("unresolved P0 to P2", findings=path)
+        path = write(os.path.join(self.tmp, "deferred.json"),
+                     json.dumps([{"id": "F1", "severity": "P2", "status": "deferred"}]))
+        self.refused("unresolved P0 to P2", findings=path)
+
+    def test_a_resolved_p2_finding_is_signable(self):
+        path = write(os.path.join(self.tmp, "resolved.json"),
+                     json.dumps([{"id": "F1", "severity": "P2", "status": "resolved"}]))
+        receipt = self.sign(findings=path)
+        self.assertTrue(os.path.exists(self.out), "a resolved finding signs")
+
     def test_worktree_without_the_records_module_is_refused(self):
         os.remove(os.path.join(self.root, "scripts", "reconcile_records.py"))
         self.refused("has no scripts/reconcile_records.py", "FLOWSTATE_SRC", "70f84ef5")

@@ -46,7 +46,7 @@ VALIDATOR = os.path.join(PLANS_DIR, "validate_plan.py")
 PLAN_INDEX = os.path.join(PLANS_DIR, "PLAN-INDEX.md")
 # RECORDS1 reached origin/next after RESOLVER1, so a worktree still on that earlier feature
 # branch lacks the module; the signer then refuses and names this remedy.
-FLOWSTATE_SRC = "/home/baphled/Projects/FlowState.git/wt-sdlc-r1"
+FLOWSTATE_SRC = "/home/baphled/Projects/FlowState.git/wt-recon-gate"
 FLOWSTATE_MODULES = ("scripts/reconcile_records.py", "scripts/review_signature.py")
 REVIEWER_AGENTS = frozenset(("plan-reviewer", "QA-Engineer"))
 MAX_READ = 1024 * 1024
@@ -292,6 +292,12 @@ def _inputs(verdict, findings_path, delivered_commit):
             isinstance(item, dict) and set(item) == {"id", "severity", "status"}
             and all(isinstance(value, str) and value for value in item.values()) for item in findings):
         raise SystemExit("findings must be a list of at most 64 objects with exactly id, severity and status")
+    # Refuse to sign what the gate would refuse: a non-ACCEPT verdict or an unresolved P0 to P2 finding.
+    if verdict.strip() != "ACCEPT":
+        raise SystemExit("the signer signs accepted packets only: verdict must be ACCEPT")
+    if any(str(item.get("severity", "")).upper() in ("P0", "P1", "P2")
+           and str(item.get("status", "")).lower() not in ("resolved",) for item in findings):
+        raise SystemExit("refusing to sign: an unresolved P0 to P2 finding is present")
     if delivered_commit and not COMMIT.fullmatch(delivered_commit):
         raise SystemExit("delivered commit must be a 40-character commit or empty")
     return verdict, findings, delivered_commit
