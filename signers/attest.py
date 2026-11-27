@@ -2,8 +2,11 @@
 """Signing service for FlowState review/execution attestation.
 
 Subcommands:
-  attest.py review     -> builds + signs a flowstate-agent-review-v1 record
-  attest.py execution  -> builds + signs a flowstate-review-execution-v1 receipt
+  attest.py review        -> builds + signs a flowstate-agent-review-v1 record
+  attest.py execution     -> builds + signs a flowstate-review-execution-v1 receipt
+  attest.py plan-approval -> signs a flowstate-plan-approval-v1 receipt (plan_approval.py)
+  attest.py activation    -> signs a flowstate-activation-v1 record with the same key
+  attest.py keygen         -> creates the dedicated plan-approval key if absent
 
 Both identities are corroborated against a local harness session store (FlowState, Pi, or legacy OpenCode)
 before any key touches data: a claimed session that does not exist locally,
@@ -126,6 +129,12 @@ def cmd_execution(args):
     return 0
 
 
+def _plan_approval():
+    """Imported on demand, so the review and execution subcommands never depend on it."""
+    import plan_approval
+    return plan_approval
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -149,6 +158,27 @@ def main():
     execution.add_argument("--review-file", required=True)
     execution.add_argument("--out", required=True)
     execution.set_defaults(func=cmd_execution)
+
+    approval = sub.add_parser("plan-approval")
+    approval.add_argument("--packet", required=True,
+                          help="work-packet record in the Metadata attempts tree; the receipt is "
+                               "written beside it as plan-approval.json")
+    approval.add_argument("--reviewer-session", required=True,
+                          help="Pi session id of the plan-reviewer or QA-Engineer session")
+    approval.add_argument("--verdict", required=True)
+    approval.add_argument("--findings", required=True, help="JSON list of id, severity, status objects")
+    approval.add_argument("--delivered-commit", default="")
+    approval.add_argument("--flowstate-src",
+                          help="FlowState worktree holding scripts/reconcile_records.py; "
+                               "else FLOWSTATE_SRC, else the signer default")
+    approval.set_defaults(func=lambda args: _plan_approval().cmd_plan_approval(args))
+
+    activation = sub.add_parser("activation")
+    activation.add_argument("--exempt", help="JSON list of pr_number and head_sha pairs; default none")
+    activation.add_argument("--out", required=True)
+    activation.set_defaults(func=lambda args: _plan_approval().cmd_activation(args))
+
+    sub.add_parser("keygen").set_defaults(func=lambda args: _plan_approval().cmd_keygen(args))
 
     args = parser.parse_args()
     return args.func(args)
