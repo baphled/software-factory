@@ -1,0 +1,17 @@
+#!/bin/bash
+# attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY ORACLE BODYFILE
+# Signs review + execution for HEAD, puts the Agent-Review ref in the PR body, then waits and merges.
+set -euo pipefail
+P=$HOME/.cache/flowstate-pipeline; PY=$HOME/Projects/flowstate-admission/venv/bin/python
+AT=$HOME/Projects/flowstate-admission/signers/attest.py
+wt=$1; slug=$2; pr=$3; rs=$4; findings=$5; summary=$6; oracle=$7; body=$8
+A=$HOME/Dropbox/FlowState/Metadata/attempts/$slug; D=dropbox:/FlowState/Metadata/attempts/$slug
+cd "$wt"; H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
+$PY $AT review --metadata-ref "$D/agent-review-$H.json" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
+  --reviewer-session "$rs" --implementer-session "$PI_SESSION_ID" --findings "$findings" \
+  --summary "$summary" --oracle-evidence "$oracle" \
+  --execution-ref "$D/review-execution-$H.json" --out "$A/agent-review-$H.json" | tail -1
+$PY $AT execution --review-file "$A/agent-review-$H.json" --out "$A/review-execution-$H.json" | tail -1
+grep -v '^Agent-Review:' "$body" > "$body.tmp"; printf '\nAgent-Review: %s\n' "$D/agent-review-$H.json" >> "$body.tmp"; mv "$body.tmp" "$body"
+gh pr edit "$pr" --body-file "$body" >/dev/null
+exec "$P/wait-merge.sh" "$wt" "$pr"

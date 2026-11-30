@@ -8,5 +8,8 @@
 !runner/
 !runner/*.py
 !app_manifest_flow.py
+!pipeline/
+!pipeline/*.sh
+!pipeline/*.py
 __pycache__/
 *.pyc
