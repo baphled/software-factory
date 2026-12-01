@@ -7,6 +7,8 @@ AT=$HOME/Projects/flowstate-admission/signers/attest.py
 wt=$1; slug=$2; pr=$3; rs=$4; findings=$5; summary=$6; oracle=$7; body=$8
 A=$HOME/Dropbox/FlowState/Metadata/attempts/$slug; D=dropbox:/FlowState/Metadata/attempts/$slug
 cd "$wt"; H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
+# Every review conversation, including a bot reviewer's, is answered and resolved before anything is signed.
+"$P/review_threads.sh" "$pr" || { echo "attest: not signing PR $pr while review conversations are open (see above)" >&2; exit 1; }
 $PY $AT review --metadata-ref "$D/agent-review-$H.json" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
   --reviewer-session "$rs" --implementer-session "$PI_SESSION_ID" --findings "$findings" \
   --summary "$summary" --oracle-evidence "$oracle" \

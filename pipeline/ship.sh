@@ -27,6 +27,17 @@ if [[ $mode == amend ]]; then
   git reset -q --soft "$BASE"
 fi
 [[ $(git rev-parse HEAD) == "$BASE" ]] || { echo "worktree is not on current next" >&2; exit 1; }
+# PLAN-SDLC-001/NEXTRED1: no new delivery while next is red. In-flight PRs (amend) are never blocked; the PR
+# that repairs next ships with FLOWSTATE_REPAIR_NEXT=<red run url>, which is recorded in the attempt directory.
+if [[ $mode != amend ]]; then
+  red_rc=0; "$P/next_red.sh" "$BASE" || red_rc=$?
+  [[ $red_rc -eq 2 ]] && { echo "ship: next state unreadable; not starting new work" >&2; exit 1; }
+  if [[ $red_rc -ne 0 ]]; then
+    [[ -n ${FLOWSTATE_REPAIR_NEXT:-} ]] || { echo "ship: next is red; not starting new work (see above)" >&2; exit 1; }
+    mkdir -p "$A"; echo "$FLOWSTATE_REPAIR_NEXT" > "$A/next-red-repair.txt"
+    echo "ship: repairing the red next run $FLOWSTATE_REPAIR_NEXT (recorded in next-red-repair.txt)" >&2
+  fi
+fi
 mkdir -p "$A"; git add -A
 python3 "$P/docs_precheck.py" "$wt" "$BASE" || { echo "ship: docs precheck failed: fix the lines above (nothing committed)" >&2; exit 1; }
 python3 - "$A" "$BASE" "$REF" "$source" << 'PY'

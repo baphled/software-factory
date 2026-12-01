@@ -1,5 +1,7 @@
 #!/bin/bash
 # wait-merge.sh WORKTREE PR : wait for the required checks and merge admission on HEAD, then merge.
+# Exits: 0 merged, 2 real check failure, 3 admission publisher down, 4 not merged in time, 5 persistent admission
+# failure, 6 unresolved review conversations.
 set -uo pipefail
 wt=$1; pr=$2; cd "$wt"; H=$(git rev-parse HEAD)
 # The merge-admission status is published by a local service. If it is down
@@ -43,6 +45,10 @@ for i in $(seq "$ITERS"); do
     rerun=1; echo "CI infrastructure failure ($F: $infra): one rerun" >&2
     for r in $runs; do gh run rerun "$r" --failed >/dev/null 2>&1 || true; done
     sleep 20; continue
+  fi
+  # `next` requires resolved conversations, so an open one blocks the merge forever: name it and stop (exit 6).
+  if [[ $P == 0 ]] && ! threads=$("$(dirname "$0")/review_threads.sh" "$pr" 2>&1); then
+    printf '%s\n' "$threads" >&2; echo "REVIEW CONVERSATIONS OPEN: resolve them, then run the merge wait again" >&2; exit 6
   fi
   publisher_ok || { echo "ADMISSION PUBLISHER DIED while waiting: $(journalctl --user -u flowstate-admission.service --no-pager -n 3 2>/dev/null | tail -1)" >&2; exit 3; }
   [[ $P == 0 && $S != success* && $i -gt 20 && -z ${warned:-} ]] && { echo "checks are green but admission has said '$S' for 5 minutes" >&2; warned=1; }
