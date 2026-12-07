@@ -5,9 +5,10 @@ temporary HOME, mirroring the paths the scripts hard-code:
 
 | Under HOME | What it is |
 |---|---|
-| `bin/` | first on PATH: stubs for `gh`, `make`, `npm`, `go`, `systemctl`, `journalctl`, `date`, `sleep` and `nohup`, and wrappers for `git`, `bash`, `python3` and `timeout` that log their arguments and run the real one. `STUB_FAIL=make:<target>` or `STUB_FAIL=systemctl` makes that one fail |
+| `bin/` | first on PATH: stubs for `gh`, `make`, `npm`, `go`, `systemctl`, `journalctl`, `date`, `sleep`, `nohup` and `pi`, and wrappers for `git`, `bash`, `python3` and `timeout` that log their arguments and run the real one. `STUB_FAIL=make:<target>` or `STUB_FAIL=systemctl` makes that one fail; `GH_PR_NUMBER` is the PR `gh pr view` answers (7; empty: no PR; `GH_PR_CREATE=1`: not there yet, so `gh pr create` runs), `GH_COPILOT_REVIEWS`/`GH_COPILOT_COMMENTS` what Copilot has given a head |
 | `.cache/flowstate-pipeline/` | as `install.sh` leaves it: every `*.sh` a wrapper that logs its arguments and runs the real script, every `*.py` a link to it, `bin/golangci-lint` a stub where the scripts look for it |
 | `.cache/flowstate-scratch/`, `tmp/` | the scratch folder the scripts expect to exist, and `$TMPDIR` |
+| `.pi/agent/agents/` | one definition per agent in AGENTS, for `pi-review.sh`; `.pi/agent/sessions/` is left to the tests |
 | `Projects/origin.git` | the bare `origin`: `main` one commit behind `next` |
 | `Projects/FlowState.git` | a bare clone of it with two linked worktrees, `main` and `wt-ship`; the scripts are given `wt-ship` |
 | `Projects/software-factory/venv/bin/python` | the signer's Python, a stub that writes the `--out` file |
@@ -20,8 +21,11 @@ pipeline calls under `scripts/` (`security_gate.py`, `check_test_contract.py`, `
 do more than log: `make ai-commit` commits the staged tree, as the real target does, so the chain continues; the
 release tool tags and pushes; `nohup` starts nothing, it only records that `attest.sh` tried to (the release gate is
 pinned on its own). `Harness.run` returns exit code, output and trace, normalised: HOME as `~`, mktemp names as
-`XXXXXX`, every object name as MAIN, NEXT or HEAD (the fixture's commits) or `<blob>`, `<tree>`, `<commit>`. An
-object name that maps to none of these, or a path into the real home or this repository, fails the test.
+`XXXXXX`, a uuid7 session id as UUID, every object name as MAIN, NEXT or HEAD (the fixture's commits) or `<blob>`,
+`<tree>`, `<commit>`. An object name that maps to none of these, or a path into the real home or this repository,
+fails the test. `Harness.run` returns once nothing of the script is left (it runs in a session of its own), so
+a `nohup ... &` child's line is never missing. A `Run` normalises when first read: a test names what the run
+made (a patch-id, a commit) in `Harness.names` before it compares.
 """
 import hashlib
 import json
@@ -32,6 +36,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,6 +45,7 @@ FIXED_DATE = "2026-12-07T00:00:00 +0000"
 SLUG = "fixture-packet"
 PACKET = "P/fixture"
 MKTEMP = re.compile(r"\b(ship|security|push|carry|precheck|release-tool|tmp)\.[A-Za-z0-9]{6,10}\b")
+UUID7 = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b")
 HEX = re.compile(r"(?<![0-9a-fA-F])([0-9a-f]{7,40})(?![0-9a-fA-F])")
 
 LOG = r'''log() { local a="${*}"; a=${a//$'\n'/⏎}; [[ -n $a ]] && a=" $a"; printf '%s%s\n' "$NAME" "$a" >> "$STUB_LOG"; }
@@ -60,10 +66,18 @@ case "$1 $2" in
       *"[0].description"*) echo "${GH_ADMISSION_DESCRIPTION:-admitted}";;
       *"[0].state"*) echo "${GH_ADMISSION_STATE:-success}";;
     esac;;
+  "api repos/baphled/FlowState/pulls/"*)
+    case "$2" in
+      */reviews) echo "${GH_COPILOT_REVIEWS:-0}";;
+      */comments) printf '%s' "${GH_COPILOT_COMMENTS:-}";;
+    esac;;
   "pr checks"*) printf 'Lint & Format\tpass\nTest (ubuntu-latest)\tpass\nBuild\tpass\n';;
+  "pr create") echo "${GH_PR_URL:-https://github.com/baphled/FlowState/pull/${GH_PR_NUMBER:-7}}";;
   "pr edit") ;;
   "pr view")
     case "$*" in
+      *"json number --jq .number") echo "${GH_PR_NUMBER-7}";;
+      *"json number") [[ ${GH_PR_CREATE:-} != 1 ]]; exit $?;;  # GH_PR_CREATE=1: the PR is not there yet
       *"json state --jq .state") [[ -e $STUB_STATE/merged ]] && echo MERGED || echo OPEN;;
       *"state,mergeCommit"*) [[ -e $STUB_STATE/merged ]] && echo "MERGED $GH_MERGE_SHA" || echo "OPEN null";;
       *"mergeCommit.oid"*) echo "$GH_MERGE_SHA";;
@@ -174,6 +188,51 @@ MERGE_PR = """#!/bin/bash
 touch "$STUB_STATE/merged"
 echo merged
 """
+PI = r'''#!/bin/bash
+# Stub pi: records its exact argv, NUL-separated, in $STUB_STATE/pi.argv (the prompt is the last argument), and
+# the text of the file named after --append-system-prompt, when there is one, in $STUB_STATE/pi.system-prompt; the
+# trace gets only the count. Prints PI_REPLY; exits with PI_EXIT (default 0).
+printf '%s\0' "$@" > "$STUB_STATE/pi.argv"
+args=("$@")
+for ((i = 1; i < ${#args[@]}; i++)); do
+  [[ ${args[i]} == --append-system-prompt && -f ${args[i + 1]} ]] && cp -- "${args[i + 1]}" "$STUB_STATE/pi.system-prompt"
+done
+printf 'pi %d args; exit %s\n' "$#" "${PI_EXIT:-0}" >> "$STUB_LOG"
+[[ -n ${PI_REPLY:-} ]] && printf '%s\n' "$PI_REPLY"
+exit "${PI_EXIT:-0}"
+'''
+# The agent definitions pi-review.sh reads: tools as a list (the real files' shape), as a string, or none.
+AGENTS = {
+    "QA-Engineer": "---\nname: QA-Engineer\ndescription: The fixture's reviewer\ntools:\n- read\n- grep\n- bash\n"
+                  "model: router/smart\n---\n\n# QA-Engineer (fixture)\n\nYou review the fixture's change. "
+                  "Read the evidence, then answer.\n",
+    "reader": "---\nname: reader\ntools: read, grep\n---\n\n# Reader (fixture)\n\nYou only read.\n",
+    "minimal": "---\nname: minimal\n---\n\n# Minimal (fixture)\n\nNo model, no tools.\n",
+}
+
+
+def logged(*args):
+    """The trace line for one call to a wrapper or stub: the arguments as bash's "${*}" prints them, every newline
+    as the ⏎ the log uses."""
+    return " ".join(args).replace("\n", "⏎")
+
+
+def agent_body(agent):
+    """The system prompt pi-review.sh appends for an agent: its definition's text after the front matter."""
+    return AGENTS[agent].split("---", 2)[2].lstrip()
+
+
+def yaml_path():
+    """The site-packages of the system python3, where PyYAML is. pi-review.sh imports yaml; the virtualenv's
+    python, which runs every other script here, does not have it. Passed as PYTHONPATH to pi-review.sh alone."""
+    found = shutil.which("python3", path=os.defpath)
+    if not found:
+        raise RuntimeError("python3 is not in %s; pi-review.sh cannot run here" % os.defpath)
+    out = subprocess.run([found, "-c", "import os, yaml; print(os.path.dirname(os.path.dirname(yaml.__file__)))"],
+                         capture_output=True, text=True)
+    if out.returncode:
+        raise RuntimeError("the system python3 has no PyYAML, so pi-review.sh cannot run here: " + out.stderr.strip())
+    return out.stdout.strip()
 
 
 def write_executable(path, body):
@@ -221,14 +280,33 @@ def record(text, **long_lines):
 
 
 class Run:
-    """One script run: exit code, output and the trace; pin() is the three as one text."""
+    """One script run: exit code, output and the trace; pin() is the three as one text. The raw texts are read
+    when the script exits and normalised when first asked for, so a test can name what the run made
+    (Harness.names) before comparing."""
 
     def __init__(self, harness, process):
+        self.harness = harness
+        self.process = process
         self.code = process.returncode
-        self.table = harness.table()
-        self.stdout = harness.normalise(process.stdout, self.table)
-        self.stderr = harness.normalise(process.stderr, self.table)
-        self.trace = [line for line in harness.normalise(harness.trace(), self.table).splitlines()]
+        self.raw_trace = harness.trace()
+        self.table = None
+
+    def normalised(self, text):
+        if self.table is None:
+            self.table = self.harness.table()
+        return self.harness.normalise(text, self.table)
+
+    @property
+    def stdout(self):
+        return self.normalised(self.process.stdout)
+
+    @property
+    def stderr(self):
+        return self.normalised(self.process.stderr)
+
+    @property
+    def trace(self):
+        return self.normalised(self.raw_trace).splitlines()
 
     def pin(self):
         trace = "\n".join(self.trace) + "\n" if self.trace else ""
@@ -249,6 +327,7 @@ class Harness:
         self.pipeline = os.path.join(self.home, ".cache", "flowstate-pipeline")
         self.attempt = os.path.join(self.home, "Dropbox", "FlowState", "Metadata", "attempts", SLUG)
         self.message = os.path.join(self.home, "msg.txt")
+        self.names = {}  # more object names a test names after the run: label -> sha (a patch-id, a commit made)
         try:
             self._build()
             self.main_sha, self.next_sha = self._repository()
@@ -284,6 +363,9 @@ class Harness:
             write_executable(os.path.join(self.home, "bin", name), wrapper(name, real))
         write_executable(os.path.join(self.home, "Projects", "software-factory", "venv", "bin", "python"),
                          SIGNER_PYTHON)
+        write_executable(os.path.join(self.home, "bin", "pi"), PI)
+        for agent, text in AGENTS.items():
+            self._write(".pi/agent/agents/%s.md" % agent, text)
         for name in sorted(os.listdir(HERE)):
             if name.endswith(".sh") and not name.startswith(("test_", "install")):
                 write_executable(os.path.join(self.pipeline, name),
@@ -365,12 +447,34 @@ class Harness:
         return env
 
     def run(self, script, *args, **extra):
-        """Run one pipeline script as its installed wrapper; the PR's merge commit is the fixture's next tip."""
+        """Run one pipeline script as its installed wrapper; the PR's merge commit is the fixture's next tip.
+        The script gets a session of its own, and the run is not returned until nothing of it is left, so a
+        `nohup ... &` child has logged its line."""
         extra.setdefault("GH_MERGE_SHA", self.next_sha)
         argv = [os.path.join(self.pipeline, script), *args]
-        process = subprocess.run(argv, cwd=self.home, env=self.env(**extra), capture_output=True, text=True,
-                                 timeout=300)
-        return Run(self, process)
+        with subprocess.Popen(argv, cwd=self.home, env=self.env(**extra), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, start_new_session=True) as child:
+            try:
+                out, err = child.communicate(timeout=300)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate()
+                raise
+            pgid, code = child.pid, child.returncode
+        self.settle(pgid)
+        return Run(self, subprocess.CompletedProcess(argv, code, out, err))
+
+    def settle(self, pgid, wait=30):
+        """Wait until the script's process group is empty. The script ran as a session leader, so its group holds
+        exactly what it left behind: a `nohup ... &` child, which the stub runs to its log line and exit."""
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.005)
+        raise RuntimeError("a process the script started is still running after %ss" % wait)
 
     def trace(self):
         if not os.path.exists(self.log):
@@ -378,17 +482,26 @@ class Harness:
         with open(self.log) as handle:
             return handle.read()
 
+    def forget_trace(self):
+        """Empty the trace, before a second run in one test whose record must be that run's alone."""
+        with open(self.log, "w"):
+            pass
+
     def table(self):
         """Object names a run may print, and what to call each: the fixture's commits, then every object's type."""
         names = {"MAIN": self.git(self.root, "rev-parse", "origin/main"),
                  "NEXT": self.git(self.root, "rev-parse", "origin/next")}
+        names.update(self.names)
         head = self.git(self.wt, "rev-parse", "HEAD")
         if head not in names.values():
             names["HEAD"] = head
         objects = self.git(self.root, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)")
         return names, dict(line.split() for line in objects.splitlines())
 
-    def normalise(self, text, table):
+    def normalise(self, text, table, allow=()):
+        """HOME as ~, mktemp names, uuid7s and object names replaced. A name that maps to nothing, or the real home or
+        this repository in the text, fails the test unless the path is in `allow` (a prompt that names a skill file
+        under the real home on purpose)."""
         names, objects = table
         unmapped = []
 
@@ -403,8 +516,8 @@ class Harness:
             unmapped.append(token)
             return token
 
-        text = HEX.sub(name, MKTEMP.sub(r"\1.XXXXXX", text.replace(self.home, "~")))
-        leaks = [p for p in (os.path.expanduser("~"), HERE) if p in text]
+        text = HEX.sub(name, MKTEMP.sub(r"\1.XXXXXX", UUID7.sub("UUID", text.replace(self.home, "~"))))
+        leaks = [p for p in (os.path.expanduser("~"), HERE) if p in text and p not in allow]
         if unmapped or leaks:
             raise AssertionError("unmapped object names %s; paths that must not appear %s" % (unmapped, leaks))
         return text
