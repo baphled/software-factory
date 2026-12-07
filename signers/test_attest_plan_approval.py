@@ -6,6 +6,10 @@ index and against a real FlowState worktree that holds RECORDS1 and APPROVAL1, a
 ends in APPROVAL1's own decision. It is skipped, naming the remedy, when neither
 `FLOWSTATE_SRC` nor the signer default points at such a worktree or when the Dropbox
 Plans directory is not synced. No test writes into Dropbox or into a worktree.
+
+`attest.py` imports FlowState's `scripts.review_signature` from `trusted-src/`, which only
+the live checkout holds: the tests read it from there, read-only, through
+`SOFTWARE_FACTORY_TRUSTED_SRC` (default: the live checkout's `trusted-src`).
 """
 import argparse
 import hashlib
@@ -21,7 +25,15 @@ import unittest
 from unittest import mock
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# `attest.py` puts `BASE/trusted-src` on its own path, a folder only the live checkout holds. A linked
+# worktree names that checkout's copy instead; it is read, never written or linked into the worktree.
+TRUSTED_SRC = os.path.abspath(os.path.expanduser(
+    os.environ.get("SOFTWARE_FACTORY_TRUSTED_SRC") or "/home/baphled/Projects/software-factory/trusted-src"))
+if not os.path.isfile(os.path.join(TRUSTED_SRC, "scripts", "review_signature.py")):
+    raise ImportError("SOFTWARE_FACTORY_TRUSTED_SRC must name the live checkout's trusted-src, which holds "
+                      "scripts/review_signature.py; " + TRUSTED_SRC + " does not")
 sys.path.insert(0, os.path.join(BASE, "signers"))
+sys.path.insert(0, TRUSTED_SRC)
 
 import attest  # noqa: E402  (binds FlowState's scripts.review_signature from trusted-src, read-only)
 import plan_approval as pa  # noqa: E402
@@ -251,8 +263,7 @@ class SignerFixture:
             write(os.path.join(self.plans, PLAN_NAME), PLAN)
         # The stand-in worktree: FlowState's two pure signature modules plus the fake records module.
         for name in ("review_signature.py", "admission_metadata.py"):
-            shutil.copy(os.path.join(BASE, "trusted-src", "scripts", name),
-                        os.path.join(self.root, "scripts", name))
+            shutil.copy(os.path.join(TRUSTED_SRC, "scripts", name), os.path.join(self.root, "scripts", name))
         write(os.path.join(self.root, "scripts", "reconcile_config.py"), FAKE_CONFIG)
         write(os.path.join(self.root, "scripts", "reconcile_records.py"), FAKE_RECORDS)
         self.approval_key = os.path.join(self.keys, "plan-approval.pem")
