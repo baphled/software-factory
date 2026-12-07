@@ -12,5 +12,7 @@
 !pipeline/
 !pipeline/*.sh
 !pipeline/*.py
+!pipeline/testdata/
+!pipeline/testdata/*.toml
 __pycache__/
 *.pyc

@@ -1,0 +1,752 @@
+"""profile.py and profile.sh on temporary repositories: the profile is read from the fetched commit and never from a
+worktree, each refusal names what is wrong and exits 4, and the shell library evaluates only the loader's quoted
+output. Every repository and home is temporary, every remote is a local folder and HOME is temporary, so nothing here
+reaches GitHub or the real home."""
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from types import MappingProxyType
+from unittest import mock
+
+import profile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+LOADER = os.path.join(HERE, 'profile.py')
+LIBRARY = os.path.join(HERE, 'profile.sh')
+FIXTURE = os.path.join(HERE, 'testdata', 'blank-profile.toml')
+NEW_FILES = ('pipeline/profile.py', 'pipeline/profile.sh', 'pipeline/test_profile.py',
+             'pipeline/testdata/blank-profile.toml')
+GIT = r'''#!/bin/bash
+printf 'git %s\n' "$*" >> "$GIT_CALLS"
+exec "$REAL_GIT" "$@"
+'''
+SOURCE_REF = 'refs/remotes/origin/trunk'
+REFUSED_REFS = ('HEAD', 'refs/heads/trunk', 'v1', 'refs/tags/v1', 'origin/trunk', 'refs/remotes/origin',
+                'refs/remotes/origin/', 'refs/remotes/origin/-x', 'refs/remotes/origin/a..b', '1234567', '',
+                'refs/remotes/origin/trunk ', 'refs/remotes/origin/trunk^{commit}')
+
+
+def fixture_text():
+    with open(FIXTURE, encoding='utf-8') as handle:
+        return handle.read()
+
+
+def drop_line(text, prefix):
+    """Remove the one fixture line that starts with prefix (its comment goes with it)."""
+    lines = [line for line in text.splitlines(True) if not line.startswith(prefix)]
+    assert len(lines) == len(text.splitlines(True)) - 1, prefix
+    return ''.join(lines)
+
+
+def git_env(home):
+    """A hermetic git: no global or system config, no hooks, no signing, a fixed identity, a temporary HOME."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k != 'FACTORY_HOME'}
+    env.update(HOME=home, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_COUNT='2',
+               GIT_CONFIG_KEY_0='commit.gpgsign', GIT_CONFIG_VALUE_0='false',
+               GIT_CONFIG_KEY_1='core.hooksPath', GIT_CONFIG_VALUE_1='/dev/null',
+               GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
+    return env
+
+
+def write_exec(path, body):
+    with open(path, 'w') as handle:
+        handle.write(body)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+
+
+class RepoTestCase(unittest.TestCase):
+    """origin.git (bare) holds trunk with factory.toml; blank is a plain clone of it; bare.git is a bare clone with
+    the linked worktree wt. A git wrapper on PATH logs every call the loader makes."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix='profile-test.', dir='/tmp'))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.calls = os.path.join(self.tmp, 'git-calls.log')
+        self.user_home = os.path.join(self.tmp, 'home')  # HOME of every process run here
+        os.mkdir(self.user_home)
+        self.env = git_env(self.user_home)
+        bindir = os.path.join(self.tmp, 'bin')
+        os.mkdir(bindir)
+        write_exec(os.path.join(bindir, 'git'), GIT)
+        self.env.update(PATH=bindir + ':' + os.environ['PATH'], GIT_CALLS=self.calls, REAL_GIT=shutil.which('git'))
+        self.origin = os.path.join(self.tmp, 'origin.git')
+        self.seed = os.path.join(self.tmp, 'seed')
+        self.blank = os.path.join(self.tmp, 'blank')
+        self.bare = os.path.join(self.tmp, 'bare.git')
+        self.wt = os.path.join(self.tmp, 'wt')
+        self.git(self.tmp, 'init', '-q', '--bare', '-b', 'trunk', self.origin)
+        self.git(self.tmp, 'init', '-q', '-b', 'trunk', 'seed')
+        self.git(self.seed, 'remote', 'add', 'origin', self.origin)
+        self.push(fixture_text())
+        self.git(self.seed, 'tag', 'v1')
+        self.git(self.tmp, 'clone', '-q', self.origin, 'blank')
+        self.git(self.tmp, 'clone', '-q', '--bare', self.origin, 'bare.git')
+        self.git(self.bare, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+        self.git(self.bare, 'fetch', '-q', 'origin')
+        self.git(self.bare, 'worktree', 'add', '-q', self.wt, 'trunk')
+        self.tip = self.git(self.origin, 'rev-parse', 'refs/heads/trunk')
+
+    def git(self, cwd, *args):
+        """Run git through the test's hermetic environment; a non-zero exit raises."""
+        command = ['git'] + (['-C', cwd] if cwd else []) + list(args)
+        return subprocess.run(command, env=self.env, capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, message):
+        self.git(self.seed, 'commit', '-q', '--allow-empty', '-m', message)
+
+    def push(self, text, path='factory.toml'):
+        """Put a profile (any bytes) at path in a new commit on seed's trunk and push it to origin."""
+        target = os.path.join(self.seed, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, 'w') as handle:
+            handle.write(text)
+        self.git(self.seed, 'add', '-A')
+        self.commit('profile')
+        self.git(self.seed, 'push', '-q', 'origin', 'trunk')
+        self.tip = self.git(self.origin, 'rev-parse', 'refs/heads/trunk')
+        return self.tip
+
+    def make_home(self, home, ref=SOURCE_REF, path=None, gitignore=True):
+        """Create (or reset) a home: mode 0700, a .gitignore holding * when asked, and source.toml."""
+        os.makedirs(home, exist_ok=True)
+        os.chmod(home, 0o700)
+        star = os.path.join(home, '.gitignore')
+        if gitignore:
+            with open(star, 'w') as handle:
+                handle.write('*\n')
+        elif os.path.exists(star):
+            os.unlink(star)
+        self.write_source(home, ref, path)
+
+    def write_source(self, home, ref, path=None, extra=''):
+        lines = [] if ref is None else ['ref = %s' % json.dumps(ref)]
+        if path is not None:
+            lines.append('path = %s' % json.dumps(path))
+        with open(os.path.join(home, 'source.toml'), 'w') as handle:
+            handle.write('\n'.join(lines) + extra + '\n')
+
+    def call_lines(self):
+        with open(self.calls) as handle:
+            return handle.read().splitlines()
+
+    def clear_calls(self):
+        open(self.calls, 'w').close()
+
+    def loader(self, *args, home=None, worktree=None):
+        """Run profile.py the way a script does; home sets FACTORY_HOME, worktree passes --worktree."""
+        env = dict(self.env)
+        if home is not None:
+            env['FACTORY_HOME'] = home
+        command = [sys.executable, '-I', LOADER, *args]
+        if worktree is not None:
+            command += ['--worktree', worktree]
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+
+    def shell(self, script, *args, home=None):
+        env = dict(self.env)
+        if home is not None:
+            env['FACTORY_HOME'] = home
+        return subprocess.run(['bash', '-c', script, 'bash', *args], env=env, capture_output=True, text=True,
+                              timeout=60)
+
+    def assertRefused(self, result, *words):
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertTrue(result.stderr.startswith('profile: '), result.stderr)
+        for word in words:
+            self.assertIn(word, result.stderr)
+
+
+class LoadTest(RepoTestCase):
+    """The profile read from the fetched commit of a plain checkout whose home is the default .factory."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.blank, '.factory')
+        self.make_home(self.home)
+
+    def load(self):
+        return profile.load(self.blank, self.home)
+
+    def loader(self, *args, home=None, worktree=None):
+        return super().loader(*args, home=home, worktree=self.blank if worktree is None else worktree)
+
+    def test_load_reads_the_profile_from_the_fetched_commit(self):
+        loaded = self.load()
+        self.assertEqual(loaded.commit, self.tip)
+        self.assertEqual(loaded.sha256, hashlib.sha256(fixture_text().encode()).hexdigest())
+        self.assertEqual((loaded.ref, loaded.path, loaded.home), (SOURCE_REF, 'factory.toml', self.home))
+        self.assertEqual(loaded['name'], 'blank')
+        self.assertEqual(loaded['repository.slug'], 'example/blank')
+        self.assertEqual(loaded['checks.required'], ('unit',))
+        self.assertEqual(loaded['commands.merge'], {})
+        self.assertEqual(loaded['paths.keys'], '')  # the file says: the default
+        self.assertEqual(loaded.keys, os.path.join(self.home, 'keys'))  # resolved, never empty
+
+    def test_paths_with_a_tilde_resolve_under_the_home_of_the_process(self):
+        with mock.patch.dict(os.environ, HOME=self.user_home):
+            loaded = profile.load(self.blank, self.home)
+        self.assertEqual(loaded['evidence.root'], os.path.join(self.user_home, 'factory', 'evidence'))
+        self.assertEqual(loaded['paths.links'], os.path.join(self.user_home, '.cache', 'factory'))
+
+    def test_the_loaded_profile_is_frozen(self):
+        loaded = self.load()
+        self.assertIsInstance(loaded.values, MappingProxyType)
+        self.assertIsInstance(loaded['checks'], MappingProxyType)
+        self.assertIsInstance(loaded['gates'], tuple)
+        with self.assertRaises(TypeError):
+            loaded['repository']['slug'] = 'other'
+        with self.assertRaises(AttributeError):
+            loaded.commit = 'other'
+
+    def test_the_remote_branch_is_fetched_before_every_read(self):
+        self.clear_calls()
+        self.assertEqual(self.loader('check').returncode, 0)
+        self.assertEqual(self.loader('env').returncode, 0)
+        lines = self.call_lines()
+        fetches = [i for i, line in enumerate(lines) if line.endswith(' fetch -q origin trunk')]
+        resolves = [i for i, line in enumerate(lines) if ' rev-parse --verify ' in line]
+        blobs = [i for i, line in enumerate(lines) if ' cat-file blob ' in line]
+        self.assertEqual((len(fetches), len(resolves), len(blobs)), (2, 2, 2))
+        self.assertLess(fetches[0], resolves[0])  # each read follows its own fetch
+        self.assertLess(resolves[0], blobs[0])
+        self.assertLess(blobs[0], fetches[1])
+        self.assertLess(fetches[1], resolves[1])
+        self.assertLess(resolves[1], blobs[1])
+        common = os.path.join(self.blank, '.git')
+        self.assertTrue(all(lines[i].startswith('git -C %s ' % common) for i in fetches), lines)
+
+    def test_a_new_tip_on_the_remote_is_read_by_the_next_load(self):
+        before = self.load().commit
+        self.push(fixture_text().replace('name = "blank"', 'name = "blank2"'))
+        loaded = self.load()
+        self.assertNotEqual(loaded.commit, before)
+        self.assertEqual((loaded.commit, loaded['name']), (self.tip, 'blank2'))
+
+    def test_a_ref_moved_locally_is_put_back_by_the_fetch(self):
+        self.push(fixture_text().replace('name = "blank"', 'name = "blank2"'))
+        self.git(self.blank, 'fetch', '-q', 'origin')
+        older = self.git(self.blank, 'rev-parse', SOURCE_REF + '^')
+        self.git(self.blank, 'update-ref', SOURCE_REF, older)
+        self.assertEqual(self.git(self.blank, 'rev-parse', SOURCE_REF), older)
+        loaded = self.load()
+        self.assertEqual(loaded.commit, self.tip)
+        self.assertEqual(self.git(self.blank, 'rev-parse', SOURCE_REF), self.tip)
+        self.assertEqual(loaded['name'], 'blank2')
+
+    def test_a_failed_fetch_is_a_refusal_naming_the_ref_and_remote(self):
+        self.git(self.blank, 'remote', 'set-url', 'origin', os.path.join(self.tmp, 'no-such-remote.git'))
+        self.clear_calls()
+        self.assertRefused(self.loader('check'), 'refs/remotes/origin/trunk', 'origin')
+        self.assertFalse([line for line in self.call_lines() if ' cat-file ' in line])  # never the old ref
+
+    def test_a_commit_id_ref_is_pinned_and_not_fetched(self):
+        pinned = self.tip
+        self.push(fixture_text().replace('name = "blank"', 'name = "blank2"'))
+        self.write_source(self.home, pinned)
+        loaded = self.load()
+        self.assertEqual((loaded.commit, loaded['name'], loaded.ref), (pinned, 'blank', pinned))
+        self.clear_calls()
+        self.assertEqual(self.loader('check').returncode, 0)
+        self.assertFalse([line for line in self.call_lines() if ' fetch ' in line])
+
+    def test_a_ref_that_resolves_to_no_commit_is_a_refusal_naming_it(self):
+        self.write_source(self.home, '0' * 39 + '1')
+        self.assertRefused(self.loader('check'), '0' * 39 + '1', 'does not resolve')
+
+    def test_the_path_key_names_the_profile_file(self):
+        self.git(self.seed, 'rm', '-q', 'factory.toml')
+        self.push(fixture_text(), path='config/factory.toml')
+        self.write_source(self.home, SOURCE_REF, path='config/factory.toml')
+        loaded = self.load()
+        self.assertEqual((loaded.path, loaded.commit), ('config/factory.toml', self.tip))
+        self.write_source(self.home, SOURCE_REF)
+        self.assertRefused(self.loader('check'), 'has no factory.toml at')
+
+    def test_the_worktree_copy_is_never_read(self):
+        self.clear_calls()
+        for other in (b'this is not toml [[[\x00',
+                      fixture_text().replace('name = "blank"', 'name = "worktree"').encode()):
+            with self.subTest(other=other[:20]):
+                with open(os.path.join(self.blank, 'factory.toml'), 'wb') as handle:
+                    handle.write(other)
+                self.assertEqual(self.load()['name'], 'blank')  # the ref's values win
+        os.unlink(os.path.join(self.blank, 'factory.toml'))
+        loaded = self.load()
+        self.assertEqual((loaded['name'], loaded.sha256),
+                         ('blank', hashlib.sha256(fixture_text().encode()).hexdigest()))
+        self.clear_calls()
+        self.assertEqual(self.loader('check').returncode, 0)
+        self.assertFalse([line for line in self.call_lines() if self.blank + '/factory.toml' in line])
+
+    def test_the_worktree_copy_of_a_linked_worktree_is_never_read_either(self):
+        with open(os.path.join(self.wt, 'factory.toml'), 'w') as handle:
+            handle.write('name = "worktree"')
+        home = os.path.join(self.bare, '.factory')
+        self.make_home(home)
+        loaded = profile.load(self.wt, home)
+        self.assertEqual((loaded['name'], loaded.home), ('blank', home))
+
+    def test_no_profile_at_the_ref_exits_four_naming_the_project_and_the_fix(self):
+        self.git(self.seed, 'rm', '-q', 'factory.toml')
+        self.commit('gone')
+        self.git(self.seed, 'push', '-q', 'origin', 'trunk')
+        tip = self.git(self.origin, 'rev-parse', 'trunk')
+        self.assertRefused(self.loader('env'), 'blank has no factory.toml at %s' % tip, "project's own review",
+                           'profile.py template')
+
+    def test_a_directory_or_a_symlink_at_the_path_is_refused(self):
+        self.git(self.seed, 'rm', '-q', 'factory.toml')
+        os.mkdir(os.path.join(self.seed, 'factory.toml'))
+        self.push('x', path='factory.toml/keep')
+        self.assertRefused(self.loader('check'), 'blank has no regular file factory.toml at', '(a tree)')
+        shutil.rmtree(os.path.join(self.seed, 'factory.toml'))
+        os.symlink('name = "link"', os.path.join(self.seed, 'factory.toml'))
+        self.git(self.seed, 'add', '-A')
+        self.commit('link')
+        self.git(self.seed, 'push', '-q', 'origin', 'trunk')
+        self.assertRefused(self.loader('check'), 'no regular file factory.toml at', '(a symlink)')
+
+    def test_a_profile_that_is_not_toml_is_refused_naming_the_path_and_the_commit(self):
+        self.push('schema = [\n')
+        self.assertRefused(self.loader('check'), 'factory.toml at %s is not valid TOML' % self.tip)
+
+    def test_gates_and_commands_validate_and_reach_the_shell_as_arrays(self):
+        gate = '''[[gates]]
+name = "unit tests"
+argv = ["make", "test"]
+phase = "pre-push"
+blocking = true
+timeout = 600
+when_paths = ["src/"]
+output = "tail:4"
+filter = "^(ok|FAIL)"
+strip_colour = true
+log = "unit.log"
+on_timeout = "unit tests timed out (advisory)"
+on_error = "unit tests errored (advisory)"
+env = { FACTORY_X = "1" }
+'''
+        command = 'commit = { argv = ["git", "commit", "-F", "$FACTORY_MSG"], output = "quiet" }'
+        self.push(fixture_text().replace('gates = []', gate).replace('commit = {}', command))
+        loaded = self.load()
+        self.assertEqual(loaded['gates'][0]['argv'], ('make', 'test'))
+        self.assertEqual(loaded['gates'][0]['on_timeout'], 'unit tests timed out (advisory)')
+        self.assertEqual(loaded['gates'][0]['env']['FACTORY_X'], '1')
+        self.assertEqual(loaded['gates'][0]['filter'], '^(ok|FAIL)')
+        self.assertEqual(loaded['commands']['commit']['output'], 'quiet')
+        self.assertEqual(loaded['commands']['commit']['strip_colour'], False)
+        self.assertEqual(loaded['commands']['merge'], {})
+        result = self.loader('env')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("FACTORY_COMMANDS_COMMIT_ARGV=(git commit -F '$FACTORY_MSG')\n", result.stdout)
+        self.assertIn('FACTORY_COMMANDS_COMMIT_OUTPUT=quiet\n', result.stdout)
+        self.assertIn('FACTORY_COMMANDS_MERGE_ARGV=()\n', result.stdout)
+        self.assertIn('FACTORY_CHECKS_REQUIRED=(unit)\n', result.stdout)
+        self.assertIn('FACTORY_DOCS_COLUMNS=120\n', result.stdout)
+        self.assertFalse([line for line in result.stdout.splitlines() if line.startswith('FACTORY_GATES')])
+
+    def test_integers_reach_the_shell_as_numbers_not_booleans(self):
+        self.push(fixture_text().replace('review_timeout = 1500', 'review_timeout = 1'))  # 1 is not true
+        self.assertEqual(self.load()['review']['review_timeout'], 1)
+        self.assertEqual(self.loader('env').stdout.count('FACTORY_REVIEW_REVIEW_TIMEOUT=1\n'), 1)
+
+    def test_a_home_that_is_a_file_is_refused(self):
+        shutil.rmtree(self.home)
+        with open(self.home, 'w') as handle:
+            handle.write('not a folder')
+        self.assertRefused(self.loader('check'), 'not a folder')
+
+    def test_keys_at_0755_are_refused_naming_the_folder_and_the_mode(self):
+        keys = os.path.join(self.home, 'keys')
+        os.mkdir(keys)
+        os.chmod(keys, 0o755)
+        self.assertRefused(self.loader('check'), keys, '0755', 'chmod 700')
+        with self.assertRaisesRegex(profile.Refusal, 'chmod 700'):
+            self.load()
+        os.chmod(keys, 0o700)
+        self.assertEqual(self.load().keys, keys)
+
+    def test_a_missing_keys_folder_loads_and_check_says_so(self):
+        self.assertEqual(self.load().keys, os.path.join(self.home, 'keys'))
+        self.assertIn('keys: %s (missing)' % os.path.join(self.home, 'keys'), self.loader('check').stdout)
+
+    def test_a_keys_file_instead_of_a_folder_is_refused(self):
+        with open(os.path.join(self.home, 'keys'), 'w') as handle:
+            handle.write('not a folder')
+        self.assertRefused(self.loader('check'), 'keys', 'not a folder')
+
+    def test_paths_keys_must_be_outside_every_worktree(self):
+        inside = os.path.join(self.blank, 'keys')
+        self.push(fixture_text().replace('keys = ""', 'keys = %s' % json.dumps(inside)))
+        self.assertRefused(self.loader('check'), 'paths.keys', 'inside the worktree', self.blank)
+        elsewhere = os.path.join(self.tmp, 'elsewhere', 'keys')
+        os.makedirs(elsewhere)
+        os.chmod(elsewhere, 0o700)
+        self.push(fixture_text().replace('keys = ""', 'keys = %s' % json.dumps(elsewhere)))
+        self.assertEqual(self.load().keys, elsewhere)
+        os.chmod(elsewhere, 0o755)
+        self.assertRefused(self.loader('check'), elsewhere, '0755')
+
+
+class SourceTest(RepoTestCase):
+    """source.toml: two keys, and the ref forms that are refused before any fetch."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.blank, '.factory')
+        self.make_home(self.home)
+
+    def test_head_branch_tag_and_relative_refs_are_refused(self):
+        for ref in REFUSED_REFS:
+            with self.subTest(ref=ref):
+                self.write_source(self.home, ref)
+                self.clear_calls()
+                self.assertRefused(self.loader('env', worktree=self.blank), 'ref %r is refused' % ref, 'refs/remotes/<remote>/<branch>')
+                self.assertFalse([line for line in self.call_lines() if ' fetch ' in line])
+
+    def test_an_unknown_key_in_source_toml_is_refused(self):
+        self.write_source(self.home, SOURCE_REF, extra='\nextra = 1')
+        self.assertRefused(self.loader('env', worktree=self.blank), 'source.toml', "unknown key 'extra'")
+
+    def test_a_missing_ref_in_source_toml_is_refused(self):
+        self.write_source(self.home, None, path='factory.toml')
+        self.assertRefused(self.loader('env', worktree=self.blank), 'source.toml', "missing key 'ref'")
+
+    def test_a_wrong_type_in_source_toml_is_refused(self):
+        with open(os.path.join(self.home, 'source.toml'), 'w') as handle:
+            handle.write('ref = ["refs/remotes/origin/trunk"]\n')
+        self.assertRefused(self.loader('env', worktree=self.blank), 'source.toml', 'ref')
+
+    def test_source_toml_that_is_not_toml_is_refused(self):
+        with open(os.path.join(self.home, 'source.toml'), 'w') as handle:
+            handle.write('ref = [\n')
+        self.assertRefused(self.loader('env', worktree=self.blank), 'source.toml is not valid TOML')
+
+    def test_paths_leaving_the_repository_are_refused(self):
+        for path in ('../x', '/x', 'a/../../b', './x', '', 'a/../b', 'a//b', 'a b.toml'):
+            with self.subTest(path=path):
+                self.write_source(self.home, SOURCE_REF, path=path)
+                self.assertRefused(self.loader('env', worktree=self.blank), 'path %r is refused' % path)
+
+
+class SchemaTest(RepoTestCase):
+    """Every schema refusal names the key, from a file (--file) and from a ref alike."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, 'home', 'project', '.factory')
+        self.make_home(self.home)
+
+    def check_file(self, text):
+        path = os.path.join(self.tmp, 'candidate.toml')
+        with open(path, 'w') as handle:
+            handle.write(text)
+        return self.loader('check', '--file', path, home=self.home)
+
+    def refused(self, text, *words):
+        result = self.check_file(text)
+        self.assertRefused(result, *words)
+        return result
+
+    def test_the_fixture_is_a_valid_profile(self):
+        result = self.check_file(fixture_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(hashlib.sha256(fixture_text().encode()).hexdigest(), result.stdout)
+
+    def test_an_unknown_key_is_refused_by_name(self):
+        self.refused(fixture_text().replace('schema = "factory-profile-v1"', 'schema = "factory-profile-v1"\nextra = 1'),
+                     "unknown key 'extra'")
+        self.refused(fixture_text().replace('slug = "example/blank"', 'slug = "example/blank"\nextra = 1'),
+                     "unknown key 'repository.extra'")
+        gate = 'gates = [{ name = "x", argv = [], phase = "precheck", blocking = true, extra = 1 }]'
+        self.refused(fixture_text().replace('gates = []', gate), "unknown key 'gates[0].extra'")
+
+    def test_a_missing_key_is_refused_by_name(self):
+        self.refused(drop_line(fixture_text(), 'slug = '), "missing key 'repository.slug'")
+        self.refused(drop_line(fixture_text(), 'publisher = '), "missing key 'services.publisher'")
+
+    def test_every_error_is_named_not_only_the_first(self):
+        text = drop_line(fixture_text(), 'slug = ').replace('schema = "factory-profile-v1"',
+                                                            'schema = "factory-profile-v1"\nextra = 1')
+        self.refused(text, "missing key 'repository.slug'", "unknown key 'extra'")
+
+    def test_a_wrong_type_is_refused_naming_the_key(self):
+        self.refused(fixture_text().replace('columns = 120', 'columns = "120"'), 'docs.columns')
+        self.refused(fixture_text().replace('required = ["unit"]', 'required = "unit"'), 'checks.required')
+        self.refused(fixture_text().replace('plan_reviewers = ["plan-reviewer", "QA-Engineer"]', 'plan_reviewers = [1]'),
+                     'review.plan_reviewers')
+        self.refused(fixture_text().replace('gates = []', 'gates = {}'), 'gates')
+        self.refused(fixture_text().replace('review_timeout = 1500', 'review_timeout = true'), 'review.review_timeout')
+        self.refused(fixture_text().replace('links = "~/.cache/factory"', 'links = 1'), 'paths.links')
+
+    def test_a_wrong_schema_is_refused(self):
+        self.refused(fixture_text().replace('schema = "factory-profile-v1"', 'schema = "factory-profile-v2"'), 'schema')
+
+    def test_an_unsafe_slug_or_branch_is_refused(self):
+        for slug in ('example / blank', '--example/blank', 'example', 'example/', 'Example/../blank', 'a\\b/c'):
+            with self.subTest(slug=slug):
+                self.refused(fixture_text().replace('slug = "example/blank"', 'slug = %s' % json.dumps(slug)),
+                             'repository.slug')
+        for branch in ('-trunk', 'a..b', 'a b', 'trunk/', 'a.lock', 'trunk//x', 'a~b', 'a^b'):
+            with self.subTest(branch=branch):
+                self.refused(fixture_text().replace('integration_branch = "trunk"',
+                                                    'integration_branch = %s' % json.dumps(branch)),
+                             'repository.integration_branch')
+
+    def test_a_path_leaving_its_root_is_refused(self):
+        for value in ('"../elsewhere"', '"/absolute"', '"Metadata/../attempts"', '""'):
+            with self.subTest(value=value):
+                self.refused(fixture_text().replace('attempts = "Metadata/attempts"', 'attempts = %s' % value),
+                             'evidence.attempts')
+        self.refused(fixture_text().replace('tree = "blank"', 'tree = "/blank"'), 'evidence.tree')
+        self.refused(fixture_text().replace('required_reads = []', 'required_reads = ["/../x"]'),
+                     'evidence.required_reads')
+        self.refused(fixture_text().replace('links = "~/.cache/factory"', 'links = "factory"'), 'paths.links')
+        self.refused(fixture_text().replace('keys = ""', 'keys = "keys"'), 'paths.keys')
+
+    def test_a_bad_regex_or_enum_is_refused(self):
+        self.refused(fixture_text().replace("ref_pattern = 'local:/blank/.*\\.json$'", "ref_pattern = '('"),
+                     'evidence.ref_pattern')
+        gate = 'gates = [{ name = "x", argv = [], phase = "pre-mid", blocking = true, output = "middle" }]'
+        self.refused(fixture_text().replace('gates = []', gate), 'gates[0].phase', 'gates[0].output')
+        self.refused(fixture_text().replace('commit = {}', 'commit = { output = "quiet" }'), 'commands.commit.argv')
+        self.refused(fixture_text().replace('records_env = "BLANK_ADMISSION_RECORDS"', 'records_env = "lower"'),
+                     'commands.records_env')
+
+    def test_the_same_refusal_comes_from_a_ref(self):
+        self.push(drop_line(fixture_text(), 'slug = '))
+        self.assertRefused(self.loader('check', worktree=self.blank, home=self.home), "missing key 'repository.slug'",
+                           'factory.toml at')
+
+    def test_a_worktree_that_is_not_a_git_directory_is_refused(self):
+        nowhere = os.path.join(self.tmp, 'not-a-repository')
+        self.assertRefused(self.loader('check', worktree=nowhere), nowhere, 'not a git worktree')
+
+
+class HomeTest(RepoTestCase):
+    """Where the home is, in both layouts, and how it stays out of the project's git."""
+
+    def test_home_prints_the_default_home_of_a_plain_checkout(self):
+        result = self.loader('home', worktree=self.blank)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, os.path.join(self.blank, '.factory')))
+
+    def test_home_prints_the_default_home_of_a_bare_repository_with_worktrees(self):
+        result = self.loader('home', worktree=self.wt)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, os.path.join(self.bare, '.factory')))
+
+    def test_factory_home_wins_over_the_worktree_and_stands_alone(self):
+        self.assertEqual(self.loader('home', worktree=self.blank, home=self.user_home).stdout.strip(), self.user_home)
+        self.assertEqual(self.loader('home', home=self.user_home).stdout.strip(), self.user_home)
+
+    def test_the_home_flag_wins_over_factory_home(self):
+        other = os.path.join(self.tmp, 'other')
+        result = self.loader('home', '--home', other, worktree=self.blank, home=self.user_home)
+        self.assertEqual(result.stdout.strip(), os.path.realpath(other))
+
+    def test_no_home_at_all_exits_four_naming_both_ways(self):
+        self.assertRefused(self.loader('home'), '--worktree', 'FACTORY_HOME', 'install.sh --project')
+
+    def test_no_home_exits_four_naming_the_fix(self):
+        result = self.loader('env', worktree=self.blank)
+        self.assertRefused(result, 'no home %s' % os.path.join(self.blank, '.factory'), 'install.sh --project',
+                           self.blank)
+
+    def test_no_source_toml_exits_four_naming_it(self):
+        home = os.path.join(self.blank, '.factory')
+        self.make_home(home)
+        os.unlink(os.path.join(home, 'source.toml'))
+        self.assertRefused(self.loader('check', worktree=self.blank), 'source.toml', 'refs/remotes/<remote>/<branch>')
+
+    def test_a_plain_checkout_home_is_ignored_and_untracked(self):
+        home = os.path.join(self.blank, '.factory')
+        self.make_home(home)
+        self.assertEqual(self.git(self.blank, 'status', '--porcelain'), '')
+        loaded = profile.load(self.blank)
+        self.assertEqual((loaded.home, loaded.commit), (home, self.tip))
+        self.assertEqual(self.loader('check', worktree=self.blank).returncode, 0)
+
+    def test_a_bare_repository_home_is_inside_no_worktree_and_holds_a_star(self):
+        home = os.path.join(self.bare, '.factory')
+        self.make_home(home)
+        self.assertEqual(profile.load(self.wt).commit, self.tip)
+        self.make_home(home, gitignore=False)
+        with self.assertRaisesRegex(profile.Refusal, 'gitignore holding'):
+            profile.load(self.wt)
+        inside = os.path.join(self.wt, '.factory')
+        self.make_home(inside)
+        with self.assertRaisesRegex(profile.Refusal, 'inside the worktree'):
+            profile.load(self.wt, inside)
+
+    def test_an_unignored_home_is_refused_in_a_plain_checkout(self):
+        home = os.path.join(self.blank, '.factory')
+        self.make_home(home, gitignore=False)
+        with self.assertRaisesRegex(profile.Refusal, 'not ignored'):
+            profile.load(self.blank)
+        with open(os.path.join(self.blank, '.git', 'info', 'exclude'), 'a') as handle:  # any ignore will do
+            handle.write('/.factory\n')
+        self.assertEqual(profile.load(self.blank).commit, self.tip)
+
+    def test_a_tracked_home_is_refused(self):
+        home = os.path.join(self.blank, '.factory')
+        self.make_home(home)
+        self.git(self.blank, 'add', '-f', '.factory/source.toml')
+        self.git(self.blank, 'commit', '-q', '-m', 'oops')
+        with self.assertRaisesRegex(profile.Refusal, r'tracked files \(\.factory/source\.toml\)'):
+            profile.load(self.blank)
+
+    def test_a_home_without_a_worktree_needs_a_repository_beside_it(self):
+        lonely = os.path.join(self.tmp, 'lonely', '.factory')
+        self.make_home(lonely)
+        with self.assertRaisesRegex(profile.Refusal, '--worktree'):
+            profile.load(None, lonely)
+        home = os.path.join(self.bare, '.factory')
+        self.make_home(home)
+        self.assertEqual(profile.load(None, home).commit, self.tip)  # the services' case
+
+
+class CliTest(RepoTestCase):
+    """env, check, check --home-only, check --file and template."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, 'home', 'project', '.factory')
+        self.make_home(self.home)
+        self.sha = hashlib.sha256(fixture_text().encode()).hexdigest()
+
+    def test_env_prints_the_commit_and_the_sha256_among_quoted_assignments(self):
+        result = self.loader('env', worktree=self.blank, home=self.home)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        lines = result.stdout.splitlines()
+        self.assertIn('FACTORY_PROFILE_COMMIT=%s' % self.tip, lines)
+        self.assertIn('FACTORY_PROFILE_SHA256=%s' % self.sha, lines)
+        self.assertIn('FACTORY_HOME=%s' % self.home, lines)
+        self.assertIn('FACTORY_PATHS_KEYS=%s/keys' % self.home, lines)
+        self.assertTrue(all(line.startswith('FACTORY_') and '=' in line for line in lines), lines[:3])
+        names = [line.split('=', 1)[0] for line in lines]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_check_prints_the_commit_the_sha256_and_the_resolved_paths(self):
+        result = self.loader('check', worktree=self.blank, home=self.home)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for word in (self.tip, self.sha, self.home, self.home + '/keys', self.user_home + '/factory/evidence',
+                     'fetched'):
+            self.assertIn(word, result.stdout)
+
+    def test_check_home_only_reads_no_profile(self):
+        self.git(self.seed, 'rm', '-q', 'factory.toml')
+        self.commit('gone')
+        self.git(self.seed, 'push', '-q', 'origin', 'trunk')
+        self.clear_calls()
+        result = self.loader('check', '--home-only', worktree=self.blank, home=self.home)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.git(self.origin, 'rev-parse', 'trunk'), result.stdout)
+        self.assertFalse([line for line in self.call_lines() if ' cat-file ' in line or ' ls-tree ' in line])
+        os.mkdir(os.path.join(self.home, 'keys'))
+        os.chmod(os.path.join(self.home, 'keys'), 0o755)
+        self.assertRefused(self.loader('check', '--home-only', worktree=self.blank, home=self.home), 'keys', '0755')
+
+    def test_check_home_only_still_refuses_a_branch_head_ref(self):
+        self.write_source(self.home, 'refs/heads/trunk')
+        self.assertRefused(self.loader('check', '--home-only', worktree=self.blank, home=self.home), 'refs/heads/trunk', 'refused')
+
+    def test_check_file_needs_neither_home_nor_repository(self):
+        result = self.loader('check', '--file', FIXTURE)
+        self.assertEqual((result.returncode, result.stderr.strip()), (0, ''))
+        self.assertIn(self.sha, result.stdout)
+        bad = os.path.join(self.tmp, 'bad.toml')
+        with open(bad, 'w') as handle:
+            handle.write('schema = "nope"\n')
+        self.assertRefused(self.loader('check', '--file', bad), 'schema')
+
+    def test_template_prints_the_fixture_and_the_fixture_holds_no_project_name(self):
+        result = self.loader('template')
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertEqual(result.stdout, fixture_text())
+        text = fixture_text().lower()
+        for forbidden in ('flowstate', os.environ.get('USER', '').lower(), '/home/'):
+            self.assertNotIn(forbidden, text)
+        self.assertEqual(self.loader('check', '--file', FIXTURE).returncode, 0)
+
+    def test_a_usage_error_exits_two(self):
+        self.assertEqual(self.loader().returncode, 2)
+        self.assertEqual(self.loader('check', '--file').returncode, 2)
+
+
+class ShellTest(RepoTestCase):
+    """profile.sh: factory_load WORKTREE evaluates only the loader's output."""
+
+    home_env = 'FACTORY_HOME=$1; export FACTORY_HOME\n. "$2"\n'
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, 'home', 'project', '.factory')
+        self.make_home(self.home)
+
+    def test_factory_load_exports_the_profile_as_shell_variables(self):
+        script = self.home_env + '''set -euo pipefail
+factory_load "$3"
+printf '%s|%s|%s|%s\\n' "$FACTORY_NAME" "$FACTORY_REPOSITORY_SLUG" "$FACTORY_PROFILE_COMMIT" "$FACTORY_HOME"
+printf '%s;\\n' "${FACTORY_CHECKS_REQUIRED[@]}" "${FACTORY_REVIEW_PLAN_REVIEWERS[@]}"
+'''
+        result = self.shell(script, self.home, LIBRARY, self.blank)
+        self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
+        self.assertEqual(result.stdout, 'blank|example/blank|%s|%s\nunit;\nplan-reviewer;\nQA-Engineer;\n'
+                         % (self.tip, self.home))
+
+    def test_a_refusing_loader_stops_a_set_e_script_with_its_exit_code(self):
+        script = self.home_env + '''set -euo pipefail
+factory_load "$3"
+echo "after load: $FACTORY_NAME"
+'''
+        result = self.shell(script, os.path.join(self.tmp, 'nowhere'), LIBRARY, self.blank)
+        self.assertEqual(result.returncode, 4)
+        self.assertIn('install.sh --project', result.stderr)
+        self.assertNotIn('after load', result.stdout)
+
+    def test_quotes_and_command_substitutions_round_trip_without_executing(self):
+        marker = os.path.join(self.tmp, 'pwned')
+        value = 'it\'s a "quote" $(touch %s) `id` ; \\ ; end\nline two' % marker
+        self.push(fixture_text().replace('rules = "Read-only: change nothing in the worktree."',
+                                         'rules = %s' % json.dumps(value)))
+        script = self.home_env + '''set -euo pipefail
+factory_load "$3"
+printf '%s' "$FACTORY_REVIEW_RULES" > "$4"
+'''
+        out = os.path.join(self.tmp, 'value.txt')
+        result = self.shell(script, self.home, LIBRARY, self.blank, out)
+        self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
+        with open(out) as handle:
+            self.assertEqual(handle.read(), value)
+        self.assertFalse(os.path.exists(marker))
+        self.assertNotIn('uid=', result.stdout)
+
+    def test_the_library_finds_the_loader_through_a_link(self):
+        links = os.path.join(self.tmp, 'links')
+        os.mkdir(links)
+        for name in ('profile.sh', 'profile.py'):
+            os.symlink(os.path.join(HERE, name), os.path.join(links, name))
+        script = self.home_env + '''factory_load "$3"
+echo "$FACTORY_NAME"
+'''
+        result = self.shell(script, self.home, os.path.join(links, 'profile.sh'), self.blank)
+        self.assertEqual((result.returncode, result.stdout), (0, 'blank\n'), result.stderr)
+
+
+class TrackedTest(unittest.TestCase):
+    def test_the_new_files_are_tracked_and_not_ignored(self):
+        for path in NEW_FILES:
+            tracked = subprocess.run(['git', '-C', ROOT, 'ls-files', '--error-unmatch', path], capture_output=True)
+            ignored = subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', path]).returncode
+            self.assertEqual((tracked.returncode, ignored), (0, 1), path)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,651 @@
+#!/usr/bin/env python3
+"""profile.py: read a project's factory.toml from the reviewed commit of its own repository, never from a worktree.
+
+Subcommands (exit 0; 4 for every refusal; 2 for a usage error):
+  home      [--worktree DIR] [--home DIR]   print the home's path (needs neither a home nor a profile)
+  env       [--worktree DIR] [--home DIR]   print shell assignments for `eval`: FACTORY_<SECTION>_<KEY>
+  check     [--worktree DIR] [--home DIR]   print the commit id, the blob's sha256 and the resolved paths
+            --home-only                     the home, source.toml, the fetch and the ref; no profile is read
+            --file PATH                     validate one profile file (no home, no repository)
+  template                                  print the commented blank profile (pipeline/testdata/blank-profile.toml)
+
+How a profile is found:
+  home      FACTORY_HOME or --home when set; else `<checkout root>/.factory` in a plain checkout or
+            `<bare repository>/.factory` for a bare one, from `git rev-parse --git-common-dir` of the worktree.
+            The worktree finds the common dir and nothing else: no file in it is opened, so a worktree copy of
+            factory.toml is never read and a differing one changes nothing.
+  source    `<home>/source.toml`, two keys: `ref` (a 40-hex commit id, or `refs/remotes/<remote>/<branch>`) and
+            `path` (the profile's path in the repository, `factory.toml` by default).
+  fetch     for a branch ref, `git -C <common dir> fetch -q <remote> <branch>` before every read; a failed fetch
+            is a refusal, never a quiet read of the old ref. A commit id is a pinned base and is not fetched.
+  profile   `git ls-tree` and `git cat-file blob <commit>:<path>` in the common dir; those bytes are the profile.
+
+Refusals, each naming the fix: (a) no home: run install.sh --project; (b) no source.toml, a failed fetch or a ref
+that does not resolve: names the ref and the remote; (c) no file at path in the commit: add one through the
+project's own review (`template` prints a starting file). Then the schema: an unknown or missing key, a wrong type,
+an unsafe slug or branch, a path leaving its root; a tracked or unignored home; a keys folder whose mode is not
+0700. Nothing is defaulted: no profile, no values.
+
+`load(worktree=None, home=None)` returns a frozen Profile for signers/ and runner/: `values` holds tables as
+read-only mappings and lists as tuples, and `profile['repository.slug']` reads one. A program with no worktree
+(the services) gives a home and the repository is looked for beside it. `env` prints scalars as
+FACTORY_<SECTION>_<KEY> and lists of scalars as shell arrays, every value quoted with shlex; lists of tables
+(`gates`) stay in Python. Standard library only; Python 3.14 (tomllib).
+"""
+import argparse
+import hashlib
+import os
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import NamedTuple
+
+SCHEMA_TAG = 'factory-profile-v1'
+HOME_NAME = '.factory'
+SOURCE = 'source.toml'
+DEFAULT_PATH = 'factory.toml'
+FIXTURE = os.path.join('testdata', 'blank-profile.toml')
+REFUSED = 4
+MAX_PROFILE_BYTES = 1 << 20
+COMMIT_ID = re.compile(r'[0-9a-f]{40}')
+REMOTE_REF = re.compile(r'refs/remotes/([^/]+)/(.+)')
+SOURCE_PATH = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._/-]*')
+NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+OWNER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?')
+REMOTE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*')
+VARIABLE = re.compile(r'[A-Z_][A-Z0-9_]*')
+BAD_IN_BRANCH = re.compile(r'[\x00-\x20\x7f~^:?*[\\]')
+OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')
+PHASES = ('pre-commit', 'pre-push', 'precheck')
+GIT_REDIRECTS = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR',
+                 'GIT_NAMESPACE', 'GIT_GRAFT_FILE', 'GIT_PREFIX')
+
+
+class Refusal(Exception):
+    """The profile cannot be read or is not valid: the message names what is wrong and the fix."""
+
+
+@dataclass(frozen=True)
+class Profile:
+    """One project's profile, read from `commit` of its repository; nothing in it can be changed."""
+    home: str
+    common: str
+    root: str
+    layout: str
+    ref: str
+    remote: str
+    branch: str
+    path: str
+    commit: str
+    sha256: str
+    keys: str
+    values: MappingProxyType
+
+    def __getitem__(self, dotted):
+        value = self.values
+        for key in dotted.split('.'):
+            value = value[key]
+        return value
+
+
+# ---- the schema ---------------------------------------------------------------------------------
+
+STR, INT, BOOL = 'str', 'int', 'bool'
+ABS, REL, SUB = 'abspath', 'relpath', 'subpath'
+SCALAR = 'name'
+SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE = (
+    'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file')
+STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
+
+
+class List(NamedTuple):
+    item: object
+
+
+class Opt(NamedTuple):
+    """An optional key with its default (the default keeps the tool's built-in behaviour)."""
+    spec: object
+    default: object
+
+
+class MayBeEmpty(NamedTuple):
+    """A table that may be empty, which means the built-in."""
+    spec: dict
+
+
+def output_fields():
+    return {'output': Opt(OUTPUT_FORM, 'full'), 'filter': Opt(REGEX, ''), 'strip_colour': Opt(BOOL, False),
+            'log': Opt(FILE, ''), 'on_timeout': Opt(STR, ''), 'on_error': Opt(STR, '')}
+
+
+GATE = {'name': STR, 'argv': List(STR), 'phase': PHASE, 'blocking': BOOL, 'timeout': Opt(INT, 0),
+        'when_paths': Opt(List(STR), ()), 'env': Opt(STRINGS, {}), **output_fields()}
+COMMAND = MayBeEmpty({'argv': List(STR), **output_fields()})
+SCHEMA = {
+    'schema': SCHEMA_TAG,
+    'name': SCALAR,
+    'repository': {'slug': SLUG, 'integration_branch': BRANCH, 'release_branch': BRANCH,
+                   'release_worktree': ABS, 'remote': REMOTE_NAME},
+    'evidence': {'root': ABS, 'tree': REL, 'attempts': REL, 'ref_prefix': STR, 'ref_pattern': REGEX,
+                 'plans': REL, 'release_sets': REL, 'pack': REL, 'pack_manifest': REL,
+                 'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),
+                 'repair_hint': STR, 'read_source': STR},
+    'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
+                'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
+                'admission_file': REL, 'packet_file': REL, 'plan_approval_file': REL, 'delivery_file': REL,
+                'agent_review_file': STR, 'review_execution_file': STR, 'review_trailer': STR},
+    'checks': {'required': List(STR), 'admission_context': STR, 'admission_result': STR, 'workflow': REL,
+               'red_job_prefix': STR, 'real_failure': REGEX, 'infrastructure': REGEX,
+               'repair_env': VARIABLE_NAME, 'repair_note': REL},
+    'services': {'publisher': STR},  # empty means none
+    'paths': {'links': ABS, 'work': ABS, 'scratch': ABS, 'tools': ABS, 'keys': Opt('abspath-or-empty', '')},
+    'gates': List(GATE),
+    'commands': {'commit': COMMAND, 'merge': COMMAND, 'release': COMMAND, 'free_disk': COMMAND,
+                 'records_env': VARIABLE_NAME, 'push_env': STRINGS},
+    'review': {'default_agent': SCALAR, 'plan_reviewers': List(SCALAR), 'review_model': STR,
+               'agent_model': STR, 'review_timeout': INT, 'rebase_timeout': INT, 'rebase_agent': SCALAR,
+               'intro': STR, 'rules': STR, 'bar': STR, 'hunt': STR, 'report': STR, 'rebase': STR},
+    'source': {'modules': List(REL), 'worktree': ABS},
+    'docs': {'columns': INT, 'citation': REGEX, 'pr_number': REGEX, 'base_name': STR},
+    'app': {'name': STR, 'url': STR, 'record_type': STR, 'install_text': STR},
+}
+
+
+class Bad(Exception):
+    """One or more keys of a profile are wrong; str() names each."""
+
+    def __init__(self, *lines):
+        super().__init__(*lines)
+        self.lines = lines
+
+    def __str__(self):
+        return '\n'.join(self.lines)
+
+
+def _kind(value):
+    return {dict: 'a table', list: 'a list', str: 'a string', bool: 'a boolean', int: 'an integer'}.get(
+        type(value), type(value).__name__)
+
+
+def _expand(value):
+    return os.path.expanduser(value) if value == '~' or value.startswith('~/') else value
+
+
+def _relative(value):
+    """A non-empty path of non-empty parts, none of them . or .. and none holding a control character."""
+    parts = value.split('/')
+    return bool(value) and not any(part in ('', '.', '..') or re.search(r'[\x00-\x1f\x7f]', part) for part in parts)
+
+
+def safe_branch(name):
+    """git check-ref-format's rules for a branch, plus no leading dash (it would read as an option)."""
+    return (isinstance(name, str) and bool(name) and not name.startswith(('-', '.'))
+            and not name.endswith(('/', '.', '.lock')) and name != '@' and '..' not in name and '//' not in name
+            and '@{' not in name and not BAD_IN_BRANCH.search(name))
+
+
+def _check(value, kind, key):
+    """Return the checked scalar (a path with ~ expanded); raise Bad naming the key."""
+    def fail(expected):
+        raise Bad('%s: expected %s, got %s' % (key, expected, _kind(value)))
+
+    if kind == INT:
+        if isinstance(value, bool) or not isinstance(value, int):
+            fail('an integer')
+        return value
+    if kind == BOOL:
+        if not isinstance(value, bool):
+            fail('a boolean')
+        return value
+    if not isinstance(value, str):
+        fail('a string')
+    if kind == SCHEMA_TAG and value != SCHEMA_TAG:
+        fail('the schema tag %s' % SCHEMA_TAG)
+    if kind in (ABS, 'abspath-or-empty'):
+        expanded = _expand(value)
+        if kind == 'abspath-or-empty' and expanded == '':
+            return ''
+        if not expanded.startswith('/') or not _relative(expanded[1:]):
+            fail('an absolute path (a leading ~ is expanded)')
+        return expanded
+    if kind == REL and not _relative(value):
+        fail('a relative path inside its root')
+    if kind == FILE and value and not _relative(value):
+        fail('a file name under paths.work')
+    if kind == SUB and not (value.startswith('/') and _relative(value[1:])):
+        fail('a path under the root, written with a leading slash')
+    if kind == SCALAR and not NAME.fullmatch(value):
+        fail('a name of letters, digits, dot, underscore or hyphen')
+    if kind == SLUG and not (re.fullmatch(r'[^/]+/[^/]+', value) and '..' not in value
+                             and OWNER.fullmatch(value.split('/')[0]) and NAME.fullmatch(value.split('/')[1])):
+        fail('a slug owner/name')
+    if kind == BRANCH and not safe_branch(value):
+        fail('a branch name')
+    if kind == REMOTE_NAME and not REMOTE.fullmatch(value):
+        fail('a remote name')
+    if kind == VARIABLE_NAME and not VARIABLE.fullmatch(value):
+        fail('a variable name')
+    if kind == REGEX:
+        try:
+            re.compile(value)
+        except re.error as error:
+            raise Bad('%s: not a regular expression: %s' % (key, error)) from None
+    if kind == OUTPUT_FORM and not OUTPUT.fullmatch(value):
+        fail('full, quiet, tail:N or head:N')
+    if kind == PHASE and value not in PHASES:
+        fail('pre-commit, pre-push or precheck')
+    return value
+
+
+def _variables(node, where):
+    if not isinstance(node, dict):
+        raise Bad('%s: expected a table of variables, got %s' % (where, _kind(node)))
+    for key, value in node.items():
+        if not VARIABLE.fullmatch(key):
+            raise Bad("%s: %r is not a variable name" % (where, key))
+        if not isinstance(value, str):
+            raise Bad('%s.%s: expected a string, got %s' % (where, key, _kind(value)))
+    return dict(node)
+
+
+def validate(node, spec, where=''):
+    """Return the validated copy of node (lists become tuples); raise Bad naming every key that is wrong."""
+    if isinstance(spec, Opt):
+        return validate(node, spec.spec, where)
+    if isinstance(spec, List):
+        if not isinstance(node, list):
+            raise Bad('%s: expected a list, got %s' % (where, _kind(node)))
+        return tuple(validate(item, spec.item, '%s[%d]' % (where, i)) for i, item in enumerate(node))
+    if isinstance(spec, MayBeEmpty):
+        return {} if node == {} else validate(node, spec.spec, where)
+    if spec == STRINGS:
+        return _variables(node, where)
+    if isinstance(spec, str):
+        return _check(node, spec, where)
+    if not isinstance(node, dict):
+        raise Bad('%s: expected a table, got %s' % (where, _kind(node)))
+    errors, out, wrong = [], {}, set()
+    for key, value in node.items():
+        dotted = '%s.%s' % (where, key) if where else key
+        if key not in spec:
+            errors.append("unknown key '%s'" % dotted)
+            wrong.add(key)
+            continue
+        try:
+            out[key] = validate(value, spec[key], dotted)
+        except Bad as error:
+            errors += error.lines
+            wrong.add(key)
+    for key, sub in spec.items():
+        if key not in node:
+            if isinstance(sub, Opt):
+                out[key] = dict(sub.default) if isinstance(sub.default, dict) else sub.default
+            else:
+                errors.append("missing key '%s'" % ('%s.%s' % (where, key) if where else key))
+    if errors:
+        raise Bad(*errors)
+    return out
+
+
+def freeze(value):
+    if isinstance(value, dict):
+        return MappingProxyType({key: freeze(item) for key, item in value.items()})
+    return tuple(value) if isinstance(value, list) else value
+
+
+# ---- git and the home ---------------------------------------------------------------------------
+
+def git(*args, cwd=None):
+    """Run git without the caller's GIT_DIR-family redirects (they would send every call elsewhere)."""
+    env = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECTS}
+    env['GIT_TERMINAL_PROMPT'] = '0'
+    return subprocess.run(['git'] + (['-C', cwd] if cwd else []) + list(args), capture_output=True, env=env)
+
+
+def last_line(text):
+    """git's first fatal line (the specific one), else its last line; bounded so a message stays readable."""
+    lines = [line for line in text.decode('utf-8', 'replace').strip().splitlines() if line.startswith('fatal')]
+    return (lines or text.decode('utf-8', 'replace').strip().splitlines() or [''])[0][:300]
+
+
+def under(path, root):
+    return path == root or path.startswith(root + os.sep)
+
+
+def common_dir(worktree):
+    """The absolute git common dir of a worktree, or a refusal when it is not in a repository."""
+    if not os.path.isdir(worktree):
+        raise Refusal('%s is not a git worktree: not a directory' % worktree)
+    result = git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=worktree)
+    if result.returncode:
+        raise Refusal('%s is not a git worktree: %s' % (worktree, last_line(result.stderr)))
+    return os.path.realpath(result.stdout.decode().strip())
+
+
+def project_root(common):
+    """The plain checkout's root (the folder holding .git) or the bare repository itself, and which."""
+    if os.path.basename(common) == '.git':
+        return os.path.dirname(common), 'plain'
+    return common, 'bare'
+
+
+def project_name(root):
+    return os.path.basename(root).removesuffix('.git')
+
+
+NO_HOME = ('no home: neither a worktree nor FACTORY_HOME names a project; run install.sh --project DIR or '
+            'pass --worktree')
+
+
+def home_path(worktree=None, home=None):
+    """The home's path: FACTORY_HOME or --home, else <project root>/.factory of the worktree's repository."""
+    home = home or os.environ.get('FACTORY_HOME') or ''
+    if home:
+        return os.path.realpath(_expand(home))
+    if not worktree:
+        raise Refusal(NO_HOME)
+    return os.path.join(project_root(common_dir(worktree))[0], HOME_NAME)
+
+
+def locate(worktree=None, home=None):
+    """Where the home is and the repository it belongs to: (home, common dir, project root, layout)."""
+    given = home or os.environ.get('FACTORY_HOME') or ''
+    common = common_dir(worktree) if worktree else None
+    if not given and not common:
+        raise Refusal(NO_HOME)
+    if given:
+        home = os.path.realpath(_expand(given))
+    else:
+        home = os.path.join(project_root(common)[0], HOME_NAME)
+    if not common:  # a service: the home sits beside its repository's common dir
+        try:
+            common = common_dir(os.path.dirname(home))
+        except Refusal:
+            common = None
+        if common is None or project_root(common)[0] != os.path.dirname(home):
+            raise Refusal('home %s is not beside a git repository: pass --worktree' % home) from None
+    root, layout = project_root(common)
+    return home, common, root, layout
+
+
+def worktrees(common):
+    """The paths of every worktree of the repository (the bare repository itself is not one)."""
+    result = git('worktree', 'list', '--porcelain', cwd=common)
+    if result.returncode:
+        raise Refusal('cannot list the worktrees of %s: %s' % (common, last_line(result.stderr)))
+    paths = []
+    for block in result.stdout.decode().split('\n\n'):
+        lines = block.splitlines()
+        if lines and lines[0].startswith('worktree ') and 'bare' not in lines:
+            paths.append(os.path.realpath(lines[0][len('worktree '):]))
+    return paths
+
+
+def check_home(home, worktree_paths, root, layout):
+    """The home exists, is untracked and is ignored; one with a tracked file, or one git would show, is refused.
+
+    In a plain checkout the home sits in the main worktree (the checkout root), so git must ignore it there. In a
+    bare repository it must be inside no worktree at all and ignore itself; a linked worktree is where `git add -A`
+    runs and where agents work.
+    """
+    if os.path.lexists(home) and not os.path.isdir(home):
+        raise Refusal('home %s is not a folder' % home)
+    if not os.path.isdir(home):
+        raise Refusal('no home %s: run install.sh --project PROJECT (or set FACTORY_HOME)' % home)
+    main = root if layout == 'plain' else None
+    inside = [path for path in worktree_paths if under(home, path)]
+    for path in inside:
+        if path != main:
+            raise Refusal('home %s is inside the worktree %s: move it out of every worktree (FACTORY_HOME)'
+                          % (home, path))
+    tracked = []
+    for path in inside:
+        relative = os.path.relpath(home, path)
+        listed = git('ls-files', '-z', '--', relative, cwd=path)  # names paths from the worktree root
+        tracked += [name for name in listed.stdout.decode().split('\0') if name] if listed.returncode == 0 else []
+        if git('check-ignore', '-q', '--', relative + '/x', cwd=path).returncode != 0:
+            raise Refusal('home %s is not ignored by the worktree %s: write a .gitignore holding * in the home'
+                          % (home, path))
+    if tracked:
+        raise Refusal('home %s has tracked files (%s): a branch tracks the home; git rm --cached them and keep it '
+                      'untracked' % (home, ', '.join(sorted(tracked))[:200]))
+    star = os.path.join(home, '.gitignore')
+    try:
+        with open(star, encoding='utf-8') as handle:
+            holds = any(line.strip() == '*' for line in handle)
+    except OSError:
+        holds = False
+    if not holds and not inside:
+        raise Refusal('home %s has no .gitignore holding *: write one (install.sh --project does)' % home)
+
+
+def keys_folder(setting, home, worktree_paths):
+    """paths.keys when set (outside every worktree), else <home>/keys; a folder that exists must be mode 0700."""
+    keys = setting or os.path.join(home, 'keys')
+    for path in (worktree_paths if setting else []):  # a custom folder must be outside every worktree; the
+        if under(keys, path):                                                         # default one is the home's own
+            raise Refusal('paths.keys %s is inside the worktree %s: name a folder outside every worktree '
+                          '(empty means <home>/keys)' % (keys, path))
+    if os.path.lexists(keys):
+        if not os.path.isdir(keys):
+            raise Refusal('keys folder %s is not a folder' % keys)
+        mode = stat.S_IMODE(os.stat(keys).st_mode)
+        if mode != 0o700:
+            raise Refusal('keys folder %s has mode %04o: chmod 700 it (the keys are for the owner alone)'
+                          % (keys, mode))
+    return keys
+
+
+# ---- source.toml, the fetch and the blob ---------------------------------------------------------
+
+def read_source(home):
+    """(ref, path) from <home>/source.toml; the ref is a 40-hex commit id or refs/remotes/<remote>/<branch>."""
+    path = os.path.join(home, SOURCE)
+    if not os.path.isfile(path):
+        raise Refusal('%s has no %s: write one with ref = refs/remotes/<remote>/<branch> '
+                      '(install.sh --project DIR --profile-ref REF)' % (home, SOURCE))
+    try:
+        with open(path, 'rb') as handle:
+            data = tomllib.load(handle)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as error:
+        raise Refusal('%s is not valid TOML: %s' % (path, error)) from None
+    for key in data:
+        if key not in ('ref', 'path'):
+            raise Refusal('%s: unknown key %r (ref and path only)' % (path, key))
+    if 'ref' not in data:
+        raise Refusal("%s: missing key 'ref'" % path)
+    for key in ('ref', 'path'):
+        if key in data and not isinstance(data[key], str):
+            raise Refusal('%s: %s: expected a string, got %s' % (path, key, _kind(data[key])))
+    ref = data['ref']
+    if not (COMMIT_ID.fullmatch(ref) or (REMOTE_REF.fullmatch(ref) and REMOTE.fullmatch(ref.split('/')[2])
+                                         and safe_branch(ref.split('/', 3)[3]))):
+        raise Refusal("%s: ref %r is refused: use a 40-hex commit id or refs/remotes/<remote>/<branch>"
+                      % (path, ref))
+    profile_path = data.get('path', DEFAULT_PATH)
+    if not (SOURCE_PATH.fullmatch(profile_path) and _relative(profile_path)):
+        raise Refusal('%s: path %r is refused: use a relative path inside the repository (%s by default)'
+                      % (path, profile_path, DEFAULT_PATH))
+    return ref, profile_path
+
+
+def resolve_commit(common, ref):
+    """Fetch a branch ref every time, then resolve it; a commit id is pinned and is not fetched."""
+    remote = branch = ''
+    if not COMMIT_ID.fullmatch(ref):
+        remote, branch = ref.split('/')[2], ref.split('/', 3)[3]
+        fetched = git('fetch', '-q', remote, branch, cwd=common)
+        if fetched.returncode:
+            raise Refusal('fetch of %s from %s failed in %s: %s; the profile was not read from the old ref'
+                          % (ref, remote, common, last_line(fetched.stderr)))
+    resolved = git('rev-parse', '--verify', ref + '^{commit}', cwd=common)
+    if resolved.returncode or not COMMIT_ID.fullmatch(resolved.stdout.decode().strip()):
+        raise Refusal('ref %s does not resolve to a commit in %s (remote %s)' % (ref, common, remote or 'none'))
+    return resolved.stdout.decode().strip(), remote, branch
+
+
+def read_blob(common, commit, path, project):
+    """The bytes of the regular file at path in commit; no file, or not a regular file, is refusal (c)."""
+    fix = "add one through the project's own review (profile.py template prints a starting file)"
+    entry = git('ls-tree', '-l', '-z', commit, '--', path, cwd=common)
+    if entry.returncode:
+        raise Refusal('cannot read %s at %s in %s: %s' % (path, commit, common, last_line(entry.stderr)))
+    fields = entry.stdout.split(b'\0')[0].split(b'\t')[0].split()
+    if not fields:
+        raise Refusal('%s has no %s at %s; %s' % (project, path, commit, fix))
+    mode, kind, _sha, size = (field.decode() for field in fields)
+    if kind != 'blob' or mode not in ('100644', '100755'):
+        raise Refusal('%s has no regular file %s at %s (a %s); %s'
+                      % (project, path, commit, 'symlink' if mode == '120000' else kind, fix))
+    if int(size) > MAX_PROFILE_BYTES:
+        raise Refusal('%s at %s is %s bytes, over the %d byte bound' % (path, commit, size, MAX_PROFILE_BYTES))
+    blob = git('cat-file', 'blob', '%s:%s' % (commit, path), cwd=common)
+    if blob.returncode:
+        raise Refusal('cannot read %s at %s in %s: %s' % (path, commit, common, last_line(blob.stderr)))
+    return blob.stdout
+
+
+def parse(blob, path, where):
+    try:
+        return tomllib.loads(blob.decode('utf-8'))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        raise Refusal('%s at %s is not valid TOML: %s' % (path, where, error)) from None
+
+
+def validate_profile(data, path, where):
+    try:
+        return validate(data, SCHEMA)
+    except Bad as error:
+        raise Refusal('%s at %s:\n  %s' % (path, where, '\n  '.join(error.lines))) from None
+
+
+def load(worktree=None, home=None):
+    """The project's profile from the reviewed commit: frozen, validated, with its commit id and sha256."""
+    home, common, root, layout = locate(worktree, home)
+    worktree_paths = worktrees(common)
+    check_home(home, worktree_paths, root, layout)
+    ref, path = read_source(home)
+    commit, remote, branch = resolve_commit(common, ref)
+    blob = read_blob(common, commit, path, project_name(root))
+    values = freeze(validate_profile(parse(blob, path, commit), path, commit))
+    keys = keys_folder(values['paths']['keys'], home, worktree_paths)
+    return Profile(home=home, common=common, root=root, layout=layout, ref=ref, remote=remote, branch=branch,
+                   path=path, commit=commit, sha256=hashlib.sha256(blob).hexdigest(), keys=keys, values=values)
+
+
+# ---- the commands -------------------------------------------------------------------------------
+
+def assignments(profile):
+    """`eval`-able lines: the loader's facts first, then every scalar as FACTORY_<SECTION>_<KEY>."""
+    def quote(value):
+        if value is True or value is False:
+            return 'true' if value else 'false'
+        return str(value)
+
+    def lines(spec, value, prefix):
+        if isinstance(spec, Opt):
+            spec = spec.spec
+        if isinstance(spec, List):
+            if isinstance(spec.item, dict):
+                return []  # lists of tables stay in Python
+            return ['%s=(%s)' % (prefix, ' '.join(shlex.quote(quote(item)) for item in value))]
+        if spec == STRINGS:
+            return ['%s=(%s)' % (prefix, ' '.join(shlex.quote('%s=%s' % (key, item))
+                                                  for key, item in value.items()))]
+        if isinstance(spec, MayBeEmpty):
+            if not value:
+                return ['%s_ARGV=()' % prefix]  # empty means the built-in
+            spec = spec.spec
+        if isinstance(spec, dict):
+            return [line for key, item in value.items()
+                    for line in lines(spec[key], item, '%s_%s' % (prefix, key.upper()))]
+        return ['%s=%s' % (prefix, shlex.quote(quote(value)))]
+
+    head = [('FACTORY_HOME', profile.home), ('FACTORY_COMMON_DIR', profile.common),
+            ('FACTORY_PROJECT_ROOT', profile.root), ('FACTORY_PROFILE_REF', profile.ref),
+            ('FACTORY_PROFILE_COMMIT', profile.commit), ('FACTORY_PROFILE_SHA256', profile.sha256),
+            ('FACTORY_PROFILE_PATH', profile.path)]
+    body = [line for line in lines(SCHEMA, profile.values, 'FACTORY') if not line.startswith('FACTORY_PATHS_KEYS=')]
+    body.append('FACTORY_PATHS_KEYS=%s' % shlex.quote(profile.keys))  # resolved, never empty
+    return ['%s=%s' % (name, shlex.quote(value)) for name, value in head] + body
+
+
+def cmd_home(args):
+    print(home_path(args.worktree, args.home))
+    return 0
+
+
+def cmd_env(args):
+    print('\n'.join(assignments(load(args.worktree, args.home))))
+    return 0
+
+
+def cmd_check(args):
+    if args.file:
+        with open(args.file, 'rb') as handle:
+            blob = handle.read()
+        validate_profile(parse(blob, args.file, args.file), args.file, args.file)
+        print('%s: valid %s profile, sha256 %s' % (args.file, SCHEMA_TAG, hashlib.sha256(blob).hexdigest()))
+        return 0
+    if args.home_only:
+        home, common, root, layout = locate(args.worktree, args.home)
+        worktree_paths = worktrees(common)
+        check_home(home, worktree_paths, root, layout)
+        ref, path = read_source(home)
+        commit, remote, branch = resolve_commit(common, ref)
+        keys = keys_folder('', home, worktree_paths)
+    else:
+        loaded = load(args.worktree, args.home)
+        home, common, root, layout, ref, path = (loaded.home, loaded.common, loaded.root, loaded.layout,
+                                                 loaded.ref, loaded.path)
+        commit, remote, branch, keys = loaded.commit, loaded.remote, loaded.branch, loaded.keys
+    print('home: %s' % home)
+    print('layout: %s (%s), common dir %s' % (layout, 'checkout root ' + root if layout == 'plain' else root, common))
+    print('source: %s (%s), path %s' % (ref, 'fetched from %s %s' % (remote, branch) if remote
+                                        else 'pinned commit', path))
+    print('commit: %s' % commit)
+    if not args.home_only:
+        print('%s: sha256 %s' % (loaded.path, loaded.sha256))
+        print('evidence: root %s, tree %s, attempts %s, plans %s' % (
+            loaded['evidence.root'], loaded['evidence.tree'], loaded['evidence.attempts'], loaded['evidence.plans']))
+        print('paths: links %s, work %s, scratch %s, tools %s' % (
+            loaded['paths.links'], loaded['paths.work'], loaded['paths.scratch'], loaded['paths.tools']))
+    print('keys: %s (%s)' % (keys, 'mode %04o' % stat.S_IMODE(os.stat(keys).st_mode)
+                             if os.path.isdir(keys) else 'missing'))
+    return 0
+
+
+def cmd_template(_args):
+    with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), FIXTURE), 'rb') as handle:
+        sys.stdout.buffer.write(handle.read())
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='profile.py', description=__doc__.splitlines()[0], allow_abbrev=False)
+    sub = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
+    for name, text in (('home', 'print the home path'), ('env', 'print shell assignments for eval'),
+                       ('check', 'print the commit, the sha256 and the resolved paths'),
+                       ('template', 'print the commented blank profile')):
+        command = sub.add_parser(name, help=text, description=text, allow_abbrev=False)
+        if name != 'template':
+            command.add_argument('--worktree', help='the project worktree whose common dir finds the home')
+            command.add_argument('--home', help='the home (overrides FACTORY_HOME)')
+        if name == 'check':
+            command.add_argument('--home-only', action='store_true', help='no profile is read')
+            command.add_argument('--file', help='validate this profile file alone')
+    args = parser.parse_args(argv)
+    try:
+        return {'home': cmd_home, 'env': cmd_env, 'check': cmd_check, 'template': cmd_template}[args.command](args)
+    except (Refusal, OSError) as error:
+        print('profile: %s' % error, file=sys.stderr)
+        return REFUSED
+
+
+if __name__ == '__main__':
+    sys.exit(main())
