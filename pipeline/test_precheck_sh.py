@@ -1,0 +1,102 @@
+"""precheck.sh as it runs today, recorded not designed (7 December 2026): the commands it runs in order, what it
+prints and how it exits, for the normal case and one failing gate, on the stub harness in test_support.py. Nothing
+reaches GitHub or the real ~/.cache or ~/Dropbox. A change to precheck.sh changes these records on purpose.
+
+What the fixture gives it: `wt-ship`, a worktree with one edited file and one new page uncommitted on `feature/x`,
+and the base it is measured from, the fixture's `next`. The gates are stubs: `make` answers, the linter prints
+`0 issues.`, the project's own scripts under `scripts/` are stand-ins that log through the `python3` wrapper.
+"""
+import unittest
+
+from test_support import HarnessTest, record
+
+LINT_CONTRACT = ('bash -c c=$(mktemp -d) && python3 -B scripts/base_checkers.py config --base "$0" --dest "$c/g.yml" '
+                 '&& GOTOOLCHAIN=go$(sed -n "s/^go //p" go.mod) "$1" run --config "$c/g.yml" --new-from-rev="$0" '
+                 '--whole-files; r=$?; rm -rf "$c"; exit $r NEXT ~/.cache/flowstate-pipeline/bin/golangci-lint')
+
+NORMAL = record("""\
+exit 0
+--- stdout
+== security (reported, not required; see ~/.cache/flowstate-scratch/precheck.XXXXXX/sec)
+New findings: 0
+== code-contract
+check-code-contract: ok
+== test-contract
+check-test-contract: ok
+== lint
+0 issues.
+== lint-contract
+0 issues.
+--- stderr
+--- trace
+precheck.sh ~/Projects/FlowState.git/wt-ship NEXT
+git -C ~/Projects/FlowState.git/wt-ship worktree add -q --detach ~/.cache/flowstate-scratch/precheck.XXXXXX/wt HEAD
+git -C ~/Projects/FlowState.git/wt-ship diff HEAD --binary
+git -C ~/Projects/FlowState.git/wt-ship ls-files --others --exclude-standard -z
+git apply --index ~/.cache/flowstate-scratch/precheck.XXXXXX/work.patch
+git add -A
+git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m precheck
+timeout 480 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/flowstate-scratch/precheck.XXXXXX/sec
+python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/flowstate-scratch/precheck.XXXXXX/sec
+make -s check-code-contract BASE_SHA=NEXT
+make -s check-test-contract BASE_SHA=NEXT
+golangci-lint run ./... (GOTOOLCHAIN=go1.23.0)
+@LINT_CONTRACT@
+python3 -B scripts/base_checkers.py config --base NEXT --dest ~/tmp/tmp.XXXXXX/g.yml
+golangci-lint run --config ~/tmp/tmp.XXXXXX/g.yml --new-from-rev=NEXT --whole-files (GOTOOLCHAIN=go1.23.0)
+git -C ~/Projects/FlowState.git/wt-ship worktree remove --force ~/.cache/flowstate-scratch/precheck.XXXXXX/wt
+""", LINT_CONTRACT=LINT_CONTRACT)
+
+GATE_FAILS = record("""\
+exit 1
+--- stdout
+== security (reported, not required; see ~/.cache/flowstate-scratch/precheck.XXXXXX/sec)
+New findings: 0
+== code-contract
+check-code-contract: ok
+== test-contract
+check-test-contract: FAIL (stub)
+FAILED (exit 2)
+== lint
+0 issues.
+== lint-contract
+0 issues.
+--- stderr
+--- trace
+precheck.sh ~/Projects/FlowState.git/wt-ship NEXT
+git -C ~/Projects/FlowState.git/wt-ship worktree add -q --detach ~/.cache/flowstate-scratch/precheck.XXXXXX/wt HEAD
+git -C ~/Projects/FlowState.git/wt-ship diff HEAD --binary
+git -C ~/Projects/FlowState.git/wt-ship ls-files --others --exclude-standard -z
+git apply --index ~/.cache/flowstate-scratch/precheck.XXXXXX/work.patch
+git add -A
+git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m precheck
+timeout 480 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/flowstate-scratch/precheck.XXXXXX/sec
+python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/flowstate-scratch/precheck.XXXXXX/sec
+make -s check-code-contract BASE_SHA=NEXT
+make -s check-test-contract BASE_SHA=NEXT
+golangci-lint run ./... (GOTOOLCHAIN=go1.23.0)
+@LINT_CONTRACT@
+python3 -B scripts/base_checkers.py config --base NEXT --dest ~/tmp/tmp.XXXXXX/g.yml
+golangci-lint run --config ~/tmp/tmp.XXXXXX/g.yml --new-from-rev=NEXT --whole-files (GOTOOLCHAIN=go1.23.0)
+git -C ~/Projects/FlowState.git/wt-ship worktree remove --force ~/.cache/flowstate-scratch/precheck.XXXXXX/wt
+""", LINT_CONTRACT=LINT_CONTRACT)
+
+
+class PrecheckTest(HarnessTest):
+    def precheck(self, **extra):
+        return self.h.run("precheck.sh", self.h.wt, self.h.next_sha, **extra)
+
+    def test_normal_case_runs_every_gate_and_exits_zero(self):
+        run = self.precheck()
+        self.assertEqual(run.pin(), NORMAL)
+        # The worktree and its branch are untouched: the commit went into a throwaway worktree, since removed.
+        status = self.h.git(self.h.wt, "status", "--porcelain").splitlines()
+        self.assertEqual(([line.split()[-1] for line in status], self.h.git(self.h.wt, "rev-parse", "HEAD")),
+                         (["README.md", "docs/NEW.md"], self.h.next_sha))
+
+    def test_one_failing_gate_is_named_and_the_rest_still_run(self):
+        self.assertEqual(self.precheck(STUB_FAIL="make:check-test-contract").pin(), GATE_FAILS)
+
+
+if __name__ == "__main__":
+    unittest.main()
