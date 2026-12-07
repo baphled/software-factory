@@ -16,4 +16,11 @@ $PY $AT review --metadata-ref "$D/agent-review-$H.json" --head-sha "$H" --base-s
 $PY $AT execution --review-file "$A/agent-review-$H.json" --out "$A/review-execution-$H.json" | tail -1
 grep -v '^Agent-Review:' "$body" > "$body.tmp"; printf '\nAgent-Review: %s\n' "$D/agent-review-$H.json" >> "$body.tmp"; mv "$body.tmp" "$body"
 gh pr edit "$pr" --body-file "$body" >/dev/null
-exec "$P/wait-merge.sh" "$wt" "$pr"
+"$P/wait-merge.sh" "$wt" "$pr"; rc=$?
+[[ $rc -eq 0 ]] || exit "$rc"
+# A merged packet gets its delivery note, then the release gate checks whether a release set is complete.
+merged=$(gh pr view "$pr" --json mergeCommit --jq .mergeCommit.oid)
+python3 -B "$P/record_delivery.py" "$A" "$merged" || exit 1
+# Releases run in parallel with delivery (owner direction 2 December 2026): the gate is fire-and-forget so
+# merges never wait on a release, and its log lands beside the attempt.
+nohup bash "$P/release_gate.sh" > "$P/$slug-release.log" 2>&1 &

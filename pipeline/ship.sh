@@ -66,7 +66,16 @@ make check-documentation BASE_SHA="$BASE" 2>&1 | grep -E "MD[0-9]+|Error|PASS" |
 make check-documentation BASE_SHA="$BASE" >/dev/null 2>&1 || { echo "docs gate failed; not pushing" >&2; exit 1; }
 # The CI-pinned linter, run on the repo's Go toolchain (the system Go is newer than the linter supports).
 GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod) "$P/bin/golangci-lint" run --new-from-rev="$BASE" ./... 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E "^[a-z].*\.go:[0-9]+|issues" | head -12
-gosec -nosec=true -quiet -fmt text ./internal/... ./cmd/... > "$P/$slug-gosec.txt" 2>&1 || true
+# Security scan before push, reported not blocking (owner rule 2026-12-02: gosec must not be a required gate).
+# CI's Security Scan job enforces the repository policy on pull requests; locally the findings are review input.
+sec_out=$(mktemp -d "$TMPDIR/security.XXXXXX")/report  # the gate creates it and refuses an existing one
+timeout 480 python3 -B scripts/security_gate.py --base "$BASE" --output "$sec_out" > "$P/$slug-gosec.txt" 2>&1; src=$?
+if [[ $src -eq 124 || $src -eq 137 ]]; then echo "gosec scan timed out after 8 minutes (advisory; reported, CI still scans)"; elif [[ $src -ne 0 ]]; then echo "gosec scan error (exit $src; advisory, reported below)"; fi
+grep -a "^New findings\|^NEW " "$P/$slug-gosec.txt" | head -5 || true
+if git diff --name-only "$BASE" HEAD | grep -qxE "go\.(mod|sum)"; then
+  vuln=$(sed -n "s/^ *GOVULNCHECK_VERSION: *//p" .github/workflows/ci-next.yml | head -1 | tr -d "\"'")
+  go run "golang.org/x/vuln/cmd/govulncheck@${vuln:-latest}" ./... || echo "govulncheck failed (reported; CI enforces it)" >&2
+fi
 # Capture the push output first, then filter it, so the filter can never interrupt the push.
 push_log=$(mktemp "$TMPDIR/push.XXXXXX")
 # The pre-push hook runs the full test suite while git holds the SSH connection open; on a busy machine

@@ -19,6 +19,7 @@ if isinstance(tools, str):
 print(meta.get("model") or "flowstate/smart", ",".join(tools) or "-")
 PY
 )
+model=${REVIEW_MODEL:-$model}
 args=(-p --session-id "$sid" --name "$agent" --model "$model" --thinking high --append-system-prompt "$body")
 [[ $tools != - ]] && args+=(--tools "$tools")
 echo "$sid"

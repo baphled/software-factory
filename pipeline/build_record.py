@@ -24,6 +24,19 @@ for i in range(0, len(entries) - 1, 2):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import record_reads  # noqa: E402
 
+# The binding rule (scripts/reconcile_gate._bound): the trailer's admission record must carry the packet id,
+# the packet and approval references and the packet digest, so the gate can bind the candidate to its packet.
+packet_path = os.path.join(attempts_dir, 'packet.json')
+binding = {}
+if os.path.exists(packet_path):
+    packet_raw = open(packet_path, 'rb').read()
+    binding = {
+        'packet_id': json.loads(packet_raw)['packet_id'],
+        'packet_ref': f'dropbox:/FlowState/Metadata/attempts/{os.path.basename(attempts_dir)}/packet.json',
+        'approval_ref': f'dropbox:/FlowState/Metadata/attempts/{os.path.basename(attempts_dir)}/plan-approval.json',
+        'packet_sha256': hashlib.sha256(packet_raw).hexdigest(),
+    }
+
 record = {
     'record_type': 'flowstate-project-metadata-v1',
     'metadata_ref': meta_ref,
@@ -33,6 +46,8 @@ record = {
     'dropbox_reads': record_reads.dropbox_reads(),
     'local_candidate': {'patch_path': f'commit {head[:8]}', 'paths': manifest},
 }
+record.update(binding)
+
 os.makedirs(attempts_dir, exist_ok=True)
 with open(os.path.join(attempts_dir, 'admission.json'), 'w') as f:
     json.dump(record, f, indent=2, sort_keys=True)
