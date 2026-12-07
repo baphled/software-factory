@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -25,9 +26,26 @@ import profile  # noqa: E402  (the loader; its home lookup is the one place that
 
 
 def project_home():
-    """The home of the project the program is asked about, or a refusal naming what is missing and the fix."""
+    """The home of the project the program is asked about, or a refusal naming what is missing and the fix.
+
+    The signer runs the loader's home checks, as every reader of the profile does, before any key is opened:
+    the home is a folder inside no linked worktree, untracked and ignored by git, and its keys folder, when it
+    exists, is mode 0700. Two checks are the loader's callers' to make, so they are made here: the home is mode
+    0700 and is owned by the current user. Without them a plain checkout whose branch tracks `.factory/` could
+    replace the keys, the config or the trusted source once checked out.
+
+    The program is asked about the repository it runs in; started from no repository, it is told its home by
+    FACTORY_HOME, which must then sit beside its own repository (the loader's rule for the services).
+    """
+    given = os.environ.get("FACTORY_HOME") or None
     try:
-        home = profile.home_path(os.getcwd())
+        try:
+            home, common, root, layout = profile.locate(os.getcwd(), given)
+        except (profile.Refusal, OSError):
+            if not given:
+                raise
+            # Started from no repository (a service): FACTORY_HOME names the home, which sits beside its own.
+            home, common, root, layout = profile.locate(None, given)
     except (profile.Refusal, OSError) as error:
         raise SystemExit("no home: %s; run install.sh --project DIR from the project's worktree or set FACTORY_HOME"
                          % error) from None
@@ -35,6 +53,23 @@ def project_home():
         raise SystemExit("home %s is not a folder" % home)
     if not os.path.isdir(home):
         raise SystemExit("no home %s: run install.sh --project %s" % (home, os.path.dirname(home)))
+    keys = os.path.join(home, "keys")
+    try:
+        worktree_paths = profile.worktrees(common)
+        profile.check_home(home, worktree_paths, root, layout)
+    except profile.Refusal as error:  # names the home and the fix
+        raise SystemExit(str(error)) from None
+    try:
+        profile.keys_folder("", home, worktree_paths)
+        details = os.stat(home)
+    except (profile.Refusal, OSError) as error:  # the loader names the keys folder by its absolute path
+        raise SystemExit("home %s: %s" % (home, str(error).replace(keys, "keys"))) from None
+    mode = stat.S_IMODE(details.st_mode)
+    if mode != 0o700:
+        raise SystemExit("home %s has mode %04o: chmod 700 it (the keys are for the owner alone)" % (home, mode))
+    if details.st_uid != os.getuid():
+        raise SystemExit("home %s is owned by uid %d, not %d: chown it to the account that signs"
+                         % (home, details.st_uid, os.getuid()))
     if not os.path.isdir(os.path.join(home, "trusted-src")):
         raise SystemExit("home %s has no trusted-src/: move the pinned source checkout into the home; it is no longer "
                          "read from the tool's folder" % home)

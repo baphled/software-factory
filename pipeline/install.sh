@@ -8,19 +8,27 @@
 # PATH, else factory.toml). DIR is a repository, a checkout or a worktree of it; profile.py home says where the home
 # is. Nothing else is made: keys/, config.json, trusted-src/ and state/ come with the move or from attest.py keygen.
 # Idempotent: an existing home and its files are left alone, and a source.toml that differs is refused, never
-# overwritten. Run it from the live checkout: from a linked worktree the script refuses unless PIPELINE_DIR is set.
+# overwritten. The home, its .gitignore and its source.toml must be regular paths, never symbolic links; an existing
+# home must be mode 0700 and owned by the current user; an existing .gitignore must hold exactly *.
+# Run it from the live checkout: from a linked worktree the script refuses unless PIPELINE_DIR names another folder.
 set -euo pipefail
 SRC=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 DEST=${PIPELINE_DIR:-$HOME/.cache/flowstate-pipeline}
 usage() { echo "usage: install.sh [--force] | install.sh --project DIR --profile-ref REF [--profile-path PATH]" >&2; exit 2; }
 refuse() { echo "install: $*" >&2; exit 1; }
 badarg() { echo "install: $*" >&2; exit 2; }
-if [[ -z ${PIPELINE_DIR:-} ]]; then
-  # A linked worktree has a git dir of its own under the common dir; the live checkout's two are one.
-  git_dirs=$(git -C "$SRC" rev-parse --path-format=absolute --git-common-dir --git-dir 2>/dev/null) || git_dirs=
-  if [[ -n $git_dirs && ${git_dirs%%$'\n'*} != "${git_dirs#*$'\n'}" ]]; then
-    echo "install: $SRC is a linked worktree: install.sh runs from the live checkout and never from a feature worktree" >&2
-    exit 2
+default=$(realpath -m -- "$HOME/.cache/flowstate-pipeline")
+named=${PIPELINE_DIR:-}
+[[ -z $named ]] || named=$(realpath -m -- "$named")  # a realpath that cannot answer stops the script here
+if [[ -z $named || $named == "$default" ]]; then
+  # A linked worktree has a git dir of its own under the common dir; the live checkout's two are one. The caller's
+  # GIT_DIR-family redirects are dropped first (they would answer for another repository), and a git that cannot
+  # answer is a refusal, never "not a linked worktree". PIPELINE_DIR skips this only when it names another folder.
+  git_dirs=$(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE git -C "$SRC" rev-parse --path-format=absolute \
+    --git-common-dir --git-dir 2>&1) || \
+    badarg "cannot tell whether $SRC is a linked worktree: ${git_dirs%%$'\n'*}; run install.sh from the live checkout"
+  if [[ ${git_dirs%%$'\n'*} != "${git_dirs#*$'\n'}" ]]; then
+    badarg "$SRC is a linked worktree: install.sh runs from the live checkout and never from a feature worktree"
   fi
 fi
 force=0
@@ -38,16 +46,24 @@ case "${1:-}" in
   *) usage;;
 esac
 if [[ -n $project ]]; then
+  # A refused argument is echoed quoted, so a control character or a space cannot pose as something else.
   [[ $ref =~ ^([0-9a-f]{40}|refs/remotes/[^/[:space:][:cntrl:]]+/[^[:space:][:cntrl:]]+)$ ]] || badarg \
-    "--profile-ref $ref is refused: a 40-hex commit id or refs/remotes/<remote>/<branch>"
+    "--profile-ref $(printf '%q' "$ref") is refused: a 40-hex commit id or refs/remotes/<remote>/<branch>"
   [[ -z $profile_path || $profile_path =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$ ]] || badarg \
-    "--profile-path $profile_path is refused: a relative path inside the repository"
+    "--profile-path $(printf '%q' "$profile_path") is refused: a relative path inside the repository"
   # A TOML basic string: a quote or a backslash in a branch name is escaped (the path admits neither).
   ref=${ref//\\/\\\\}
   ref=${ref//\"/\\\"}
+  set -o noclobber  # a file that appears between its check and its write is never written over or through
   home=$(python3 -I "$SRC/profile.py" home --worktree "$project")
-  if [[ -d $home ]]; then
-    [[ $(stat -c %a "$home") == 700 ]] || refuse "home $home has mode $(stat -c %a "$home"): chmod 700 it"
+  if [[ -L $home ]]; then
+    refuse "home $home is a symbolic link: the home is a folder of its own, never a link to one"
+  elif [[ -d $home ]]; then
+    access=$(stat -c %a "$home")
+    owner=$(stat -c %u "$home")
+    [[ $access == 700 ]] || refuse "home $home has mode $access: chmod 700 it"
+    [[ $owner == "$(id -u)" ]] || \
+      refuse "home $home is owned by uid $owner, not $(id -u): chown it to the account that runs it"
     echo "ok        home $home"
   elif [[ -e $home ]]; then
     refuse "home $home exists and is not a folder"
@@ -56,8 +72,10 @@ if [[ -n $project ]]; then
     echo "created   home $home"
   fi
   star=$home/.gitignore
-  if [[ -e $star ]]; then
-    grep -qx '\*' "$star" || refuse "$star exists and does not hold *: the home must ignore itself"
+  if [[ -L $star ]]; then
+    refuse "$star is a symbolic link: the home holds regular files only (nothing was written through it)"
+  elif [[ -e $star ]]; then
+    [[ $(<"$star") == "*" ]] || refuse "$star exists and does not hold exactly *: the home must ignore itself"
     echo "ok        $star"
   else
     printf '*\n' > "$star"
@@ -65,7 +83,9 @@ if [[ -n $project ]]; then
   fi
   source=$home/source.toml
   wanted=$(printf 'ref = "%s"\n' "$ref"; [[ -z $profile_path ]] || printf 'path = "%s"\n' "$profile_path")
-  if [[ -e $source ]]; then
+  if [[ -L $source ]]; then
+    refuse "$source is a symbolic link: the home holds regular files only (nothing was written through it)"
+  elif [[ -e $source ]]; then
     [[ $(<"$source") == "$wanted" ]] || \
       refuse "$source exists and differs; change the ref by hand (nothing was overwritten)"
     echo "ok        $source"

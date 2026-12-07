@@ -21,6 +21,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+if not os.environ.get("FACTORY_HOME"):  # before common: the service's home is named, never taken from its working folder
+    raise SystemExit("watchdog.py: FACTORY_HOME is not set; the home of this service is named by that variable and is never "
+                     "taken from the working folder; set FACTORY_HOME to the project's home (install.sh --project DIR "
+                     "makes it)")
 import common
 
 

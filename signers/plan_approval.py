@@ -134,6 +134,11 @@ def _now():
 
 
 def _display(path):
+    """A path as the signer names it: under the home, relative to the home (`keys/plan-approval.pem`), so no
+    absolute key path reaches a transcript; under the code folder, relative to it; any other path as it is."""
+    home = common.PROJECT_HOME
+    if path.startswith(home + os.sep):
+        return os.path.relpath(path, home)
     return os.path.relpath(path, BASE) if path.startswith(BASE + os.sep) else path
 
 
@@ -359,15 +364,32 @@ def approval_key():
     return APPROVAL_KEY
 
 
+def keys_folder(folder):
+    """The folder keygen writes into, as the loader demands of it: the home's direct child, made mode 0700 when
+    absent (a missing parent is the home's absence and is left to the loader to refuse, never made here); one that
+    exists with another mode is refused, never used (the loader would refuse the keys written into it)."""
+    if not os.path.lexists(folder):
+        os.mkdir(folder, 0o700)
+        os.chmod(folder, 0o700)  # the umask may narrow what mkdir was given; the keys are for the owner alone
+        return
+    if not os.path.isdir(folder):
+        raise SystemExit("keys folder {0} is not a folder".format(_display(folder)))
+    mode = stat.S_IMODE(os.stat(folder).st_mode)
+    if mode != 0o700:
+        raise SystemExit("keys folder {0} has mode {1:04o}: chmod 700 it (the keys are for the owner alone)".format(
+            _display(folder), mode))
+
+
 def generate_key(key_path, public_path):
     """Create the dedicated key if absent, with the signer's existing tooling and file layout.
 
     Same shape as the review and execution keys: an Ed25519 PKCS#8 PEM readable by its
-    owner only, plus the raw public key as 64 hex digits. An existing key is never replaced.
+    owner only, plus the raw public key as 64 hex digits, in a keys folder of mode 0700.
+    An existing key is never replaced.
     """
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    os.makedirs(os.path.dirname(key_path), exist_ok=True)
+    keys_folder(os.path.dirname(key_path))
     if os.path.lexists(key_path):
         print("plan-approval key already exists at {0}; unchanged".format(_display(key_path)))
         return 0

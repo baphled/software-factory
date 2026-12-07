@@ -22,7 +22,7 @@ import subprocess
 import sys
 import unittest
 
-from test_support import HERE, HarnessTest, Run, record
+from test_support import HERE, HarnessTest, Run, record, write_executable
 
 FILES = {"one.sh": "#!/bin/bash\necho one\n", "two.py": "print('two')\n", "test_skip.py": "# a test\n",
          "notes.txt": "not a script\n"}
@@ -169,6 +169,21 @@ class InstallTest(HarnessTest):
         self.assertEqual(self.install("--bogus").pin(), USAGE)
         self.assertEqual(os.path.exists(self.dest), False)
 
+    def test_a_realpath_that_cannot_answer_does_not_skip_the_linked_worktree_check(self):
+        """The comparison that lets PIPELINE_DIR skip the check must itself fail closed: here the default folder
+        resolves and the named one does not (a parent the account cannot traverse)."""
+        write_executable(os.path.join(self.h.home, "bin", "realpath"),
+                         "#!/bin/bash\n# Stub realpath: answers for the default folder, fails for any other path.\n"
+                         'path=${*: -1}; [[ $path == "$HOME"/.cache/flowstate-pipeline ]] && { echo "$path"; exit 0; }\n'
+                         'echo "realpath: stub failure for $path" >&2; exit 1\n')
+        process = subprocess.run([os.path.join(self.h.home, "bin", "bash"), os.path.join(self.src, "install.sh")],
+                                  cwd=self.h.home, env=self.h.env(PIPELINE_DIR=self.dest), capture_output=True, text=True,
+                                  timeout=60)
+        self.h.forget_trace()
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn("realpath: stub failure", process.stderr)
+        self.assertEqual(os.path.exists(self.dest), False, "nothing is linked when the check cannot be made")
+
 
 def read(path):
     with open(path, encoding="utf-8") as handle:
@@ -227,14 +242,19 @@ USAGE_LINE = USAGE.split("--- stderr\n")[1].split("\n--- trace")[0] + "\n"
 LINKED = ("install: ~/Projects/FlowState.git/wt-tool/pipeline is a linked worktree: install.sh runs from the live "
           "checkout and never from a feature worktree\n")
 GOOD = ("--project", "~/Projects/FlowState.git", "--profile-ref", "refs/remotes/origin/next")
+SHOWN = "~/Projects/FlowState.git/.factory"
+LINK_MESSAGE = ("install: %s/%%s is a symbolic link: the home holds regular files only (nothing was written through "
+                "it)\n") % SHOWN
+REFUSED_SHAPE = "is refused: a 40-hex commit id or refs/remotes/<remote>/<branch>\n"
 
 
 class InstallProjectTest(HarnessTest):
     """--project on the fixture's bare repository (the home in the bare root, inside no worktree) and on a plain checkout.
 
-    The copy of install.sh runs as the owner runs it, from its folder with PIPELINE_DIR unset; `~/tmp/src` is no
-    repository, so the script's check of its own folder finds no linked worktree and it goes on. The fixture's
-    home (the virtualenv stub of attest.sh and ship.sh) is removed first, so each test starts with no home.
+    The copy of install.sh runs as the owner runs it, from its folder with PIPELINE_DIR unset; `~/tmp/src` is a
+    plain repository of its own, so the script's check of its own folder finds a live checkout, not a linked
+    worktree, and it goes on. The fixture's home (the virtualenv stub of attest.sh and ship.sh) is removed first, so
+    each test starts with no home.
     """
 
     def setUp(self):
@@ -243,6 +263,7 @@ class InstallProjectTest(HarnessTest):
         os.makedirs(self.src)
         for name in ("install.sh", "profile.py"):
             shutil.copy(os.path.join(HERE, name), self.src)
+        self.h.git(self.src, "init", "-q")
         self.home = self.h.factory
         shutil.rmtree(self.home)
 
@@ -334,7 +355,7 @@ class InstallProjectTest(HarnessTest):
     def test_a_control_character_in_the_ref_is_refused(self):
         run = self.bare("--profile-ref", "refs/remotes/origin/next\x01")
         self.assertEqual((run.code, run.stdout), (2, ""))
-        self.assertIn("is refused", run.stderr)
+        self.assertEqual(run.stderr, "install: --profile-ref $'refs/remotes/origin/next\\001' " + REFUSED_SHAPE)
         self.assertEqual(os.path.exists(self.home), False)
 
     def test_a_ref_or_path_of_the_wrong_shape_is_refused_before_the_home_is_made(self):
@@ -345,14 +366,14 @@ class InstallProjectTest(HarnessTest):
                  ("--project", self.h.root, "--profile-ref", "refs/remotes/origin/next", "--profile-path", "/abs"),
                  ("--project", self.h.root, "--profile-ref", "refs/remotes/origin/next", "--profile-path", "a/../b"))
         for args, refused in zip(cases, ("--profile-ref HEAD", "--profile-ref refs/heads/next", "--profile-ref next",
-                                         "--profile-ref refs/remotes/origin/next/x y", "--profile-path /abs",
+                                         "--profile-ref refs/remotes/origin/next/x\\ y", "--profile-path /abs",
                                          "--profile-path a/../b")):
             with self.subTest(args=args):
                 run = self.install(*args)
                 self.assertEqual((run.code, run.stdout), (2, ""))
-                self.assertEqual(run.stderr, "install: %s is refused: %s\n" % (
-                    refused, "a relative path inside the repository" if "path" in refused
-                    else "a 40-hex commit id or refs/remotes/<remote>/<branch>"))
+                self.assertEqual(run.stderr, "install: %s %s" % (
+                    refused, REFUSED_SHAPE if "ref" in refused else "is refused: a relative path inside the "
+                                                             "repository\n"))
                 self.assertEqual(run.trace, ["bash ~/tmp/src/install.sh " + " ".join(
                     arg.replace(self.h.home, "~") for arg in args)] + SRC_TRACE)
                 self.assertEqual(os.path.exists(self.home), False)
@@ -379,7 +400,8 @@ class InstallProjectTest(HarnessTest):
         self.assertIn("profile: ~/tmp is not a git worktree: fatal: not a git repository", run.stderr)
         self.assertEqual(os.path.exists(self.home), False)
 
-    def test_from_a_linked_worktree_the_script_refuses_unless_pipeline_dir_is_set(self):
+    def copy_in_a_linked_worktree(self):
+        """A copy of install.sh (with profile.py and two scripts to link) under a linked worktree of the fixture."""
         wt = os.path.join(self.h.root, "wt-tool")
         self.h.git(self.h.root, "worktree", "add", "-q", "-b", "tool", wt, "origin/next")
         scripts = os.path.join(wt, "pipeline")
@@ -388,7 +410,108 @@ class InstallProjectTest(HarnessTest):
             shutil.copy(os.path.join(HERE, name), scripts)
         for name in ("one.sh", "two.py"):
             self.h._write("Projects/FlowState.git/wt-tool/pipeline/" + name, FILES[name])
-        script = os.path.join(scripts, "install.sh")
+        return os.path.join(scripts, "install.sh")
+
+    def test_a_git_that_cannot_answer_for_the_scripts_own_folder_is_a_refusal(self):
+        """No repository where the script sits is not "not a linked worktree": the script cannot tell, so it refuses,
+        in both modes, before anything is made or linked."""
+        norepo = os.path.join(self.h.home, "tmp", "norepo")
+        os.makedirs(norepo)
+        for name in ("install.sh", "profile.py"):
+            shutil.copy(os.path.join(HERE, name), norepo)
+        bash = os.path.join(self.h.home, "bin", "bash")
+        dest = self.h.pipeline
+        before = sorted(os.listdir(dest))
+        for args in (["--project", self.h.root, "--profile-ref", "refs/remotes/origin/next"], []):
+            with self.subTest(args=args):
+                run = Run(self.h, subprocess.run([bash, os.path.join(norepo, "install.sh"), *args], cwd=self.h.home,
+                                                env=self.h.env(), capture_output=True, text=True, timeout=60))
+                self.h.forget_trace()
+                self.assertEqual((run.code, run.stdout), (2, ""))
+                self.assertEqual(run.stderr.startswith("install: cannot tell whether ~/tmp/norepo is a linked worktree: "
+                                                    "fatal: not a git repository"), True, run.stderr)  # git names the mount
+                self.assertTrue(run.stderr.endswith("; run install.sh from the live checkout\n"), run.stderr)
+                self.assertEqual((os.path.exists(self.home), sorted(os.listdir(dest))), (False, before))
+
+    def test_a_home_that_is_a_symlink_or_owned_by_another_user_is_refused_and_left_alone(self):
+        elsewhere = os.path.join(self.h.home, "tmp", "elsewhere")
+        os.makedirs(elsewhere)
+        self.bare("--profile-ref", "refs/remotes/origin/next")
+        # Another account owns the home: `id -u` answers for it, since no test can chown to another user.
+        stub = os.path.join(self.h.home, "bin", "id")
+        write_executable(stub, "#!/bin/bash\n# Stub id: this is someone else.\necho 4242\n")
+        self.addCleanup(lambda: os.path.lexists(stub) and os.remove(stub))
+        run = self.bare("--profile-ref", "refs/remotes/origin/next")
+        self.assertEqual((run.code, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "install: home %s is owned by uid %d, not 4242: chown it to the account that "
+                         "runs it\n" % (SHOWN, os.stat(self.home).st_uid))
+        os.remove(stub)
+        self.assertIn("ok        home " + SHOWN, self.bare("--profile-ref", "refs/remotes/origin/next").stdout)
+        # The home as a link to a folder: refused before anything is written into the folder it points at.
+        shutil.rmtree(self.home)
+        os.symlink(elsewhere, self.home)
+        run = self.bare("--profile-ref", "refs/remotes/origin/next")
+        self.assertEqual((run.code, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "install: home %s is a symbolic link: the home is a folder of its own, never a "
+                         "link to one\n" % SHOWN)
+        self.assertEqual((os.path.islink(self.home), os.listdir(elsewhere)), (True, []))
+
+    def test_a_dangling_symlink_for_the_home_s_files_is_refused_and_nothing_is_written_through_it(self):
+        elsewhere = os.path.join(self.h.home, "tmp", "elsewhere")
+        os.makedirs(elsewhere)
+        self.bare("--profile-ref", "refs/remotes/origin/next")
+        whole = {".gitignore": "*\n", "source.toml": 'ref = "refs/remotes/origin/next"\n'}
+        for name in (".gitignore", "source.toml"):
+            with self.subTest(file=name):
+                path, target = os.path.join(self.home, name), os.path.join(elsewhere, name)
+                os.remove(path)
+                os.symlink(target, path)  # dangling: a write through it would create the target
+                run = self.bare("--profile-ref", "refs/remotes/origin/next")
+                # The home passed first, and for source.toml so did the restored .gitignore.
+                passed = "ok        home %s\n" % SHOWN + ("ok        %s/.gitignore\n" % SHOWN if name == "source.toml" else "")
+                self.assertEqual((run.code, run.stdout), (1, passed))
+                self.assertEqual(run.stderr, LINK_MESSAGE % name)
+                self.assertEqual((os.path.islink(path), os.path.lexists(target)), (True, False))
+                os.remove(path)
+                self.h._write("Projects/FlowState.git/.factory/" + name, whole[name])
+        self.assertEqual(self.bare("--profile-ref", "refs/remotes/origin/next").pin(), HOME_AGAIN)
+
+    def test_a_gitignore_holding_more_than_a_star_is_refused_and_left_alone(self):
+        os.mkdir(self.home, 0o700)
+        star = os.path.join(self.home, ".gitignore")
+        for text in ("*\n!keys\n", "", " *\n", "*\r\n"):
+            with self.subTest(gitignore=text):
+                self.h._write("Projects/FlowState.git/.factory/.gitignore", text)
+                run = self.bare("--profile-ref", "refs/remotes/origin/next")
+                self.assertEqual((run.code, run.stdout), (1, "ok        home %s\n" % SHOWN))  # the home passed first
+                self.assertEqual(run.stderr, "install: %s/.gitignore exists and does not hold exactly *: the home must "
+                                 "ignore itself\n" % SHOWN)
+                with open(star, "rb") as handle:  # bytes: a text read would hide the \r
+                    self.assertEqual(handle.read(), text.encode("utf-8"))
+                self.assertEqual(os.path.exists(os.path.join(self.home, "source.toml")), False)
+        for text in ("*\n", "*", "*\n\n"):  # the star alone, with or without trailing newlines: the file it writes
+            with self.subTest(gitignore=text):
+                self.h._write("Projects/FlowState.git/.factory/.gitignore", text)
+                self.assertIn("ok        %s/.gitignore" % SHOWN, self.bare("--profile-ref", "refs/remotes/origin/next").stdout)
+
+    def test_git_dir_or_a_pipeline_dir_naming_the_default_folder_cannot_skip_the_linked_worktree_check(self):
+        """Either would let a worktree's copy link into the real destination: the first by answering for another
+        repository, the second by naming the very folder the check protects."""
+        script = self.copy_in_a_linked_worktree()
+        bash = os.path.join(self.h.home, "bin", "bash")
+        dest = self.h.pipeline
+        before = sorted(os.listdir(dest))
+        for extra in ({"GIT_DIR": self.h.root}, {"PIPELINE_DIR": dest}, {"PIPELINE_DIR": dest + os.sep}):
+            with self.subTest(**extra):
+                run = Run(self.h, subprocess.run([bash, script], cwd=self.h.home, env=self.h.env(**extra),
+                                                capture_output=True, text=True, timeout=60))
+                self.h.forget_trace()
+                self.assertEqual((run.code, run.stdout), (2, ""))
+                self.assertEqual(run.stderr, LINKED)
+                self.assertEqual(sorted(os.listdir(dest)), before)
+
+    def test_from_a_linked_worktree_the_script_refuses_unless_pipeline_dir_is_set(self):
+        script = self.copy_in_a_linked_worktree()
         bash = os.path.join(self.h.home, "bin", "bash")
         dest = os.path.join(self.h.home, ".cache", "flowstate-pipeline")
         before = sorted(os.listdir(dest))

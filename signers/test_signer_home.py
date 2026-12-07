@@ -138,6 +138,21 @@ class SignerHomeTest(unittest.TestCase):
         git("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
         return path, git("rev-parse", "HEAD")
 
+    def bare_project(self, name):
+        """A bare repository with one linked worktree: FlowState's layout, where the home sits beside the worktrees."""
+        seed, head = self.new_project(name + "-seed")
+        bare = os.path.join(self.tmp, name)
+        worktree = os.path.join(self.tmp, name + "-wt")
+        subprocess.run(["git", "clone", "-q", "--bare", seed, bare], env=git_env(self.user_home), check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", bare, "worktree", "add", "-q", worktree, "main"], env=git_env(self.user_home),
+                       check=True, capture_output=True)
+        return bare, worktree, head
+
+    def git(self, repo, *args):
+        subprocess.run(["git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c",
+                        "user.email=t@t", *args], env=git_env(self.user_home), check=True, capture_output=True)
+
     def copy_tool(self, decoys):
         """A copy of the signer's code; with decoys, the runtime files the old signer read beside the script."""
         for name in RUNTIME_FILES:
@@ -146,6 +161,8 @@ class SignerHomeTest(unittest.TestCase):
             shutil.copy(os.path.join(TOOL, name), target)
             if name.endswith(".sh"):
                 os.chmod(target, mode(target) | stat.S_IXUSR)
+        # A repository of its own, as the live checkout is: install.sh refuses to run from a folder git cannot answer for.
+        subprocess.run(["git", "-C", self.tool, "init", "-q"], env=git_env(self.user_home), check=True, capture_output=True)
         self.decoys = {}
         if decoys:
             self.decoys = mint_keys(os.path.join(self.tool, "keys"), DECOY_KEYS)
@@ -256,6 +273,89 @@ class SignerHomeTest(unittest.TestCase):
         self.assertIn("trusted-src", run.stderr)
         self.assertEqual(os.path.exists(self.review_out), False)
 
+    def test_a_plain_checkout_whose_branch_tracks_the_home_is_refused(self):
+        """A branch that tracks .factory/ could, once checked out, replace the home's files: the loader's check refuses it."""
+        self.copy_tool(decoys=True)
+        self.move_runtime_files_in(self.install_home())
+        self.git(self.project, "add", "-f", ".factory/source.toml")  # ignored by the home's .gitignore, so forced
+        self.git(self.project, "commit", "-q", "-m", "track the home")
+        run = self.signer(*self.review_args())
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("home %s has tracked files (.factory/source.toml)" % self.home, run.stderr)
+        self.assertEqual(os.path.exists(self.review_out), False)
+
+    def test_a_home_of_mode_0755_is_refused(self):
+        self.copy_tool(decoys=True)
+        self.move_runtime_files_in(self.install_home())
+        os.chmod(self.home, 0o755)
+        run = self.signer(*self.review_args())
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "home %s has mode 0755: chmod 700 it (the keys are for the owner alone)\n" % self.home)
+        self.assertEqual(os.path.exists(self.review_out), False)
+
+    def test_a_keys_folder_of_another_mode_is_refused_naming_it_relative_to_the_home(self):
+        self.copy_tool(decoys=False)
+        self.move_runtime_files_in(self.install_home())
+        os.chmod(os.path.join(self.home, "keys"), 0o755)
+        run = self.signer(*self.review_args())
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "home %s: keys folder keys has mode 0755: chmod 700 it (the keys are for the owner "
+                         "alone)\n" % self.home)
+        self.assertEqual(os.path.exists(self.review_out), False)
+
+    def test_the_bare_repository_layout_passes_the_home_checks_and_signs(self):
+        """FlowState's layout: the home in the bare root, beside the worktrees and inside none of them."""
+        self.copy_tool(decoys=True)
+        bare, worktree, head = self.bare_project("FlowState.git")
+        self.home = self.install_home(bare, head)
+        public = self.move_runtime_files_in(self.home)
+        self.assertEqual(self.home, os.path.join(bare, ".factory"))
+        self.assertEqual(os.path.dirname(self.home), bare)
+        run = self.signer(*self.review_args(), cwd=worktree)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        review = json.loads(read_bytes(self.review_out))
+        self.assertEqual(review["attestation"]["key_id"], key_id(public["review-attestor.pem"]))
+        verify_signature(review, public["review-attestor.pem"])
+        self.assertNotEqual(review["attestation"]["key_id"], key_id(self.decoys["review-attestor.pem"]))
+        self.assertEqual(subprocess.run(["git", "-C", worktree, "status", "--porcelain"], env=git_env(self.user_home),
+                                        capture_output=True, text=True).stdout, "")
+
+    def test_a_home_inside_a_linked_worktree_is_refused(self):
+        self.copy_tool(decoys=False)
+        bare, worktree, head = self.bare_project("FlowState.git")
+        inside = os.path.join(worktree, ".factory")  # complete, but where `git add -A` runs and agents work
+        self.move_runtime_files_in(inside)
+        run = self.signer(*self.review_args(), cwd=worktree, FACTORY_HOME=inside)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("home %s is inside the worktree %s" % (inside, worktree), run.stderr)
+        self.assertEqual(os.path.exists(self.review_out), False)
+
+    def test_keygen_makes_the_home_s_keys_folder_0700_when_there_is_none(self):
+        self.copy_tool(decoys=False)
+        self.install_home()
+        copy_modules(spec.TRUSTED_SRC, os.path.join(self.home, "trusted-src"))
+        run = self.signer("keygen")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(mode(os.path.join(self.home, "keys")), 0o700)
+        self.assertEqual(mode(os.path.join(self.home, "keys", "plan-approval.pem")), 0o600)
+
+    def test_refusals_and_keygen_name_paths_relative_to_the_home(self):
+        """No absolute key path reaches a transcript: what sits under the home is named as the home names it."""
+        self.copy_tool(decoys=False)
+        self.install_home()
+        copy_modules(spec.TRUSTED_SRC, os.path.join(self.home, "trusted-src"))
+        run = self.signer("keygen")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, "generated keys/plan-approval.pem (mode 0600) and keys/plan-approval.pub.hex\n")
+        self.assertNotIn(self.home, run.stdout + run.stderr)
+        run = self.signer("keygen")  # the second run names the key the same way
+        self.assertEqual(run.stdout, "plan-approval key already exists at keys/plan-approval.pem; unchanged\n")
+        os.remove(os.path.join(self.home, "keys", "plan-approval.pem"))
+        run = self.signer("activation", "--out", os.path.join(self.attempts, "activation.json"))
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "plan-approval key keys/plan-approval.pem is missing; create it with `attest.py "
+                         "keygen`\n")
+
     def test_with_a_home_the_signer_signs_with_its_keys_and_reads_its_config_never_the_decoys(self):
         self.copy_tool(decoys=True)
         public = self.move_runtime_files_in(self.install_home())
@@ -297,6 +397,24 @@ class SignerHomeTest(unittest.TestCase):
         self.assertEqual(self.signer("keygen").returncode, 0)
         self.assertEqual(os.path.isfile(os.path.join(self.home, "keys", "plan-approval.pem")), True)
         self.assertEqual(os.path.exists(os.path.join(self.tool, "keys")), False)
+
+    def test_factory_home_names_the_home_when_the_signer_is_started_from_no_repository(self):
+        """attest.sh cds into the worktree; a signer or service started elsewhere is told its home by the variable,
+        and the home must then sit beside its own repository (the loader's rule for a program with no worktree)."""
+        self.copy_tool(decoys=False)
+        public = self.move_runtime_files_in(self.install_home())
+        run = self.signer(*self.review_args(), cwd=self.tmp, FACTORY_HOME=self.home)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(read_bytes(self.review_out))["attestation"]["key_id"],
+                         key_id(public["review-attestor.pem"]))
+        loose = os.path.join(self.tmp, "loose")  # complete, but beside no repository
+        os.mkdir(loose, 0o700)
+        write(os.path.join(loose, ".gitignore"), "*\n")
+        shutil.copytree(os.path.join(self.home, "trusted-src"), os.path.join(loose, "trusted-src"))
+        run = self.signer(*self.review_args(out=os.path.join(self.attempts, "loose.json")), cwd=self.tmp, FACTORY_HOME=loose)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("no home: home %s is not beside a git repository" % loose, run.stderr)
+        self.assertEqual(os.path.exists(os.path.join(self.attempts, "loose.json")), False)
 
     def test_factory_home_in_the_environment_names_the_home_over_the_working_directory(self):
         self.copy_tool(decoys=False)
@@ -364,6 +482,69 @@ class ImportHomeTest(unittest.TestCase):
             self.assertEqual(profile.home_path(spec.IMPORT_PROJECT), spec.IMPORT_HOME)
 
 
+class KeygenFolderTest(unittest.TestCase):
+    """keygen makes the home's keys folder as the loader demands it: mode 0700 whatever the umask, and one that exists
+    with another mode is refused, never used."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="signer-keygen-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "home")  # the keys folder's parent, as the home is
+        self.keys = os.path.join(self.home, "keys")
+        self.key = os.path.join(self.keys, "plan-approval.pem")
+        self.public = os.path.join(self.keys, "plan-approval.pub.hex")
+
+    def ready(self):
+        os.mkdir(self.home, 0o700)
+
+    def test_keygen_creates_the_keys_folder_at_mode_0700_whatever_the_umask(self):
+        self.ready()
+        previous = os.umask(0)  # the widest there is: a mode left to the umask would come out 0777
+        self.addCleanup(os.umask, previous)
+        with spec.quiet() as stdout:
+            self.assertEqual(pa.generate_key(self.key, self.public), 0)
+        self.assertEqual("mode 0600" in stdout.getvalue(), True)
+        self.assertEqual((mode(self.home), mode(self.keys), mode(self.key)), (0o700, 0o700, 0o600))
+        self.assertEqual(read_bytes(self.public).decode("ascii"), pa.public_key_hex(self.key))
+        with spec.quiet() as stdout:  # the folder it made is accepted, and the key is never replaced
+            self.assertEqual(pa.generate_key(self.key, self.public), 0)
+        self.assertIn("already exists", stdout.getvalue())
+
+    def test_a_missing_parent_is_refused_not_made_at_the_umask_s_width(self):
+        """The keys folder is the home's direct child; a parent that is missing is the home's absence, not keygen's to
+        fill with a folder of the umask's mode."""
+        with spec.quiet() as stdout, self.assertRaises(FileNotFoundError):
+            pa.generate_key(self.key, self.public)
+        self.assertEqual((stdout.getvalue(), os.listdir(self.tmp)), ("", []))
+
+    def test_an_existing_keys_folder_of_another_mode_is_refused_and_no_key_is_written(self):
+        self.ready()
+        os.makedirs(self.keys)
+        os.chmod(self.keys, 0o755)
+        with spec.quiet() as stdout, self.assertRaises(SystemExit) as raised:
+            pa.generate_key(self.key, self.public)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(str(raised.exception), "keys folder %s has mode 0755: chmod 700 it (the keys are for the owner "
+                         "alone)" % self.keys)
+        self.assertEqual(os.listdir(self.keys), [])
+
+
+class HomeChecksTest(unittest.TestCase):
+    """The checks the loader leaves to its callers, in this process: a file's owner cannot be changed in a test, so
+    the owner check is exercised through os.getuid; the import home is the control that passes every check."""
+
+    def test_the_import_home_passes_every_home_check(self):
+        self.assertEqual(attest.common.project_home(), spec.IMPORT_HOME)
+
+    def test_a_home_owned_by_another_user_is_refused(self):
+        uid = os.getuid()
+        with mock.patch("os.getuid", return_value=uid + 1):
+            with self.assertRaises(SystemExit) as raised:
+                attest.common.project_home()
+        self.assertEqual(str(raised.exception), "home %s is owned by uid %d, not %d: chown it to the account that "
+                         "signs" % (spec.IMPORT_HOME, uid, uid + 1))  # SystemExit's text: the newline is print's
+
+
 class NoFallbackTest(unittest.TestCase):
     def test_no_signer_or_runner_file_joins_the_tool_folder_to_a_runtime_folder(self):
         for folder in ("signers", "runner"):
@@ -384,6 +565,51 @@ class NoFallbackTest(unittest.TestCase):
                 self.assertIn('os.path.join(common.KEYS_DIR, "app.private-key.pem")', text)
                 self.assertNotIn("common.BASE", text)
                 self.assertEqual(module.common.KEYS_DIR, os.path.join(spec.IMPORT_HOME, "keys"))
+
+    def test_the_services_refuse_unless_factory_home_names_the_home_however_complete_the_working_folder_s_home(self):
+        """admit.py and watchdog.py hold the App key and import the trusted source: their home is named by
+        FACTORY_HOME and is never taken from the working folder, which is wherever the launcher started them."""
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="runner-factory-home-test."))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        tool, user_home = os.path.join(tmp, "tool"), os.path.join(tmp, "user-home")
+        os.makedirs(user_home)
+        os.makedirs(os.path.join(tool, "runner"))
+        os.makedirs(os.path.join(tool, "pipeline"))
+        for name in ("common.py", "admit.py", "watchdog.py"):
+            shutil.copy(os.path.join(TOOL, "runner", name), os.path.join(tool, "runner", name))
+        shutil.copy(os.path.join(TOOL, "pipeline", "profile.py"), os.path.join(tool, "pipeline", "profile.py"))
+        # A complete home found from the working folder (0700, ignored, untracked, with trusted-src): not enough.
+        project = os.path.join(tmp, "project")
+        os.mkdir(project)
+        env = git_env(user_home)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", project, *args], env=env, check=True, capture_output=True)
+        git("init", "-q", "-b", "main")
+        write(os.path.join(project, "README.md"), "# A temporary project\n")
+        git("add", "-A")
+        git("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+        head = git("rev-parse", "HEAD").stdout.decode().strip()
+        home = os.path.join(project, ".factory")
+        os.mkdir(home, 0o700)
+        write(os.path.join(home, ".gitignore"), "*\n")
+        write(os.path.join(home, "source.toml"), 'ref = "%s"\n' % head)
+        copy_modules(spec.TRUSTED_SRC, os.path.join(home, "trusted-src"))
+        for name, args in (("admit.py", ["1"]), ("watchdog.py", [])):
+            script = os.path.join(tool, "runner", name)
+            with self.subTest(script=name, FACTORY_HOME="unset"):
+                run = subprocess.run([sys.executable, "-B", script, *args], cwd=project, capture_output=True,
+                                     text=True, env=env, timeout=120)
+                self.assertEqual((run.returncode, run.stdout), (1, ""))
+                self.assertEqual(run.stderr, "%s: FACTORY_HOME is not set; the home of this service is named by that variable "
+                                 "and is never taken from the working folder; set FACTORY_HOME to the project's home "
+                                 "(install.sh --project DIR makes it)\n" % name)
+            with self.subTest(script=name, FACTORY_HOME="set"):
+                run = subprocess.run([sys.executable, "-B", script, *args], cwd=tmp, capture_output=True, text=True,
+                                     env=dict(env, FACTORY_HOME=home), timeout=120)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertNotIn("FACTORY_HOME is not set", run.stderr)  # past the check, even from no repository
+                self.assertIn(os.path.join(home, "config.json"), run.stderr)  # to the first file the home lacks
 
     def test_the_runners_refuse_without_a_home(self):
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="runner-home-test."))
