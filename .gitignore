@@ -2,6 +2,7 @@
 # the trusted-src checkout and backups stay local and must never be committed.
 *
 !.gitignore
+!AGENTS.md
 !README.md
 !signers/
 !signers/*.py

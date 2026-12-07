@@ -2,8 +2,8 @@
 # attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY ORACLE BODYFILE
 # Signs review + execution for HEAD, puts the Agent-Review ref in the PR body, then waits and merges.
 set -euo pipefail
-P=$HOME/.cache/flowstate-pipeline; PY=$HOME/Projects/flowstate-admission/venv/bin/python
-AT=$HOME/Projects/flowstate-admission/signers/attest.py
+P=$HOME/.cache/flowstate-pipeline; PY=$HOME/Projects/software-factory/venv/bin/python
+AT=$HOME/Projects/software-factory/signers/attest.py
 wt=$1; slug=$2; pr=$3; rs=$4; findings=$5; summary=$6; oracle=$7; body=$8
 A=$HOME/Dropbox/FlowState/Metadata/attempts/$slug; D=dropbox:/FlowState/Metadata/attempts/$slug
 cd "$wt"; H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)

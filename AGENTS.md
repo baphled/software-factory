@@ -1,0 +1,24 @@
+# Software factory
+
+The generic delivery tool: pipeline scripts that take a reviewed change to merge, the signer that attests reviews,
+and the tests and installer for both. Any project can use it; FlowState is the first.
+
+## Where the work is recorded
+
+This tool's plan, its stage contracts and one folder per change live outside the repository, on this workstation:
+`~/Dropbox/software-factory/`. Start there: read its `AGENTS.md`, then run `python3 -I _tools/status.py` in it.
+Every change here is one job in that workspace, made and checked by the stages it names.
+
+## Route by task
+
+| Task | Read |
+|---|---|
+| What a pipeline step does | the script's header line under `pipeline/`, then the script |
+| Installing the scripts | `README.md`, "Installing the pipeline" |
+| Changing a script | its test beside it (`pipeline/test_*.py`); the test first |
+| The signer | `signers/attest.py`, its docstring |
+| Model lanes and rate limits | the `provider-lanes` skill |
+
+## The one rule
+
+Nothing lands here while a delivery is running, and nothing lands without a passing check recorded in the job folder.

@@ -1,4 +1,4 @@
-# flowstate-admission
+# software-factory
 
 The local half of FlowState's merge admission: the attestation signer and its session observation, the
 legacy runner helpers, and the GitHub App manifest flow.
