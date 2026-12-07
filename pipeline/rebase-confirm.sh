@@ -5,6 +5,7 @@
 # reviewer answers APPROVE. Prints the new head. Runs in the foreground; meant to be chained before attest.sh.
 set -uo pipefail
 WT=$1; ATTEMPT=$2; MSG=$3; LABEL=$4; PR=$5; KEY=$6; TESTCMD=$7
+NEVER_READ='The runtime home of the project, the folder named .factory, next to the worktrees of the project, holds keys, config and state: it must never be read, listed, searched or opened, and you must not run any command that would print its contents.'
 P=~/.cache/flowstate-pipeline; cd "$WT" || exit 1
 git fetch -q origin next
 OLD=$(git rev-parse HEAD); OB=$(git log -1 --format=%P HEAD)
@@ -22,6 +23,8 @@ You approved head $OLD on base $OB. origin/next has moved (see \`git log --oneli
 Confirm: (1) \`git diff $OB $OLD | git patch-id --stable\` equals \`git diff $B $H | git patch-id --stable\` (computed: $OLDPID and $NEWPID); (2) the new head's parent is $B and that is origin/next; (3) in a git archive copy of the new head under \$TMPDIR this passes: $TESTCMD ; (4) nothing merged in between touches the files this PR changes.
 
 Report APPROVE or REJECT as the first word. End by restating PR number $PR and the head SHA $H.
+
+$NEVER_READ
 TXT
 REVIEW_TIMEOUT=900 "$P/pi-review.sh" "${REVIEW_AGENT:-QA-Engineer}" "$WT" "$P/$KEY-rebase.txt" "$(cat "$P/$KEY.sid")" > "$P/$KEY-rebase.out" 2>&1
 grep -a -v "^Warning\|^[0-9a-f-]\{36\}$" "$P/$KEY-rebase.out" | grep -a -m1 -E "APPROVE|REJECT" | grep -q "APPROVE" || { echo "reviewer did not confirm (see $KEY-rebase.out)"; exit 3; }

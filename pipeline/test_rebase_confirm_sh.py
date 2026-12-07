@@ -47,8 +47,10 @@ You approved head OLD on base OB. origin/next has moved (see `git log --oneline 
 Confirm: (1) `git diff OB OLD | git patch-id --stable` equals `git diff NEXT HEAD | git patch-id --stable` (computed: PATCHID and PATCHID); (2) the new head's parent is NEXT and that is origin/next; (3) in a git archive copy of the new head under $TMPDIR this passes: go test ./... ; (4) nothing merged in between touches the files this PR changes.
 
 Report APPROVE or REJECT as the first word. End by restating PR number 7 and the head SHA HEAD.
+
+The runtime home of the project, the folder named .factory, next to the worktrees of the project, holds keys, config and state: it must never be read, listed, searched or opened, and you must not run any command that would print its contents.
 """
-REBASE_PROMPT_SHA = "432eca87cb5d23d2ad448a0f537d978da62bd79432d3226c08d316fa90a5c1f6"
+REBASE_PROMPT_SHA = "a30d6a1db98991943ebb5ca768064579a7a1daee559348444cd9b44f492a2cbb"
 
 BEFORE_SHIP = [ARGV, "git fetch -q origin next", "git rev-parse HEAD", "git log -1 --format=%P HEAD",
                "git rev-parse origin/next", "git diff OB OLD", "git patch-id --stable", SHIP]

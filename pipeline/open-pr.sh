@@ -4,6 +4,7 @@
 # Needs $P/KEY-body.md and $P/KEY-task.txt. Writes KEY.sid, KEY.num, KEY.patch, KEY-review.txt, KEY-review.out.
 set -euo pipefail
 K=$1; WT=$2; TITLE=$3; BUDGET=$4; AGENT=${5:-QA-Engineer}; P=~/.cache/flowstate-pipeline
+NEVER_READ='The runtime home of the project, the folder named .factory, next to the worktrees of the project, holds keys, config and state: it must never be read, listed, searched or opened, and you must not run any command that would print its contents.'
 cd "$WT"; BR=$(git branch --show-current); H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
 [ "$(git ls-remote origin "refs/heads/$BR" | cut -f1)" = "$H" ] || { echo "branch $BR is not pushed at $H: no review started"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "worktree is dirty: no review started"; exit 1; }
@@ -19,7 +20,7 @@ REPORT='Report: verdict APPROVE or REJECT first; findings with severity (P0 bloc
   echo "Scope: PR number $N; worktree $WT; head SHA $H; base SHA $B (origin/next); diff $P/$K.patch ($(git diff --name-only "$B" "$H" | wc -l) files)."; echo
   cat "$P/$K-task.txt"; echo; echo "$HUNT"; echo
   echo "GitHub Copilot review of this head (verify each comment against the code: confirm with evidence and grade it, or refute it with evidence; a confirmed comment stays open until fixed):"; cat "$CP"; echo
-  echo "$REPORT"; } > "$P/$K-review.txt"
+  echo "$REPORT"; echo; echo "$NEVER_READ"; } > "$P/$K-review.txt"
 SID=$(python3 -c "import uuid;print(uuid.uuid7())"); echo "$SID" > "$P/$K.sid"; echo "$N" > "$P/$K.num"
 REVIEW_MODEL=${REVIEW_MODEL:-router/review} REVIEW_TIMEOUT=1500 nohup "$P/pi-review.sh" "$AGENT" "$WT" "$P/$K-review.txt" "$SID" > "$P/$K-review.out" 2>&1 &
 echo "PR #$N $AGENT review started $(date +%H:%M:%S) at $H"

@@ -48,11 +48,13 @@ Defect hunt (owner rule 2026-12-02, so this review finds what GitHub Copilot fin
 GitHub Copilot review of this head (verify each comment against the code: confirm with evidence and grade it, or refute it with evidence; a confirmed comment stays open until fixed):
 
 Report: verdict APPROVE or REJECT first; findings with severity (P0 blocker / P1 major / P2 minor / P3 nit; P0-P2 block the merge, so grade carefully), file:line, evidence and a concrete fix. Separate what you ran from what you inferred. End by restating the PR number and the head SHA.
+
+The runtime home of the project, the folder named .factory, next to the worktrees of the project, holds keys, config and state: it must never be read, listed, searched or opened, and you must not run any command that would print its contents.
 """
 REVIEW_PROMPT_SHA = {
-    "Copilot reviewed, no comment": "c66a756017436cc8f188e2baf566b7c6e58e98ad436ca9acf6ec1db6cdbd7650",
-    "Copilot reviewed, one comment": "98396a89904d5bf9ca4fd1352232f74fcf8dbb76f495dbf4a5b4aada1cc79acd",
-    "Copilot has not reviewed": "2779ae08ae195d7b8518feda73f9cfed6ae3e4f73bf038958e4f7fcb50c13df7",
+    "Copilot reviewed, no comment": "96554975c3415de98ffa8c6857451bbb8e9f2b5a5bbac55260e8ab45016ca343",
+    "Copilot reviewed, one comment": "f191701cc58ebe8f11fc10b681f6852fe9b0daf4fb2fe38fb48d0ed058a0ef76",
+    "Copilot has not reviewed": "b456fc56ca4f983b3cd4a89716757866a5609b1cd3da5d43ba8640bb6708b5f0",
 }
 COPILOT_LINE = "a confirmed comment stays open until fixed):\n"
 COMMENT = "README.md:5\tthe edit has a typo\n"
