@@ -24,6 +24,9 @@ The valid packet ids are taken from the plan bytes with the pinned validator's o
 grammar. The signed receipt is then loaded and verified through the same FlowState
 module before it is written, so a receipt the gate would refuse is never emitted.
 The `review` and `execution` subcommands are unchanged.
+
+The plan-approval key is read from the project's home (`<home>/keys`), as the review
+and execution keys are (runner/common.py finds the home, or stops naming it).
 """
 import hashlib
 import json
@@ -37,8 +40,11 @@ from datetime import datetime, timezone
 
 import session_observation
 
-BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KEYS = os.path.join(BASE, "keys")
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the code folder: paths are shown relative to it
+sys.path.insert(0, os.path.join(BASE, "runner"))
+import common  # noqa: E402  (the home; attest.py has imported it already)
+
+KEYS = common.KEYS_DIR
 APPROVAL_KEY = os.path.join(KEYS, "plan-approval.pem")
 PUBLIC_KEY_HEX = os.path.join(KEYS, "plan-approval.pub.hex")
 PLANS_DIR = os.path.expanduser("~/Dropbox/FlowState/Knowledge/Plans")

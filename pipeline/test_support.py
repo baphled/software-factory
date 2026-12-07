@@ -11,7 +11,8 @@ temporary HOME, mirroring the paths the scripts hard-code:
 | `.pi/agent/agents/` | one definition per agent in AGENTS, for `pi-review.sh`; `.pi/agent/sessions/` is left to the tests |
 | `Projects/origin.git` | the bare `origin`: `main` one commit behind `next` |
 | `Projects/FlowState.git` | a bare clone of it with two linked worktrees, `main` and `wt-ship`; the scripts are given `wt-ship` |
-| `Projects/software-factory/venv/bin/python` | the signer's Python, a stub that writes the `--out` file |
+| `Projects/FlowState.git/.factory/` | FlowState's runtime home, as `install.sh --project` leaves it before the move: `venv/bin/python` is the signer's Python, a stub that writes the `--out` file |
+| `Projects/software-factory/` | the tool's checkout, as the links point into it: a copy of `pipeline/` (every script a script finds beside itself, and `attest.sh` the signer beside it) |
 | `Dropbox/FlowState/` | a sealed Dev pack (the four reads and the seal `record_reads.py` checks), `Metadata/attempts/<slug>/`, `Knowledge/Plans/RELEASE-SETS.json` |
 | `.gitconfig` | the commit identity; every commit is dated FIXED_DATE, so SHAs are stable |
 
@@ -325,12 +326,15 @@ class Harness:
         self.main_wt = os.path.join(self.root, "main")
         self.wt = os.path.join(self.root, "wt-ship")
         self.pipeline = os.path.join(self.home, ".cache", "flowstate-pipeline")
+        self.factory = os.path.join(self.root, ".factory")  # FlowState's runtime home
+        self.tool = os.path.join(self.home, "Projects", "software-factory")  # the tool's checkout
         self.attempt = os.path.join(self.home, "Dropbox", "FlowState", "Metadata", "attempts", SLUG)
         self.message = os.path.join(self.home, "msg.txt")
         self.names = {}  # more object names a test names after the run: label -> sha (a patch-id, a commit made)
         try:
             self._build()
             self.main_sha, self.next_sha = self._repository()
+            self._home()
         except BaseException:
             self.cleanup()
             raise
@@ -347,8 +351,8 @@ class Harness:
 
     def _build(self):
         for folder in (".cache/flowstate-scratch", "tmp", ".cache/flowstate-pipeline/bin",
-                       "Projects/software-factory/venv/bin", "Dropbox/FlowState/Metadata/attempts",
-                       "Dropbox/FlowState/Knowledge/Plans", "Dropbox/FlowState/Dev/governance"):
+                       "Dropbox/FlowState/Metadata/attempts", "Dropbox/FlowState/Knowledge/Plans",
+                       "Dropbox/FlowState/Dev/governance"):
             os.makedirs(os.path.join(self.home, folder))
         self._write(".gitconfig", "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n"
                                   "[init]\n\tdefaultBranch = main\n")
@@ -361,17 +365,25 @@ class Harness:
         for name in ("git", "bash", "python3", "timeout"):
             real = sys.executable if name == "python3" else self.real[name]
             write_executable(os.path.join(self.home, "bin", name), wrapper(name, real))
-        write_executable(os.path.join(self.home, "Projects", "software-factory", "venv", "bin", "python"),
-                         SIGNER_PYTHON)
         write_executable(os.path.join(self.home, "bin", "pi"), PI)
         for agent, text in AGENTS.items():
             self._write(".pi/agent/agents/%s.md" % agent, text)
+        # The tool's checkout is a copy, so that a script which finds a sibling or the signer beside its own real
+        # folder finds it under the temporary HOME, never in this repository.
+        scripts = os.path.join(self.tool, "pipeline")
+        os.makedirs(scripts)
+        shutil.copytree(os.path.join(HERE, "testdata"), os.path.join(scripts, "testdata"))
         for name in sorted(os.listdir(HERE)):
-            if name.endswith(".sh") and not name.startswith(("test_", "install")):
+            if name.startswith("test_") or name in ("testdata", "__pycache__"):
+                continue
+            if name.endswith(".sh") and name != "install.sh":
+                shutil.copy2(os.path.join(HERE, name), os.path.join(scripts, name))
                 write_executable(os.path.join(self.pipeline, name),
-                                 wrapper(name, os.path.join(HERE, name), self.real["bash"]))
-            elif name.endswith(".py") and not name.startswith("test_"):
-                os.symlink(os.path.join(HERE, name), os.path.join(self.pipeline, name))
+                                 wrapper(name, os.path.join(scripts, name), self.real["bash"]))
+            elif name.endswith((".py", ".sh")):
+                shutil.copy2(os.path.join(HERE, name), os.path.join(scripts, name))
+                if name.endswith(".py"):
+                    os.symlink(os.path.join(scripts, name), os.path.join(self.pipeline, name))
         write_executable(os.path.join(self.pipeline, "bin", "golangci-lint"), LINT)
         self._seal_pack()
         self._write("Dropbox/FlowState/Knowledge/Plans/RELEASE-SETS.json",
@@ -381,6 +393,13 @@ class Harness:
         self._write("Dropbox/FlowState/Metadata/attempts/%s/findings.json" % SLUG, "[]\n")
         self._write("Dropbox/FlowState/Metadata/attempts/%s/body.md" % SLUG, "# Fixture PR\n\nThe body.\n")
         self._write("msg.txt", "test: ship the fixture\n\nA body line.\n")
+
+    def _home(self):
+        """FlowState's runtime home in the bare repository, inside no worktree: the virtualenv attest.sh and ship.sh
+        name (a stub), nothing else; the real home is made by install.sh --project and the move."""
+        os.makedirs(os.path.join(self.factory, "venv", "bin"))
+        write_executable(os.path.join(self.factory, "venv", "bin", "python"), SIGNER_PYTHON)
+        os.chmod(self.factory, 0o700)  # the mode install.sh --project gives it
 
     def _seal_pack(self):
         """The Dev pack record_reads.py checks: three files, their manifest, and ACTIVE.json sealing it."""

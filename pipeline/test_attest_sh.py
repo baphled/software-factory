@@ -8,6 +8,11 @@ whose threads are resolved and whose merge commit the `gh` stub reports as NEXT;
 a PR body under Metadata/attempts/fixture-packet. The signer's Python is a stub that writes the record and prints
 its line; `nohup` only records that the release gate was started; `scripts/merge_pr.sh` is a stand-in that makes
 the `gh` stub answer MERGED from then on.
+
+The home in code (job 8): attest.sh asks the loader where the project's home is (`profile.py home --worktree`, the
+first trace line of every record; the loader's own git call is the second) and takes the signer's Python from the
+home's virtualenv. Those two lines are the only change to these records; the signer's path reads the same because
+the fixture's copy of the tool sits at `~/Projects/software-factory`, as the live checkout does.
 """
 import json
 import os
@@ -41,9 +46,11 @@ ADMISSION_STATE = ('gh api repos/baphled/FlowState/commits/NEXT/status '
 ADMISSION_DESCRIPTION = ('gh api repos/baphled/FlowState/commits/NEXT/status '
                          '--jq [.statuses[]|select(.context=="flowstate/merge-admission")][0].description // ""')
 PUBLISHER_DOWN = "ADMISSION PUBLISHER DOWN: "  # journalctl says nothing: the script's line ends in a space
+LOOKUP = ('python3 -I ~/.cache/flowstate-pipeline/profile.py home --worktree ~/Projects/FlowState.git/wt-ship\n'
+          'git -C ~/Projects/FlowState.git/wt-ship rev-parse --path-format=absolute --git-common-dir')
 LINES = dict(ATTEST_ARGV=ATTEST_ARGV, GRAPHQL=GRAPHQL, SIGN_REVIEW=SIGN_REVIEW, SIGN_EXECUTION=SIGN_EXECUTION,
              ADMISSION_STATE=ADMISSION_STATE, ADMISSION_DESCRIPTION=ADMISSION_DESCRIPTION,
-             PUBLISHER_DOWN=PUBLISHER_DOWN)
+             PUBLISHER_DOWN=PUBLISHER_DOWN, LOOKUP=LOOKUP)
 
 NORMAL = record("""\
 exit 0
@@ -57,6 +64,7 @@ delivery P/fixture NEXT
 --- stderr
 --- trace
 @ATTEST_ARGV@
+@LOOKUP@
 git rev-parse HEAD
 git log -1 --format=%P HEAD
 review_threads.sh 7
@@ -91,6 +99,7 @@ OPEN null
 NOT MERGED after 1 polls: PR 7 is OPEN, admission=pending rescanning
 --- trace
 @ATTEST_ARGV@
+@LOOKUP@
 git rev-parse HEAD
 git log -1 --format=%P HEAD
 review_threads.sh 7
@@ -120,6 +129,7 @@ Fix each finding or reply why not, have the reviewer confirm, then resolve the t
 attest: not signing PR 7 while review conversations are open (see above)
 --- trace
 @ATTEST_ARGV@
+@LOOKUP@
 git rev-parse HEAD
 git log -1 --format=%P HEAD
 review_threads.sh 7
@@ -136,6 +146,7 @@ admission publisher is not running; attempting one restart
 @PUBLISHER_DOWN@
 --- trace
 @ATTEST_ARGV@
+@LOOKUP@
 git rev-parse HEAD
 git log -1 --format=%P HEAD
 review_threads.sh 7

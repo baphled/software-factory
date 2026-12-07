@@ -4,7 +4,7 @@ set -euo pipefail
 # Disk guard: a full disk shows up as "build failed". The Go build cache is regenerable.
 free_kb=$(df --output=avail -k "$HOME" | tail -1 | tr -d " ")
 if [ "${free_kb:-0}" -lt 5000000 ]; then echo "ship: under 5 GB free on $HOME; cleaning the Go build cache" >&2; go clean -cache; fi
-P=$HOME/.cache/flowstate-pipeline; VENV=$HOME/Projects/software-factory/venv
+P=$HOME/.cache/flowstate-pipeline; VENV=$(python3 -I "$P/profile.py" home --worktree "$1")/venv  # the home's: FACTORY_HOME or <project>/.factory
 wt=$1; slug=$2; msg=$3; source=$4; mode=${5:-}
 A=$HOME/Dropbox/FlowState/Metadata/attempts/$slug; REF="dropbox:/FlowState/Metadata/attempts/$slug/admission.json"
 export TMPDIR=$(mktemp -d "$HOME/.cache/flowstate-scratch/ship.XXXXXX")

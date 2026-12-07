@@ -47,7 +47,7 @@ def main(argv):
         return 1
 
     github = admission_io.GitHub(common.REPOSITORY, common.github_token())
-    with open(os.path.join(common.BASE, "keys", "app.private-key.pem"), "rb") as handle:
+    with open(os.path.join(common.KEYS_DIR, "app.private-key.pem"), "rb") as handle:
         private_key = handle.read()
     credentials = app_credentials.AppCredentials(
         repository=common.REPOSITORY,

@@ -4,6 +4,10 @@ GitHub or the real ~/.cache or ~/Dropbox. A change to ship.sh changes these reco
 
 What the fixture gives it: `wt-ship`, a worktree on `feature/x` at `origin/next` with one edited file and one new
 page uncommitted, a message file, and a next that is green. The `make` stub commits when asked for `ai-commit`.
+
+The home in code (job 8): ship.sh asks the loader where the project's home is (`profile.py home --worktree`, the
+first trace line of every record; the loader's own git call is the second) and takes the virtualenv it puts on the
+path for the push from the home. Those two lines are the only change to these records.
 """
 import json
 import os
@@ -32,6 +36,8 @@ RED_RUN = json.dumps({"workflow_runs": [{"id": 7, "path": ".github/workflows/ci-
                                         "created_at": "2026-12-01T19:00:00Z",
                                         "html_url": "https://github.com/baphled/FlowState/actions/runs/7"}]})
 RED_JOB = json.dumps({"jobs": [{"name": "Test (macos-latest)", "conclusion": "failure"}]})
+LOOKUP = ('python3 -I ~/.cache/flowstate-pipeline/profile.py home --worktree ~/Projects/FlowState.git/wt-ship\n'
+          'git -C ~/Projects/FlowState.git/wt-ship rev-parse --path-format=absolute --git-common-dir')
 
 NORMAL = record("""\
 exit 0
@@ -49,6 +55,7 @@ HEAD=HEAD BASE=NEXT
 --- stderr
 --- trace
 ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi
+@LOOKUP@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -80,8 +87,8 @@ python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/flowstate-scra
 git diff --name-only NEXT HEAD
 git push -f -u origin feature/x
 git ls-remote origin refs/heads/feature/x
-""", RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD, BUILD_RECORD=BUILD_RECORD,
-    SHIP_SECURITY=SHIP_SECURITY)
+""", LOOKUP=LOOKUP, RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD,
+    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY)
 
 PUSH_REJECTED = record("""\
 exit 1
@@ -100,6 +107,7 @@ error: failed to push some refs to '~/Projects/origin.git'
 push failed (exit 1); full output in ~/.cache/flowstate-scratch/ship.XXXXXX/push.XXXXXX
 --- trace
 ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi
+@LOOKUP@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -130,8 +138,8 @@ golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/flowstate-scratch/ship.XXXXXX/security.XXXXXX/report
 git diff --name-only NEXT HEAD
 git push -f -u origin feature/x
-""", RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD, BUILD_RECORD=BUILD_RECORD,
-    SHIP_SECURITY=SHIP_SECURITY)
+""", LOOKUP=LOOKUP, RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD,
+    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY)
 
 COMMIT_FAILED = record("""\
 exit 1
@@ -143,6 +151,7 @@ ai-commit: FAIL (stub)
 commit failed
 --- trace
 ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi
+@LOOKUP@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -159,7 +168,7 @@ git -C ~/Projects/FlowState.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
 python3 -B scripts/check_test_contract.py --base NEXT --worktree
 make ai-commit FILE=~/msg.txt RECORD=~/Dropbox/FlowState/Metadata/attempts/fixture-packet/admission.json
 git rev-parse HEAD
-""", RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD)
+""", LOOKUP=LOOKUP, RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD)
 
 NEXT_RED = record("""\
 exit 1
@@ -171,6 +180,7 @@ NEXT IS RED at NEXT (https://github.com/baphled/FlowState/actions/runs/7):
 ship: next is red; not starting new work (see above)
 --- trace
 ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi
+@LOOKUP@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -180,7 +190,7 @@ gh api repos/baphled/FlowState/actions/runs?head_sha=NEXT&event=push&status=comp
 @RUNS_PARSE@
 gh api repos/baphled/FlowState/actions/runs/7/jobs?per_page=100
 @JOBS_PARSE@
-""", RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT)
+""", LOOKUP=LOOKUP, RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT)
 
 
 class ShipTest(HarnessTest):

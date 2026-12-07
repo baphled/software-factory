@@ -7,11 +7,13 @@ ends in APPROVAL1's own decision. It is skipped, naming the remedy, when neither
 `FLOWSTATE_SRC` nor the signer default points at such a worktree or when the Dropbox
 Plans directory is not synced. No test writes into Dropbox or into a worktree.
 
-`attest.py` imports FlowState's `scripts.review_signature` from `trusted-src/`, which only
-the live checkout holds: the tests read it from there, read-only, through
-`SOFTWARE_FACTORY_TRUSTED_SRC` (default: the live checkout's `trusted-src`).
+`attest.py` reads `trusted-src/` from the project's home (FACTORY_HOME, else `<project>/.factory` of the working
+directory's repository) and from nowhere else, so before the signer is imported this module makes a temporary
+project and its home, sets `FACTORY_HOME` to it for the process, and copies the pure modules the signer imports
+from the live checkout's `trusted-src` into it, read-only, through `SOFTWARE_FACTORY_TRUSTED_SRC`.
 """
 import argparse
+import atexit
 import hashlib
 import io
 import json
@@ -25,17 +27,64 @@ import unittest
 from unittest import mock
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# `attest.py` puts `BASE/trusted-src` on its own path, a folder only the live checkout holds. A linked
-# worktree names that checkout's copy instead; it is read, never written or linked into the worktree.
+# The home's trusted-src is made from the live checkout's copy (read-only), which only the live checkout holds.
 TRUSTED_SRC = os.path.abspath(os.path.expanduser(
     os.environ.get("SOFTWARE_FACTORY_TRUSTED_SRC") or "/home/baphled/Projects/software-factory/trusted-src"))
 if not os.path.isfile(os.path.join(TRUSTED_SRC, "scripts", "review_signature.py")):
     raise ImportError("SOFTWARE_FACTORY_TRUSTED_SRC must name the live checkout's trusted-src, which holds "
                       "scripts/review_signature.py; " + TRUSTED_SRC + " does not")
-sys.path.insert(0, os.path.join(BASE, "signers"))
-sys.path.insert(0, TRUSTED_SRC)
+HOME_MODULES = ("review_signature.py", "admission_metadata.py", "admission_transport.py")
 
-import attest  # noqa: E402  (binds FlowState's scripts.review_signature from trusted-src, read-only)
+
+def make_import_home():
+    """A temporary project with its home, and FACTORY_HOME naming it: what the signer needs to be importable.
+
+    The home is complete (mode 0700, a .gitignore holding *, source.toml naming the project's one commit) and
+    holds a copy of the modules the signer imports; it holds no key and no config.json, which every test makes
+    for itself. Both paths are module attributes, for the specs on the home itself. It lives as long as the
+    process (removed at exit): every later test module imports the same signer, which keeps its paths.
+    """
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="signer-import-home."))
+    atexit.register(shutil.rmtree, tmp, True)
+    project = os.path.join(tmp, "project")
+    os.mkdir(project)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "FACTORY_HOME"}
+    env.update(HOME=tmp, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", project, *args], env=env, check=True, capture_output=True
+                              ).stdout.decode().strip()
+    git("init", "-q", "-b", "main")
+    with open(os.path.join(project, "README.md"), "w", encoding="utf-8") as handle:
+        handle.write("# A temporary project\n")
+    git("add", "-A")
+    git("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+    home = os.path.join(project, ".factory")
+    os.mkdir(home, 0o700)
+    with open(os.path.join(home, ".gitignore"), "w", encoding="utf-8") as handle:
+        handle.write("*\n")
+    with open(os.path.join(home, "source.toml"), "w", encoding="utf-8") as handle:
+        handle.write('ref = "%s"\n' % git("rev-parse", "HEAD"))
+    for name in HOME_MODULES:
+        target = os.path.join(home, "trusted-src", "scripts", name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy(os.path.join(TRUSTED_SRC, "scripts", name), target)
+    previous = os.environ.get("FACTORY_HOME")
+    os.environ["FACTORY_HOME"] = home
+
+    def restore():
+        if previous is None:
+            os.environ.pop("FACTORY_HOME", None)
+        else:
+            os.environ["FACTORY_HOME"] = previous
+    atexit.register(restore)
+    return project, home
+
+
+IMPORT_PROJECT, IMPORT_HOME = make_import_home()
+sys.path.insert(0, os.path.join(BASE, "signers"))
+
+import attest  # noqa: E402  (binds FlowState's scripts.review_signature from the home's trusted-src, read-only)
 import plan_approval as pa  # noqa: E402
 import session_observation as so  # noqa: E402
 from scripts.review_signature import verify_signature  # noqa: E402
@@ -629,10 +678,11 @@ class KeygenTest(unittest.TestCase):
         self.assertIn("already exists", stdout.getvalue())
         self.assertEqual(read_bytes(self.key), before)
 
-    def test_default_paths_sit_beside_the_other_signer_keys(self):
-        self.assertEqual(pa.APPROVAL_KEY, os.path.join(BASE, "keys", "plan-approval.pem"))
-        self.assertEqual(pa.PUBLIC_KEY_HEX, os.path.join(BASE, "keys", "plan-approval.pub.hex"))
+    def test_default_paths_sit_in_the_projects_home_never_beside_the_script(self):
+        self.assertEqual(pa.APPROVAL_KEY, os.path.join(attest.common.PROJECT_HOME, "keys", "plan-approval.pem"))
+        self.assertEqual(pa.PUBLIC_KEY_HEX, os.path.join(attest.common.PROJECT_HOME, "keys", "plan-approval.pub.hex"))
         self.assertNotIn(pa.APPROVAL_KEY, (attest.REVIEW_KEY, attest.EXECUTION_KEY))
+        self.assertFalse(pa.APPROVAL_KEY.startswith(BASE), "a key is never looked for in the tool's folder")
 
 
 class ReviewerIdentityTest(unittest.TestCase):

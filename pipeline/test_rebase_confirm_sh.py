@@ -13,6 +13,10 @@ PYTHONPATH, as for pi-review.sh.
 
 Two lines of the trace race: the two sides of `git diff ... | git patch-id` log concurrently. The records put the
 diff first.
+
+The home in code (job 8) adds two lines after `ship.sh` in the four records that reach it: the loader call that
+finds the project's home (`profile.py home --worktree`, for the virtualenv ship.sh puts on the path) and the
+loader's own git call. Nothing else in them changed.
 """
 import hashlib
 import os
@@ -54,7 +58,11 @@ REBASE_PROMPT_SHA = "a30d6a1db98991943ebb5ca768064579a7a1daee559348444cd9b44f492
 
 BEFORE_SHIP = [ARGV, "git fetch -q origin next", "git rev-parse HEAD", "git log -1 --format=%P HEAD",
                "git rev-parse origin/next", "git diff OB OLD", "git patch-id --stable", SHIP]
-SHIP_TO_THE_COMMIT = [
+# ship.sh asks the loader where the project's home is (profile.py home --worktree, and the loader's own git call)
+# before anything else: the two lines the home in code (job 8) adds to the four records that reach ship.sh.
+LOOKUP = ["python3 -I ~/.cache/flowstate-pipeline/profile.py home --worktree ~/Projects/FlowState.git/wt-ship",
+          "git -C ~/Projects/FlowState.git/wt-ship rev-parse --path-format=absolute --git-common-dir"]
+SHIP_TO_THE_COMMIT = LOOKUP + [
     "git branch --show-current", "git fetch -q origin next", "git rev-parse origin/next",
     "git merge-base HEAD NEXT", "git add -A", "git diff --cached --binary HEAD", "git reset -q --hard HEAD",
     "git rebase -q NEXT", "git reset -q --soft NEXT", "git rev-parse HEAD", "git add -A",

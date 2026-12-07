@@ -13,6 +13,11 @@ before any key touches data: a claimed session that does not exist locally,
 or whose transcript never references the candidate head SHA / PR number,
 fails loudly and nothing is signed. Records are written into the Dropbox
 Metadata attempts tree and must exist there before admission runs.
+
+Keys, config.json, trusted-src/ and state/ are read from the project's home
+(FACTORY_HOME, else <project>/.factory of the repository the signer runs in;
+install.sh --project makes it) and from nowhere else: without a home the
+signer stops before anything is read, naming the home and the fix.
 """
 import argparse
 import hashlib
@@ -21,18 +26,17 @@ import os
 import sys
 import time
 
-BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the code folder: runner/, pipeline/ and signers/
 sys.path.insert(0, os.path.join(BASE, "runner"))
-sys.path.insert(0, os.path.join(BASE, "trusted-src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import common  # noqa: E402
+import common  # noqa: E402  (finds the home and puts its trusted-src on the path, or stops here)
 import session_observation  # noqa: E402
 from scripts.review_signature import canonical_payload  # noqa: E402
 from scripts.review_signature import verify_signature  # noqa: E402
 
-REVIEW_KEY = os.path.join(BASE, "keys", "review-attestor.pem")
-EXECUTION_KEY = os.path.join(BASE, "keys", "execution-authority.pem")
+REVIEW_KEY = os.path.join(common.KEYS_DIR, "review-attestor.pem")
+EXECUTION_KEY = os.path.join(common.KEYS_DIR, "execution-authority.pem")
 META_ATTEMPTS = os.path.join(common.META_ROOT, "FlowState", "Metadata", "attempts")
 
 

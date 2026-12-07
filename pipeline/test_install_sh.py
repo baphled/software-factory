@@ -8,10 +8,18 @@ What the fixture gives it: `~/tmp/src/` with a copy of install.sh, `one.sh`, `tw
 and a `notes.txt` it never looks at; `~/tmp/dest/` as the destination. The `date` stub answers 2026-12-07, so the
 backup folder's name is the same every run. `readlink`, `cmp`, `mkdir`, `cp` and `ln` are the real ones and leave no
 trace line.
+
+`--project` (the runtime home of plan section 3) is recorded in InstallProjectTest: `install.sh --project DIR
+--profile-ref REF [--profile-path PATH]` makes `<project>/.factory` (mode 0700, a .gitignore holding `*`, a
+source.toml) and nothing else; the project is found by the loader (`profile.py home --worktree DIR`), so the
+same run covers a bare repository and a plain checkout. The script refuses to run from a linked worktree unless
+PIPELINE_DIR is set, as the tests of the link mode do.
 """
 import os
 import shutil
+import stat
 import subprocess
+import sys
 import unittest
 
 from test_support import HERE, HarnessTest, Run, record
@@ -81,7 +89,7 @@ USAGE = record("""\
 exit 2
 --- stdout
 --- stderr
-usage: install.sh [--force]
+usage: install.sh [--force] | install.sh --project DIR --profile-ref REF [--profile-path PATH]
 --- trace
 bash ~/tmp/src/install.sh --bogus
 """)
@@ -160,6 +168,245 @@ class InstallTest(HarnessTest):
     def test_an_unknown_argument_is_usage_and_exit_two(self):
         self.assertEqual(self.install("--bogus").pin(), USAGE)
         self.assertEqual(os.path.exists(self.dest), False)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+# The script's own folder (~/tmp/src) is no repository, so its one git call fails quietly and it is not a linked
+# worktree; the loader's call then finds the project's common dir.
+SRC_TRACE = ["git -C ~/tmp/src rev-parse --path-format=absolute --git-common-dir --git-dir"]
+LOOKUP_TRACE = ["python3 -I ~/tmp/src/profile.py home --worktree ~/Projects/FlowState.git",
+                "git -C ~/Projects/FlowState.git rev-parse --path-format=absolute --git-common-dir"]
+BARE_ARGS = "bash ~/tmp/src/install.sh --project ~/Projects/FlowState.git --profile-ref refs/remotes/origin/next"
+HOME_CREATED = record("""\
+exit 0
+--- stdout
+created   home ~/Projects/FlowState.git/.factory
+wrote     ~/Projects/FlowState.git/.factory/.gitignore
+wrote     ~/Projects/FlowState.git/.factory/source.toml
+--- stderr
+--- trace
+@BASH@
+@SRC@
+@LOOKUP@
+""", BASH=BARE_ARGS, SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE))
+HOME_AGAIN = record("""\
+exit 0
+--- stdout
+ok        home ~/Projects/FlowState.git/.factory
+ok        ~/Projects/FlowState.git/.factory/.gitignore
+ok        ~/Projects/FlowState.git/.factory/source.toml
+--- stderr
+--- trace
+@BASH@
+@SRC@
+@LOOKUP@
+""", BASH=BARE_ARGS, SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE))
+HOME_DIFFERS = record("""\
+exit 1
+--- stdout
+ok        home ~/Projects/FlowState.git/.factory
+ok        ~/Projects/FlowState.git/.factory/.gitignore
+--- stderr
+install: ~/Projects/FlowState.git/.factory/source.toml exists and differs; change the ref by hand (nothing was overwritten)
+--- trace
+@BASH@
+@SRC@
+@LOOKUP@
+""", BASH=BARE_ARGS.replace("refs/remotes/origin/next", "MAIN"), SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE))
+HOME_MODE = ("exit 1\n--- stdout\n--- stderr\ninstall: home ~/Projects/FlowState.git/.factory has mode 755: chmod 700 it\n"
+             "--- trace\n@BASH@\n@SRC@\n@LOOKUP@\n")
+USAGE_LINE = USAGE.split("--- stderr\n")[1].split("\n--- trace")[0] + "\n"
+LINKED = ("install: ~/Projects/FlowState.git/wt-tool/pipeline is a linked worktree: install.sh runs from the live "
+          "checkout and never from a feature worktree\n")
+GOOD = ("--project", "~/Projects/FlowState.git", "--profile-ref", "refs/remotes/origin/next")
+
+
+class InstallProjectTest(HarnessTest):
+    """--project on the fixture's bare repository (the home in the bare root, inside no worktree) and on a plain checkout.
+
+    The copy of install.sh runs as the owner runs it, from its folder with PIPELINE_DIR unset; `~/tmp/src` is no
+    repository, so the script's check of its own folder finds no linked worktree and it goes on. The fixture's
+    home (the virtualenv stub of attest.sh and ship.sh) is removed first, so each test starts with no home.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.src = os.path.join(self.h.home, "tmp", "src")
+        os.makedirs(self.src)
+        for name in ("install.sh", "profile.py"):
+            shutil.copy(os.path.join(HERE, name), self.src)
+        self.home = self.h.factory
+        shutil.rmtree(self.home)
+
+    def install(self, *args, **extra):
+        """Run the copy of install.sh under the temporary HOME with a clean environment, PIPELINE_DIR unset unless named."""
+        process = subprocess.run([os.path.join(self.h.home, "bin", "bash"), os.path.join(self.src, "install.sh"),
+                                  *args], cwd=self.h.home, env=self.h.env(**extra), capture_output=True, text=True,
+                                 timeout=60)
+        run = Run(self.h, process)
+        self.h.forget_trace()
+        return run
+
+    def bare(self, *args):
+        """install.sh --project on the fixture's bare repository, named by its real path."""
+        return self.install("--project", self.h.root, *args)
+
+    def contents(self, home):
+        return {name: read(os.path.join(home, name)) for name in sorted(os.listdir(home))}
+
+    def test_a_bare_repository_gets_a_home_in_its_root_that_git_never_shows_and_the_loader_accepts(self):
+        run = self.bare("--profile-ref", "refs/remotes/origin/next")
+        self.assertEqual(run.pin(), HOME_CREATED)
+        self.assertEqual((mode(self.home), self.contents(self.home)),
+                         (0o700, {".gitignore": "*\n", "source.toml": 'ref = "refs/remotes/origin/next"\n'}))
+        self.assertEqual(os.path.exists(os.path.join(self.home, "keys")), False, "no keys/ is made: the move brings it")
+        self.assertEqual(self.h.git(self.h.main_wt, "status", "--porcelain"), "")  # wt-ship holds the change to ship
+        self.assertEqual(self.h.git(self.h.main_wt, "ls-files", "--", ".factory"), "")
+        # What install.sh made is a home the loader's check accepts (the fetch is from the fixture's local origin).
+        check = subprocess.run([sys.executable, "-I", os.path.join(self.src, "profile.py"), "check", "--home-only",
+                                "--worktree", self.h.wt], env=self.h.env(), capture_output=True, text=True)
+        lines = check.stdout.splitlines()
+        self.assertEqual((check.returncode, check.stderr), (0, ""))
+        self.assertEqual(lines[0], "home: " + self.home)
+        self.assertEqual(lines[1], "layout: bare (%s), common dir %s" % (self.h.root, self.h.root))
+        self.assertIn("keys: %s (missing)" % os.path.join(self.home, "keys"), lines)
+
+    def test_a_second_run_changes_nothing_and_a_different_ref_is_refused_with_the_file_untouched(self):
+        self.bare("--profile-ref", "refs/remotes/origin/next")
+        before = {name: os.stat(os.path.join(self.home, name)).st_mtime_ns for name in os.listdir(self.home)}
+        self.assertEqual(self.bare("--profile-ref", "refs/remotes/origin/next").pin(), HOME_AGAIN)
+        self.assertEqual({name: os.stat(os.path.join(self.home, name)).st_mtime_ns for name in os.listdir(self.home)},
+                         before)
+        run = self.bare("--profile-ref", self.h.main_sha)
+        self.assertEqual(run.pin(), HOME_DIFFERS)
+        self.assertEqual(read(os.path.join(self.home, "source.toml")), 'ref = "refs/remotes/origin/next"\n')
+
+    def test_a_home_of_another_mode_is_refused_and_left_alone(self):
+        os.mkdir(self.home, 0o755)
+        os.chmod(self.home, 0o755)
+        run = self.bare("--profile-ref", "refs/remotes/origin/next")
+        self.assertEqual(run.pin(), record(HOME_MODE, BASH=BARE_ARGS, SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE)))
+        self.assertEqual((mode(self.home), os.listdir(self.home)), (0o755, []))
+
+    def test_a_plain_checkout_gets_its_home_in_the_checkout_root_with_the_profile_path(self):
+        plain = os.path.join(self.h.home, "Projects", "plain")
+        self.h.git(self.h.home, "init", "-q", "-b", "main", plain)
+        self.h._write("Projects/plain/README.md", "# Plain\n")
+        self.h.git(plain, "add", "-A")
+        self.h.git(plain, "commit", "-q", "-m", "one")
+        head = self.h.git(plain, "rev-parse", "HEAD")
+        self.h.names["PLAIN"] = head
+        run = self.install("--project", plain, "--profile-ref", head, "--profile-path", "profiles/factory.toml")
+        self.assertEqual((run.code, run.stderr), (0, ""), run.pin())
+        self.assertEqual(run.stdout, "created   home ~/Projects/plain/.factory\nwrote     ~/Projects/plain/.factory"
+                         "/.gitignore\nwrote     ~/Projects/plain/.factory/source.toml\n")
+        self.assertEqual(run.trace, ["bash ~/tmp/src/install.sh --project ~/Projects/plain --profile-ref PLAIN "
+                                     "--profile-path profiles/factory.toml", SRC_TRACE[0],
+                                     "python3 -I ~/tmp/src/profile.py home --worktree ~/Projects/plain",
+                                     "git -C ~/Projects/plain rev-parse --path-format=absolute --git-common-dir"])
+        home = os.path.join(plain, ".factory")
+        self.assertEqual((mode(home), self.contents(home)),
+                         (0o700, {".gitignore": "*\n", "source.toml": 'ref = "%s"\npath = "profiles/factory.toml"\n'
+                                                                    % head}))
+        self.assertEqual(self.h.git(plain, "check-ignore", "-q", ".factory/x"), "")
+        self.assertEqual(self.h.git(plain, "status", "--porcelain"), "")
+
+    def test_a_quote_in_a_branch_name_is_written_as_toml_escapes_it_and_the_second_run_agrees(self):
+        ref = 'refs/remotes/origin/feat"x'  # a quote: a branch name the loader admits, not a TOML string as is
+        self.bare("--profile-ref", ref)
+        self.assertEqual(read(os.path.join(self.home, "source.toml")), 'ref = "refs/remotes/origin/feat\\"x"\n')
+        again = self.bare("--profile-ref", ref)  # the same file: nothing was rewritten
+        self.assertEqual(again.pin(), HOME_AGAIN.replace("--profile-ref refs/remotes/origin/next", "--profile-ref " + ref))
+        self.assertEqual(again.code, 0)
+        loader = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import "
+                                "profile; print(profile.read_source(sys.argv[2])[0])", self.src, self.home],
+                                env=self.h.env(), capture_output=True, text=True)
+        self.assertEqual((loader.returncode, loader.stdout), (0, ref + "\n"), loader.stderr)
+
+    def test_a_control_character_in_the_ref_is_refused(self):
+        run = self.bare("--profile-ref", "refs/remotes/origin/next\x01")
+        self.assertEqual((run.code, run.stdout), (2, ""))
+        self.assertIn("is refused", run.stderr)
+        self.assertEqual(os.path.exists(self.home), False)
+
+    def test_a_ref_or_path_of_the_wrong_shape_is_refused_before_the_home_is_made(self):
+        cases = (("--project", self.h.root, "--profile-ref", "HEAD"),
+                 ("--project", self.h.root, "--profile-ref", "refs/heads/next"),
+                 ("--project", self.h.root, "--profile-ref", "next"),
+                 ("--project", self.h.root, "--profile-ref", "refs/remotes/origin/next/x y"),
+                 ("--project", self.h.root, "--profile-ref", "refs/remotes/origin/next", "--profile-path", "/abs"),
+                 ("--project", self.h.root, "--profile-ref", "refs/remotes/origin/next", "--profile-path", "a/../b"))
+        for args, refused in zip(cases, ("--profile-ref HEAD", "--profile-ref refs/heads/next", "--profile-ref next",
+                                         "--profile-ref refs/remotes/origin/next/x y", "--profile-path /abs",
+                                         "--profile-path a/../b")):
+            with self.subTest(args=args):
+                run = self.install(*args)
+                self.assertEqual((run.code, run.stdout), (2, ""))
+                self.assertEqual(run.stderr, "install: %s is refused: %s\n" % (
+                    refused, "a relative path inside the repository" if "path" in refused
+                    else "a 40-hex commit id or refs/remotes/<remote>/<branch>"))
+                self.assertEqual(run.trace, ["bash ~/tmp/src/install.sh " + " ".join(
+                    arg.replace(self.h.home, "~") for arg in args)] + SRC_TRACE)
+                self.assertEqual(os.path.exists(self.home), False)
+
+    def test_project_without_a_ref_or_with_force_is_usage_and_nothing_is_made(self):
+        cases = (("--project", self.h.root),
+                 ("--project", self.h.root, "--force", "--profile-ref", "refs/remotes/origin/next"),
+                 ("--project", self.h.root, "--profile-ref", "refs/remotes/origin/next", "--force"),
+                 ("--project", self.h.root, "--profile-ref", "refs/remotes/origin/next", "--profile-path"),
+                 ("--profile-ref", "refs/remotes/origin/next"),
+                 ("--project", self.h.root, "--profile-ref"))
+        for args in cases:
+            with self.subTest(args=args):
+                run = self.install(*args)
+                self.assertEqual((run.code, run.stdout), (2, ""))
+                self.assertEqual(run.stderr, USAGE_LINE)
+                self.assertEqual(run.trace, ["bash ~/tmp/src/install.sh " + " ".join(
+                    arg.replace(self.h.home, "~") for arg in args)] + SRC_TRACE)
+                self.assertEqual(os.path.exists(self.home), False)
+
+    def test_a_folder_that_is_no_repository_is_refused_by_the_loader(self):
+        run = self.install("--project", os.path.join(self.h.home, "tmp"), "--profile-ref", "refs/remotes/origin/next")
+        self.assertEqual((run.code, run.stdout), (4, ""))
+        self.assertIn("profile: ~/tmp is not a git worktree: fatal: not a git repository", run.stderr)
+        self.assertEqual(os.path.exists(self.home), False)
+
+    def test_from_a_linked_worktree_the_script_refuses_unless_pipeline_dir_is_set(self):
+        wt = os.path.join(self.h.root, "wt-tool")
+        self.h.git(self.h.root, "worktree", "add", "-q", "-b", "tool", wt, "origin/next")
+        scripts = os.path.join(wt, "pipeline")
+        os.makedirs(scripts)
+        for name in ("install.sh", "profile.py"):
+            shutil.copy(os.path.join(HERE, name), scripts)
+        for name in ("one.sh", "two.py"):
+            self.h._write("Projects/FlowState.git/wt-tool/pipeline/" + name, FILES[name])
+        script = os.path.join(scripts, "install.sh")
+        bash = os.path.join(self.h.home, "bin", "bash")
+        dest = os.path.join(self.h.home, ".cache", "flowstate-pipeline")
+        before = sorted(os.listdir(dest))
+        run = Run(self.h, subprocess.run([bash, script], cwd=self.h.home, env=self.h.env(), capture_output=True,
+                                        text=True, timeout=60))
+        self.h.forget_trace()
+        self.assertEqual((run.code, run.stdout), (2, ""))
+        self.assertEqual(run.stderr, LINKED)
+        self.assertEqual(run.trace, ["bash ~/Projects/FlowState.git/wt-tool/pipeline/install.sh",
+                                     "git -C ~/Projects/FlowState.git/wt-tool/pipeline rev-parse "
+                                     "--path-format=absolute --git-common-dir --git-dir"])
+        self.assertEqual(sorted(os.listdir(dest)), before)
+        # With PIPELINE_DIR, as the tests of the link mode do, the same copy links into the named folder.
+        target = os.path.join(self.h.home, "tmp", "dest-tool")
+        process = subprocess.run([bash, script], cwd=self.h.home, env=self.h.env(PIPELINE_DIR=target),
+                                 capture_output=True, text=True, timeout=60)
+        self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
+        self.assertEqual(sorted(os.listdir(target)), ["one.sh", "profile.py", "two.py"])
 
 
 if __name__ == "__main__":
