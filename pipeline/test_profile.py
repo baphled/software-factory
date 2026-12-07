@@ -353,6 +353,16 @@ env = { FACTORY_X = "1" }
         self.assertIn('FACTORY_DOCS_COLUMNS=120\n', result.stdout)
         self.assertFalse([line for line in result.stdout.splitlines() if line.startswith('FACTORY_GATES')])
 
+    def test_the_keys_added_for_the_flowstate_fixture_reach_the_shell(self):
+        self.push(fixture_text().replace('push = {}', 'push = { argv = ["git", "push", "$FACTORY_BRANCH"], output = "quiet" }'))
+        result = self.loader('env')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for line in ("FACTORY_EVIDENCE_PLAN_VALIDATOR=validate_plan.py\n", 'FACTORY_EVIDENCE_PLAN_INDEX=PLAN-INDEX.md\n',
+                     "FACTORY_EVIDENCE_PACKETS_HEADING='## 9. '\n", "FACTORY_COMMANDS_PUSH_ARGV=(git push '$FACTORY_BRANCH')\n",
+                     'FACTORY_COMMANDS_PUSH_OUTPUT=quiet\n', 'FACTORY_COMMANDS_RELEASE_DRY_RUN_ARGV=()\n',
+                     'FACTORY_REVIEW_THINKING=high\n'):
+            self.assertIn(line, result.stdout)
+
     def test_integers_reach_the_shell_as_numbers_not_booleans(self):
         self.push(fixture_text().replace('review_timeout = 1500', 'review_timeout = 1'))  # 1 is not true
         self.assertEqual(self.load()['review']['review_timeout'], 1)
@@ -472,6 +482,22 @@ class SchemaTest(RepoTestCase):
     def test_a_missing_key_is_refused_by_name(self):
         self.refused(drop_line(fixture_text(), 'slug = '), "missing key 'repository.slug'")
         self.refused(drop_line(fixture_text(), 'publisher = '), "missing key 'services.publisher'")
+        self.refused(drop_line(fixture_text(), 'plan_validator = '), "missing key 'evidence.plan_validator'")
+
+    def test_the_keys_added_for_the_flowstate_fixture_are_required_and_typed(self):
+        """plan_validator, plan_index and packets_heading (evidence); push and release_dry_run (commands); thinking,
+        bot_reviewer and bot_intro (review): each is required, and a wrong type is refused naming it."""
+        for prefix, key in (('plan_index = ', 'evidence.plan_index'), ('packets_heading = ', 'evidence.packets_heading'),
+                            ('push = {}', 'commands.push'), ('release_dry_run = {}', 'commands.release_dry_run'),
+                            ('thinking = ', 'review.thinking'), ('bot_reviewer = ', 'review.bot_reviewer'),
+                            ('bot_intro = ', 'review.bot_intro')):
+            with self.subTest(key=key):
+                self.refused(drop_line(fixture_text(), prefix), "missing key '%s'" % key)
+        self.refused(fixture_text().replace('thinking = "high"', 'thinking = 1'), 'review.thinking')
+        self.refused(fixture_text().replace('push = {}', 'push = { output = "quiet" }'), 'commands.push.argv')
+        self.refused(fixture_text().replace('release_dry_run = {}', 'release_dry_run = 1'), 'commands.release_dry_run')
+        self.refused(fixture_text().replace('plan_validator = "validate_plan.py"', 'plan_validator = "../x"'),
+                     'evidence.plan_validator')
 
     def test_every_error_is_named_not_only_the_first(self):
         text = drop_line(fixture_text(), 'slug = ').replace('schema = "factory-profile-v1"',
