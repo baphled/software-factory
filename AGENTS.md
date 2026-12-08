@@ -10,15 +10,26 @@ This tool's plan, its stage contracts and one folder per change live outside the
 `~/Dropbox/software-factory/`. Start there: read its `AGENTS.md`, then run `python3 -I _tools/status.py` in it.
 Every change here is one job in that workspace, made and checked by the stages it names.
 
-## Route by task
+## Route by what just happened
+
+| If | Read |
+|---|---|
+| a change sits uncommitted in a worktree | [01 precheck](stages/01-precheck.md), then [02 ship](stages/02-ship.md) |
+| the branch is pushed; its pull request is to be opened, or its review checked or redone | [03 the pull request and its review](stages/03-open-pr.md) |
+| `next` moved under an approved pull request | [04 rebase confirmation](stages/04-rebase-confirm.md) |
+| the review said APPROVE | [05 attest](stages/05-attest.md) |
+| ship stopped: `next` is red | [02 ship](stages/02-ship.md), its repair variable |
+| the merge wait stopped (exit 2 to 6) | [06 wait for the merge](stages/06-wait-merge.md) |
+| a delivery merged, or a release is due | [07 release](stages/07-release.md) |
+
+## Reference by task
 
 | Task | Read |
 |---|---|
-| What a pipeline step does | the script's header line under `pipeline/`, then the script |
+| What a pipeline step does, or changing its script | its page under `stages/`; then the script's header line and the script; for a change, its test beside it (`pipeline/test_*.py`) first |
 | Installing the scripts, giving a project its profile | `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py`, its docstring |
-| Changing a script | its test beside it (`pipeline/test_*.py`); the test first |
 | The signer | `signers/attest.py`, its docstring |
-| Releasing | `make release`, run by hand from the release worktree: the `release` comment in `Makefile`, then `pipeline/release_cli.py`, its docstring; the rules below |
+| Releasing | `make release`: [07 release](stages/07-release.md) first, then `pipeline/release_cli.py`, its docstring; the rules below |
 | Model lanes and rate limits | the `provider-lanes` skill |
 
 ## The rules
