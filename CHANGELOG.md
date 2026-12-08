@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.1.1](https://github.com/baphled/software-factory/compare/v1.1.0...v1.1.1) (2026-12-08)
+
+### Bug Fixes
+
+* **pipeline:** match the release workflow's name without regard to case ([#3](https://github.com/baphled/software-factory/issues/3)) ([2a5d1e0](https://github.com/baphled/software-factory/commit/2a5d1e0d6d3fe605271df735d9e1060f1e6b9388))
+* **signers:** quote the home path and refuse a mismatched project home ([#4](https://github.com/baphled/software-factory/issues/4)) ([283b69e](https://github.com/baphled/software-factory/commit/283b69ef3cc0d614faef777c1229ceda2ee304bb))
+
 ## [1.1.0](https://github.com/baphled/software-factory/compare/v1.0.0...v1.1.0) (2026-12-08)
 
 ### Features
