@@ -214,5 +214,17 @@ class AttestTest(HarnessTest):
                              "agent-review-%s.json\n" % self.h.next_sha)
 
 
+class SpacedHomeTest(HarnessTest):
+    """A home whose path holds a space (the loader refuses one itself: test_support.spaced_home stands the loader in
+    to answer it): the signer's Python and the signer are each passed as one word, and the run is the normal one."""
+
+    def test_the_signer_runs_as_one_word_from_a_home_whose_path_holds_a_space(self):
+        home = test_support.spaced_home(self.h)
+        a = self.h.attempt
+        run = self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002",
+                         a + "/findings.json", "No findings", "nothing was run", a + "/body.md", SPACED_HOME=home)
+        self.assertEqual(run.pin(), NORMAL)
+
+
 if __name__ == "__main__":
     unittest.main()
