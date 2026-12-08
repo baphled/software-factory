@@ -1,12 +1,16 @@
 # 02_ship - commit through the project's commit command, rebuild the admission record, gate, push
 
 One job: the change is committed on its branch and pushed, with the admission record the push's hook reads.
-Command: `pipeline/ship.sh WORKTREE SLUG MSGFILE SOURCE [amend]`.
+Command: `pipeline/ship.sh WORKTREE SLUG MSGFILE SOURCE [amend]`. A new delivery starts with
+`pipeline/new-delivery.sh SLUG [WORKTREE]`, which copies `templates/` into `W` as `$W/SLUG-msg.txt` (this page),
+`-body.md` and `-task.txt` (stage 03) and `-findings.json` (stage 05), refusing to overwrite; `delivery_status.py`
+says which step each delivery in `W` is at, from the files alone.
 
 ## Inputs
 - Arguments: the worktree, HEAD at `origin/next` (after stage 01); SLUG, the delivery's name; the message file;
   SOURCE, the record's attribution label; `amend` for an in-flight pull request.
-- Files: the evidence pack sealed and every required read present (else no record is built);
+- Files: the message file (`$W/$slug-msg.txt`, from `new-delivery.sh`); the evidence pack sealed and every
+  required read present (else no record is built);
   `<attempts>/SLUG/packet.json` when the delivery has a packet.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK,TOOLS,SCRATCH}`,
   `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`, `FACTORY_RECORDS_ADMISSION_FILE`, `FACTORY_REPOSITORY_SLUG`,

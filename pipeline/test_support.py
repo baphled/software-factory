@@ -438,6 +438,7 @@ class Harness:
         scripts = os.path.join(self.tool, "pipeline")
         os.makedirs(scripts)
         shutil.copytree(os.path.join(HERE, "testdata"), os.path.join(scripts, "testdata"))
+        shutil.copytree(os.path.join(os.path.dirname(HERE), "templates"), os.path.join(self.tool, "templates"))
         for name in sorted(os.listdir(HERE)):
             if name.startswith("test_") or name in ("testdata", "__pycache__"):
                 continue

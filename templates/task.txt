@@ -1,0 +1,9 @@
+Context: <where the change lives (files, functions) and what it did before, in three or four lines. open-pr.sh puts
+this file into the review prompt after the scope line, so write it for a reviewer who has not seen the job.>
+
+Verify, with file:line evidence:
+1. <the first claim the change makes, as something a reviewer can confirm in the diff or by running a command>
+2. <the second claim>
+3. Nothing else changed: the diff holds only what the body says.
+
+Out of scope: <what the reviewer should not spend time on>.

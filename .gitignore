@@ -27,6 +27,9 @@
 # The stage pages, one per delivery step (the contracts AGENTS.md routes to): allow the folder and its pages.
 !stages/
 !stages/*.md
+# The blank glue files new-delivery.sh copies for a new delivery.
+!templates/
+!templates/*
 !.github/
 !.github/workflows/
 !.github/workflows/*.yml
