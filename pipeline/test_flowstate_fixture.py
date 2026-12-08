@@ -21,7 +21,7 @@ ROOT = os.path.dirname(HERE)
 LOADER = os.path.join(HERE, 'profile.py')
 FIXTURE = os.path.join(HERE, 'testdata', 'flowstate-profile.toml')
 NEW_FILES = ('pipeline/testdata/flowstate-profile.toml', 'pipeline/test_flowstate_fixture.py')
-SHA256 = '12b63555645529ba3a0a8249f45ae80f4c3f11609a51a6ae331faa328c1d48a5'  # the fixture's sha256, pinned at this landing
+SHA256 = '6c852e1ec632794ccf1773ab95fb28ba9d3f474553e6ebbe1d0b551bbc08adf1'  # the fixture's sha256, pinned at this landing
 COLOUR = r"sed 's/\x1b\[[0-9;]*m//g'"
 REAL_FAILURE = r'\[FAIL\]|^--- FAIL|^FAIL\b|panic:|\.go:[0-9]+:[0-9]+: |^make: \*\*\*|DATA RACE'
 INFRASTRUCTURE = ('runner has received a shutdown signal|lost communication|exceeded the maximum execution time|'
@@ -74,7 +74,6 @@ EXACT = [
     ('review.rebase_agent', 'pipeline/rebase-confirm.sh', 'QA-Engineer'),
     ('source.modules[0]', 'signers/plan_approval.py', 'scripts/reconcile_records.py'),
     ('source.modules[1]', 'signers/plan_approval.py', 'scripts/review_signature.py'),
-    ('source.worktree', 'signers/plan_approval.py', '/home/baphled/Projects/FlowState.git/wt-recon-gate'),
     ('docs.citation', 'pipeline/docs_precheck.py', r'`((?:[\w./-]+/)?[\w-]+\.go):(\d+)(?:-(\d+))?`'),
     ('docs.pr_number', 'pipeline/docs_precheck.py', r'(?:Merged in|built in|Built \(|in) #(\d+)'),
     ('app.name', 'app_manifest_flow.py', 'FlowState Merge Admission'),
@@ -314,6 +313,10 @@ STRUCTURAL = {
     'paths.keys': ('', "the keys move to <home>/keys (plan section 3); the key paths in the scripts are the tool's, "
                        'not the project\'s'),
     'commands.push_env': ({}, 'records_env names the records file, which the tool sets; the hooks need no other variable'),
+    'source.worktree': ('/home/baphled/Projects/FlowState.git/.factory/trusted-src',
+                        "the home's trusted-src (<project>/.factory/trusted-src), the checkout runner/common.py moves to "
+                        "the project's latest origin/next before the signer imports from it; the loader finds the home, so "
+                        'no script holds the path as a literal (the hand-set worktree it named was retired)'),
 }
 for _row in GATES:
     STRUCTURAL['gates[%d].phase' % _row['i']] = (_row['phase'], 'which script runs it, and when: ' + _row['script'])

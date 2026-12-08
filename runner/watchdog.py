@@ -43,7 +43,7 @@ def latest_status(github, sha, context, bot_login):
 
 def main():
     config = common.load_config()
-    common.pinned_source(config)
+    common.source_scripts(config)
     sys.path.insert(0, common.PINNED_SRC)
     import scripts.admission_io as admission_io
     import scripts.status_issuer as status_issuer

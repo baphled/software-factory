@@ -2,7 +2,9 @@
 """Admit one candidate PR and, only after verified evidence, squash-merge it.
 
 Sequence (fail closed at every step):
-  1. Verify the pinned admission source is exactly origin/next.
+  1. The trusted source is the project's latest origin/next: runner/common.py
+     fetches it and moves the home's trusted-src there before anything is
+     imported from it.
   2. Publish flowstate/merge-admission pending and acquire a merge lease.
   3. admission_io.execute(): full evidence revalidation (Dropbox review record,
      signed review + separately signed observed execution receipt, candidate
@@ -39,7 +41,7 @@ def main(argv):
         return 2
 
     config = common.load_config()
-    script_dir = common.pinned_source(config)
+    script_dir = common.source_scripts(config)
     sys.path.insert(0, common.PINNED_SRC)
     import scripts.admission_io as admission_io
     import scripts.status_issuer as status_issuer

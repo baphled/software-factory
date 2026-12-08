@@ -24,7 +24,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-import test_attest_plan_approval as spec  # noqa: E402  (the signer fixture; also puts the home's trusted-src on the path)
+import test_attest_plan_approval as spec  # noqa: E402  (the signer fixture; the home's trusted-src is a worktree)
 
 import attest  # noqa: E402
 import plan_approval as pa  # noqa: E402
@@ -33,7 +33,7 @@ from scripts import review_signature  # noqa: E402
 from scripts.review_signature import verify_signature  # noqa: E402
 
 TOOL = spec.BASE
-HOME_MODULES = ("review_signature.py", "admission_metadata.py", "admission_transport.py")
+HOME_MODULES = spec.HOME_MODULES
 RUNTIME_FILES = ("signers/attest.py", "signers/plan_approval.py", "signers/session_observation.py",
                  "runner/common.py", "runner/admit.py", "runner/watchdog.py", "pipeline/profile.py",
                  "pipeline/install.sh")
@@ -76,16 +76,13 @@ def key_id(public_hex):
 
 
 def config(review_public, execution_public):
-    """A config.json of the shape runner/common.py load_config requires; the public keys are the test keys'."""
+    """A config.json of the shape runner/common.py load_config requires; the public keys are the test keys'. The
+    retired `source_sha` pin is still in it, as the real one is: it is read by nothing."""
     return json.dumps({"repository": "baphled/FlowState", "repository_id": "R", "app_id": 1, "installation_id": 2,
                        "source_sha": BASE_SHA, "review_key": review_public, "execution_key": execution_public})
 
 
-def git_env(home):
-    """A hermetic git: no global or system config, so no signing and no hooks of this workstation."""
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "FACTORY_HOME"}
-    env.update(HOME=home, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
-    return env
+git_env = spec.git_env
 
 
 def mint_keys(folder, keys):
@@ -95,12 +92,7 @@ def mint_keys(folder, keys):
     return {name: spec.mint(os.path.join(folder, name), seed) for name, seed in keys}
 
 
-def copy_modules(source, target):
-    """The pure modules the signer imports from trusted-src, copied read-only from one checkout into another."""
-    for name in HOME_MODULES:
-        target_file = os.path.join(target, "scripts", name)
-        os.makedirs(os.path.dirname(target_file), exist_ok=True)
-        shutil.copy(os.path.join(source, "scripts", name), target_file)
+copy_modules = spec.copy_modules
 
 
 class SignerHomeTest(unittest.TestCase):
@@ -178,11 +170,17 @@ class SignerHomeTest(unittest.TestCase):
                               "--profile-ref", ref], capture_output=True, text=True,
                              env=git_env(self.user_home), timeout=120)
         self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout + run.stderr)
+        self.home_project = project
         return os.path.join(project, ".factory")
 
-    def move_runtime_files_in(self, home):
-        """What the move does: trusted-src, keys (0700) and config.json land in the home; the public hex by key."""
-        copy_modules(spec.TRUSTED_SRC, os.path.join(home, "trusted-src"))
+    def move_runtime_files_in(self, home, project=None, linked=True):
+        """What the move does: trusted-src, keys (0700) and config.json land in the home; the public hex by key.
+        trusted-src is a worktree of PROJECT (the one the home was made for) at origin/next; a plain copy stands
+        in only where the home is refused before the source is looked at."""
+        if linked:
+            spec.link_trusted_source(project or self.home_project, home, self.user_home)
+        else:
+            copy_modules(spec.TRUSTED_SRC, os.path.join(home, "trusted-src"))
         public = mint_keys(os.path.join(home, "keys"), HOME_KEYS)
         write(os.path.join(home, "config.json"),
               config(public["review-attestor.pem"], public["execution-authority.pem"]))
@@ -324,7 +322,7 @@ class SignerHomeTest(unittest.TestCase):
         self.copy_tool(decoys=False)
         bare, worktree, head = self.bare_project("FlowState.git")
         inside = os.path.join(worktree, ".factory")  # complete, but where `git add -A` runs and agents work
-        self.move_runtime_files_in(inside)
+        self.move_runtime_files_in(inside, bare, linked=False)
         run = self.signer(*self.review_args(), cwd=worktree, FACTORY_HOME=inside)
         self.assertEqual((run.returncode, run.stdout), (1, ""))
         self.assertIn("home %s is inside the worktree %s" % (inside, worktree), run.stderr)
@@ -333,7 +331,7 @@ class SignerHomeTest(unittest.TestCase):
     def test_keygen_makes_the_home_s_keys_folder_0700_when_there_is_none(self):
         self.copy_tool(decoys=False)
         self.install_home()
-        copy_modules(spec.TRUSTED_SRC, os.path.join(self.home, "trusted-src"))
+        spec.link_trusted_source(self.project, self.home, self.user_home)
         run = self.signer("keygen")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(mode(os.path.join(self.home, "keys")), 0o700)
@@ -343,7 +341,7 @@ class SignerHomeTest(unittest.TestCase):
         """No absolute key path reaches a transcript: what sits under the home is named as the home names it."""
         self.copy_tool(decoys=False)
         self.install_home()
-        copy_modules(spec.TRUSTED_SRC, os.path.join(self.home, "trusted-src"))
+        spec.link_trusted_source(self.project, self.home, self.user_home)
         run = self.signer("keygen")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout, "generated keys/plan-approval.pem (mode 0600) and keys/plan-approval.pub.hex\n")
@@ -421,7 +419,7 @@ class SignerHomeTest(unittest.TestCase):
         first_public = self.move_runtime_files_in(self.install_home())
         other, other_head = self.new_project("other")
         other_home = self.install_home(other, other_head)
-        shutil.copytree(os.path.join(self.home, "trusted-src"), os.path.join(other_home, "trusted-src"))
+        spec.link_trusted_source(other, other_home, self.user_home)
         other_public = mint_keys(os.path.join(other_home, "keys"), HOME_KEYS)
         write(os.path.join(other_home, "config.json"),
               config(other_public["review-attestor.pem"], other_public["execution-authority.pem"]))
@@ -438,20 +436,25 @@ class ImportHomeTest(unittest.TestCase):
     """The home test_attest_plan_approval.py made for importing the signer: a temporary project's, complete."""
 
     def test_the_import_home_is_a_temporary_projects_home_outside_every_worktree_of_this_repository(self):
+        """The real layout in miniature: a bare FlowState.git cloned from a scratch origin, the home in the bare
+        root, trusted-src a clean worktree of it at origin/next."""
         project, home = spec.IMPORT_PROJECT, spec.IMPORT_HOME
+        env = git_env(os.path.join(os.path.dirname(project), "user-home"))
+        trusted = os.path.join(home, "trusted-src")
         self.assertEqual(home, os.path.join(project, ".factory"))
         self.assertEqual(mode(home), 0o700)
         self.assertNotIn(TOOL, home)
         self.assertEqual(read_bytes(os.path.join(home, ".gitignore")), b"*\n")
         with open(os.path.join(home, "source.toml"), encoding="utf-8") as handle:
-            source = handle.read()
-        git = lambda *args: subprocess.run(["git", "-C", project, *args], env=git_env(os.path.dirname(project)),
-                                           check=True, capture_output=True).stdout.decode().strip()
-        self.assertEqual(source, 'ref = "%s"\n' % git("rev-parse", "HEAD"))
-        self.assertEqual(git("status", "--porcelain"), "")
-        self.assertEqual(git("ls-files", "--", ".factory"), "")
+            self.assertEqual(handle.read(), 'ref = "refs/remotes/origin/next"\n')
+        self.assertEqual(spec.git(project, "rev-parse", "--is-bare-repository", env=env), "true")
+        self.assertEqual(profile.worktrees(project), [os.path.realpath(trusted)])
+        self.assertFalse(any(profile.under(home, path) for path in profile.worktrees(project)))
+        self.assertEqual(spec.git(trusted, "status", "--porcelain", env=env), "")
+        self.assertEqual(spec.git(trusted, "rev-parse", "HEAD", env=env),
+                         spec.git(project, "rev-parse", "refs/remotes/origin/next", env=env))
         self.assertEqual(sorted(os.listdir(home)), [".gitignore", "source.toml", "trusted-src"])
-        self.assertEqual(sorted(name for name in os.listdir(os.path.join(home, "trusted-src", "scripts"))
+        self.assertEqual(sorted(name for name in os.listdir(os.path.join(trusted, "scripts"))
                                  if name != "__pycache__"), sorted(HOME_MODULES))
 
     def test_every_runtime_path_of_the_imported_signer_is_under_that_home(self):
@@ -594,7 +597,7 @@ class NoFallbackTest(unittest.TestCase):
         os.mkdir(home, 0o700)
         write(os.path.join(home, ".gitignore"), "*\n")
         write(os.path.join(home, "source.toml"), 'ref = "%s"\n' % head)
-        copy_modules(spec.TRUSTED_SRC, os.path.join(home, "trusted-src"))
+        spec.link_trusted_source(project, home, user_home)
         for name, args in (("admit.py", ["1"]), ("watchdog.py", [])):
             script = os.path.join(tool, "runner", name)
             with self.subTest(script=name, FACTORY_HOME="unset"):

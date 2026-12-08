@@ -10,9 +10,11 @@ every refusal names its reason and writes nothing:
     through the pinned `validate_plan.py` on a temp copy (exit 0 required), where
     the validator's own sha256 must equal the pin in `PLAN-INDEX.md`;
   - packet record: loaded through FlowState's `scripts/reconcile_records.py`,
-    imported read-only from a FlowState worktree (`--flowstate-src`, else the
-    `FLOWSTATE_SRC` variable, else the default below), and bound to the validated
-    plan bytes;
+    imported read-only from the home's `trusted-src`, which runner/common.py
+    fetched to the project's latest origin/next before this module was imported
+    (`common.SOURCE_COMMIT` names the commit); `--flowstate-src` or the
+    `FLOWSTATE_SRC` variable names another worktree instead; bound to the
+    validated plan bytes;
   - reviewer: a persisted Pi session whose store entry carries the agent name
     `plan-reviewer` or `QA-Engineer`, whose transcript contains the plan and
     packet digests as literal terms and which differs from the packet's author
@@ -50,9 +52,10 @@ PUBLIC_KEY_HEX = os.path.join(KEYS, "plan-approval.pub.hex")
 PLANS_DIR = os.path.expanduser("~/Dropbox/FlowState/Knowledge/Plans")
 VALIDATOR = os.path.join(PLANS_DIR, "validate_plan.py")
 PLAN_INDEX = os.path.join(PLANS_DIR, "PLAN-INDEX.md")
-# RECORDS1 reached origin/next after RESOLVER1, so a worktree still on that earlier feature
-# branch lacks the module; the signer then refuses and names this remedy.
-FLOWSTATE_SRC = "/home/baphled/Projects/FlowState.git/wt-recon-gate"
+# The trusted source: the home's trusted-src, which runner/common.py moved to the project's latest origin/next
+# before this module was imported. It has held the RECORDS1 module since origin/next 70f84ef5; a worktree without
+# it is refused, naming that remedy.
+FLOWSTATE_SRC = common.PINNED_SRC
 FLOWSTATE_MODULES = ("scripts/reconcile_records.py", "scripts/review_signature.py")
 REVIEWER_AGENTS = frozenset(("plan-reviewer", "QA-Engineer"))
 MAX_READ = 1024 * 1024
@@ -150,7 +153,7 @@ def refuse_existing(path):
 
 
 def resolve_source_root(explicit):
-    """The FlowState worktree whose modules the signer imports: a flag, the environment, or the default."""
+    """The FlowState worktree whose modules the signer imports: a flag, the environment, or the home's trusted-src."""
     root = os.path.abspath(os.path.expanduser(explicit or os.environ.get("FLOWSTATE_SRC") or FLOWSTATE_SRC))
     for name in FLOWSTATE_MODULES:
         if not os.path.isfile(os.path.join(root, name)):

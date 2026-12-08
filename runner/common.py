@@ -5,6 +5,12 @@ state/ live in it (plan section 3), never in the tool's own folder. The home is 
 `<project>/.factory` of the repository the program is asked about, which is the one it runs in (attest.sh cds
 into the worktree); the loader's home lookup (pipeline/profile.py) is the one place that knows. A program with
 no home stops when this module is imported, naming the home and the fix, before any key, config or source is read.
+
+The trusted source (the home's `trusted-src`, a worktree of the project's repository) is the project's latest
+`origin/next`, fetched every time a program imports this module: `update_trusted_source` runs before anything is
+imported from the worktree and exposes the commit as `SOURCE_COMMIT`. No pin is compared with it; the commit on
+origin is the only authority. A worktree with changes, and a fetch that fails or does not finish, are refusals
+naming the fix, never a fallback to the commit already checked out.
 """
 import fcntl
 import hashlib
@@ -18,8 +24,16 @@ import time
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the tool's code folder: runner/, pipeline/, signers/
 HOME = "/home/baphled"
-REPO_ROOT = os.path.join(HOME, "Projects", "FlowState.git")
 META_ROOT = os.path.join(HOME, "Dropbox")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+SOURCE_REMOTE, SOURCE_BRANCH = "origin", "next"
+SOURCE_REF = "refs/remotes/origin/next"
+# The remote's branch is fetched straight into its remote-tracking ref. `git fetch origin next` updates that ref
+# only when the repository's config has a fetch refspec for it (a bare clone has none): the ref would then stay
+# behind, which is the stale commit this module refuses to sign against.
+SOURCE_REFSPEC = "+refs/heads/next:refs/remotes/origin/next"
+FETCH_TIMEOUT = 120  # seconds: a fetch that takes longer is a refusal, never a wait without end
+NO_STALE = "nothing is signed against a stale source"
 
 sys.path.insert(0, os.path.join(BASE, "pipeline"))
 import profile  # noqa: E402  (the loader; its home lookup is the one place that knows where the home is)
@@ -71,17 +85,103 @@ def project_home():
         raise SystemExit("home %s is owned by uid %d, not %d: chown it to the account that signs"
                          % (home, details.st_uid, os.getuid()))
     if not os.path.isdir(os.path.join(home, "trusted-src")):
-        raise SystemExit("home %s has no trusted-src/: move the pinned source checkout into the home; it is no longer "
-                         "read from the tool's folder" % home)
+        raise SystemExit("home %s has no trusted-src/: make it a worktree of the project's repository at origin/next "
+                         "(git -C <repository> worktree add %s/trusted-src --detach origin/next)"
+                         % (home, home))
     return home
 
 
 PROJECT_HOME = project_home()
-PINNED_SRC = os.path.join(PROJECT_HOME, "trusted-src")
+PINNED_SRC = os.path.join(PROJECT_HOME, "trusted-src")  # the trusted source's worktree, named as it always was
+
+
+def _git(cwd, *args, timeout=None):
+    """git in cwd, as the loader runs it: without the caller's GIT_DIR-family redirects (they would send every call
+    to another repository) and without a prompt; with a bounded wait when a timeout is given. Nothing it runs takes
+    an optional lock: git status would otherwise rewrite the index of the worktree it inspects."""
+    env = {key: value for key, value in os.environ.items() if key not in profile.GIT_REDIRECTS}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return subprocess.run(["git", "--no-optional-locks", "-C", cwd, *args], capture_output=True, env=env,
+                          timeout=timeout)
+
+
+def _changes(worktree):
+    """What git status lists in the worktree (a tracked file changed, an untracked file): nothing when it is clean."""
+    status = _git(worktree, "status", "--porcelain", "--untracked-files=normal")
+    if status.returncode:
+        raise SystemExit("cannot read the state of trusted-src {0}: {1}; git -C {0} status by hand, then run again"
+                         .format(worktree, profile.last_line(status.stderr)))
+    return [entry.strip() for entry in status.stdout.decode("utf-8", "replace").splitlines() if entry.strip()]
+
+
+def _refuse_changes(worktree, entries):
+    shown = ", ".join(entries[:5]) + (" and {0} more".format(len(entries) - 5) if len(entries) > 5 else "")
+    raise SystemExit("trusted-src {0} has changes ({1}); commit or clean them: the signer imports nothing but a clean "
+                     "checkout of {2}".format(worktree, shown, SOURCE_REF))
+
+
+def update_trusted_source(worktree):
+    """Move the home's trusted-src worktree to the project's latest origin/next and return that commit id.
+
+    Runs when this module is imported, before anything is imported from the worktree, and prints nothing. The
+    worktree must be a worktree of its own; origin's next is fetched into its repository (the common dir), the
+    remote-tracking ref is resolved and the worktree is moved there, detached, when it differs. A worktree with
+    changes is refused before anything is fetched and again after the move (the fetch is the long window), a fetch
+    that fails or does not finish in FETCH_TIMEOUT seconds is a refusal with no fallback to the commit already
+    checked out, and so are a ref that does not resolve and a move that fails: each names the fix.
+    """
+    worktree = os.path.realpath(worktree)
+    top = _git(worktree, "rev-parse", "--show-toplevel")
+    if top.returncode:
+        raise SystemExit("trusted-src {0} is not a git worktree: {1}; make it a worktree of the project's repository "
+                         "(git -C <repository> worktree add {0} --detach {2})".format(
+                             worktree, profile.last_line(top.stderr), SOURCE_BRANCH))
+    enclosing = os.path.realpath(top.stdout.decode("utf-8", "replace").strip())
+    if enclosing != worktree:
+        raise SystemExit("trusted-src {0} is a folder inside the worktree {1}, not a worktree of its own; make it a "
+                         "worktree of the project's repository".format(worktree, enclosing))
+    try:
+        common_dir = profile.common_dir(worktree)  # the project's repository: where the fetch lands
+    except profile.Refusal as error:  # the loader names the folder and what is wrong with it
+        raise SystemExit(str(error)) from None
+    entries = _changes(worktree)
+    if entries:
+        _refuse_changes(worktree, entries)
+    try:
+        fetched = _git(common_dir, "fetch", SOURCE_REMOTE, SOURCE_REFSPEC, timeout=FETCH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("fetch of {0} in {1} did not finish in {2} s; check the network and run again: {3}".format(
+            SOURCE_REF, common_dir, FETCH_TIMEOUT, NO_STALE)) from None
+    if fetched.returncode:
+        raise SystemExit("fetch of {0} in {1} failed: {2}; run git -C {1} fetch {3} {4} by hand and fix what it "
+                         "names (the remote, the network, a left-over lock file), then run the signer again: {5}"
+                         .format(SOURCE_REF, common_dir, profile.last_line(fetched.stderr),
+                                 SOURCE_REMOTE, SOURCE_BRANCH, NO_STALE))
+    resolved = _git(common_dir, "rev-parse", "--verify", SOURCE_REF + "^{commit}")
+    commit = resolved.stdout.decode("utf-8", "replace").strip()
+    if resolved.returncode or not COMMIT.fullmatch(commit):
+        raise SystemExit("{0} does not resolve to a commit in {1} after the fetch; fetch it by hand (git -C {1} fetch "
+                         "{2} {3}) and run again".format(SOURCE_REF, common_dir, SOURCE_REMOTE, SOURCE_BRANCH))
+    head = _git(worktree, "rev-parse", "HEAD")
+    if head.returncode or head.stdout.decode("utf-8", "replace").strip() != commit:
+        moved = _git(worktree, "checkout", "--detach", commit)
+        if moved.returncode:
+            raise SystemExit("trusted-src {0} was not moved to {1}: {2}; move it by hand (git -C {0} checkout "
+                             "--detach {1}) and run again".format(worktree, commit, profile.last_line(moved.stderr)))
+    entries = _changes(worktree)
+    if entries:
+        _refuse_changes(worktree, entries)
+    return commit
+
+
+SOURCE_COMMIT = update_trusted_source(PINNED_SRC)
+# Nothing imported from the trusted source may write bytecode into it: the worktree must be clean for the next run,
+# whatever the project's own .gitignore says.
+sys.dont_write_bytecode = True
+sys.path.insert(0, PINNED_SRC)
 KEYS_DIR = os.path.join(PROJECT_HOME, "keys")
 STATE_DIR = os.path.join(PROJECT_HOME, "state")
 CONFIG = os.path.join(PROJECT_HOME, "config.json")
-sys.path.insert(0, PINNED_SRC)
 
 REPOSITORY = "baphled/FlowState"
 REF = re.compile(r"dropbox:/FlowState/.*\.json$")
@@ -95,31 +195,19 @@ def strict_json(content):
 
 
 def load_config():
-    config = strict_json(open(CONFIG, "rb").read())
-    for key in ("repository", "repository_id", "app_id", "installation_id",
-                "source_sha", "review_key", "execution_key"):
+    with open(CONFIG, "rb") as handle:
+        config = strict_json(handle.read())
+    for key in ("repository", "repository_id", "app_id", "installation_id", "review_key", "execution_key"):
         if key not in config:
             raise KeyError("config key {0} missing".format(key))
     return config
 
 
-def pinned_source(config, out=sys.stderr):
+def source_scripts(config):
+    """The trusted source's scripts folder, for the services that put it on their path: the config must be the
+    project's own. The source is at SOURCE_COMMIT, the project's latest origin/next; no pin is compared with it."""
     if config.get("repository") != REPOSITORY:
         raise ValueError("unexpected trusted repository")
-    head = subprocess.run(
-        ["git", "-C", REPO_ROOT, "rev-parse", "origin/next"],
-        capture_output=True, text=True, check=True).stdout.strip()
-    if head != config["source_sha"]:
-        raise ValueError(
-            "pinned admission source {0} is not origin/next ({1}); owner must "
-            "re-qualify the pin after each reviewed source update".format(
-                config["source_sha"], head))
-    imported = subprocess.run(
-        ["git", "-C", PINNED_SRC, "rev-parse", "HEAD"],
-        capture_output=True, text=True, check=True).stdout.strip()
-    if imported != config["source_sha"]:
-        raise ValueError("trusted-src checkout {0} does not match pin {1}".format(imported, config["source_sha"]))
-    print("pinned admission source {0} verified".format(config["source_sha"]), file=out)
     return os.path.join(PINNED_SRC, "scripts")
 
 

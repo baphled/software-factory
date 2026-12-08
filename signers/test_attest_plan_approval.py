@@ -8,9 +8,15 @@ ends in APPROVAL1's own decision. It is skipped, naming the remedy, when neither
 Plans directory is not synced. No test writes into Dropbox or into a worktree.
 
 `attest.py` reads `trusted-src/` from the project's home (FACTORY_HOME, else `<project>/.factory` of the working
-directory's repository) and from nowhere else, so before the signer is imported this module makes a temporary
-project and its home, sets `FACTORY_HOME` to it for the process, and copies the pure modules the signer imports
-from the live checkout's `trusted-src` into it, read-only, through `SOFTWARE_FACTORY_TRUSTED_SRC`.
+directory's repository) and from nowhere else, and the trusted source is the project's latest `origin/next`,
+fetched every time the signer runs (runner/common.py). So before the signer is imported this module makes a
+scratch FlowState: a bare `origin` whose `next` holds the pure modules the signer imports, a bare clone of it
+(`FlowState.git`), the home in the bare root and `trusted-src` in the home as a worktree of it; it sets
+`FACTORY_HOME` to that home for the process. The modules are copied read-only from `SOFTWARE_FACTORY_TRUSTED_SRC`,
+a folder whose `scripts/` hold them and everything they import (the live checkout's `trusted-src`, or a copy).
+
+`scratch_origin`, `clone_bare`, `add_trusted_worktree`, `link_trusted_source` and `push` build such scratch
+repositories for the other test modules: nothing in them reaches a real repository.
 """
 import argparse
 import atexit
@@ -27,48 +33,152 @@ import unittest
 from unittest import mock
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The home's trusted-src is made from the live checkout's copy (read-only), which only the live checkout holds.
+# The modules the signer imports come from this folder's scripts/, read-only: the live checkout's trusted-src or a
+# copy of one. They are committed into each scratch origin's next, so the home's trusted-src is a real worktree.
 TRUSTED_SRC = os.path.abspath(os.path.expanduser(
     os.environ.get("SOFTWARE_FACTORY_TRUSTED_SRC") or "/home/baphled/Projects/software-factory/trusted-src"))
 if not os.path.isfile(os.path.join(TRUSTED_SRC, "scripts", "review_signature.py")):
-    raise ImportError("SOFTWARE_FACTORY_TRUSTED_SRC must name the live checkout's trusted-src, which holds "
+    raise ImportError("SOFTWARE_FACTORY_TRUSTED_SRC must name a checkout's trusted-src, which holds "
                       "scripts/review_signature.py; " + TRUSTED_SRC + " does not")
-HOME_MODULES = ("review_signature.py", "admission_metadata.py", "admission_transport.py")
+HOME_MODULES = tuple(sorted(name for name in os.listdir(os.path.join(TRUSTED_SRC, "scripts"))
+                             if name.endswith(".py")))
+COMMITTER = ("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t")
+
+
+def write(path, raw):
+    with open(path, "wb") as handle:
+        handle.write(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
+    return path
+
+
+def git_env(home):
+    """A hermetic git: no global or system config, so no signing and no hooks of this workstation."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "FACTORY_HOME"}
+    env.update(HOME=home, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+def git(cwd, *args, env):
+    """git in cwd under a hermetic environment; its trimmed stdout, or git's last stderr line when it fails."""
+    run = subprocess.run(["git", "-C", cwd, *args], env=env, capture_output=True)
+    if run.returncode:
+        raise AssertionError("git -C %s %s failed: %s" % (cwd, " ".join(args), run.stderr.decode().strip()))
+    return run.stdout.decode().strip()
+
+
+def copy_modules(source, target):
+    """Every Python module of a checkout's scripts/, copied read-only from one checkout into another."""
+    names = sorted(name for name in os.listdir(os.path.join(source, "scripts")) if name.endswith(".py"))
+    os.makedirs(os.path.join(target, "scripts"), exist_ok=True)
+    for name in names:
+        shutil.copy(os.path.join(source, "scripts", name), os.path.join(target, "scripts", name))
+
+
+def scratch_origin(path, user_home):
+    """A scratch stand-in for GitHub at PATH: a bare repository whose `next` holds two commits, a README and the
+    pure modules the signer imports (TRUSTED_SRC's scripts/). Made through a temporary clone, removed after."""
+    env = git_env(user_home)
+    seed = path + "-seed"
+    git(os.path.dirname(path), "init", "-q", "-b", "next", seed, env=env)
+    try:
+        write(os.path.join(seed, "README.md"), "# A scratch FlowState\n")
+        git(seed, "add", "-A", env=env)
+        git(seed, *COMMITTER, "commit", "-q", "-m", "one", env=env)
+        copy_modules(TRUSTED_SRC, seed)
+        git(seed, "add", "-A", env=env)
+        git(seed, *COMMITTER, "commit", "-q", "-m", "the pure modules the signer imports", env=env)
+        git(os.path.dirname(path), "init", "-q", "--bare", "-b", "next", path, env=env)
+        git(seed, "push", "-q", path, "next", env=env)
+    finally:
+        shutil.rmtree(seed, True)
+    return path
+
+
+def clone_bare(origin, path, user_home):
+    """A bare clone of a scratch origin, as FlowState's repository is: `next` fetched into refs/remotes/origin/next."""
+    env = git_env(user_home)
+    git(os.path.dirname(path), "clone", "-q", "--bare", origin, path, env=env)
+    git(path, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", env=env)
+    git(path, "fetch", "-q", "origin", env=env)
+    return path
+
+
+def add_trusted_worktree(project, home, user_home):
+    """`<home>/trusted-src`, a worktree of PROJECT (plain or bare) detached at origin/next: what the move leaves in
+    the real home. PROJECT must already know origin/next."""
+    trusted = os.path.join(home, "trusted-src")
+    git(project, "worktree", "add", "-q", "--detach", trusted, "origin/next", env=git_env(user_home))
+    return trusted
+
+
+def link_trusted_source(project, home, user_home):
+    """Gives PROJECT (a repository with no origin worth keeping) a scratch origin and the home its trusted-src.
+
+    The origin's `next` is PROJECT's own history and, on top of it, the pure modules the signer imports; PROJECT
+    takes it as `origin`, fetches `refs/remotes/origin/next` and adds `<home>/trusted-src` there, detached.
+    Returns the origin's path, for the tests that push to it.
+    """
+    project = os.path.abspath(project)
+    origin = os.path.join(os.path.dirname(project), os.path.basename(project) + "-origin.git")
+    seed = os.path.join(os.path.dirname(project), os.path.basename(project) + "-origin-seed")
+    env = git_env(user_home)
+    git(os.path.dirname(project), "init", "-q", "--bare", "-b", "next", origin, env=env)
+    git(os.path.dirname(project), "clone", "-q", project, seed, env=env)
+    try:
+        git(seed, "checkout", "-q", "-b", "next", env=env)
+        copy_modules(TRUSTED_SRC, seed)
+        git(seed, "add", "-A", env=env)
+        git(seed, *COMMITTER, "commit", "-q", "-m", "the pure modules the signer imports", env=env)
+        git(seed, "push", "-q", origin, "next", env=env)
+    finally:
+        shutil.rmtree(seed, True)
+    subprocess.run(["git", "-C", project, "remote", "remove", "origin"], env=env, capture_output=True)
+    git(project, "remote", "add", "origin", origin, env=env)
+    git(project, "fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*", env=env)
+    add_trusted_worktree(project, home, user_home)
+    return origin
+
+
+def push(origin, user_home, files):
+    """A new commit on a scratch origin's `next`: FILES (path to bytes) written through a temporary clone and
+    pushed; the commit id."""
+    work = tempfile.mkdtemp(prefix="signer-push.")
+    env = git_env(user_home)
+    try:
+        git(os.path.dirname(work), "clone", "-q", origin, work, env=env)
+        for path, raw in files.items():
+            write(os.path.join(work, path), raw)
+        git(work, "add", "-A", env=env)
+        git(work, *COMMITTER, "commit", "-q", "-m", "pushed by a test", env=env)
+        git(work, "push", "-q", "origin", "next", env=env)
+        return git(work, "rev-parse", "HEAD", env=env)
+    finally:
+        shutil.rmtree(work, True)
 
 
 def make_import_home():
-    """A temporary project with its home, and FACTORY_HOME naming it: what the signer needs to be importable.
+    """A scratch FlowState with its home, and FACTORY_HOME naming it: what the signer needs to be importable.
 
-    The home is complete (mode 0700, a .gitignore holding *, source.toml naming the project's one commit) and
-    holds a copy of the modules the signer imports; it holds no key and no config.json, which every test makes
-    for itself. Both paths are module attributes, for the specs on the home itself. It lives as long as the
-    process (removed at exit): every later test module imports the same signer, which keeps its paths.
+    The layout of the real one: a bare `FlowState.git` cloned from a scratch origin, the home in the bare root
+    (mode 0700, a .gitignore holding *, source.toml naming refs/remotes/origin/next) and `trusted-src` in the
+    home, a worktree at origin/next whose commit holds the modules the signer imports. The home holds no key
+    and no config.json, which every test makes for itself. Both paths are module attributes, for the specs on the
+    home itself. It lives as long as the process (removed at exit): every later test module imports the same
+    signer, which keeps its paths.
     """
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="signer-import-home."))
     atexit.register(shutil.rmtree, tmp, True)
-    project = os.path.join(tmp, "project")
-    os.mkdir(project)
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "FACTORY_HOME"}
-    env.update(HOME=tmp, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
-
-    def git(*args):
-        return subprocess.run(["git", "-C", project, *args], env=env, check=True, capture_output=True
-                              ).stdout.decode().strip()
-    git("init", "-q", "-b", "main")
-    with open(os.path.join(project, "README.md"), "w", encoding="utf-8") as handle:
-        handle.write("# A temporary project\n")
-    git("add", "-A")
-    git("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+    user_home = os.path.join(tmp, "user-home")
+    os.mkdir(user_home)
+    origin = scratch_origin(os.path.join(tmp, "FlowState-origin.git"), user_home)
+    project = clone_bare(origin, os.path.join(tmp, "FlowState.git"), user_home)
     home = os.path.join(project, ".factory")
     os.mkdir(home, 0o700)
     with open(os.path.join(home, ".gitignore"), "w", encoding="utf-8") as handle:
         handle.write("*\n")
     with open(os.path.join(home, "source.toml"), "w", encoding="utf-8") as handle:
-        handle.write('ref = "%s"\n' % git("rev-parse", "HEAD"))
-    for name in HOME_MODULES:
-        target = os.path.join(home, "trusted-src", "scripts", name)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.copy(os.path.join(TRUSTED_SRC, "scripts", name), target)
+        handle.write('ref = "refs/remotes/origin/next"\n')
+    add_trusted_worktree(project, home, user_home)
     previous = os.environ.get("FACTORY_HOME")
     os.environ["FACTORY_HOME"] = home
 
@@ -231,12 +341,6 @@ def read_json(path):
     return json.loads(read_bytes(path))
 
 
-def write(path, raw):
-    with open(path, "wb") as handle:
-        handle.write(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
-    return path
-
-
 def mint(path, seed):
     """A throwaway Ed25519 key in the signer's PEM layout, readable by its owner only."""
     from cryptography.hazmat.primitives import serialization
@@ -278,6 +382,18 @@ def quiet():
     return mock.patch("sys.stdout", new_callable=io.StringIO)
 
 
+def work_packet(**changes):
+    """A work-packet record over the fixed plan, as the fixture and the signer's subprocess specs write it."""
+    record = {"record_type": "flowstate-work-packet-v1", "packet_id": PACKET_ID, "title": PACKET_NAME,
+              "plan_ref": PLAN_REF, "plan_sha256": sha256(PLAN.encode()), "author_session": AUTHOR,
+              "allowed_paths": ["signers/attest.py", "signers/*.py"],
+              "protected_paths": ["signers/plan_approval.py", "signers/attest.py"],
+              "deliverables_new": ["signers/plan_approval.py"], "watched": ["signers/**"],
+              "dependencies": [], "release_disposition": {}}
+    record.update(changes)
+    return record
+
+
 class SignerFixture:
     """Temp plans directory, attempts tree, Pi store, keys and a stand-in FlowState root."""
 
@@ -310,9 +426,8 @@ class SignerFixture:
                 "# FlowState planning index\n\n| File | SHA-256 |\n|---|---|\n"
                 "| `validate_plan.py` | `%s` |\n") % sha256(read_bytes(self.validator)))
             write(os.path.join(self.plans, PLAN_NAME), PLAN)
-        # The stand-in worktree: FlowState's two pure signature modules plus the fake records module.
-        for name in ("review_signature.py", "admission_metadata.py"):
-            shutil.copy(os.path.join(TRUSTED_SRC, "scripts", name), os.path.join(self.root, "scripts", name))
+        # The stand-in worktree: FlowState's pure signature modules plus the fake records module.
+        copy_modules(TRUSTED_SRC, self.root)
         write(os.path.join(self.root, "scripts", "reconcile_config.py"), FAKE_CONFIG)
         write(os.path.join(self.root, "scripts", "reconcile_records.py"), FAKE_RECORDS)
         self.approval_key = os.path.join(self.keys, "plan-approval.pem")
@@ -354,14 +469,7 @@ class SignerFixture:
         self.real_root = root
 
     def packet(self, **changes):
-        record = {"record_type": "flowstate-work-packet-v1", "packet_id": PACKET_ID, "title": PACKET_NAME,
-                  "plan_ref": PLAN_REF, "plan_sha256": sha256(PLAN.encode()), "author_session": AUTHOR,
-                  "allowed_paths": ["signers/attest.py", "signers/*.py"],
-                  "protected_paths": ["signers/plan_approval.py", "signers/attest.py"],
-                  "deliverables_new": ["signers/plan_approval.py"], "watched": ["signers/**"],
-                  "dependencies": [], "release_disposition": {}}
-        record.update(changes)
-        return record
+        return work_packet(**changes)
 
     def write_packet(self, record):
         """Write the packet bytes; the reviewer's transcript cites the live digests of both inputs."""

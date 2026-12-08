@@ -17,7 +17,10 @@ Metadata attempts tree and must exist there before admission runs.
 Keys, config.json, trusted-src/ and state/ are read from the project's home
 (FACTORY_HOME, else <project>/.factory of the repository the signer runs in;
 install.sh --project makes it) and from nowhere else: without a home the
-signer stops before anything is read, naming the home and the fix.
+signer stops before anything is read, naming the home and the fix. The trusted
+source (the home's trusted-src) is the project's latest origin/next, fetched
+every time the signer runs (runner/common.py, which names the commit as
+SOURCE_COMMIT); nothing is signed against a stale or changed checkout.
 """
 import argparse
 import hashlib
@@ -30,7 +33,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the code f
 sys.path.insert(0, os.path.join(BASE, "runner"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import common  # noqa: E402  (finds the home and puts its trusted-src on the path, or stops here)
+import common  # noqa: E402  (finds the home, moves its trusted-src to origin/next, puts it on the path, or stops here)
 import session_observation  # noqa: E402
 from scripts.review_signature import canonical_payload  # noqa: E402
 from scripts.review_signature import verify_signature  # noqa: E402
@@ -174,7 +177,8 @@ def main():
     approval.add_argument("--delivered-commit", default="")
     approval.add_argument("--flowstate-src",
                           help="FlowState worktree holding scripts/reconcile_records.py; "
-                               "else FLOWSTATE_SRC, else the signer default")
+                               "else FLOWSTATE_SRC, else the home's trusted-src (the project's latest "
+                               "origin/next, fetched)")
     approval.set_defaults(func=lambda args: _plan_approval().cmd_plan_approval(args))
 
     activation = sub.add_parser("activation")
