@@ -10,7 +10,7 @@ import unittest
 
 import build_record
 import record_reads
-from test_profile_home import Project, set_key, sha256_of
+from test_profile_home import HelperTestCase, Project, set_key, sha256_of
 
 SLUG = '2026-12-08-fixture'
 READS = ['/blank/Dev/00-AGENT-READ-FIRST.md', '/blank/Metadata/ACTIVE.json']
@@ -24,8 +24,9 @@ def candidate(project):
     return project.commit('feat: the candidate')
 
 
-class BuildRecordTest(unittest.TestCase):
+class BuildRecordTest(HelperTestCase):
     def setUp(self):
+        super().setUp()
         self.project = Project(lambda text: set_key(text, 'evidence', 'required_reads', READS))
         self.addCleanup(self.project.remove)
         self.project.seal_pack('00-AGENT-READ-FIRST.md', 'AGENTS.md')

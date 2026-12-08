@@ -1,28 +1,36 @@
-"""release_gate.sh as it runs today, recorded not designed (7 December 2026): the commands it runs in order, what it
-prints and how it exits, for a release that is due and succeeds, one whose dry run is refused, and nothing due, on
-the stub harness in test_support.py. Nothing reaches GitHub or the real ~/Dropbox. A change to release_gate.sh or
-release_gate.py changes these records on purpose.
+"""release_gate.sh as it runs today, recorded not designed (8 December 2026): the commands it runs in order, what it
+prints and how it exits, for a release that is due and succeeds, one whose dry run is refused, one whose Release
+workflow fails, a dry run only, and nothing due, on the stub harness in test_support.py. Nothing reaches GitHub or
+the real ~/Dropbox. A change to release_gate.sh or to the release tool changes these records on purpose.
 
-What the fixture gives it: the bare `~/Projects/example.git` with its `main` worktree, `origin/next` one commit
-(NEXT) ahead of `origin/main` (MAIN); the plans folder's `RELEASE-SETS.json` naming one set of one packet; and,
-when a release is due, the packet's `delivery.json` naming NEXT. The release tool is a stand-in committed under
-`scripts/` on next: it prints one line, tags `v0.1.0` and pushes it on a real release, and exits with
-`RELEASE_CLI_RC`. The `date` stub answers 2026-12-07, so the log folder is the same every run.
+What the fixture gives it: the bare `~/Projects/example.git` with its `main` worktree, `origin/next` ahead of
+`origin/main` (MAIN): the harness's own commit (PREV, the head of `wt-ship`) and, on top of it, the release tool
+committed under `pipeline/` (NEXT), since the gate runs the tool from an export of the integration branch; the
+plans folder's `RELEASE-SETS.json` naming one set of one packet; and, when a release is due, the packet's
+`delivery.json` naming PREV. The forge is the stub gh of test_release_tool_forge.py, first on PATH in the
+harness's home: next cannot be protected (403), so the profile's checks are the required ones and the candidate's
+check runs carry them; main is protected, lifted and restored; and a post-receive hook on the origin is the
+Release workflow, which gives the pushed merge its `chore(release): 0.1.0 [skip ci]` commit and its tag. The
+`date` stub answers 2026-12-07, so the gate's log folder is the same every run; the tool's records are named for
+the real day (DATE below).
 
-The project in code (job project-agnostic): release_gate.sh names no project. It takes the worktree of the delivery
-(attest.sh passes it) and reads the profile (the six lines after its own: `profile.py env`, then the loader's git
-calls) for the repository, the evidence folder with its plans and attempts, the release sets file, the release
-worktree and the scratch folder; FACTORY_HOME names the home when no worktree is given. The release tool itself,
-the branches and the wait are NOT extracted yet (job release-tool-extraction): `scripts.release_cli`, `next` and
-`main` are still this script's own. release_gate.py reads the profile itself (the loader's git calls follow its
-line) and compares against the profile's branches, refs/remotes/origin/next and origin/main. The fixture project is
-the example of `testdata/example-profile.toml`, which the harness installs as its profile (test_support.py): so
-every path in these records is the profile's. A failed release now says so instead of printing the released line
-with an empty tag.
+The project in code (job project-agnostic, job release-tool-extraction): release_gate.sh names no project and no
+branch. It takes the worktree of the delivery (attest.sh passes it) and reads the profile (the six lines after
+its own: `profile.py env`, then the loader's git calls) for the repository, both branches and their remote, the
+evidence folder with its plans and attempts, the release sets file, the release worktree and the scratch folder;
+FACTORY_HOME names the home when no worktree is given. release_gate.py reads the profile itself and compares
+against its branches. The tool then does what the first project's release did: reads the same profile from the
+release worktree, fetches, checks the worktree, resolves the candidate, the required checks and the protection
+(403 on next: the profile's checks), merges --no-ff, pushes --no-verify, waits for the Release run, verifies the
+bot commit and its tag, and restores the protection with a read-back. A failed release never prints the
+released line.
 """
+import json
 import os
 import unittest
+from datetime import datetime, timezone
 
+import test_release_tool_forge as forge
 import test_support
 from test_support import HarnessTest, record
 from test_ship_sh import LOADER, LOOKUP
@@ -33,62 +41,179 @@ RELEASE_GATE_PY = ('python3 -B ~/.cache/example-pipeline/release_gate.py --workt
                    + "\n".join(LOADER))
 DUE = '{"packets": ["P/fixture"], "set": "S1", "unreleased": ["P/fixture"]}'
 LOG = "~/evidence/example/Metadata/attempts/2026-12-07-release-gate"
+TOOL_DRY = ("python3 -B ~/.cache/example-scratch/release-tool.XXXXXX/pipeline/release_cli.py "
+            "--worktree ~/Projects/example.git/main --dry-run")
+TOOL_RUN = ("python3 -B ~/.cache/example-scratch/release-tool.XXXXXX/pipeline/release_cli.py "
+            "--worktree ~/Projects/example.git/main")
+DRY_RECORD = "release record: ~/evidence/example/Metadata/attempts/DATE-release-dryrun-NEXT[:12]"
+MAIN_WT = "~/Projects/example.git/main"
+SLUG = "example/project"
+MESSAGE = "Merge branch 'next' into main for release"
+GREEN = json.dumps({"total_count": 3, "check_runs": [  # the profile's three checks on the candidate
+    {"name": name, "status": "completed", "conclusion": "success"}
+    for name in ("Lint & Format", "Test (ubuntu-latest)", "Build")]})
+RED = json.dumps({"total_count": 3, "check_runs": [
+    {"name": name, "status": "completed", "conclusion": "failure" if name == "Build" else "success"}
+    for name in ("Lint & Format", "Test (ubuntu-latest)", "Build")]})
+RUN_FAILED = json.dumps({"workflow_runs": [{"name": "Release", "status": "completed", "conclusion": "failure"}]})
+
+TOOL_LOAD = [line.replace("~/Projects/example.git/wt-ship", MAIN_WT) for line in LOOKUP[1:]]
+GATE_CHECK = [
+    "git -C ~/Projects/example.git fetch -q origin next main",
+    RELEASE_GATE_PY,
+    "git -C ~/Projects/example.git merge-base --is-ancestor PREV refs/remotes/origin/next",
+    "git -C ~/Projects/example.git merge-base --is-ancestor PREV refs/remotes/origin/main",
+    "date -u +%Y-%m-%d",
+    "git -C ~/Projects/example.git rev-parse refs/remotes/origin/next",
+    "gh api repos/%s/commits/NEXT/check-runs --jq [.check_runs[]|select(.status!=\"completed\")]|length" % SLUG,
+    "git status --porcelain --untracked-files=no",
+    "git switch -q main",
+    "git merge -q --ff-only refs/remotes/origin/main",
+    "git -C ~/Projects/example.git cat-file -e refs/remotes/origin/next:pipeline/release_cli.py",
+    "git -C ~/Projects/example.git archive refs/remotes/origin/next pipeline",
+]
+# What the tool does before anything is lifted, in a dry run and in a release alike.
+PREPARE = TOOL_LOAD + [
+    "gh api repos/%s" % SLUG,
+    "gh api repos/%s/branches/next" % SLUG,
+    "git fetch -q origin next main",
+    "git branch --show-current",
+    "git status --porcelain",
+    "git rev-parse HEAD",
+    "git rev-parse refs/remotes/origin/main",
+    "gh api repos/%s" % SLUG,
+    "gh api repos/%s/branches/next" % SLUG,
+    "git merge-base --is-ancestor NEXT refs/remotes/origin/next",
+    "git merge-base --is-ancestor NEXT refs/remotes/origin/main",
+    "gh api repos/%s/branches/next/protection" % SLUG,
+    "gh api repos/%s/commits/NEXT/status" % SLUG,
+    "gh api repos/%s/commits/NEXT/check-runs" % SLUG,
+    "gh api repos/%s" % SLUG,
+    "gh api repos/%s/branches/main" % SLUG,
+    "git rev-list --format=%B%x00 --no-commit-header OLD..NEXT",
+    "gh api repos/%s/branches/main/protection" % SLUG,
+]
+DRY_RUN = PREPARE + ["git log --oneline refs/remotes/origin/main..NEXT"]
+AFTER = ["git -C ~/Projects/example.git fetch -q --tags origin main",
+         "git -C ~/Projects/example.git describe --tags --abbrev=0 refs/remotes/origin/main"]
+RELEASE = PREPARE + [
+    "gh api --method PUT repos/%s/branches/main/protection --input -" % SLUG,
+    "gh api repos/%s" % SLUG,
+    "gh api repos/%s/branches/main" % SLUG,
+    "git merge --no-ff -m %s NEXT" % MESSAGE,
+    "git rev-parse HEAD",
+    "git rev-list --parents -n 1 MERGE",
+    "git rev-list OLD..NEXT",
+    "git merge-base --is-ancestor NEXT HEAD",
+    "git merge-base --is-ancestor PREV HEAD",
+    "git push --no-verify origin MERGE:refs/heads/main",
+    "gh api repos/%s/actions/runs?head_sha=MERGE" % SLUG,
+    "git fetch origin main",
+    "git log -1 --format=%s refs/remotes/origin/main",
+    "gh api repos/%s/git/ref/tags/v0.1.0" % SLUG,
+    "git rev-parse refs/remotes/origin/main",
+    "gh api --method PUT repos/%s/branches/main/protection --input -" % SLUG,
+    "gh api repos/%s/branches/main/protection" % SLUG,
+]
+# Labels are the harness's (test_support.Harness.normalise): MAIN and NEXT are what origin holds when the record
+# is read. After a release the forge's main is the bot commit (MAIN), the merge is named MERGE and the main it
+# merged into OLD; when the Release workflow failed, nothing fetched the bot commit into the repository, so
+# origin/main is still the merge (MAIN); when nothing was pushed (a dry run only, a refused dry run) MAIN is the
+# main the candidate is compared with.
+REFUSED_PREPARE = PREPARE[:19]  # up to the candidate's check runs: the red one refuses before the rest
+DRY_RUN_UNPUSHED = [line.replace("OLD..NEXT", "MAIN..NEXT") for line in DRY_RUN]
+FAILED_RELEASE = [line.replace("MERGE", "MAIN")
+                  for line in RELEASE[:len(PREPARE) + 11] + RELEASE[len(PREPARE) + 15:]]  # pushed, then failed
+REFUSED = ("release refused: candidate not green on required checks [Build]: NEXT\n")
 
 NORMAL = record("""\
 exit 0
 --- stdout
 RELEASE DUE:
 @DUE@
-release_cli: dry run of ~/Projects/example.git/main
-release_cli: release of ~/Projects/example.git/main
-RELEASED: v0.1.0; a separate QA review observes it (PLAN-SDLC-001)
+PREV[:7] next
+$ git merge --no-ff -m 'Merge branch 'next' into main for release' NEXT
+$ git push --no-verify origin <merge>:refs/heads/main
+protection on main would be lifted (dry-run-put.json) and restored with a read-back
+@DRY_RECORD@
+release record: ~/evidence/example/Metadata/attempts/DATE-release-v0.1.0
+RELEASED: v0.1.0
 --- stderr
 --- trace
 release_gate.sh ~/Projects/example.git/wt-ship
 @LOOKUP@
-git -C ~/Projects/example.git fetch -q origin next main
-@RELEASE_GATE_PY@
-git -C ~/Projects/example.git merge-base --is-ancestor NEXT refs/remotes/origin/next
-git -C ~/Projects/example.git merge-base --is-ancestor NEXT refs/remotes/origin/main
-date -u +%Y-%m-%d
-git -C ~/Projects/example.git rev-parse origin/next
-gh api repos/example/project/commits/NEXT/check-runs --jq [.check_runs[]|select(.status!="completed")]|length
-git status --porcelain --untracked-files=no
-git switch -q main
-git merge -q --ff-only origin/main
-git -C ~/Projects/example.git archive origin/next scripts
-python3 -B -m scripts.release_cli --worktree ~/Projects/example.git/main --dry-run
-python3 -B -m scripts.release_cli --worktree ~/Projects/example.git/main
-git -C ~/Projects/example.git/main tag v0.1.0
-git -C ~/Projects/example.git/main push -q origin v0.1.0
-git -C ~/Projects/example.git fetch -q --tags origin main
-git -C ~/Projects/example.git describe --tags --abbrev=0 origin/main
-""", LOOKUP="\n".join(LOOKUP), RELEASE_GATE_PY=RELEASE_GATE_PY, DUE=DUE)
+@GATE_CHECK@
+@TOOL_DRY@
+@DRY_RUN@
+@TOOL_RUN@
+@RELEASE@
+@AFTER@
+""", LOOKUP="\n".join(LOOKUP), GATE_CHECK="\n".join(GATE_CHECK), TOOL_DRY=TOOL_DRY, DRY_RUN="\n".join(DRY_RUN),
+   TOOL_RUN=TOOL_RUN, RELEASE="\n".join(RELEASE), AFTER="\n".join(AFTER), DUE=DUE, DRY_RECORD=DRY_RECORD)
 
 DRY_RUN_REFUSED = record("""\
 exit 2
 --- stdout
 RELEASE DUE:
 @DUE@
-release_cli: dry run of ~/Projects/example.git/main
+@REFUSED@
 --- stderr
-release gate: dry run refused (exit 2); see ~/evidence/example/Metadata/attempts/2026-12-07-release-gate/dry-run.log
+@REFUSED_LINE@
 --- trace
 release_gate.sh ~/Projects/example.git/wt-ship
 @LOOKUP@
-git -C ~/Projects/example.git fetch -q origin next main
-@RELEASE_GATE_PY@
-git -C ~/Projects/example.git merge-base --is-ancestor NEXT refs/remotes/origin/next
-git -C ~/Projects/example.git merge-base --is-ancestor NEXT refs/remotes/origin/main
-date -u +%Y-%m-%d
-git -C ~/Projects/example.git rev-parse origin/next
-gh api repos/example/project/commits/NEXT/check-runs --jq [.check_runs[]|select(.status!="completed")]|length
-git status --porcelain --untracked-files=no
-git switch -q main
-git merge -q --ff-only origin/main
-git -C ~/Projects/example.git archive origin/next scripts
-python3 -B -m scripts.release_cli --worktree ~/Projects/example.git/main --dry-run
-""", LOOKUP="\n".join(LOOKUP), RELEASE_GATE_PY=RELEASE_GATE_PY, DUE=DUE)
+@GATE_CHECK@
+@TOOL_DRY@
+@REFUSED_PREPARE@
+""", LOOKUP="\n".join(LOOKUP), GATE_CHECK="\n".join(GATE_CHECK), TOOL_DRY=TOOL_DRY, PREPARE="\n".join(PREPARE),
+   REFUSED_PREPARE="\n".join(REFUSED_PREPARE),
+   REFUSED=REFUSED.strip(), DUE=DUE, REFUSED_LINE="release gate: dry run refused (exit 2); see %s/dry-run.log" % LOG)
+
+DRY_ONLY = record("""\
+exit 0
+--- stdout
+RELEASE DUE:
+@DUE@
+PREV[:7] next
+$ git merge --no-ff -m 'Merge branch 'next' into main for release' NEXT
+$ git push --no-verify origin <merge>:refs/heads/main
+protection on main would be lifted (dry-run-put.json) and restored with a read-back
+@DRY_RECORD@
+release gate: dry run only (RELEASE_GATE_DRY=1)
+--- stderr
+--- trace
+release_gate.sh ~/Projects/example.git/wt-ship
+@LOOKUP@
+@GATE_CHECK@
+@TOOL_DRY@
+@DRY_RUN@
+""", LOOKUP="\n".join(LOOKUP), GATE_CHECK="\n".join(GATE_CHECK), TOOL_DRY=TOOL_DRY,
+   DRY_RUN="\n".join(DRY_RUN_UNPUSHED), DUE=DUE, DRY_RECORD=DRY_RECORD)
+
+RELEASE_FAILED = record("""\
+exit 2
+--- stdout
+RELEASE DUE:
+@DUE@
+PREV[:7] next
+$ git merge --no-ff -m 'Merge branch 'next' into main for release' NEXT
+$ git push --no-verify origin <merge>:refs/heads/main
+protection on main would be lifted (dry-run-put.json) and restored with a read-back
+@DRY_RECORD@
+release refused: Release workflow concluded failure
+--- stderr
+@FAILED_LINE@
+--- trace
+release_gate.sh ~/Projects/example.git/wt-ship
+@LOOKUP@
+@GATE_CHECK@
+@TOOL_DRY@
+@DRY_RUN@
+@TOOL_RUN@
+@RELEASE@
+""", LOOKUP="\n".join(LOOKUP), GATE_CHECK="\n".join(GATE_CHECK), TOOL_DRY=TOOL_DRY, DRY_RUN="\n".join(DRY_RUN),
+   TOOL_RUN=TOOL_RUN, RELEASE="\n".join(FAILED_RELEASE), DUE=DUE, DRY_RECORD=DRY_RECORD,
+   FAILED_LINE="release gate: release failed (exit 2); see %s/release.log" % LOG)
 
 NOTHING_DUE = record("""\
 exit 0
@@ -102,53 +227,128 @@ git -C ~/Projects/example.git fetch -q origin next main
 @RELEASE_GATE_PY@
 """, LOOKUP="\n".join(LOOKUP), RELEASE_GATE_PY=RELEASE_GATE_PY)
 
-
 class ReleaseGateTest(HarnessTest):
-    def deliver(self):
-        self.h.deliver(self.h.next_sha)
+    def setUp(self):
+        super().setUp()
+        h = self.h
+        self.origin = os.path.join(h.home, "Projects", "origin.git")
+        self.next_sha = h.next_sha  # the harness's own next tip: PREV in the records
+        # The release tool on next, under pipeline/: the gate runs it from an export of the integration branch.
+        clone = os.path.join(h.home, "next-mover")
+        h.git(h.home, "clone", "-q", "-b", "next", self.origin, clone)
+        os.makedirs(os.path.join(clone, "pipeline"))
+        for name in sorted(os.listdir(test_support.HERE)):
+            if (name.startswith("release_") and name.endswith(".py")) or name == "profile.py":
+                with open(os.path.join(test_support.HERE, name), "rb") as source, \
+                        open(os.path.join(clone, "pipeline", name), "wb") as target:
+                    target.write(source.read())
+        h.git(clone, "add", "-A")
+        h.git(clone, "commit", "-q", "-m", "feat: the release tool")
+        h.git(clone, "push", "-q", "origin", "next")
+        h.git(h.root, "fetch", "-q", "origin")
+        h.names["PREV"] = self.next_sha
+        # The forge: next cannot be protected, main is; the Release hook on the origin.
+        forge.install(os.path.join(h.home, "bin"), h.state, {"main": forge.PROTECTED, "next": "403"})
+        forge.install_hook(self.origin)
+        self.forge_env = {"GH_FORGE_ORIGIN": self.origin, "GH_FORGE_GIT": h.real["git"], "GH_RUNS": forge.RUN_DONE,
+                          "GH_CHECK_RUNS": GREEN}
 
-    def test_a_due_set_is_released_from_the_main_worktree(self):
+    def gate(self, *args, **extra):
+        """Run the gate on the forge; afterwards the merge and the main it merged into are named in the table, so
+        a record reads MERGE and OLD where the run printed their SHAs."""
+        self.forge_env.update(extra)
+        run = self.h.run("release_gate.sh", *args, **self.forge_env)
+        if self.h.git(self.origin, "rev-parse", "refs/heads/main") != self.h.main_sha:  # a release was pushed
+            self.h.names["MERGE"] = self.h.git(self.origin, "rev-parse", "refs/heads/main^")
+            self.h.names["OLD"] = self.h.git(self.origin, "rev-parse", "refs/heads/main^^1")
+        return run
+
+    def pin(self, run):
+        """The run's record with the tool's own record folders named for the day they were made as DATE."""
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return run.pin().replace(today, "DATE")
+
+    def deliver(self):
+        self.h.deliver(self.next_sha)
+
+    def records(self):
+        return sorted(os.listdir(os.path.join(self.h.tree, "Metadata", "attempts")))
+
+    def test_a_due_set_is_released_by_the_tool_from_the_release_worktree(self):
         self.deliver()
-        run = self.h.run("release_gate.sh", self.h.wt)
-        self.assertEqual(run.pin(), NORMAL)
-        origin = os.path.join(self.h.home, "Projects", "origin.git")
-        log = os.path.join(self.h.home, "evidence", "example", "Metadata", "attempts", "2026-12-07-release-gate")
-        self.assertEqual((sorted(os.listdir(log)), self.h.git(origin, "tag", "-l"),
-                         self.h.git(self.h.main_wt, "branch", "--show-current")),
-                         (["dry-run.log", "due.jsonl", "release.log"], "v0.1.0", "main"))
+        run = self.gate(self.h.wt)
+        self.assertEqual(self.pin(run), NORMAL)
+        log = os.path.join(self.h.tree, "Metadata", "attempts", "2026-12-07-release-gate")
+        self.assertEqual((sorted(os.listdir(log)), self.h.git(self.origin, "tag", "-l"),
+                          self.h.git(self.h.main_wt, "branch", "--show-current"),
+                          self.h.git(self.h.main_wt, "log", "-1", "--format=%s")), (
+            ["dry-run.log", "due.jsonl", "release.log"], "v0.1.0", "main", MESSAGE))
+        # The release worktree holds the merge; the forge holds the bot commit on top of it and the tag.
+        self.assertEqual(self.h.git(self.origin, "log", "--format=%s", "-3", "refs/heads/main").splitlines(), [
+            "chore(release): 0.1.0 [skip ci]", MESSAGE, "base"])
+        self.assertEqual(self.h.git(self.origin, "rev-parse", "refs/tags/v0.1.0^{commit}"),
+                         self.h.git(self.origin, "rev-parse", "refs/heads/main"))
+
+    def test_the_release_s_record_is_sealed_under_the_attempts_folder_with_the_dry_run_s(self):
+        self.deliver()
+        self.gate(self.h.wt)
+        attempts = os.path.join(self.h.tree, "Metadata", "attempts")
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        released = os.path.join(attempts, "%s-release-v0.1.0" % today)
+        dry = os.path.join(attempts, "%s-release-dryrun-%s" % (today, self.h.git(self.origin, "rev-parse", "refs/heads/next")[:12]))
+        self.assertEqual([name for name in self.records() if "-release-dryrun" in name or "-release-v" in name],
+                         sorted([os.path.basename(released), os.path.basename(dry)]))
+        with open(os.path.join(released, "seal.json")) as handle:
+            seal = json.load(handle)
+        self.assertEqual((seal["outcome"], seal["observed"]["protection"]), ("released", "restored"))
+        self.assertEqual(sorted(seal["files"]), ["protection-after.json", "protection-backup.json",
+                                                 "protection-restore.json", "release.out"])
+        self.assertEqual(forge.read_protection(self.h.state, "main")["enforce_admins"], True)  # put back
+        self.assertTrue(os.path.exists(os.path.join(dry, "dry-run-put.json")))
 
     def test_a_refused_dry_run_stops_before_the_release(self):
         self.deliver()
-        run = self.h.run("release_gate.sh", self.h.wt, RELEASE_CLI_RC="2")
-        self.assertEqual(run.pin(), DRY_RUN_REFUSED)
-        self.assertEqual(self.h.git(self.h.root, "tag", "-l"), "")
+        run = self.gate(self.h.wt, GH_CHECK_RUNS=RED)
+        self.assertEqual(self.pin(run), DRY_RUN_REFUSED)
+        self.assertEqual((self.h.git(self.origin, "tag", "-l"), self.h.git(self.h.main_wt, "log", "-1",
+                         "--format=%s")), ("", "base"))  # nothing merged, nothing pushed
+        self.assertEqual(forge.read_protection(self.h.state, "main"), forge.PROTECTED)  # nothing lifted
+
+    def test_release_gate_dry_stops_after_the_dry_run(self):
+        self.deliver()
+        run = self.gate(self.h.wt, RELEASE_GATE_DRY="1")
+        self.assertEqual(self.pin(run), DRY_ONLY)
+        self.assertEqual(self.h.git(self.origin, "tag", "-l"), "")
+
+    def test_a_failed_release_workflow_says_so_and_never_prints_the_released_line(self):
+        """The merge is pushed and the Release hook commits, but the workflow run fails: the tool restores main,
+        records the failure and exits 2; the gate fetches no tags and describes none."""
+        self.deliver()
+        run = self.gate(self.h.wt, GH_RUNS=RUN_FAILED)
+        self.assertEqual(self.pin(run), RELEASE_FAILED)
+        self.assertEqual(forge.read_protection(self.h.state, "main")["enforce_admins"], True)
+        self.assertEqual([name for name in self.records() if "failed" in name],
+                         ["%s-release-failed-%s" % (datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                                                    self.h.git(self.origin, "rev-parse", "refs/heads/next")[:12])])
 
     def test_nothing_due_exits_zero_after_the_fetch_and_the_check(self):
-        self.assertEqual(self.h.run("release_gate.sh", self.h.wt).pin(), NOTHING_DUE)
+        self.assertEqual(self.gate(self.h.wt).pin(), NOTHING_DUE)
 
-    def test_a_failed_release_says_so_and_never_prints_the_released_line(self):
-        """The stand-in on next answers the dry run and fails the release itself (the fixture's exits with one code
-        for both, which is the refused dry run above)."""
+    def test_an_integration_branch_without_the_tool_is_refused_before_the_release_worktree_is_touched(self):
+        self.deliver()
         clone = os.path.join(self.h.home, "next-mover")
-        self.h.git(self.h.home, "clone", "-q", "-b", "next", os.path.join(self.h.home, "Projects", "origin.git"),
-                   clone)
-        self.h._write("next-mover/scripts/release_cli.py", test_support.RELEASE_CLI.replace(
-            'sys.exit(int(os.environ.get("RELEASE_CLI_RC", "0")))', "sys.exit(0 if dry else 1)"))
-        self.h.git(clone, "commit", "-q", "-am", "the release fails")
+        self.h.git(clone, "rm", "-q", "-r", "pipeline")
+        self.h.git(clone, "commit", "-q", "-m", "feat: no tool")
         self.h.git(clone, "push", "-q", "origin", "next")
         self.h.git(self.h.root, "fetch", "-q", "origin")
-        self.deliver()
-        run = self.h.run("release_gate.sh", self.h.wt)
-        self.assertEqual((run.code, run.stdout), (1, "RELEASE DUE:\n%s\nrelease_cli: dry run of "
-                         "~/Projects/example.git/main\nrelease_cli: release of ~/Projects/example.git/main\n" % DUE))
-        self.assertEqual(run.stderr, "release gate: release failed (exit 1); see ~/evidence/example/Metadata/attempts/"
-                         "2026-12-07-release-gate/release.log\n")
-        self.assertEqual(run.trace[-4:], ["python3 -B -m scripts.release_cli --worktree "
-                                         "~/Projects/example.git/main --dry-run",
-                                         "python3 -B -m scripts.release_cli --worktree ~/Projects/example.git/main",
-                                         "git -C ~/Projects/example.git/main tag v0.1.0",
-                                         "git -C ~/Projects/example.git/main push -q origin v0.1.0"])
-        # ... the stand-in tagged and pushed before it exited 1; the script then fetched no tags and described none.
+        self.h.names.pop("PREV")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, run.stderr), (2, "release gate: the integration branch holds no "
+                         "pipeline/release_cli.py: nothing to release with\n"))
+        self.assertEqual(run.trace[-1:], ["git -C ~/Projects/example.git cat-file -e "
+                                          "refs/remotes/origin/next:pipeline/release_cli.py"])
+        self.assertEqual(self.h.git(self.h.main_wt, "branch", "--show-current"), "main")
+        self.assertEqual(os.listdir(os.path.join(self.h.scratch)), [])  # no export was made
 
     def test_with_no_worktree_and_no_home_named_nothing_is_run(self):
         run = self.h.run("release_gate.sh")

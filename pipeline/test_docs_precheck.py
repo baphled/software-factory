@@ -6,7 +6,7 @@ import io
 import unittest
 
 import docs_precheck
-from test_profile_home import Project, set_key
+from test_profile_home import HelperTestCase, Project, set_key
 
 CITATION = r'`((?:[\w./-]+/)?[\w-]+\.(?:go|py)):(\d+)(?:-(\d+))?`'  # an optional folder, the file, the line
 
@@ -25,8 +25,9 @@ def rule(count):
     return head + 'x' * (count - len(head) - 1) + ' '
 
 
-class DocsPrecheckTest(unittest.TestCase):
+class DocsPrecheckTest(HelperTestCase):
     def setUp(self):
+        super().setUp()
         self.project = Project(profile_text)
         self.addCleanup(self.project.remove)
         self.project.put('pkg/a.py', 'one\ntwo\nthree\n')

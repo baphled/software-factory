@@ -9,6 +9,7 @@ runtime home.
 | Path | Purpose |
 |---|---|
 | `pipeline/` | The delivery scripts (`ship.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `attest.sh`, `wait-merge.sh`, `review-status.sh`, `precheck.sh`, `release_gate.sh`, and the helpers they call: `profile.sh`, `next_red.sh`, `review_threads.sh`, `copilot_comments.sh` and the Python helpers), with their tests. |
+| `pipeline/release_cli.py` | The release tool (`release_cli.py` with `release_cut.py`, `release_git.py`, `release_protection.py`, `release_record.py`, `release_transport.py`, `release_verify.py`): from the profile's branches and remote it lifts the release branch's protection, merges the integration branch with `--no-ff`, pushes, waits for the Release workflow, verifies the bot commit and its tag, and restores the protection with a read-back, leaving a sealed record under the attempts folder (`--dry-run` checks and prints only; `--restore RECORD` puts a record's protection back; a branch the forge cannot protect is released without a lift, and the record says so). |
 | `pipeline/profile.py`, `pipeline/profile.sh` | The profile loader. Every script reads the project's `factory.toml` from the reviewed commit of its own repository, never from a worktree; `profile.py template` prints the commented blank profile. |
 | `pipeline/install.sh` | Links each script into the folder the profile names (`~/.cache/software-factory` when none does), where the scripts find each other; `--project` makes a project's runtime home. |
 | `pipeline/testdata/` | Two profiles: `blank-profile.toml`, the blank starting file, and `example-profile.toml`, a worked example (the profile of the stub harness's fixture project). |
@@ -18,7 +19,7 @@ runtime home.
 | `signers/test_session_observation.py` | Specs for the observation; run with the virtualenv Python. |
 | `runner/` | Earlier runner helpers (`admit`, `common`, `watchdog`); each reads the project's profile from its home. |
 | `app_manifest_flow.py` | One-off flow that registers the GitHub App. |
-| `.releaserc.json`, `.github/workflows/`, `Makefile`, `VERSION`, `CHANGELOG.md` | The factory's own release: `ci.yml` (pull requests to `next`), `ci-next.yml` (pushes to `next`) and `release.yml` (pushes to `main`, where semantic-release computes the version from conventional commits and writes `VERSION` and `CHANGELOG.md`). `make check` runs both test commands; `make release` merges `next` into `main` with `--no-ff` and names the push (`DRY_RUN=1` only prints). |
+| `.releaserc.json`, `.github/workflows/`, `Makefile`, `VERSION`, `CHANGELOG.md` | The factory's own release: `ci.yml` (pull requests to `next`), `ci-next.yml` (pushes to `next`) and `release.yml` (pushes to `main`, where semantic-release computes the version from conventional commits and writes `VERSION` and `CHANGELOG.md`). `make check` runs both test commands; `make release` is the release tool, run by hand from the release worktree (`DRY_RUN=1` only prints; `make release-restore RECORD=` restores a record's protection), and `release_gate.sh` runs the tool after a merge. |
 | `factory.toml` | This repository's own profile. |
 
 ## The profile

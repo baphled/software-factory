@@ -8,14 +8,15 @@ import os
 import unittest
 
 import record_delivery
-from test_profile_home import Project, set_key, sha256_of
+from test_profile_home import HelperTestCase, Project, set_key, sha256_of
 
 COMMIT = 'ab' * 20
 PACKET = json.dumps({'packet_id': 'P/fixture', 'title': 'Fixture'}, indent=2).encode('utf-8')
 
 
-class DeliveryTest(unittest.TestCase):
+class DeliveryTest(HelperTestCase):
     def setUp(self):
+        super().setUp()
         self.project = Project()
         self.addCleanup(self.project.remove)
         self.records = self.project.values['records']

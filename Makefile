@@ -1,57 +1,35 @@
 # The software factory's own targets. `make check` runs both test commands of README.md (ci.yml, ci-next.yml and
-# release.yml run the same two); `make release` merges next into main for a release.
+# release.yml run the same two); `make release` cuts a release with the tool in pipeline/.
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 .ONESHELL:
 DRY_RUN ?= 0
 
-.PHONY: check release
+.PHONY: check release release-restore
 
 check:
 	python3 -B -m unittest discover -s signers -p 'test_*.py'
 	python3 -B -m unittest discover -s pipeline -p 'test_*.py'
 
-# A release is next merged --no-ff into main and pushed to main. release.yml, on that push, runs the tests and then
-# semantic-release: it computes the version from the conventional commits (.releaserc.json), tags, publishes the
-# GitHub release and commits CHANGELOG.md and VERSION. This target makes the merge in the checkout it is run in and
-# names the push; it never pushes. Pushing main, and the protection on main, stay with the owner.
-# DRY_RUN=1 (on the command line or in the environment) refuses nothing: it prints the log and the commands, and
-# merges nothing. Only origin/main and origin/next are fetched first, so what it prints is what the remote holds.
-# A shell's $ is written $$ here: make expands every $( it reads.
+# A release is next merged --no-ff into main and pushed to main by the release tool, pipeline/release_cli.py,
+# which reads this repository's profile (factory.toml) for the branches, the remote and the folder of the record.
+# Run from the release worktree (the profile's repository.release_worktree), on main, clean and at origin/main,
+# it lifts main's protection (a repository the forge cannot protect is released without that, and the record
+# says so), merges, pushes with --no-verify, waits for the Release workflow, verifies the chore(release) commit
+# and its tag, and restores the protection with a read-back; the tool's exit 6 is a restore that did not read back
+# equal (make reports every failed recipe with its own exit 2 and the tool's exit in its error line).
+# release.yml, on that push, runs the tests and then semantic-release: it computes the version from the
+# conventional commits (.releaserc.json), tags, publishes the GitHub release and commits CHANGELOG.md and
+# VERSION. The record of a release is under the profile's evidence root: <date>-release-* under its attempts.
+# DRY_RUN=1 (on the command line or in the environment) runs every check and prints what would be merged and
+# pushed; nothing is lifted, merged or pushed. BOUNDARY=<sha> names the candidate; it must be next's tip.
+# `make release-restore RECORD=<dir>` puts a release record's protection back after a failed restore.
+# The tool must run from a checkout whose main predates it: a release is cut from what main holds, and this
+# file and pipeline/release_cli.py reach main only with the release they cut. pipeline/release_gate.sh, which
+# fires the release after a merge, runs the tool from an export of origin/next against the main worktree, so it
+# never depends on what main holds; by hand, run this target from a main that has the tool.
 release:
-	@git fetch -q origin main next
-	if [[ $(DRY_RUN) == 1 ]]; then
-		echo "release: dry run (DRY_RUN=1): nothing is merged or pushed"
-		echo '$$ git log origin/main..origin/next'
-		git log --oneline origin/main..origin/next
-		echo "\$$ git merge --no-ff origin/next -m 'Merge branch next into main for release'"
-		echo '$$ git push origin main'
-		exit 0
-	fi
-	branch=$$(git branch --show-current)
-	[[ -n $$branch ]] || branch='a detached HEAD'
-	if [[ $$branch != main ]]; then
-		printf 'release: not on main but on %s: run this from the main worktree\n' "$$branch" >&2
-		exit 1
-	fi
-	if [[ -n $$(git status --porcelain) ]]; then
-		echo "release: main worktree is dirty: commit or stash first (git status)" >&2
-		exit 1
-	fi
-	if [[ $$(git rev-parse HEAD) != $$(git rev-parse origin/main) ]]; then
-		echo "release: main is not at origin/main ($$(git rev-parse --short HEAD) here, $$(git rev-parse --short origin/main) on origin)" >&2
-		echo "           bring it in line first (git merge --ff-only origin/main)" >&2
-		exit 1
-	fi
-	if [[ $$(git rev-list --count origin/main..origin/next) -eq 0 ]]; then
-		echo "release: nothing to release: origin/next is already on origin/main"
-		exit 0
-	fi
-	if ! git merge --no-ff origin/next -m 'Merge branch next into main for release'; then
-		git merge --abort 2>/dev/null || true
-		echo "release: the merge of origin/next conflicted: aborted, main is as it was. Merge origin/main into next" >&2
-		echo "           (and merge that through review), then release again" >&2
-		exit 1
-	fi
-	echo "release: origin/next is merged into main here ($$(git rev-parse --short HEAD)); pushing main cuts the release:"
-	echo '  $$ git push origin main'
+	@python3 -B pipeline/release_cli.py --worktree . $(if $(filter 1,$(DRY_RUN)),--dry-run,) $(if $(BOUNDARY),--boundary '$(BOUNDARY)',)
+
+release-restore:
+	@python3 -B pipeline/release_cli.py --restore "$(RECORD)"
