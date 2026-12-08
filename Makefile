@@ -23,7 +23,8 @@ check:
 # that did not read back equal (make reports every failed recipe with its own exit 2 and the tool's exit in its
 # error line). A pending record of a release that did not end (a crash after its lift) under the attempts folder
 # refuses the release, and the dry run, naming the record and the command that puts that release's protection
-# back; the record then stays, and goes on refusing until it is renamed.
+# back; the record then stays, refusing every release, until `make release-restore RECORD=<dir>` puts that
+# protection back and closes the record as restored.
 # release.yml, on that push, runs the tests and then semantic-release: it computes the version from the
 # conventional commits (.releaserc.json), tags, publishes the GitHub release and commits CHANGELOG.md and
 # VERSION. The record of a release is under the profile's evidence root: <date>-release-* under its attempts.
@@ -33,10 +34,11 @@ check:
 # pushed; nothing is lifted, merged or pushed. Empty or 0 is the release; any other value (true, yes, 2) stops
 # the recipe before the tool runs, so a typo is never a real release. BOUNDARY=<sha> names the candidate; it must
 # be next's tip. `make release-restore RECORD=<dir>` puts a release record's protection back: after a failed
-# restore, or while a pending record of an unfinished release refuses the release. DRY_RUN, BOUNDARY and RECORD
-# reach the recipes through the environment, as they were given, and the tool gets BOUNDARY and RECORD as one
-# argument each: a quote, a space or a `$(...)` in them is never the shell's to run; the tool refuses what is not
-# a candidate.
+# restore, or while a pending record of an unfinished release refuses the release; one still pending, read back
+# equal to its backup, is then sealed with the outcome restored and renamed `-release-restored-<sha12>`, and
+# refuses no longer. DRY_RUN, BOUNDARY and RECORD reach the recipes through the environment, as they were given,
+# and the tool gets BOUNDARY and RECORD as one argument each: a quote, a space or a `$(...)` in them is never the
+# shell's to run; the tool refuses what is not a candidate.
 # The tool must run from a checkout whose main predates it: a release is cut from what main holds, and this
 # file and pipeline/release_cli.py reach main only with the release they cut. pipeline/release_gate.sh, which
 # fires the release after a merge, runs the tool from an export of origin/next against the main worktree, so it
