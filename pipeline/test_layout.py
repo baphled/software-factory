@@ -1,6 +1,7 @@
 """The repository names itself and points at its working record: no file of the repository (tracked, or new and not
 ignored) holds the old folder path or names the first project beyond the lines the owner allowed, the README and
-the entry file name the tool and the profile, and the entry file is tracked and not ignored."""
+the entry file name the tool and the profile, the earlier runner is retired, and the entry file is tracked and not
+ignored."""
 
 import os
 import subprocess
@@ -63,6 +64,16 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue(entry.startswith(b'# Software factory'))
         self.assertIn(WORKSPACE, entry)
         self.assertIn(b'Any project can use it', entry)
+
+    def test_the_earlier_runner_is_retired(self):
+        """The admission runner and its watchdog are gone, and the README names neither: runner/ holds the signer's
+        shared module alone, tracked, with nothing new beside it."""
+        self.assertEqual(git('ls-files', '--', 'runner').split(), [b'runner/common.py'])
+        self.assertEqual(git('ls-files', '--others', '--exclude-standard', '--', 'runner'), b'')
+        with open(os.path.join(ROOT, 'README.md'), 'rb') as handle:
+            readme = handle.read()
+        for retired in (b'`admit`', b'`watchdog`', b'admit.py', b'watchdog.py'):
+            self.assertNotIn(retired, readme)
 
     def test_entry_file_is_tracked_and_not_ignored(self):
         self.assertIn(b'AGENTS.md', git('ls-files', 'AGENTS.md').split())
