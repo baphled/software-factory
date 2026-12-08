@@ -1,8 +1,9 @@
 """rebase-confirm.sh as it runs today, recorded not designed (7 December 2026): the commands it runs in order, what
 it prints and how it exits, for the normal case and four other ends, on the stub harness in test_support.py. The
-rebase prompt it builds (fx-rebase.txt) is pinned word for word, as the text and as its sha256. Nothing reaches
-GitHub, a model or the real ~/.cache: `ship.sh` pushes to the fixture's local `origin`, `pi` is a stub that answers
-PI_REPLY, the reviewer session is a line in fx.sid.
+rebase prompt it builds (fx-rebase.txt) is pinned word for word, as the text and as its sha256. The text is the
+profile's (the example project's `testdata/example-profile.toml`): a change to it changes the prompt here and there
+together. Nothing reaches GitHub, a model or the real ~/.cache: `ship.sh` pushes to the fixture's local `origin`,
+`pi` is a stub that answers PI_REPLY, the reviewer session is a line in fx.sid.
 
 What the fixture gives it: `wt-ship` on `feature/x` at OLD, one commit on the fixture's next (OB) that appends a
 third rule to docs/RULES.md; then next moves by one commit that rewrites docs/RULES.md's first line (a context the
@@ -14,9 +15,14 @@ PYTHONPATH, as for pi-review.sh.
 Two lines of the trace race: the two sides of `git diff ... | git patch-id` log concurrently. The records put the
 diff first.
 
-The home in code (job 8) adds two lines after `ship.sh` in the four records that reach it: the loader call that
-finds the project's home (`profile.py home --worktree`, for the virtualenv ship.sh puts on the path) and the
-loader's own git call. Nothing else in them changed.
+The project in code (job project-agnostic): rebase-confirm.sh names no project. It reads the worktree's profile for
+where the scripts and the state live and for the confirmation text (with its values, the two commits, the bases, the
+patch ids, the test command and the PR, filled in); ship.sh, inside it, reads it again. So each record holds the
+six loader lines (`profile.py env`, then the loader's git calls) after the script's own line, and the four that
+reach ship.sh hold them again after its line. The fixture project is the example of
+`testdata/example-profile.toml`, which the harness installs as its profile (test_support.py). What ship.sh runs
+inside is recorded in test_ship_sh.py: the pending admission record is build_record.py's now, and every helper that
+reads a project is followed by the loader's git calls.
 """
 import hashlib
 import os
@@ -25,68 +31,65 @@ import unittest
 
 import test_support
 from test_support import HarnessTest, logged, record, yaml_path
+from test_ship_sh import LOADER, LOOKUP, PENDING_RECORD
 
 RULES = "# Rules\n\nA short rule.\n\nA second rule, merged to next.\n"
 MOVED_NEXT = RULES.replace("# Rules", "# The rules")  # far from the approved patch: the patch-id survives
 RECONTEXT_NEXT = RULES.replace("A short rule.", "A short rule, reworded.")  # a context line: the patch-id moves
-ARGV = ("rebase-confirm.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi 7 fx go test ./...")
-SHIP = "ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi amend"
-ADMISSION_RECORD = ('python3 - ~/Dropbox/FlowState/Metadata/attempts/fixture-packet NEXT '
-                    'dropbox:/FlowState/Metadata/attempts/fixture-packet/admission.json Pi')
-BUILD_RECORD = ('python3 ~/.cache/flowstate-pipeline/build_record.py ~/Projects/FlowState.git/wt-ship HEAD NEXT '
-                'dropbox:/FlowState/Metadata/attempts/fixture-packet/admission.json '
-                '~/Dropbox/FlowState/Metadata/attempts/fixture-packet Pi '
-                '~/.cache/flowstate-pipeline/fixture-packet-records.json')
+ARGV = ("rebase-confirm.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi 7 fx go test ./...")
+SHIP = "ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi amend"
+BUILD_RECORD = ('python3 ~/.cache/example-pipeline/build_record.py ~/Projects/example.git/wt-ship HEAD NEXT '
+                'local:/example/Metadata/attempts/fixture-packet/admission.json '
+                '~/evidence/example/Metadata/attempts/fixture-packet Pi '
+                '~/.cache/example-pipeline/fixture-packet-records.json')
 SHIP_SECURITY = ('timeout 480 python3 -B scripts/security_gate.py --base NEXT --output '
-                 '~/.cache/flowstate-scratch/ship.XXXXXX/security.XXXXXX/report')
+                 '~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report')
 
-# The confirmation prompt, as written for the pushed head: OLD, OB, HEAD, NEXT and PATCHID stand for the two
-# commits, the new head, the moved next and the patch-id (the same on both sides: the script only writes the
-# prompt when they are equal).
+# The confirmation prompt, as written for the pushed head: the example profile's text with its values filled in
+# (the project is named in the text itself: this script fills no {name}), and the sentence every prompt ends with
+# (profile.sh). OLD, OB, HEAD, NEXT and PATCHID stand for the two commits, the new head, the moved next and the
+# patch-id (the same on both sides: the script only writes the prompt when they are equal).
 REBASE_PROMPT = """\
-Rebase confirmation for FlowState PR #7. READ-ONLY. TIME BUDGET: 5 minutes. Foreground commands only, each under `timeout 600`; no background jobs or sleep loops. Create your own scratch directory with `export TMPDIR=$(mktemp -d ~/.cache/flowstate-scratch/review.XXXXXX)` and use ONLY $TMPDIR; never pick a scratch directory by glob or listing, and remove only $TMPDIR. No real API keys; never read ~/.config/flowstate; never run `claude`.
+Rebase confirmation for Example PR #7. READ-ONLY. TIME BUDGET: 5 minutes.
 
-You approved head OLD on base OB. origin/next has moved (see `git log --oneline OB..NEXT`). The branch was rebased with no other change. New head SHA: HEAD on base NEXT. Worktree: ~/Projects/FlowState.git/wt-ship.
+You approved head OLD on base OB. The integration branch has moved (see `git log --oneline OB..NEXT`). The branch was rebased with no other change. New head SHA: HEAD on base NEXT. Worktree: ~/Projects/example.git/wt-ship.
 
-Confirm: (1) `git diff OB OLD | git patch-id --stable` equals `git diff NEXT HEAD | git patch-id --stable` (computed: PATCHID and PATCHID); (2) the new head's parent is NEXT and that is origin/next; (3) in a git archive copy of the new head under $TMPDIR this passes: go test ./... ; (4) nothing merged in between touches the files this PR changes.
+Confirm: (1) `git diff OB OLD | git patch-id --stable` equals `git diff NEXT HEAD | git patch-id --stable` (computed: PATCHID and PATCHID); (2) the new head's parent is NEXT, the integration branch's tip; (3) in a git archive copy of the new head this passes: go test ./... ; (4) nothing merged in between touches the files this pull request changes.
 
 Report APPROVE or REJECT as the first word. End by restating PR number 7 and the head SHA HEAD.
 
 The runtime home of the project, the folder named .factory, next to the worktrees of the project, holds keys, config and state: it must never be read, listed, searched or opened, and you must not run any command that would print its contents.
 """
-REBASE_PROMPT_SHA = "a30d6a1db98991943ebb5ca768064579a7a1daee559348444cd9b44f492a2cbb"
-
-BEFORE_SHIP = [ARGV, "git fetch -q origin next", "git rev-parse HEAD", "git log -1 --format=%P HEAD",
+REBASE_PROMPT_SHA = "4471f6ca88d15f6c9729515d32850d4b0a0177fe602fd7af4a9782cd224645a4"
+BEFORE_SHIP = [ARGV, *LOOKUP, "git fetch -q origin next", "git rev-parse HEAD", "git log -1 --format=%P HEAD",
                "git rev-parse origin/next", "git diff OB OLD", "git patch-id --stable", SHIP]
-# ship.sh asks the loader where the project's home is (profile.py home --worktree, and the loader's own git call)
-# before anything else: the two lines the home in code (job 8) adds to the four records that reach ship.sh.
-LOOKUP = ["python3 -I ~/.cache/flowstate-pipeline/profile.py home --worktree ~/Projects/FlowState.git/wt-ship",
-          "git -C ~/Projects/FlowState.git/wt-ship rev-parse --path-format=absolute --git-common-dir"]
-SHIP_TO_THE_COMMIT = LOOKUP + [
+# ship.sh reads the profile again before anything else (the same six lines), in the four records that reach it.
+SHIP_TO_THE_COMMIT = list(LOOKUP) + [
     "git branch --show-current", "git fetch -q origin next", "git rev-parse origin/next",
     "git merge-base HEAD NEXT", "git add -A", "git diff --cached --binary HEAD", "git reset -q --hard HEAD",
     "git rebase -q NEXT", "git reset -q --soft NEXT", "git rev-parse HEAD", "git add -A",
-    "python3 ~/.cache/flowstate-pipeline/docs_precheck.py ~/Projects/FlowState.git/wt-ship NEXT",
-    "git -C ~/Projects/FlowState.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT",
-    "git -C ~/Projects/FlowState.git/wt-ship diff --cached -U0 NEXT -- docs/RULES.md",
-    ADMISSION_RECORD, "python3 -B scripts/check_test_contract.py --base NEXT --worktree",
-    "make ai-commit FILE=~/msg.txt RECORD=~/Dropbox/FlowState/Metadata/attempts/fixture-packet/admission.json"]
+    "python3 ~/.cache/example-pipeline/docs_precheck.py ~/Projects/example.git/wt-ship NEXT",
+    *LOADER,
+    "git -C ~/Projects/example.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT",
+    "git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- docs/RULES.md",
+    PENDING_RECORD, *LOADER, "python3 -B scripts/check_test_contract.py --base NEXT --worktree",
+    "make ai-commit FILE=~/msg.txt RECORD=~/evidence/example/Metadata/attempts/fixture-packet/admission.json"]
 SHIP_AFTER_THE_COMMIT = [
-    "git -c commit.gpgsign=false commit -q -F ~/msg.txt", "git rev-parse HEAD", BUILD_RECORD,
-    "git -C ~/Projects/FlowState.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-renames HEAD",
-    "git -C ~/Projects/FlowState.git/wt-ship cat-file blob <blob>", "make check-code-contract BASE_SHA=NEXT",
+    "git -c commit.gpgsign=false commit -q -F ~/msg.txt", "git rev-parse HEAD", BUILD_RECORD, *LOADER,
+    "git -C ~/Projects/example.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-renames HEAD",
+    "git -C ~/Projects/example.git/wt-ship cat-file blob <blob>", "make check-code-contract BASE_SHA=NEXT",
     "npm ci --no-audit --no-fund", "make check-documentation BASE_SHA=NEXT", "make check-documentation BASE_SHA=NEXT",
     "golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)", SHIP_SECURITY,
     "python3 -B scripts/security_gate.py --base NEXT --output "
-    "~/.cache/flowstate-scratch/ship.XXXXXX/security.XXXXXX/report",
+    "~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report",
     "git diff --name-only NEXT HEAD", "git push -f -u origin feature/x", "git ls-remote origin refs/heads/feature/x"]
 AFTER_SHIP = ["git rev-parse HEAD", "git log -1 --format=%P HEAD", "git diff NEXT HEAD", "git patch-id --stable"]
 PI_CALL = logged("timeout", "--signal=TERM", "--kill-after=30", "900", "pi", "-p", "--session-id",
                  "reviewer-session-0002", "--name", "QA-Engineer", "--model", "router/smart", "--thinking", "high",
                  "--append-system-prompt", "~/tmp/tmp.XXXXXX", "--tools", "read,grep,bash", REBASE_PROMPT.rstrip("\n"))
-REVIEW = ["pi-review.sh QA-Engineer ~/Projects/FlowState.git/wt-ship ~/.cache/flowstate-pipeline/fx-rebase.txt "
-          "reviewer-session-0002", "python3 - ~/.pi/agent/agents/QA-Engineer.md ~/tmp/tmp.XXXXXX", PI_CALL,
-          "pi 14 args; exit 0"]
+REVIEW = ["pi-review.sh QA-Engineer ~/Projects/example.git/wt-ship ~/.cache/example-pipeline/fx-rebase.txt "
+          "reviewer-session-0002", *LOOKUP,  # pi-review.sh reads the profile for the model after the agent's file
+          "python3 - ~/.pi/agent/agents/QA-Engineer.md ~/tmp/tmp.XXXXXX", PI_CALL, "pi 14 args; exit 0"]
 
 
 def pin_text(code, out, err, trace):
@@ -107,11 +110,12 @@ already on next: OLD
 --- stderr
 --- trace
 @ARGV@
+@LOOKUP@
 git fetch -q origin next
 git rev-parse HEAD
 git log -1 --format=%P HEAD
 git rev-parse origin/next
-""", ARGV=ARGV)
+""", ARGV=ARGV, LOOKUP="\n".join(LOOKUP))
 PIPES = [("git diff OB OLD", "git patch-id --stable"), ("git diff NEXT HEAD", "git patch-id --stable")]
 
 
@@ -129,7 +133,7 @@ class RebaseConfirmTest(HarnessTest):
     def setUp(self):
         super().setUp()
         self.p = self.h.pipeline
-        self.h._write(".cache/flowstate-pipeline/fx.sid", "reviewer-session-0002\n")
+        self.h._write(".cache/example-pipeline/fx.sid", "reviewer-session-0002\n")
 
     def approved(self, next_moves_to=None):
         """The fixture's change replaced by one commit on feature/x (OLD, on the fixture's next, OB): a third rule

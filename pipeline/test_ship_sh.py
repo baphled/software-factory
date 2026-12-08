@@ -1,16 +1,22 @@
-"""ship.sh as it runs today, recorded not designed (7 December 2026): the commands it runs in order, what it prints
-and how it exits, for the normal case and three failures, on the stub harness in test_support.py. Nothing reaches
-GitHub or the real ~/.cache or ~/Dropbox. A change to ship.sh changes these records on purpose, in the same change.
+"""ship.sh as it runs today, recorded not designed (7 December 2026): the commands it runs in order, what it
+prints and how it exits, for the normal case and four failures, on the stub harness in test_support.py. Nothing
+reaches GitHub, the real ~/.cache or a real evidence folder. A change to ship.sh changes these records on purpose,
+in the same change.
 
 What the fixture gives it: `wt-ship`, a worktree on `feature/x` at `origin/next` with one edited file and one new
 page uncommitted, a message file, and a next that is green. The `make` stub commits when asked for `ai-commit`.
 
-The home in code (job 8): ship.sh asks the loader where the project's home is (`profile.py home --worktree`, the
-first trace line of every record; the loader's own git call is the second) and takes the virtualenv it puts on the
-path for the push from the home. Those two lines are the only change to these records.
+The project in code (job project-agnostic): ship.sh names no project. Where it hard-coded one it reads the
+worktree's profile (`profile.sh`, `profile.py env`: the first six trace lines of every record): the home, the
+evidence folder and its references, the record type, the repair variable and its note, the variable that names the
+records during a push, where the scripts, the state, the scratch and the tools live. The fixture project is the
+example of `testdata/example-profile.toml`, which the harness installs as its profile (test_support.py): so every
+path and name in these records is the profile's. What is still the script's own (job gate-extraction): the gates and
+commands it runs, the workflow it reads runs of, the check names and the lint filters.
 """
 import json
 import os
+import subprocess
 import unittest
 
 import test_support
@@ -22,27 +28,40 @@ RUNS_PARSE = ('python3 -c ⏎import json, sys⏎runs = [r for r in json.load(sys
 JOBS_PARSE = ('python3 -c ⏎import json, sys⏎for j in json.load(sys.stdin).get("jobs", []):⏎    '
               'if j.get("name", "").startswith("Test (") and j.get("conclusion") in ("failure", "timed_out"):⏎        '
               'print("  %s: %s" % (j["name"], j["conclusion"]))')
-ADMISSION_RECORD = ('python3 - ~/Dropbox/FlowState/Metadata/attempts/fixture-packet NEXT '
-                    'dropbox:/FlowState/Metadata/attempts/fixture-packet/admission.json Pi')
-BUILD_RECORD = ('python3 ~/.cache/flowstate-pipeline/build_record.py ~/Projects/FlowState.git/wt-ship HEAD NEXT '
-                'dropbox:/FlowState/Metadata/attempts/fixture-packet/admission.json '
-                '~/Dropbox/FlowState/Metadata/attempts/fixture-packet Pi '
-                '~/.cache/flowstate-pipeline/fixture-packet-records.json')
+# The pending admission record the commit step references (build_record.py --pending): the profile's identity, no
+# paths yet. Every helper that reads a project loads the profile itself, so its call is followed by the loader's
+# own git calls.
+PENDING_RECORD = ('python3 ~/.cache/example-pipeline/build_record.py --pending ~/Projects/example.git/wt-ship '
+                  'NEXT local:/example/Metadata/attempts/fixture-packet/admission.json '
+                  '~/evidence/example/Metadata/attempts/fixture-packet Pi')
+BUILD_RECORD = ('python3 ~/.cache/example-pipeline/build_record.py ~/Projects/example.git/wt-ship HEAD NEXT '
+                'local:/example/Metadata/attempts/fixture-packet/admission.json '
+                '~/evidence/example/Metadata/attempts/fixture-packet Pi '
+                '~/.cache/example-pipeline/fixture-packet-records.json')
 REPAIR_HINT = ('Repair next in its own PR first; ship that PR with '
-               'FLOWSTATE_REPAIR_NEXT=https://github.com/baphled/FlowState/actions/runs/7.')
+               'EXAMPLE_REPAIR_NEXT=https://github.com/example/project/actions/runs/7.')
 SHIP_SECURITY = ('timeout 480 python3 -B scripts/security_gate.py --base NEXT --output '
-                 '~/.cache/flowstate-scratch/ship.XXXXXX/security.XXXXXX/report')
+                 '~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report')
 RED_RUN = json.dumps({"workflow_runs": [{"id": 7, "path": ".github/workflows/ci-next.yml",
                                         "created_at": "2026-12-01T19:00:00Z",
-                                        "html_url": "https://github.com/baphled/FlowState/actions/runs/7"}]})
+                                        "html_url": "https://github.com/example/project/actions/runs/7"}]})
 RED_JOB = json.dumps({"jobs": [{"name": "Test (macos-latest)", "conclusion": "failure"}]})
-LOOKUP = ('python3 -I ~/.cache/flowstate-pipeline/profile.py home --worktree ~/Projects/FlowState.git/wt-ship\n'
-          'git -C ~/Projects/FlowState.git/wt-ship rev-parse --path-format=absolute --git-common-dir')
+# The loader reads the profile: the script's call, then the loader's own git calls (the common dir of the worktree,
+# its worktrees, the pinned commit, its file and its bytes).
+LOOKUP = ['python3 -I ~/Projects/software-factory/pipeline/profile.py env --worktree ~/Projects/example.git/wt-ship',
+          'git -C ~/Projects/example.git/wt-ship rev-parse --path-format=absolute --git-common-dir',
+          'git -C ~/Projects/example.git worktree list --porcelain',
+          'git -C ~/Projects/example.git rev-parse --verify <commit>^{commit}',
+          'git -C ~/Projects/example.git ls-tree -l -z <commit> -- factory.toml',
+          'git -C ~/Projects/example.git cat-file blob <commit>:factory.toml']
+LOADER = LOOKUP[1:]  # the loader's own git calls, after every helper that reads a project
+NEXT_RED = "next_red.sh NEXT example/project EXAMPLE_REPAIR_NEXT"
 
 NORMAL = record("""\
 exit 0
 --- stdout
 docs_precheck ok (2 markdown files)
+pending record: base=NEXT[:12]
 check_test_contract: ok
 subject: test: ship the fixture
 record: head=HEAD[:12] base=NEXT[:12] files=2
@@ -54,46 +73,50 @@ New findings: 0
 HEAD=HEAD BASE=NEXT
 --- stderr
 --- trace
-ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi
+ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
 git rev-parse HEAD
-next_red.sh NEXT
-gh api repos/baphled/FlowState/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
+@NEXT_RED@
+gh api repos/example/project/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
 @RUNS_PARSE@
 git add -A
-python3 ~/.cache/flowstate-pipeline/docs_precheck.py ~/Projects/FlowState.git/wt-ship NEXT
-git -C ~/Projects/FlowState.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT
-git -C ~/Projects/FlowState.git/wt-ship diff --cached -U0 NEXT -- README.md
-git -C ~/Projects/FlowState.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
-@ADMISSION_RECORD@
+python3 ~/.cache/example-pipeline/docs_precheck.py ~/Projects/example.git/wt-ship NEXT
+@LOADER@
+git -C ~/Projects/example.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT
+git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- README.md
+git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
+@PENDING_RECORD@
+@LOADER@
 python3 -B scripts/check_test_contract.py --base NEXT --worktree
-make ai-commit FILE=~/msg.txt RECORD=~/Dropbox/FlowState/Metadata/attempts/fixture-packet/admission.json
+make ai-commit FILE=~/msg.txt RECORD=~/evidence/example/Metadata/attempts/fixture-packet/admission.json
 git -c commit.gpgsign=false commit -q -F ~/msg.txt
 git rev-parse HEAD
 @BUILD_RECORD@
-git -C ~/Projects/FlowState.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-renames HEAD
-git -C ~/Projects/FlowState.git/wt-ship cat-file blob <blob>
-git -C ~/Projects/FlowState.git/wt-ship cat-file blob <blob>
+@LOADER@
+git -C ~/Projects/example.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-renames HEAD
+git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
+git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
 make check-code-contract BASE_SHA=NEXT
 npm ci --no-audit --no-fund
 make check-documentation BASE_SHA=NEXT
 make check-documentation BASE_SHA=NEXT
 golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 @SHIP_SECURITY@
-python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/flowstate-scratch/ship.XXXXXX/security.XXXXXX/report
+python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
 git diff --name-only NEXT HEAD
 git push -f -u origin feature/x
 git ls-remote origin refs/heads/feature/x
-""", LOOKUP=LOOKUP, RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD,
-    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY)
+""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
+    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED)
 
 PUSH_REJECTED = record("""\
 exit 1
 --- stdout
 docs_precheck ok (2 markdown files)
+pending record: base=NEXT[:12]
 check_test_contract: ok
 subject: test: ship the fixture
 record: head=HEAD[:12] base=NEXT[:12] files=2
@@ -104,93 +127,162 @@ New findings: 0
  ! [remote rejected] feature/x -> feature/x (pre-receive hook declined)
 error: failed to push some refs to '~/Projects/origin.git'
 --- stderr
-push failed (exit 1); full output in ~/.cache/flowstate-scratch/ship.XXXXXX/push.XXXXXX
+push failed (exit 1); full output in ~/.cache/example-scratch/ship.XXXXXX/push.XXXXXX
 --- trace
-ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi
+ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
 git rev-parse HEAD
-next_red.sh NEXT
-gh api repos/baphled/FlowState/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
+@NEXT_RED@
+gh api repos/example/project/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
 @RUNS_PARSE@
 git add -A
-python3 ~/.cache/flowstate-pipeline/docs_precheck.py ~/Projects/FlowState.git/wt-ship NEXT
-git -C ~/Projects/FlowState.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT
-git -C ~/Projects/FlowState.git/wt-ship diff --cached -U0 NEXT -- README.md
-git -C ~/Projects/FlowState.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
-@ADMISSION_RECORD@
+python3 ~/.cache/example-pipeline/docs_precheck.py ~/Projects/example.git/wt-ship NEXT
+@LOADER@
+git -C ~/Projects/example.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT
+git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- README.md
+git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
+@PENDING_RECORD@
+@LOADER@
 python3 -B scripts/check_test_contract.py --base NEXT --worktree
-make ai-commit FILE=~/msg.txt RECORD=~/Dropbox/FlowState/Metadata/attempts/fixture-packet/admission.json
+make ai-commit FILE=~/msg.txt RECORD=~/evidence/example/Metadata/attempts/fixture-packet/admission.json
 git -c commit.gpgsign=false commit -q -F ~/msg.txt
 git rev-parse HEAD
 @BUILD_RECORD@
-git -C ~/Projects/FlowState.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-renames HEAD
-git -C ~/Projects/FlowState.git/wt-ship cat-file blob <blob>
-git -C ~/Projects/FlowState.git/wt-ship cat-file blob <blob>
+@LOADER@
+git -C ~/Projects/example.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-renames HEAD
+git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
+git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
 make check-code-contract BASE_SHA=NEXT
 npm ci --no-audit --no-fund
 make check-documentation BASE_SHA=NEXT
 make check-documentation BASE_SHA=NEXT
 golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 @SHIP_SECURITY@
-python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/flowstate-scratch/ship.XXXXXX/security.XXXXXX/report
+python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
 git diff --name-only NEXT HEAD
 git push -f -u origin feature/x
-""", LOOKUP=LOOKUP, RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD,
-    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY)
+""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
+    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED)
 
 COMMIT_FAILED = record("""\
 exit 1
 --- stdout
 docs_precheck ok (2 markdown files)
+pending record: base=NEXT[:12]
 check_test_contract: ok
 ai-commit: FAIL (stub)
 --- stderr
 commit failed
 --- trace
-ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi
+ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
 git rev-parse HEAD
-next_red.sh NEXT
-gh api repos/baphled/FlowState/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
+@NEXT_RED@
+gh api repos/example/project/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
 @RUNS_PARSE@
 git add -A
-python3 ~/.cache/flowstate-pipeline/docs_precheck.py ~/Projects/FlowState.git/wt-ship NEXT
-git -C ~/Projects/FlowState.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT
-git -C ~/Projects/FlowState.git/wt-ship diff --cached -U0 NEXT -- README.md
-git -C ~/Projects/FlowState.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
-@ADMISSION_RECORD@
+python3 ~/.cache/example-pipeline/docs_precheck.py ~/Projects/example.git/wt-ship NEXT
+@LOADER@
+git -C ~/Projects/example.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT
+git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- README.md
+git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
+@PENDING_RECORD@
+@LOADER@
 python3 -B scripts/check_test_contract.py --base NEXT --worktree
-make ai-commit FILE=~/msg.txt RECORD=~/Dropbox/FlowState/Metadata/attempts/fixture-packet/admission.json
+make ai-commit FILE=~/msg.txt RECORD=~/evidence/example/Metadata/attempts/fixture-packet/admission.json
 git rev-parse HEAD
-""", LOOKUP=LOOKUP, RUNS_PARSE=RUNS_PARSE, ADMISSION_RECORD=ADMISSION_RECORD)
+""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER), NEXT_RED=NEXT_RED)
 
-NEXT_RED = record("""\
+NEXT_IS_RED = record("""\
 exit 1
 --- stdout
 --- stderr
-NEXT IS RED at NEXT (https://github.com/baphled/FlowState/actions/runs/7):
+NEXT IS RED at NEXT (https://github.com/example/project/actions/runs/7):
   Test (macos-latest): failure
 @REPAIR_HINT@
 ship: next is red; not starting new work (see above)
 --- trace
-ship.sh ~/Projects/FlowState.git/wt-ship fixture-packet ~/msg.txt Pi
+ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
 git rev-parse HEAD
-next_red.sh NEXT
-gh api repos/baphled/FlowState/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
+@NEXT_RED@
+gh api repos/example/project/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
 @RUNS_PARSE@
-gh api repos/baphled/FlowState/actions/runs/7/jobs?per_page=100
+gh api repos/example/project/actions/runs/7/jobs?per_page=100
 @JOBS_PARSE@
-""", LOOKUP=LOOKUP, RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT)
+""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT,
+    NEXT_RED=NEXT_RED)
+
+# A red next with the profile's repair variable set: the delivery goes on, and the run is recorded in the note.
+REPAIRED = record("""\
+exit 0
+--- stdout
+docs_precheck ok (2 markdown files)
+pending record: base=NEXT[:12]
+check_test_contract: ok
+subject: test: ship the fixture
+record: head=HEAD[:12] base=NEXT[:12] files=2
+check-code-contract: ok
+check-documentation: PASS
+0 issues.
+New findings: 0
+ * [new branch]      feature/x -> feature/x
+HEAD=HEAD BASE=NEXT
+--- stderr
+NEXT IS RED at NEXT (https://github.com/example/project/actions/runs/7):
+  Test (macos-latest): failure
+@REPAIR_HINT@
+ship: repairing the red next run https://github.com/example/project/actions/runs/7 (recorded in next-red-repair.txt)
+--- trace
+ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
+@LOOKUP@
+git branch --show-current
+git fetch -q origin next
+git rev-parse origin/next
+git rev-parse HEAD
+@NEXT_RED@
+gh api repos/example/project/actions/runs?head_sha=NEXT&event=push&status=completed&per_page=50
+@RUNS_PARSE@
+gh api repos/example/project/actions/runs/7/jobs?per_page=100
+@JOBS_PARSE@
+git add -A
+python3 ~/.cache/example-pipeline/docs_precheck.py ~/Projects/example.git/wt-ship NEXT
+@LOADER@
+git -C ~/Projects/example.git/wt-ship diff --cached --name-only --diff-filter=AM NEXT
+git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- README.md
+git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
+@PENDING_RECORD@
+@LOADER@
+python3 -B scripts/check_test_contract.py --base NEXT --worktree
+make ai-commit FILE=~/msg.txt RECORD=~/evidence/example/Metadata/attempts/fixture-packet/admission.json
+git -c commit.gpgsign=false commit -q -F ~/msg.txt
+git rev-parse HEAD
+@BUILD_RECORD@
+@LOADER@
+git -C ~/Projects/example.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-renames HEAD
+git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
+git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
+make check-code-contract BASE_SHA=NEXT
+npm ci --no-audit --no-fund
+make check-documentation BASE_SHA=NEXT
+make check-documentation BASE_SHA=NEXT
+golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
+@SHIP_SECURITY@
+python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
+git diff --name-only NEXT HEAD
+git push -f -u origin feature/x
+git ls-remote origin refs/heads/feature/x
+""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT,
+    PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER), BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED)
 
 
 class ShipTest(HarnessTest):
@@ -213,7 +305,83 @@ class ShipTest(HarnessTest):
         self.assertEqual(self.ship(STUB_FAIL="make:ai-commit").pin(), COMMIT_FAILED)
 
     def test_a_red_next_stops_before_anything_is_staged(self):
-        self.assertEqual(self.ship(GH_RUNS=RED_RUN, GH_JOBS=RED_JOB).pin(), NEXT_RED)
+        self.assertEqual(self.ship(GH_RUNS=RED_RUN, GH_JOBS=RED_JOB).pin(), NEXT_IS_RED)
+
+    def test_a_red_next_with_the_repair_variable_set_is_repaired_recorded_and_shipped(self):
+        """The variable and the note are the profile's (checks.repair_env, checks.repair_note)."""
+        url = "https://github.com/example/project/actions/runs/7"
+        run = self.ship(GH_RUNS=RED_RUN, GH_JOBS=RED_JOB, EXAMPLE_REPAIR_NEXT=url)
+        self.assertEqual(run.pin(), REPAIRED)
+        with open(os.path.join(self.h.attempt, "next-red-repair.txt")) as handle:
+            self.assertEqual(handle.read(), url + "\n")
+        with open(os.path.join(self.h.attempt, "admission.json")) as handle:
+            self.assertEqual(json.load(handle)["record_type"], "example-project-metadata-v1")
+
+
+class NoProfileTest(HarnessTest):
+    """A project with no profile (the fixture's home with its source.toml taken away: a home install.sh made and no
+    review has given a factory.toml): every script that reads one stops with the loader's refusal (exit 4) and does
+    nothing else. The trace is the script's own line, the loader's call and the loader's two git calls (the common
+    dir, the worktrees)."""
+
+    def test_nothing_is_done_before_the_profile_is_read(self):
+        a, h = self.h.attempt, self.h
+        os.remove(os.path.join(h.factory, "source.toml"))
+        scripts = [("ship.sh", h.wt, test_support.SLUG, h.message, "Pi"), ("precheck.sh", h.wt, h.next_sha),
+                   ("attest.sh", h.wt, test_support.SLUG, "7", "r", a + "/findings.json", "No findings", "none",
+                    a + "/body.md"), ("open-pr.sh", "fx", h.wt, "title", "20"),
+                   ("pi-review.sh", "QA-Engineer", h.wt, h.message, "reviewer-session-0002"),
+                   ("rebase-confirm.sh", h.wt, test_support.SLUG, h.message, "Pi", "7", "fx", "true"),
+                   ("wait-merge.sh", h.wt, "7"), ("release_gate.sh", h.wt)]
+        for script, *args in scripts:
+            with self.subTest(script=script):
+                h.forget_trace()
+                run = h.run(script, *args)
+                self.assertEqual((run.code, run.stdout), (4, ""), run.pin())
+                self.assertEqual(run.stderr, "profile: ~/Projects/example.git/.factory has no source.toml: write "
+                                 "one with ref = refs/remotes/<remote>/<branch> (install.sh --project DIR "
+                                 "--profile-ref REF)\n")
+                self.assertEqual(run.trace, [run.normalised("%s %s" % (script, " ".join(args))),
+                                             "python3 -I ~/Projects/software-factory/pipeline/profile.py env "
+                                             "--worktree ~/Projects/example.git/wt-ship",
+                                             "git -C ~/Projects/example.git/wt-ship rev-parse "
+                                             "--path-format=absolute --git-common-dir",
+                                             "git -C ~/Projects/example.git worktree list --porcelain"], run.pin())
+        self.assertEqual(sorted(os.listdir(a)), ["body.md", "findings.json", "packet.json"])
+
+
+class ProfileLibraryTest(HarnessTest):
+    """What profile.sh adds for the scripts that read a project: factory_fill, and the export of a loaded profile to
+    the helpers a script runs. profile.sh's own other behaviour is in test_profile.py, where these can move."""
+
+    LIBRARY = os.path.join(test_support.HERE, "profile.sh")
+
+    def fill(self, text, *pairs):
+        script = '. "$1"; factory_fill "$2" "${@:3}"'
+        result = subprocess.run(["bash", "-c", script, "bash", self.LIBRARY, text, *pairs], capture_output=True,
+                                text=True, env=self.h.env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_every_name_is_replaced_by_its_value_and_a_value_is_taken_literally(self):
+        value = "it's a \"quote\" $HOME `id` & \\ ; {other}"
+        self.assertEqual(self.fill("Review of {name} PR #{pr}: {name} again.\n", "name=" + value, "pr=7"),
+                         "Review of %s PR #7: %s again.\n\n" % (value, value))  # {other} is no name given
+        self.assertFalse(os.path.exists(os.path.join(self.h.home, "id")))
+
+    def test_a_name_not_given_and_a_text_without_names_stay_as_they_are(self):
+        self.assertEqual(self.fill("{head} and {base}", "head=a"), "a and {base}\n")
+        self.assertEqual(self.fill("plain text\nsecond line\n"), "plain text\nsecond line\n\n")
+
+    def test_a_loaded_profile_is_exported_so_a_helper_reads_the_same_values(self):
+        """The harness's project and its profile (the example): every FACTORY_ variable exported for a helper."""
+        script = ('. "$1"; factory_load "$2"; python3 -c ' + repr('import os, sys; print(os.environ["FACTORY_NAME"], '
+                  'os.environ["FACTORY_RECORDS_ADMISSION_FILE"], os.environ["FACTORY_PATHS_LINKS"] != "", '
+                  '"FACTORY_CHECKS_REQUIRED" in os.environ)'))
+        result = subprocess.run(["bash", "-c", script, "bash", self.LIBRARY, self.h.wt], capture_output=True,
+                                text=True, env=self.h.env())
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(result.stdout, "Example admission.json True False\n")  # an array stays in the shell
 
 
 if __name__ == "__main__":

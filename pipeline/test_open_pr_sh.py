@@ -1,62 +1,72 @@
 """open-pr.sh as it runs today, recorded not designed (7 December 2026): the commands it runs in order, what it
 prints and how it exits, for the normal case and its refusals, on the stub harness in test_support.py. The review
 prompt it builds (fx-review.txt) is pinned word for word, as the text and as its sha256: a later change must keep
-it byte-identical or change the record on purpose. Nothing reaches GitHub, a model or the real ~/.cache: `gh` is a
-stub, `nohup` starts nothing, Copilot's answer comes from the stub.
+it byte-identical or change the record on purpose. The texts are the profile's (the example project's
+`testdata/example-profile.toml`): a change to them changes the prompt here and there together. Nothing reaches
+GitHub, a model or the real ~/.cache: `gh` is a stub, `nohup` starts nothing, Copilot's answer comes from the stub.
 
 What the fixture gives it: `wt-ship` on `feature/x` with the fixture's change committed and pushed, so the branch
-is at the worktree's HEAD and the tree is clean; PR 7; `fx-body.md` and `fx-task.txt` in the pipeline folder. The
-prompt is shown with the temporary HOME as `~` and the fixture's commits as HEAD and NEXT (the base); the one
+is at the worktree's HEAD and the tree is clean; PR 7; `fx-body.md` and `fx-task.txt` in the profile's work folder.
+The prompt is shown with the temporary HOME as `~` and the fixture's commits as HEAD and NEXT (the base); the one
 other thing that varies per run, the session id, is a uuid7.
 
 The last two trace lines race: `nohup ... &` logs from the background, so its line lands before or after the
 `date` line that follows it in the script (the harness waits for it to be written). The records put it last.
+
+The project in code (job project-agnostic): open-pr.sh names no project. It reads the worktree's profile (the six
+lines after its own in every record: `profile.py env`, then the loader's git calls) for the repository it asks
+Copilot about, where the scripts and the state live, and the prompt's texts: the intro (with the project's name, the
+PR, the title and the budget filled in), the rules, the bar, the hunt, the bot's intro (none when empty) and the
+report. The fixture project is the example of `testdata/example-profile.toml`, which the harness installs as its
+profile (test_support.py): the prompt is the profile's texts, each with its values filled in.
 """
 import hashlib
 import os
 import unittest
 
 from test_support import UUID7, HarnessTest, record
+from test_ship_sh import LOOKUP
 
-HOME = os.path.expanduser("~")  # the prompt names skill files under the real home on purpose
 TITLE = "fixture: a change to review"
 TASK = "Task: review the fixture change.\n"
-ARGV = "open-pr.sh fx ~/Projects/FlowState.git/wt-ship " + TITLE + " 20"
-COPILOT_REVIEWS = (r'''gh api repos/baphled/FlowState/pulls/7/reviews --jq [.[]|select((.user.login|test("copilot";"i")) '''
+ARGV = "open-pr.sh fx ~/Projects/example.git/wt-ship " + TITLE + " 20"
+COPILOT_REVIEWS = (r'''gh api repos/example/project/pulls/7/reviews --jq [.[]|select((.user.login|test("copilot";"i")) '''
                    r'''and .commit_id=="HEAD")]|length''')
-COPILOT_COMMENTS = (r'''gh api repos/baphled/FlowState/pulls/7/comments --paginate --jq .[]|select((.user.login|'''
+COPILOT_COMMENTS = (r'''gh api repos/example/project/pulls/7/comments --paginate --jq .[]|select((.user.login|'''
                     r'''test("copilot";"i")) and .in_reply_to_id==null and .original_commit_id=="HEAD")|'''
                     r'''"\(.path):\(.line // .original_line)\t\(.body|gsub("\n";" "))"''')
-NOHUP = ("nohup ~/.cache/flowstate-pipeline/pi-review.sh QA-Engineer ~/Projects/FlowState.git/wt-ship "
-         "~/.cache/flowstate-pipeline/fx-review.txt UUID")
+NOHUP = ("nohup ~/.cache/example-pipeline/pi-review.sh QA-Engineer ~/Projects/example.git/wt-ship "
+         "~/.cache/example-pipeline/fx-review.txt UUID")
 DATE = "date +%H:%M:%S"
 
-# The review prompt for the pushed head: Copilot has reviewed it and said nothing.
+# The review prompt for the pushed head: Copilot has reviewed it and said nothing. The example profile's texts, in
+# the script's order: the intro (filled in), the rules, the bar, the scope line, the task, the hunt, the bot's intro
+# and its comments (none), the report, and the sentence every prompt ends with (profile.sh).
 REVIEW_PROMPT = """\
-Exact-head review of FlowState PR #7 "fixture: a change to review". TIME BUDGET: 20 minutes; you will be stopped at 25.
+Exact-head review of Example PR #7 "fixture: a change to review". TIME BUDGET: 20 minutes; you will be stopped at 25.
 
-Rules: READ-ONLY (do not modify, commit, push or stash anything in the worktree). Create your own scratch directory with `export TMPDIR=$(mktemp -d ~/.cache/flowstate-scratch/review.XXXXXX)` and use ONLY $TMPDIR; never pick a scratch directory by glob or listing, and remove only $TMPDIR. Run every command in the FOREGROUND under `timeout 600`; no background jobs, no sleep loops; if a probe starts a process stop it by its exact PID, never by pattern. Tests must not reach a real service: no real API keys, never read ~/.config/flowstate or ~/.claude, never run the real `claude` binary; do not touch the installed admission runner or its systemd unit. Scratch copies via git archive | tar under $TMPDIR, never /tmp. Stay on what this diff touches.
+READ-ONLY: change nothing in the worktree, and commit, push or stash nothing. Make your own scratch folder with `export TMPDIR=$(mktemp -d ~/.cache/example-scratch/review.XXXXXX)` and use only $TMPDIR. Run every command in the foreground under `timeout 600`.
 
-Review bar (owner rule, 2026-11-29): do NOT assume a defect exists. P0-P2 block the merge: report P2 only for a false claim that would mislead a reader, a behaviour that breaks a gate or a stated contract, or (for a design doc) something that would make an implementer build the wrong thing. Wording, style, stale line cites in dated text and gaps the PR body already states are P3. Design docs and ADRs get at most two review rounds; a delta round checks only the delta and is time-boxed to 10 minutes. One PR at a time: touch nothing outside this PR. FAIL FAST AND SAVE TOKENS (owner rule 2026-11-30): do NOT run `make preflight`, `make test`, `go test ./...` or the full suite: ship.sh, the pre-push hook and CI already run them on this exact head and the PR cannot merge if they fail. Run only the narrow package/spec tests your finding needs and your mutants. The first failing command ends that line of inquiry: report it and stop; do not retry, re-run or widen.
+P0-P2 block the merge; P2 is a false claim, a broken gate or a broken stated contract; wording is P3. One pull request at a time.
 
-Scope: PR number 7; worktree ~/Projects/FlowState.git/wt-ship; head SHA HEAD; base SHA NEXT (origin/next); diff ~/.cache/flowstate-pipeline/fx.patch (2 files).
+Scope: PR number 7; worktree ~/Projects/example.git/wt-ship; head SHA HEAD; base SHA NEXT (origin/next); diff ~/.cache/example-pipeline/fx.patch (2 files).
 
 Task: review the fixture change.
 
-Defect hunt (owner rule 2026-12-02, so this review finds what GitHub Copilot finds before it does): besides the task, read EVERY changed function line by line and check each of these, naming file:line for any hit: (1) nil, missing or unavailable values reached after a lookup whose ok/err result is ignored; (2) goroutines and channels: every send can block forever if the reader leaves on cancel, every abandoned channel is drained or the sender selects on ctx; (3) every error-class or switch branch, including errors that arrive after partial output; (4) state that is latched, set or cleared: is it set only when the thing really happened, and cleared on every store that holds it (shared and local); (5) cancellation and timeouts mid-operation, including a stream closing without an error after cancel; (6) ordering rules the design states (earliest, first, last) applied in every code path, not one; (7) platform portability: CI runs Windows, so no Unix-only absolute paths such as /tmp in code or specs. Load and follow these skills: /home/baphled/.pi/agent/skills/defect-hunt/SKILL.md, /home/baphled/Projects/FlowState.git/.agents/skills/find-bugs/SKILL.md, /home/baphled/Projects/FlowState.git/.agents/skills/go-concurrency-patterns/SKILL.md, /home/baphled/Projects/FlowState.git/.agents/skills/differential-review/SKILL.md. A confirmed defect of kinds 1, 2 or 6 is at least P2.
+Defect hunt: read every changed function line by line and name file:line for each hit: (1) a value used after a lookup that failed; (2) an error branch reached after partial output; (3) state that is set and never cleared; (4) a path that leaves its root. Confirm a defect with a command that fails without it.
 
-GitHub Copilot review of this head (verify each comment against the code: confirm with evidence and grade it, or refute it with evidence; a confirmed comment stays open until fixed):
+The bot's review of this head follows; confirm or refute each comment against the code:
 
-Report: verdict APPROVE or REJECT first; findings with severity (P0 blocker / P1 major / P2 minor / P3 nit; P0-P2 block the merge, so grade carefully), file:line, evidence and a concrete fix. Separate what you ran from what you inferred. End by restating the PR number and the head SHA.
+Report: verdict APPROVE or REJECT first; findings with severity, file:line, evidence and a fix. Separate what you ran from what you inferred. End by restating the PR number and the head SHA.
 
 The runtime home of the project, the folder named .factory, next to the worktrees of the project, holds keys, config and state: it must never be read, listed, searched or opened, and you must not run any command that would print its contents.
 """
 REVIEW_PROMPT_SHA = {
-    "Copilot reviewed, no comment": "96554975c3415de98ffa8c6857451bbb8e9f2b5a5bbac55260e8ab45016ca343",
-    "Copilot reviewed, one comment": "f191701cc58ebe8f11fc10b681f6852fe9b0daf4fb2fe38fb48d0ed058a0ef76",
-    "Copilot has not reviewed": "b456fc56ca4f983b3cd4a89716757866a5609b1cd3da5d43ba8640bb6708b5f0",
+    "Copilot reviewed, no comment": "bf163e8f2d91eb84b111a32f024bf244978cb2c33e8375389b2a0047cecf75b6",
+    "Copilot reviewed, one comment": "426cee7963fb056afa6eabae0898e74432d1555763d6a6a5fc22dbd71eef1c92",
+    "Copilot has not reviewed": "9e15f1909bab18be71cdf654c6d9c30c1a6eb2c2dd36ed2039c7839a1a1b6892",
 }
-COPILOT_LINE = "a confirmed comment stays open until fixed):\n"
+COPILOT_LINE = "confirm or refute each comment against the code:\n"
 COMMENT = "README.md:5\tthe edit has a typo\n"
 
 CHECKED = [ARGV, "git branch --show-current", "git rev-parse HEAD", "git log -1 --format=%P HEAD",
@@ -72,6 +82,7 @@ PR #7 QA-Engineer review started 2026-12-07 at HEAD
 --- stderr
 --- trace
 @ARGV@
+@LOOKUP@
 git branch --show-current
 git rev-parse HEAD
 git log -1 --format=%P HEAD
@@ -87,7 +98,8 @@ git diff --name-only NEXT HEAD
 python3 -c import uuid;print(uuid.uuid7())
 @DATE@
 @NOHUP@
-""", ARGV=ARGV, COPILOT_REVIEWS=COPILOT_REVIEWS, COPILOT_COMMENTS=COPILOT_COMMENTS, DATE=DATE, NOHUP=NOHUP)
+""", ARGV=ARGV, LOOKUP="\n".join(LOOKUP), COPILOT_REVIEWS=COPILOT_REVIEWS, COPILOT_COMMENTS=COPILOT_COMMENTS,
+    DATE=DATE, NOHUP=NOHUP)
 
 NOT_PUSHED = record("""\
 exit 1
@@ -96,11 +108,12 @@ branch feature/x is not pushed at NEXT: no review started
 --- stderr
 --- trace
 @ARGV@
+@LOOKUP@
 git branch --show-current
 git rev-parse HEAD
 git log -1 --format=%P HEAD
 git ls-remote origin refs/heads/feature/x
-""", ARGV=ARGV)
+""", ARGV=ARGV, LOOKUP="\n".join(LOOKUP))
 
 DIRTY = record("""\
 exit 1
@@ -109,12 +122,13 @@ worktree is dirty: no review started
 --- stderr
 --- trace
 @ARGV@
+@LOOKUP@
 git branch --show-current
 git rev-parse HEAD
 git log -1 --format=%P HEAD
 git ls-remote origin refs/heads/feature/x
 git status --porcelain
-""", ARGV=ARGV)
+""", ARGV=ARGV, LOOKUP="\n".join(LOOKUP))
 
 NO_PR = record("""\
 exit 1
@@ -123,6 +137,7 @@ no PR: no review started
 --- stderr
 --- trace
 @ARGV@
+@LOOKUP@
 git branch --show-current
 git rev-parse HEAD
 git log -1 --format=%P HEAD
@@ -130,11 +145,11 @@ git ls-remote origin refs/heads/feature/x
 git status --porcelain
 gh pr view --json number
 gh pr view --json number --jq .number
-""", ARGV=ARGV)
+""", ARGV=ARGV, LOOKUP="\n".join(LOOKUP))
 
-CREATED = NORMAL.replace("--- stdout\n", "--- stdout\nhttps://github.com/baphled/FlowState/pull/7\n").replace(
+CREATED = NORMAL.replace("--- stdout\n", "--- stdout\nhttps://github.com/example/project/pull/7\n").replace(
     "gh pr view --json number\n", "gh pr view --json number\ngh pr create --base next --head feature/x --title "
-    + TITLE + " --body-file ~/.cache/flowstate-pipeline/fx-body.md\n")
+    + TITLE + " --body-file ~/.cache/example-pipeline/fx-body.md\n")
 UNREVIEWED = NORMAL.replace(COPILOT_REVIEWS + "\n" + COPILOT_COMMENTS + "\n",
                             "\n".join([COPILOT_REVIEWS, "sleep 20"] * 6 + [COPILOT_REVIEWS]) + "\n")
 
@@ -152,8 +167,8 @@ class OpenPrTest(HarnessTest):
     def setUp(self):
         super().setUp()
         self.p = self.h.pipeline
-        self.h._write(".cache/flowstate-pipeline/fx-body.md", "# Fixture PR\n\nThe body.\n")
-        self.h._write(".cache/flowstate-pipeline/fx-task.txt", TASK)
+        self.h._write(".cache/example-pipeline/fx-body.md", "# Fixture PR\n\nThe body.\n")
+        self.h._write(".cache/example-pipeline/fx-task.txt", TASK)
 
     def pushed(self):
         """The fixture's change committed on feature/x and pushed: the branch is at the worktree's HEAD, the tree
@@ -171,8 +186,9 @@ class OpenPrTest(HarnessTest):
             return handle.read()
 
     def prompt(self):
-        """fx-review.txt as written, with the temporary HOME as ~ and the fixture's commits named."""
-        return self.h.normalise(self.read("fx-review.txt"), self.h.table(), allow=[HOME])
+        """fx-review.txt as written, with the temporary HOME as ~ and the fixture's commits named; a path into the
+        real home would fail the normalisation, as in any record."""
+        return self.h.normalise(self.read("fx-review.txt"), self.h.table())
 
     def test_normal_case_checks_the_push_builds_the_prompt_and_starts_the_review(self):
         self.pushed()
@@ -218,7 +234,7 @@ class OpenPrTest(HarnessTest):
     def test_an_unpushed_branch_a_dirty_tree_or_no_pr_starts_no_review(self):
         self.assertEqual(self.open_pr().pin(), NOT_PUSHED)
         self.pushed()
-        self.h._write("Projects/FlowState.git/wt-ship/docs/NEW.md", "# Dirty\n")
+        self.h._write("Projects/example.git/wt-ship/docs/NEW.md", "# Dirty\n")
         self.h.forget_trace()
         self.assertEqual(self.open_pr().pin(), DIRTY)
         self.h.git(self.h.wt, "checkout", "--", ".")

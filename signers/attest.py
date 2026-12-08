@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
-"""Signing service for FlowState review/execution attestation.
+"""Signing service for a project's review and execution attestation.
 
 Subcommands:
-  attest.py review        -> builds + signs a flowstate-agent-review-v1 record
-  attest.py execution     -> builds + signs a flowstate-review-execution-v1 receipt
-  attest.py plan-approval -> signs a flowstate-plan-approval-v1 receipt (plan_approval.py)
-  attest.py activation    -> signs a flowstate-activation-v1 record with the same key
-  attest.py keygen         -> creates the dedicated plan-approval key if absent
+  attest.py review        -> builds + signs an agent-review record (the profile's records.agent_review_type)
+  attest.py execution     -> builds + signs a review-execution receipt (records.review_execution_type)
+  attest.py plan-approval -> signs a plan-approval receipt (records.plan_approval_type; plan_approval.py)
+  attest.py activation    -> signs an activation record with the same key (records.activation_type)
+  attest.py keygen        -> creates the dedicated plan-approval key if absent
 
-Both identities are corroborated against a local harness session store (FlowState, Pi, or legacy OpenCode)
-before any key touches data: a claimed session that does not exist locally,
-or whose transcript never references the candidate head SHA / PR number,
-fails loudly and nothing is signed. Records are written into the Dropbox
-Metadata attempts tree and must exist there before admission runs.
+Both identities are corroborated against a local harness session store (one of the
+three agent harnesses session_observation.py knows) before any key touches data: a
+claimed session that does not exist locally, or whose transcript never references the
+candidate head SHA / PR number, fails loudly and nothing is signed. Records are
+written into the attempts tree of the project's evidence root and must exist there
+before admission runs.
+
+The project's identity is its profile (pipeline/profile.py), which runner/common.py reads
+from the reviewed commit of the repository the signer runs in: the record types, the
+repository, the attempts tree and every evidence path come from it, and nothing names a
+project here.
 
 Keys, config.json, trusted-src/ and state/ are read from the project's home
 (FACTORY_HOME, else <project>/.factory of the repository the signer runs in;
 install.sh --project makes it) and from nowhere else: without a home the
 signer stops before anything is read, naming the home and the fix. The trusted
-source (the home's trusted-src) is the project's latest origin/next, fetched
-every time the signer runs (runner/common.py, which names the commit as
+source (the home's trusted-src) is the project's latest integration-branch tip,
+fetched every time the signer runs (runner/common.py, which names the commit as
 SOURCE_COMMIT); nothing is signed against a stale or changed checkout.
 """
 import argparse
@@ -33,20 +39,23 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the code f
 sys.path.insert(0, os.path.join(BASE, "runner"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import common  # noqa: E402  (finds the home, moves its trusted-src to origin/next, puts it on the path, or stops here)
+import common  # noqa: E402  (finds the home and its profile, moves trusted-src to the integration tip, or stops)
 import session_observation  # noqa: E402
 from scripts.review_signature import canonical_payload  # noqa: E402
 from scripts.review_signature import verify_signature  # noqa: E402
 
 REVIEW_KEY = os.path.join(common.KEYS_DIR, "review-attestor.pem")
 EXECUTION_KEY = os.path.join(common.KEYS_DIR, "execution-authority.pem")
-META_ATTEMPTS = os.path.join(common.META_ROOT, "FlowState", "Metadata", "attempts")
+ATTEMPTS = common.ATTEMPTS  # <evidence root>/<tree>/<attempts>: the only tree records are written into
+REVIEW_TYPE = common.PROFILE["records.agent_review_type"]
+EXECUTION_TYPE = common.PROFILE["records.review_execution_type"]
+RECORD_BOUND = 131072  # the bound of a record, in bytes, as the admission code reads it
 
 
 def ed25519_sign(record, key_path):
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives import serialization
-    key = serialization.load_pem_private_key(open(key_path, "rb").read(), password=None)
+    with open(key_path, "rb") as handle:
+        key = serialization.load_pem_private_key(handle.read(), password=None)
     public = key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     payload = canonical_payload(record)
@@ -60,12 +69,12 @@ def ed25519_sign(record, key_path):
 
 def write_record(record, out_path):
     out_path = os.path.abspath(out_path)
-    if not out_path.startswith(META_ATTEMPTS + os.sep):
-        raise SystemExit("refusing to write outside the Metadata attempts tree")
+    if not out_path.startswith(ATTEMPTS + os.sep):
+        raise SystemExit("refusing to write outside the attempts tree %s" % ATTEMPTS)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     blob = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
-    if len(blob) > 131072:
-        raise SystemExit("record exceeds 128KiB Dropbox bound")
+    if len(blob) > RECORD_BOUND:
+        raise SystemExit("record exceeds the %d KiB bound" % (RECORD_BOUND // 1024))
     with open(out_path, "wb") as handle:
         handle.write(blob)
     print("wrote {0} ({1} bytes)".format(out_path, len(blob)))
@@ -91,7 +100,7 @@ def cmd_review(args):
     if not isinstance(findings, list):
         raise SystemExit("findings must be a JSON list")
     record = {
-        "record_type": "flowstate-agent-review-v1",
+        "record_type": REVIEW_TYPE,
         "metadata_ref": args.metadata_ref,
         "repository": common.REPOSITORY,
         "pr_number": pr_number,
@@ -121,7 +130,7 @@ def cmd_execution(args):
     session_observation.observe(
         "implementer", review["implementer"]["session_id"], [review["head_sha"]])
     record = {
-        "record_type": "flowstate-review-execution-v1",
+        "record_type": EXECUTION_TYPE,
         "metadata_ref": review["execution_ref"],
         "state": "completed",
         "verdict": "PASS",
@@ -168,17 +177,17 @@ def main():
 
     approval = sub.add_parser("plan-approval")
     approval.add_argument("--packet", required=True,
-                          help="work-packet record in the Metadata attempts tree; the receipt is "
-                               "written beside it as plan-approval.json")
+                          help="work-packet record in the attempts tree; the receipt is written beside it as "
+                               "the profile's plan-approval file")
     approval.add_argument("--reviewer-session", required=True,
-                          help="Pi session id of the plan-reviewer or QA-Engineer session")
+                          help="Pi session id of a plan-reviewer session (one of the profile's plan reviewers)")
     approval.add_argument("--verdict", required=True)
     approval.add_argument("--findings", required=True, help="JSON list of id, severity, status objects")
     approval.add_argument("--delivered-commit", default="")
-    approval.add_argument("--flowstate-src",
-                          help="FlowState worktree holding scripts/reconcile_records.py; "
-                               "else FLOWSTATE_SRC, else the home's trusted-src (the project's latest "
-                               "origin/next, fetched)")
+    approval.add_argument("--source-worktree",
+                          help="checkout holding the profile's source modules ([source].modules); "
+                               "else FACTORY_SOURCE_WORKTREE, else the home's trusted-src (the project's "
+                               "latest integration-branch tip, fetched)")
     approval.set_defaults(func=lambda args: _plan_approval().cmd_plan_approval(args))
 
     activation = sub.add_parser("activation")

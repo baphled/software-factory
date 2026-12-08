@@ -2,9 +2,12 @@
 # precheck.sh WORKTREE BASE_SHA : run the gates that only read commits (security, code contract, test contract,
 # PR size) on the worktree's uncommitted changes, before ship.sh, without touching the worktree or its branch.
 # It commits the working tree into a throwaway detached worktree and runs the gates there. Exit 0 all pass.
+# The worktree's profile (profile.sh, profile.py) says where the tools and the scratch folder are.
 set -uo pipefail
-wt=$1; base=$2; P=$HOME/.cache/flowstate-pipeline
-scratch=$(mktemp -d "$HOME/.cache/flowstate-scratch/precheck.XXXXXX"); tmp=$scratch/wt
+wt=$1; base=$2
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+T=$FACTORY_PATHS_TOOLS  # the folder whose bin/ holds the linter
+scratch=$(mktemp -d "$FACTORY_PATHS_SCRATCH/precheck.XXXXXX"); tmp=$scratch/wt
 cleanup() { git -C "$wt" worktree remove --force "$tmp" >/dev/null 2>&1; rm -rf "$scratch"; }; trap cleanup EXIT
 git -C "$wt" worktree add -q --detach "$tmp" HEAD || exit 2
 git -C "$wt" diff HEAD --binary > "$scratch/work.patch"
@@ -21,6 +24,6 @@ run code-contract make -s check-code-contract BASE_SHA="$base"
 run test-contract make -s check-test-contract BASE_SHA="$base"
 # Lint exactly as make preflight does: the whole tree (an unchanged line can break, e.g. an import shadow), then
 # the contract config on changed files.
-run lint env GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod) "$P/bin/golangci-lint" run ./...
-run lint-contract bash -c 'c=$(mktemp -d) && python3 -B scripts/base_checkers.py config --base "$0" --dest "$c/g.yml" && GOTOOLCHAIN=go$(sed -n "s/^go //p" go.mod) "$1" run --config "$c/g.yml" --new-from-rev="$0" --whole-files; r=$?; rm -rf "$c"; exit $r' "$base" "$P/bin/golangci-lint"
+run lint env GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod) "$T/bin/golangci-lint" run ./...
+run lint-contract bash -c 'c=$(mktemp -d) && python3 -B scripts/base_checkers.py config --base "$0" --dest "$c/g.yml" && GOTOOLCHAIN=go$(sed -n "s/^go //p" go.mod) "$1" run --config "$c/g.yml" --new-from-rev="$0" --whole-files; r=$?; rm -rf "$c"; exit $r' "$base" "$T/bin/golangci-lint"
 exit $rc

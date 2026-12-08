@@ -1,5 +1,6 @@
 """copilot_comments.sh against a stub gh: waits for Copilot's review of the exact head, prints its inline
-comments, and exits 3 (naming the head) when Copilot has not reviewed it in time. Nothing here reaches GitHub."""
+comments, and exits 3 (naming the head) when Copilot has not reviewed it in time. The script names no project: the
+repository is GH_REPO (owner/name), with no default; without it nothing is asked. Nothing here reaches GitHub."""
 import os
 import shutil
 import stat
@@ -9,8 +10,10 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, 'copilot_comments.sh')
-# The stub answers the reviews call with REVIEWS and the comments call with COMMENTS.
-GH = ('#!/bin/bash\ncase "$*" in *"/reviews"*) printf "%s" "$REVIEWS";; *"/comments"*) printf "%s" "$COMMENTS";; esac\n')
+REPO = 'example/blank'
+# The stub answers the reviews call with REVIEWS and the comments call with COMMENTS, and logs every call.
+GH = ('#!/bin/bash\necho "gh $*" >> "$STUB_DIR/calls.log"\n'
+      'case "$*" in *"/reviews"*) printf "%s" "$REVIEWS";; *"/comments"*) printf "%s" "$COMMENTS";; esac\n')
 
 
 class CopilotCommentsTest(unittest.TestCase):
@@ -22,21 +25,33 @@ class CopilotCommentsTest(unittest.TestCase):
             handle.write(GH)
         os.chmod(gh, os.stat(gh).st_mode | stat.S_IXUSR)
 
-    def run_script(self, reviews, comments='', wait='0'):
-        env = dict(os.environ, PATH=self.tmp + ':' + os.environ['PATH'], REVIEWS=reviews, COMMENTS=comments,
-                   COPILOT_POLL='1')
+    def run_script(self, reviews, comments='', wait='0', repo=REPO):
+        env = dict(os.environ, PATH=self.tmp + ':' + os.environ['PATH'], STUB_DIR=self.tmp, REVIEWS=reviews,
+                   COMMENTS=comments, COPILOT_POLL='1', GH_REPO=repo)
         return subprocess.run(['bash', SCRIPT, '554', 'abc123', wait], env=env, capture_output=True, text=True,
                               timeout=30)
+
+    def calls(self):
+        with open(os.path.join(self.tmp, 'calls.log')) as handle:
+            return handle.read().splitlines()
 
     def test_comments_are_printed_once_copilot_has_reviewed_the_head(self):
         out = self.run_script('1', 'internal/app/failover.go:196\tnil provider panics')
         self.assertIn('failover.go:196', out.stdout)
+        self.assertEqual(self.calls()[-1].startswith('gh api repos/%s/pulls/554/comments --paginate --jq' % REPO),
+                         True, self.calls())
 
     def test_no_review_of_the_head_in_time_exits_three(self):
         self.assertEqual(self.run_script('0').returncode, 3)
 
     def test_no_review_of_the_head_names_the_head(self):
         self.assertIn('abc123', self.run_script('0').stdout)
+
+    def test_without_a_repository_nothing_is_asked(self):
+        result = self.run_script('1', repo='')
+        self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertIn('usage: GH_REPO=owner/name copilot_comments.sh PR HEAD [WAIT_SECONDS]', result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'calls.log')))
 
 
 if __name__ == '__main__':

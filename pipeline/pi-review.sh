@@ -1,11 +1,14 @@
 #!/bin/bash
 # Run one agent role as a named, persisted Pi session (observable by the admission signer).
 # Usage: pi-review.sh AGENT CWD PROMPT_FILE [SESSION_ID]. Prints the session id, then the reply.
+# The model is the agent definition's, else REVIEW_MODEL's, else the one the project's profile gives a session whose
+# agent file names none (review.agent_model): the profile of CWD, a worktree of the project (profile.sh, profile.py).
 set -euo pipefail
 agent=$1; cwd=$2; prompt=$3
 sid=${4:-$(python3 -c "import uuid;print(uuid.uuid7())")}
 def="$HOME/.pi/agent/agents/$agent.md"
 [[ -f $def ]] || { echo "unknown agent $agent" >&2; exit 1; }
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$cwd"
 body=$(mktemp); trap 'rm -f -- "$body"' EXIT
 read -r model tools < <(python3 - "$def" "$body" << 'PY'
 import sys, yaml
@@ -16,9 +19,10 @@ open(sys.argv[2], "w").write(body.lstrip())
 tools = meta.get("tools") or []
 if isinstance(tools, str):
     tools = [t.strip() for t in tools.split(",")]
-print(meta.get("model") or "flowstate/smart", ",".join(tools) or "-")
+print(meta.get("model") or "-", ",".join(tools) or "-")
 PY
 )
+[[ $model != - ]] || model=$FACTORY_REVIEW_AGENT_MODEL  # the agent file names no model
 model=${REVIEW_MODEL:-$model}
 args=(-p --session-id "$sid" --name "$agent" --model "$model" --thinking high --append-system-prompt "$body")
 [[ $tools != - ]] && args+=(--tools "$tools")

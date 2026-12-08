@@ -2,18 +2,26 @@
 # wait-merge.sh WORKTREE PR : wait for the required checks and merge admission on HEAD, then merge.
 # Exits: 0 merged, 2 real check failure, 3 admission publisher down, 4 not merged in time, 5 persistent admission
 # failure, 6 unresolved review conversations.
+# The worktree's profile (profile.sh, profile.py) names the repository, the admission status's context, the user
+# unit of the admission publisher (none: it is never asked about) and where the scripts are linked.
 set -uo pipefail
-wt=$1; pr=$2; cd "$wt"; H=$(git rev-parse HEAD)
+wt=$1; pr=$2
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+L=$FACTORY_PATHS_LINKS; publisher=$FACTORY_SERVICES_PUBLISHER
+# The status's context, as the jq program's string literal needs it: a backslash and a quote escaped.
+context=${FACTORY_CHECKS_ADMISSION_CONTEXT//\\/\\\\}; context=${context//\"/\\\"}
+cd "$wt"; H=$(git rev-parse HEAD)
 # The merge-admission status is published by a local service. If it is down
 # nothing will ever arrive, so check it first and try one restart rather than
-# polling into a timeout (2026-11-21: it had been dead for five hours).
-publisher_ok() { [[ $(systemctl --user is-active flowstate-admission.service 2>/dev/null) == active ]]; }
+# polling into a timeout (2026-11-21: it had been dead for five hours). A project
+# whose profile names no publisher has no service to ask.
+publisher_ok() { [[ -z $publisher ]] || [[ $(systemctl --user is-active "$publisher" 2>/dev/null) == active ]]; }
 if ! publisher_ok; then
   echo "admission publisher is not running; attempting one restart" >&2
-  systemctl --user reset-failed flowstate-admission.service 2>/dev/null
-  systemctl --user start flowstate-admission.service 2>/dev/null; sleep 8
+  systemctl --user reset-failed "$publisher" 2>/dev/null
+  systemctl --user start "$publisher" 2>/dev/null; sleep 8
   if ! publisher_ok; then
-    echo "ADMISSION PUBLISHER DOWN: $(journalctl --user -u flowstate-admission.service --no-pager -n 3 2>/dev/null | tail -1)" >&2
+    echo "ADMISSION PUBLISHER DOWN: $(journalctl --user -u "$publisher" --no-pager -n 3 2>/dev/null | tail -1)" >&2
     exit 3
   fi
 fi
@@ -25,10 +33,12 @@ for i in $(seq "$ITERS"); do
   checks=$(gh pr checks "$pr" 2>&1 || true)
   # Only the branch-protection contexts gate the merge; other jobs can lag.
   P=$(printf '%s\n' "$checks" | awk -F'\t' '$2!="pass" && ($1=="Lint & Format" || $1=="Test (ubuntu-latest)" || $1=="Build")' | wc -l)
-  F=$(printf '%s\n' "$checks" | awk -F'\t' '$2=="fail" && $1!="Merge Admission Result" && $1!="flowstate/merge-admission"{print $1}' | paste -sd, -)
+  # The context and the mirroring check are read from the environment the profile was loaded into (no awk -v: it
+  # would read escape sequences into them).
+  F=$(printf '%s\n' "$checks" | awk -F'\t' '$2=="fail" && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_RESULT"] && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_CONTEXT"]{print $1}' | paste -sd, -)
   # State and description are fetched separately: the description is free text and must not be parsed with the state.
-  SS=$(gh api "repos/baphled/FlowState/commits/$H/status" --jq '[.statuses[]|select(.context=="flowstate/merge-admission")][0].state // "unknown"' 2>/dev/null || echo unknown)
-  SD=$(gh api "repos/baphled/FlowState/commits/$H/status" --jq '[.statuses[]|select(.context=="flowstate/merge-admission")][0].description // ""' 2>/dev/null || true)
+  SS=$(gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].state // \"unknown\"" 2>/dev/null || echo unknown)
+  SD=$(gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].description // \"\"" 2>/dev/null || true)
   S="$SS $SD"
   # FAIL FAST (owner rule 2026-11-30): a failed check is read at once, never waited on or blindly rerun.
   # A real failure (a failing spec, a panic, a compile or lint error) stops here with the failing lines so it is fixed
@@ -47,10 +57,10 @@ for i in $(seq "$ITERS"); do
     sleep 20; continue
   fi
   # `next` requires resolved conversations, so an open one blocks the merge forever: name it and stop (exit 6).
-  if [[ $P == 0 ]] && ! threads=$("$(dirname "$0")/review_threads.sh" "$pr" 2>&1); then
+  if [[ $P == 0 ]] && ! threads=$("$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" 2>&1); then
     printf '%s\n' "$threads" >&2; echo "REVIEW CONVERSATIONS OPEN: resolve them, then run the merge wait again" >&2; exit 6
   fi
-  publisher_ok || { echo "ADMISSION PUBLISHER DIED while waiting: $(journalctl --user -u flowstate-admission.service --no-pager -n 3 2>/dev/null | tail -1)" >&2; exit 3; }
+  publisher_ok || { echo "ADMISSION PUBLISHER DIED while waiting: $(journalctl --user -u "$publisher" --no-pager -n 3 2>/dev/null | tail -1)" >&2; exit 3; }
   [[ $P == 0 && $S != success* && $i -gt 20 && -z ${warned:-} ]] && { echo "checks are green but admission has said '$S' for 5 minutes" >&2; warned=1; }
   # A failed admission status is normal for a few polls while the publisher rescans; only a persistent one
   # (20 consecutive polls with the required checks green) ends the wait.

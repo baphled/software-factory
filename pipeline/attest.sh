@@ -1,26 +1,38 @@
 #!/bin/bash
 # attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY ORACLE BODYFILE
-# Signs review + execution for HEAD, puts the Agent-Review ref in the PR body, then waits and merges.
+# Signs review + execution for HEAD, puts the review record's reference in the PR body, then waits and merges.
+# The project is the worktree's profile (profile.sh, profile.py): its home (the signer's Python is its virtualenv),
+# its evidence folder and references, the review records' file names and the PR body's trailer, its repository, and
+# where the scripts and the delivery's state live.
 set -euo pipefail
-P=$HOME/.cache/flowstate-pipeline; AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py
-PY=$(python3 -I "$P/profile.py" home --worktree "$1")/venv/bin/python  # the home's virtualenv: FACTORY_HOME or <project>/.factory
 wt=$1; slug=$2; pr=$3; rs=$4; findings=$5; summary=$6; oracle=$7; body=$8
-A=$HOME/Dropbox/FlowState/Metadata/attempts/$slug; D=dropbox:/FlowState/Metadata/attempts/$slug
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py  # the signer, beside the pipeline
+PY=$FACTORY_HOME/venv/bin/python  # the home's virtualenv
+L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this delivery's state
+A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug  # this delivery's folder
+D=$FACTORY_EVIDENCE_REF_PREFIX/$FACTORY_EVIDENCE_ATTEMPTS/$slug                     # its references
 cd "$wt"; H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
+review=$(factory_fill "$FACTORY_RECORDS_AGENT_REVIEW_FILE" head="$H")        # the record's file name, {head} filled in
+execution=$(factory_fill "$FACTORY_RECORDS_REVIEW_EXECUTION_FILE" head="$H")
 # Every review conversation, including a bot reviewer's, is answered and resolved before anything is signed.
-"$P/review_threads.sh" "$pr" || { echo "attest: not signing PR $pr while review conversations are open (see above)" >&2; exit 1; }
-$PY $AT review --metadata-ref "$D/agent-review-$H.json" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
-  --reviewer-session "$rs" --implementer-session "$PI_SESSION_ID" --findings "$findings" \
-  --summary "$summary" --oracle-evidence "$oracle" \
-  --execution-ref "$D/review-execution-$H.json" --out "$A/agent-review-$H.json" | tail -1
-$PY $AT execution --review-file "$A/agent-review-$H.json" --out "$A/review-execution-$H.json" | tail -1
-grep -v '^Agent-Review:' "$body" > "$body.tmp"; printf '\nAgent-Review: %s\n' "$D/agent-review-$H.json" >> "$body.tmp"; mv "$body.tmp" "$body"
+"$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" || { echo "attest: not signing PR $pr while review conversations are open (see above)" >&2; exit 1; }
+$PY $AT review --metadata-ref "$D/$review" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
+    --reviewer-session "$rs" --implementer-session "$PI_SESSION_ID" --findings "$findings" \
+    --summary "$summary" --oracle-evidence "$oracle" \
+    --execution-ref "$D/$execution" --out "$A/$review" | tail -1
+$PY $AT execution --review-file "$A/$review" --out "$A/$execution" | tail -1
+# Every line that starts with the trailer goes, and one is written at the end: a literal match on the profile's
+# trailer (read from the environment, as awk -v would read escape sequences into it), and a body of nothing else
+# is not an error, as a `grep -v` that selects no line would be under `set -e`.
+awk 'index($0, ENVIRON["FACTORY_RECORDS_REVIEW_TRAILER"] ":") != 1' "$body" > "$body.tmp"
+printf '\n%s: %s\n' "$FACTORY_RECORDS_REVIEW_TRAILER" "$D/$review" >> "$body.tmp"; mv "$body.tmp" "$body"
 gh pr edit "$pr" --body-file "$body" >/dev/null
-"$P/wait-merge.sh" "$wt" "$pr"; rc=$?
+"$L/wait-merge.sh" "$wt" "$pr"; rc=$?
 [[ $rc -eq 0 ]] || exit "$rc"
 # A merged packet gets its delivery note, then the release gate checks whether a release set is complete.
 merged=$(gh pr view "$pr" --json mergeCommit --jq .mergeCommit.oid)
-python3 -B "$P/record_delivery.py" "$A" "$merged" || exit 1
+python3 -B "$L/record_delivery.py" "$wt" "$A" "$merged" || exit 1
 # Releases run in parallel with delivery (owner direction 2 December 2026): the gate is fire-and-forget so
 # merges never wait on a release, and its log lands beside the attempt.
-nohup bash "$P/release_gate.sh" > "$P/$slug-release.log" 2>&1 &
+nohup bash "$L/release_gate.sh" "$wt" > "$W/$slug-release.log" 2>&1 &

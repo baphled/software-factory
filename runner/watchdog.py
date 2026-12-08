@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Revoke lingering flowstate/merge-admission successes on unmerged candidates.
+"""Revoke lingering admission successes on unmerged candidates.
 
 GitHub commit statuses never expire, so a success published earlier could
 otherwise authorise a merge after the evidence, review or candidate state
-changed. This watchdog closes that window:
+changed. This watchdog closes that window, over the open pull requests into the
+profile's integration branch and under the profile's admission status context
+(runner/common.py reads both from the reviewed commit):
 
-  - For every open PR into next, if the latest status for our context on the
-    current head is `success`, and no in-flight merge lease covers it, the
-    success is superseded by a terminal failure.
+  - For every open PR into the integration branch, if the latest status for our
+    context on the current head is `success`, and no in-flight merge lease covers
+    it, the success is superseded by a terminal failure.
   - Leases (fresh, matching PR+head, held under an exclusive lock) mark an
     active admission/merge flight and are never disturbed.
 
@@ -18,6 +20,7 @@ import json
 import os
 import sys
 import time
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
@@ -27,9 +30,17 @@ if not os.environ.get("FACTORY_HOME"):  # before common: the service's home is n
                      "makes it)")
 import common
 
+STATUS_CONTEXT = common.STATUS_CONTEXT  # the profile's admission status context
 
-def open_prs_into_next(github):
-    return [pr for pr in github.pages("/pulls?state=open&base=next")]
+
+def open_prs_query(branch=None):
+    """The API path of the open pull requests into the integration branch. The branch is the profile's; as a query
+    value it is encoded, so `release/1.0` or a `#` is one name."""
+    return "/pulls?state=open&base=%s" % quote(branch or common.INTEGRATION_BRANCH, safe="")
+
+
+def open_prs(github):
+    return [pr for pr in github.pages(open_prs_query())]
 
 
 def latest_status(github, sha, context, bot_login):
@@ -62,7 +73,7 @@ def main():
     revoked, errors = 0, 0
     try:
         publisher = status_issuer.StatusIssuer(common.REPOSITORY, credentials, github)
-        for pr in open_prs_into_next(github):
+        for pr in open_prs(github):
             number = pr.get("number")
             head = (pr.get("head") or {}).get("sha")
             if not isinstance(number, int) or not head:

@@ -1,5 +1,10 @@
-"""wait-merge.sh against stub gh, git and systemctl: exit 0 only when merged, 4 when never merged, 5 on a
-persistent failed admission status. Nothing here reaches GitHub."""
+"""wait-merge.sh on the blank profile (pipeline/testdata/blank-profile.toml), on a throwaway project: exit 0 only
+when merged, 4 when never merged, 5 on a persistent failed admission status, 6 on an open review conversation (named).
+The script names no project: the repository, the admission status it polls and the publisher come from the profile
+of the worktree's project, so here `gh` is asked about example/blank for the status `blank/admission`, and the
+publisher is not asked about at all (the blank profile has none). The project is a bare clone with one worktree, its
+trunk holding the blank profile and its home naming that commit; review_threads.sh is linked where the profile says
+the scripts are, as install.sh links them. Nothing here reaches GitHub or a user unit."""
 import os
 import shutil
 import stat
@@ -9,6 +14,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, 'wait-merge.sh')
+PROFILE = os.path.join(HERE, 'testdata', 'blank-profile.toml')
+SLUG = 'example/blank'
 
 GH = r'''#!/bin/bash
 echo "gh $*" >> "$STUB_DIR/calls.log"
@@ -17,52 +24,112 @@ case "$1 $2" in
   "pr checks") printf 'Lint & Format\tpass\nTest (ubuntu-latest)\tpass\nBuild\tpass\n';;
   "pr view")
     if [[ "$*" == *"--json state --jq .state"* ]]; then [[ -e $STUB_DIR/merged ]] && echo MERGED || echo OPEN
-    else [[ -e $STUB_DIR/merged ]] && echo "MERGED abc123" || echo "OPEN "; fi;;
-  "api repos/baphled/FlowState/commits/deadbeef/status")
+    else [[ -e $STUB_DIR/merged ]] && echo "MERGED $HEAD" || echo "OPEN "; fi;;
+  "api repos/example/blank/commits/$HEAD/status")
     case "$*" in
       *'[0].description'*) echo "$ADMISSION_DESCRIPTION";;
       *'[0].state'*) echo "$ADMISSION_STATE";;
     esac;;
+  *) echo "gh stub: no answer for: $*" >&2; exit 1;;
 esac
 exit 0
 '''
-GIT = '#!/bin/bash\n[[ $1 == rev-parse ]] && echo deadbeef\nexit 0\n'
-SYSTEMCTL = '#!/bin/bash\necho active\n'
 MERGE_PR = '#!/bin/bash\ntouch "$STUB_DIR/merged"\necho merged\n'
 
 
+def write_executable(path, body):
+    with open(path, 'w') as handle:
+        handle.write(body)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+
+
 class WaitMergeTest(unittest.TestCase):
+    PROFILE_TEXT = None  # the blank profile as it is
+    CONTEXT = 'blank/admission'  # its admission context
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='wait-merge-test.', dir='/tmp')
         self.addCleanup(shutil.rmtree, self.tmp)
-        bindir = os.path.join(self.tmp, 'bin')
-        os.makedirs(bindir)
-        for name, body in (('gh', GH), ('git', GIT), ('systemctl', SYSTEMCTL)):
-            self.write(os.path.join(bindir, name), body)
-        self.wt = os.path.join(self.tmp, 'wt')
-        os.makedirs(self.wt + '/scripts')
-        self.write(self.wt + '/scripts/merge_pr.sh', MERGE_PR)
-        self.bindir = bindir
-        # The script finds review_threads.sh beside itself, so run a copy of both from the temp directory.
-        self.script = os.path.join(self.tmp, 'wait-merge.sh')
-        shutil.copy(SCRIPT, self.script)
-        shutil.copy(os.path.join(HERE, 'review_threads.sh'), os.path.join(self.tmp, 'review_threads.sh'))
+        self.home = os.path.join(self.tmp, 'home')
+        self.bindir = os.path.join(self.tmp, 'bin')
+        self.links = os.path.join(self.home, '.cache', 'factory')  # the blank profile's paths.links
+        for folder in (self.home, self.bindir, self.links):
+            os.makedirs(folder)
+        write_executable(os.path.join(self.bindir, 'gh'), GH)
+        write_executable(os.path.join(self.links, 'review_threads.sh'),
+                         '#!/bin/bash\n# A link, as install.sh makes it: the real script beside wait-merge.sh.\n'
+                         'exec %s "$@"\n' % os.path.join(HERE, 'review_threads.sh'))
+        self.project(self.PROFILE_TEXT)
 
-    @staticmethod
-    def write(path, body):
-        with open(path, 'w') as handle:
-            handle.write(body)
-        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+    def git(self, *args):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args], env=self.env(),
+                              capture_output=True, text=True, check=True).stdout.strip()
 
-    def run_script(self, state, description='', iters=40, threads=''):
-        env = dict(os.environ, PATH=self.bindir + ':' + os.environ['PATH'], STUB_DIR=self.tmp, THREADS=threads,
-                   ADMISSION_STATE=state, ADMISSION_DESCRIPTION=description,
-                   WAIT_MERGE_POLL='0', WAIT_MERGE_ITERS=str(iters))
-        return subprocess.run(['bash', self.script, self.wt, '7'], env=env, capture_output=True, text=True, timeout=60)
+    def project(self, profile):
+        """A project with the given profile (the blank profile by default): origin.git holds trunk with
+        factory.toml; project.git is a bare clone of it with the worktree wt; its home names that commit."""
+        origin, seed, root, wt = (os.path.join(self.tmp, name) for name in ('origin.git', 'seed', 'project.git', 'wt'))
+        self.wt = wt
+        self.git('init', '-q', '--bare', '-b', 'trunk', origin)
+        self.git('init', '-q', '-b', 'trunk', seed)
+        with open(PROFILE) as handle, open(os.path.join(seed, 'factory.toml'), 'w') as target:
+            target.write(profile if profile is not None else handle.read())
+        self.git('-C', seed, 'add', '-A')
+        self.git('-C', seed, 'commit', '-q', '-m', 'the profile')
+        self.git('-C', seed, 'push', '-q', origin, 'trunk')
+        self.git('clone', '-q', '--bare', origin, root)
+        self.git('-C', root, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+        self.git('-C', root, 'fetch', '-q', 'origin')
+        self.git('-C', root, 'worktree', 'add', '-q', wt, 'trunk')
+        self.head = self.git('-C', wt, 'rev-parse', 'HEAD')
+        os.makedirs(os.path.join(wt, 'scripts'))
+        write_executable(os.path.join(wt, 'scripts', 'merge_pr.sh'), MERGE_PR)
+        home = os.path.join(root, '.factory')
+        os.mkdir(home, 0o700)
+        with open(os.path.join(home, '.gitignore'), 'w') as handle:
+            handle.write('*\n')
+        with open(os.path.join(home, 'source.toml'), 'w') as handle:
+            handle.write('ref = "%s"\n' % self.git('-C', origin, 'rev-parse', 'refs/heads/trunk'))
+
+    def env(self, **extra):
+        env = {'HOME': self.home, 'PATH': self.bindir + ':' + os.defpath, 'STUB_DIR': self.tmp, 'HEAD': getattr(self, 'head', ''),
+               'THREADS': '', 'ADMISSION_STATE': 'success', 'ADMISSION_DESCRIPTION': 'admitted',
+               'WAIT_MERGE_POLL': '0', 'WAIT_MERGE_ITERS': '40', 'LC_ALL': 'C.UTF-8'}
+        env.update(extra)
+        return env
+
+    def run_script(self, state='success', description='admitted', iters=40, threads=''):
+        return subprocess.run(['bash', SCRIPT, self.wt, '7'], capture_output=True, text=True, timeout=60,
+                              env=self.env(ADMISSION_STATE=state, ADMISSION_DESCRIPTION=description,
+                                           WAIT_MERGE_ITERS=str(iters), THREADS=threads))
+
+    def calls(self):
+        with open(os.path.join(self.tmp, 'calls.log')) as handle:
+            return handle.read().splitlines()
 
     def test_merged_path_exits_zero(self):
-        result = self.run_script('success', 'admitted')
-        self.assertEqual((result.returncode, result.stdout.strip().splitlines()[-1]), (0, 'MERGED abc123'))
+        result = self.run_script()
+        self.assertEqual((result.returncode, result.stdout.strip().splitlines()[-1]), (0, 'MERGED ' + self.head))
+
+    def test_the_repository_and_the_status_are_the_profiles(self):
+        """No name of a project in the script: the status is asked for on the profile's repository, under the
+        profile's context, and the publisher is left alone (the profile names none)."""
+        self.run_script()
+        status = [call for call in self.calls() if '/status --jq ' in call]
+        self.assertEqual(sorted(set(call.split(' --jq ')[1] for call in status)), [
+            '[.statuses[]|select(.context=="%s")][0].description // ""' % self.CONTEXT,
+            '[.statuses[]|select(.context=="%s")][0].state // "unknown"' % self.CONTEXT])
+        self.assertTrue(all(call.startswith('gh api repos/%s/commits/%s/status --jq ' % (SLUG, self.head))
+                            for call in status), status)
+        self.assertFalse([call for call in self.calls() if 'systemctl' in call or 'journalctl' in call])
+
+    def test_an_open_review_conversation_stops_with_six_and_is_named(self):
+        result = self.run_script(threads='Copilot a.py:3 finding\n')
+        self.assertEqual(result.returncode, 6)
+        self.assertIn('Copilot a.py:3', result.stderr)
+        graphql = [call for call in self.calls() if call.startswith('gh api graphql')]
+        self.assertEqual(len(graphql), 1)  # the one poll before the merge
+        self.assertIn(' -f o=example -f n=blank -F p=7 --jq ', graphql[0])
 
     def test_never_merging_exits_four_with_a_reason(self):
         result = self.run_script('pending', 'rescanning', iters=5)
@@ -78,13 +145,19 @@ class WaitMergeTest(unittest.TestCase):
         result = self.run_script('failure', 'rescanning', iters=19)
         self.assertEqual(result.returncode, 4)
 
-    def test_an_open_review_conversation_stops_with_six(self):
-        result = self.run_script('success', 'admitted', threads='Copilot a.py:3 finding\n')
-        self.assertEqual(result.returncode, 6)
 
-    def test_an_open_review_conversation_is_named(self):
-        result = self.run_script('success', 'admitted', threads='Copilot a.py:3 finding\n')
-        self.assertIn('Copilot a.py:3', result.stderr)
+class EscapedContextTest(WaitMergeTest):
+    """The same project with one value changed: an admission context holding a quote and a backslash."""
+
+    PROFILE_TEXT = open(PROFILE).read().replace('admission_context = "blank/admission"',
+                                                'admission_context = "we\\"ird/\\\\ctx"')
+    CONTEXT = 'we\\\"ird/\\\\ctx'  # the context as the jq string literal needs it
+
+    def test_a_context_with_a_quote_and_a_backslash_reaches_jq_escaped(self):
+        """The profile's context is put into the jq program as a string literal: a quote and a backslash in it are
+        escaped, so the status asked for is the context, not a broken program (the other tests of the class, run
+        again here with this profile, ask for exactly this context)."""
+        self.assertEqual(self.run_script().returncode, 0)
 
 
 if __name__ == '__main__':

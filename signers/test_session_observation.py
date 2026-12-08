@@ -1,23 +1,30 @@
-"""Tests for agent-agnostic harness session observation (signers)."""
+"""Tests for agent-agnostic harness session observation (signers).
+
+Three harness session stores are known, each by its harness's own name: `pi`, `opencode` and `flowstate` (the
+FlowState agent harness, one harness of three and named for the tool that writes its store; a harness name, not
+the project a record is signed for). Where a store lives is `DEFAULT_STORES[harness]`, and
+`FACTORY_SESSION_STORE_<HARNESS>` moves it; every spec here points one store at a temporary folder.
+"""
 import json
 import os
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "signers"))
+import session_observation as so
 
-import session_observation as so  # noqa: E402
+
+def store(harness, path):
+    """Point one harness's store at a temporary folder for the test."""
+    return mock.patch.dict(so.DEFAULT_STORES, {harness: path})
 
 
 class StoreDispatchTest(unittest.TestCase):
-    def test_uuid_session_routes_to_flowstate(self):
+    def test_uuid_session_routes_to_the_flowstate_harness(self):
         sid = "553c98c6-0a19-4a71-b12d-16456dfc7067"
         self.assertEqual(so._store_for(sid), "flowstate")
 
-    def test_uppercase_uuid_session_routes_to_flowstate(self):
+    def test_uppercase_uuid_session_routes_to_the_flowstate_harness(self):
         sid = "553C98C6-0A19-4A71-B12D-16456DFC7067"
         self.assertEqual(so._store_for(sid), "flowstate")
 
@@ -25,8 +32,7 @@ class StoreDispatchTest(unittest.TestCase):
         self.assertEqual(so._store_for("ses_abc123"), "opencode")
 
     def test_uuid7_session_routes_to_pi(self):
-        self.assertEqual(
-            so._store_for("01a1f989-8dd8-7061-9621-50a9cec592e1"), "pi")
+        self.assertEqual(so._store_for("01a1f989-8dd8-7061-9621-50a9cec592e1"), "pi")
 
     def test_unknown_shape_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -37,22 +43,44 @@ class StoreDispatchTest(unittest.TestCase):
             so._store_for("ses_")  # bare prefix is not an id
 
 
-class FlowStateObservationTest(unittest.TestCase):
+class StorePathTest(unittest.TestCase):
+    """Each store sits where its harness keeps it, under the user's home; a variable moves one."""
+
+    def test_the_three_harnesses_are_named_and_live_under_the_home(self):
+        user = os.path.expanduser("~")
+        self.assertEqual(sorted(so.DEFAULT_STORES), ["flowstate", "opencode", "pi"])
+        self.assertEqual(so.DEFAULT_STORES["pi"], "~/.pi/agent/sessions")
+        self.assertEqual(so.DEFAULT_STORES["opencode"], "~/.local/share/opencode/opencode.db")
+        self.assertEqual(so.DEFAULT_STORES["flowstate"], "~/.local/share/flowstate/sessions")
+        for harness in so.DEFAULT_STORES:
+            self.assertTrue(so.store_path(harness).startswith(user + "/"), harness)
+
+    def test_a_variable_moves_one_store_and_nothing_else(self):
+        with mock.patch.dict(os.environ, {"FACTORY_SESSION_STORE_PI": "/elsewhere/sessions"}):
+            self.assertEqual(so.store_path("pi"), "/elsewhere/sessions")
+            self.assertEqual(so.store_path("opencode"), os.path.expanduser("~/.local/share/opencode/opencode.db"))
+
+    def test_the_flowstate_recordings_sit_beside_the_sessions(self):
+        self.assertEqual(so.recordings_path(), os.path.expanduser("~/.local/share/flowstate/sessions/recordings"))
+        with mock.patch.dict(os.environ, {"FACTORY_SESSION_STORE_FLOWSTATE": "/data/sessions"}):
+            self.assertEqual(so.recordings_path(), "/data/sessions/recordings")
+
+
+class FlowstateStoreTest(unittest.TestCase):
+    """The uuid4 store: sessions/<id>.meta.json plus sessions/recordings/<id>.jsonl."""
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.addCleanup(mock.patch.stopall)
         self.sessions = os.path.join(self.tmp, "sessions")
         self.recordings = os.path.join(self.sessions, "recordings")
         os.makedirs(self.recordings)
         self.sid = "553c98c6-0a19-4a71-b12d-16456dfc7067"
         meta = {"id": self.sid, "agent_id": "coordinator",
                 "created_at": "2026-11-16T17:18:29Z", "durationMs": "7500"}
-        with open(os.path.join(
-                self.sessions, "{0}.meta.json".format(self.sid)),
-                "w", encoding="utf-8") as handle:
+        with open(os.path.join(self.sessions, "%s.meta.json" % self.sid), "w", encoding="utf-8") as handle:
             json.dump(meta, handle)
-        with open(os.path.join(
-                self.recordings, "{0}.jsonl".format(self.sid)),
-                "w", encoding="utf-8") as handle:
+        with open(os.path.join(self.recordings, "%s.jsonl" % self.sid), "w", encoding="utf-8") as handle:
             handle.write(json.dumps({
                 "seq": 0, "kind": "event",
                 "event_type": "provider.request",
@@ -62,11 +90,7 @@ class FlowStateObservationTest(unittest.TestCase):
                 "seq": 1, "kind": "chunk",
                 "timestamp": "2026-11-16T17:19:48Z",
                 "data": {"Content": "head sha abc123 PR 280 reviewed"}}) + "\n")
-        patcher = mock.patch.multiple(
-            so, FLOWSTATE_SESSIONS_DIR=self.sessions,
-            FLOWSTATE_RECORDINGS_DIR=self.recordings)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        store("flowstate", self.sessions).start()
 
     def test_load_session_binds_id(self):
         meta = so.load_session(self.sid)
@@ -78,8 +102,7 @@ class FlowStateObservationTest(unittest.TestCase):
             so.load_session("11111111-2222-4333-8444-555555555555")
 
     def test_descriptor_not_binding_id_is_rejected(self):
-        path = os.path.join(
-            self.sessions, "11111111-2222-4333-8444-555555555555.meta.json")
+        path = os.path.join(self.sessions, "11111111-2222-4333-8444-555555555555.meta.json")
         with open(path, "w", encoding="utf-8") as handle:
             json.dump({"id": "other"}, handle)
         with self.assertRaises(ValueError):
@@ -94,8 +117,7 @@ class FlowStateObservationTest(unittest.TestCase):
         self.assertEqual(so._session_agent(self.sid), "executor")
 
     def test_agent_label_falls_back_to_descriptor(self):
-        path = os.path.join(
-            self.recordings, "{0}.jsonl".format(self.sid))
+        path = os.path.join(self.recordings, "%s.jsonl" % self.sid)
         os.remove(path)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(json.dumps({
@@ -126,25 +148,24 @@ class FlowStateObservationTest(unittest.TestCase):
             so.observe("verifier", "garbage", ["x"])
 
     def test_empty_transcript_is_rejected(self):
-        path = os.path.join(self.recordings, "{0}.jsonl".format(self.sid))
+        path = os.path.join(self.recordings, "%s.jsonl" % self.sid)
         open(path, "w").close()
         with self.assertRaises(ValueError):
             so.session_transcript(self.sid)
 
 
-class PiObservationTest(unittest.TestCase):
+class PiStoreTest(unittest.TestCase):
     """Pi sessions: one jsonl per session under sessions/<cwd-slug>/."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.addCleanup(mock.patch.stopall)
         self.sessions = os.path.join(self.tmp, "sessions")
         self.slug = os.path.join(self.sessions, "--tmp-work--")
         os.makedirs(self.slug)
         self.sid = "01a1f989-8dd8-7061-9621-50a9cec592e1"
         self.path = self._write(self.slug, self.sid, self._entries())
-        patcher = mock.patch.multiple(so, PI_SESSIONS_DIR=self.sessions)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        store("pi", self.sessions).start()
 
     def _entries(self, name="QA-Engineer", assistant=True, sid=None):
         entries = [{"type": "session", "version": 3, "id": sid or self.sid,
@@ -162,8 +183,7 @@ class PiObservationTest(unittest.TestCase):
         return entries
 
     def _write(self, directory, sid, entries):
-        path = os.path.join(
-            directory, "2026-11-20T15-18-24-152Z_{0}.jsonl".format(sid))
+        path = os.path.join(directory, "2026-11-20T15-18-24-152Z_%s.jsonl" % sid)
         with open(path, "w", encoding="utf-8") as handle:
             for entry in entries:
                 handle.write(json.dumps(entry) + "\n")
@@ -177,8 +197,7 @@ class PiObservationTest(unittest.TestCase):
             so.load_session("01a1f989-8dd8-7061-9621-000000000000")
 
     def test_header_not_binding_id_is_rejected(self):
-        self._write(self.slug, self.sid, self._entries(
-            sid="01a1f989-8dd8-7061-9621-ffffffffffff"))
+        self._write(self.slug, self.sid, self._entries(sid="01a1f989-8dd8-7061-9621-ffffffffffff"))
         with self.assertRaises(ValueError):
             so.load_session(self.sid)
 
@@ -217,11 +236,9 @@ class PiObservationTest(unittest.TestCase):
         self.assertEqual(observed["role"], "verifier")
         self.assertTrue(observed["actor_id"].endswith(":QA-Engineer"))
         self.assertEqual(observed["session_id"], self.sid)
-        self.assertEqual(
-            observed["run_id"], self.sid + ":2026-11-20T15:18:24.152Z")
+        self.assertEqual(observed["run_id"], self.sid + ":2026-11-20T15:18:24.152Z")
         self.assertIn("local pi harness store", observed["identity_evidence"])
-        self.assertIn(
-            "anthropic/claude-sonnet-5-5", observed["identity_evidence"])
+        self.assertIn("anthropic/claude-sonnet-5-5", observed["identity_evidence"])
 
     def test_observe_rejects_missing_evidence(self):
         with self.assertRaises(ValueError):
@@ -229,8 +246,7 @@ class PiObservationTest(unittest.TestCase):
 
     def test_observe_rejects_unknown_session(self):
         with self.assertRaises(ValueError):
-            so.observe(
-                "verifier", "01a1f989-8dd8-7061-9621-000000000000", ["x"])
+            so.observe("verifier", "01a1f989-8dd8-7061-9621-000000000000", ["x"])
 
 
 if __name__ == "__main__":

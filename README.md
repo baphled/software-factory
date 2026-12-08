@@ -1,38 +1,64 @@
 # software-factory
 
-The local half of FlowState's merge admission: the attestation signer and its session observation, the
-legacy runner helpers, and the GitHub App manifest flow.
+The generic delivery tool: pipeline scripts that take a reviewed change to merge, the signer that attests reviews
+and the session observation it relies on, the runner helpers, and the GitHub App manifest flow, with the tests and
+the installer for both. Any project can use it. No file here names a project: a project's identity (its repository,
+its evidence folder, its record types, where its scripts are linked) comes only from its own `factory.toml` and its
+runtime home.
 
 | Path | Purpose |
 |---|---|
+| `pipeline/` | The delivery scripts (`ship.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `attest.sh`, `wait-merge.sh`, `review-status.sh`, `precheck.sh`, `release_gate.sh`, and the helpers they call: `profile.sh`, `next_red.sh`, `review_threads.sh`, `copilot_comments.sh` and the Python helpers), with their tests. |
+| `pipeline/profile.py`, `pipeline/profile.sh` | The profile loader. Every script reads the project's `factory.toml` from the reviewed commit of its own repository, never from a worktree; `profile.py template` prints the commented blank profile. |
+| `pipeline/install.sh` | Links each script into the folder the profile names (`~/.cache/software-factory` when none does), where the scripts find each other; `--project` makes a project's runtime home. |
+| `pipeline/testdata/` | Two profiles: `blank-profile.toml`, the blank starting file, and `example-profile.toml`, a worked example (the profile of the stub harness's fixture project). |
+| `pipeline/test_*.py` | Specs of the scripts and helpers on a stub harness (test_support.py): real `git` on temporary repositories and a stub `gh`, so nothing reaches GitHub, a model or a real home. |
 | `signers/attest.py` | Signs review and execution records for a pull request (`attest.sh` in the pipeline calls it). |
-| `signers/session_observation.py` | Observes Pi sessions by uuid7 id (the Pi backend); rejects an id present in two session files. |
+| `signers/session_observation.py` | Observes agent-harness sessions before anything is signed; rejects an id present in two session files. |
 | `signers/test_session_observation.py` | Specs for the observation; run with the virtualenv Python. |
-| `runner/` | Earlier runner helpers (`admit`, `common`, `watchdog`); the live publisher is `scripts/admission_runner.py` in FlowState. |
-| `pipeline/` | The delivery pipeline scripts (`ship.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `attest.sh`, `wait-merge.sh`, `release.sh`, `review-status.sh`, and the Python helpers they call), with their tests. |
-| `pipeline/install.sh` | Links each script into `~/.cache/flowstate-pipeline`, where the scripts find each other. |
-| `pipeline/test_*.py` | Specs for the pack seal check, `wait-merge.sh` and `release.sh`; they use stub `gh` and `git` only. |
+| `runner/` | Earlier runner helpers (`admit`, `common`, `watchdog`); each reads the project's profile from its home. |
 | `app_manifest_flow.py` | One-off flow that registers the GitHub App. |
+
+## The profile
+
+A project is known to the tool by two things of its own: its `factory.toml` (schema `factory-profile-v1`) at the
+reviewed commit of its repository, and its runtime home, `.factory` beside the repository (mode 0700, ignored by
+itself), whose `source.toml` names the commit or the `refs/remotes/<remote>/<branch>` the profile is read from.
+The profile holds the repository slug and branches, the evidence folder and its references, the record types and
+file names, the checks, the review texts, and where the scripts, the delivery's state, the scratch files and the
+tools live. Nothing is defaulted.
+
+To give a project its profile: copy `pipeline/testdata/blank-profile.toml` to the project's root as `factory.toml`
+(the example beside it shows every table filled), merge it through the project's own review, then run
+`pipeline/install.sh --project DIR --profile-ref refs/remotes/origin/<integration branch>`. Without a profile a
+script stops with the loader's refusal (exit 4) and names the fix.
 
 ## Not in this repository
 
-`keys/`, `state/`, `app-credentials.json`, `config.json`, `server.log`, the virtualenvs, `trusted-src/` (a checkout of
-FlowState) and the `backup-*` directories stay on the machine and are ignored by an allowlist `.gitignore`. Check
-`git status` shows nothing else before every commit.
+A project's runtime home (its keys, `config.json`, `trusted-src/`, `state/` and the App's credentials), `server.log`,
+the virtualenvs and the `backup-*` directories stay on the machine and are ignored by the allowlist `.gitignore`.
+Check `git status` shows nothing else before every commit.
 
 ## Installing the pipeline
 
 ```sh
 pipeline/install.sh          # idempotent; refuses to overwrite a file that differs from the repo copy
-pipeline/install.sh --force  # backs the differing file up under ~/.cache/flowstate-pipeline first
+pipeline/install.sh --force  # backs the differing file up under the destination folder first
 ```
 
-The per-PR state files, logs and one-off `ship-<name>.sh` wrappers in `~/.cache/flowstate-pipeline` stay local and are
-not versioned.
+The scripts are linked into the folder the project's profile names (`paths.links`), or `~/.cache/software-factory`
+when no profile names one. A folder the scripts were linked into before the tool was renamed is moved to that
+default once, and a link is left at its old path. The per-PR state files, logs and one-off `ship-<name>.sh` wrappers
+in that folder stay local and are not versioned.
 
 ## Tests
 
 ```sh
-python -m unittest discover -s signers -p 'test_*.py'
-python -m unittest discover -s pipeline -p 'test_*.py'
+python3 -B -m unittest discover -s signers -p 'test_*.py'
+python3 -B -m unittest discover -s pipeline -p 'test_*.py'
 ```
+
+The pipeline specs need git, bash, Python 3.14 and PyYAML for the system `python3` (two specs run `pi-review.sh`),
+and nothing else: `gh`, `make`, `go`, `npm`, `systemctl` and the linter are stubs. The signer specs that pin record
+bytes import a project's real signature module: without `SOFTWARE_FACTORY_TRUSTED_SRC` (or a `trusted-src/` beside
+the tool) four modules skip, naming the variable.

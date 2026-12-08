@@ -21,8 +21,13 @@ ROOT = os.path.dirname(HERE)
 LOADER = os.path.join(HERE, 'profile.py')
 LIBRARY = os.path.join(HERE, 'profile.sh')
 FIXTURE = os.path.join(HERE, 'testdata', 'blank-profile.toml')
+EXAMPLE = os.path.join(HERE, 'testdata', 'example-profile.toml')
+FIRST_PROJECT = 'flow' + 'state'  # the first project's name, built in two parts so this file never holds it
 NEW_FILES = ('pipeline/profile.py', 'pipeline/profile.sh', 'pipeline/test_profile.py',
              'pipeline/testdata/blank-profile.toml')
+# What no profile of this repository may name: the first project, the account that runs the tests (when the
+# environment names one; an empty name is in every text), a home path, an evidence root another tool syncs.
+NO_PROJECT = tuple(name for name in (FIRST_PROJECT, os.environ.get('USER', '').lower(), '/home/', 'dropbox') if name)
 GIT = r'''#!/bin/bash
 printf 'git %s\n' "$*" >> "$GIT_CALLS"
 exec "$REAL_GIT" "$@"
@@ -367,7 +372,7 @@ env = { FACTORY_X = "1" }
         self.assertIn('FACTORY_DOCS_COLUMNS=120\n', result.stdout)
         self.assertFalse([line for line in result.stdout.splitlines() if line.startswith('FACTORY_GATES')])
 
-    def test_the_keys_added_for_the_flowstate_fixture_reach_the_shell(self):
+    def test_the_keys_a_full_profile_sets_beyond_the_blanks_reach_the_shell(self):
         self.push(fixture_text().replace('push = {}', 'push = { argv = ["git", "push", "$FACTORY_BRANCH"], output = "quiet" }'))
         result = self.loader('env')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -498,7 +503,7 @@ class SchemaTest(RepoTestCase):
         self.refused(drop_line(fixture_text(), 'publisher = '), "missing key 'services.publisher'")
         self.refused(drop_line(fixture_text(), 'plan_validator = '), "missing key 'evidence.plan_validator'")
 
-    def test_the_keys_added_for_the_flowstate_fixture_are_required_and_typed(self):
+    def test_the_keys_a_full_profile_sets_beyond_the_blanks_are_required_and_typed(self):
         """plan_validator, plan_index and packets_heading (evidence); push and release_dry_run (commands); thinking,
         bot_reviewer and bot_intro (review): each is required, and a wrong type is refused naming it."""
         for prefix, key in (('plan_index = ', 'evidence.plan_index'), ('packets_heading = ', 'evidence.packets_heading'),
@@ -715,9 +720,23 @@ class CliTest(RepoTestCase):
         self.assertEqual((result.returncode, result.stderr), (0, ''))
         self.assertEqual(result.stdout, fixture_text())
         text = fixture_text().lower()
-        for forbidden in ('flowstate', os.environ.get('USER', '').lower(), '/home/'):
+        for forbidden in NO_PROJECT:
             self.assertNotIn(forbidden, text)
         self.assertEqual(self.loader('check', '--file', FIXTURE).returncode, 0)
+
+    def test_the_example_profile_is_valid_as_it_is_and_names_no_project(self):
+        """The worked example the stub harness installs (pipeline/testdata/example-profile.toml, the profile of the
+        fixture project of the pipeline/test_*_sh.py specs): the loader accepts the file as it is, and it names no
+        real project, home path, sync folder or account, as the blank one names none."""
+        result = self.loader('check', '--file', EXAMPLE)
+        with open(EXAMPLE, 'rb') as handle:
+            blob = handle.read()
+        self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
+        self.assertEqual(result.stdout, '%s: valid factory-profile-v1 profile, sha256 %s\n'
+                         % (EXAMPLE, hashlib.sha256(blob).hexdigest()))
+        text = blob.decode('utf-8').lower()
+        for forbidden in NO_PROJECT:
+            self.assertNotIn(forbidden, text)
 
     def test_a_usage_error_exits_two(self):
         self.assertEqual(self.loader().returncode, 2)

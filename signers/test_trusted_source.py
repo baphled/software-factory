@@ -1,16 +1,18 @@
-"""The trusted source is the project's latest origin/next, fetched every time the signer runs (runner/common.py).
+"""The trusted source is the tip of the project's integration branch, fetched every time the signer runs (runner/common.py).
 
 `common.update_trusted_source(trusted-src)` is what runs when the signer imports runner/common.py, before anything
-is imported from the home: it refuses a worktree that is not one of its own or has changes, fetches `origin next`
-into the worktree's repository (its common dir), resolves refs/remotes/origin/next, moves the worktree there,
-detached, when it differs, and returns the commit id (`common.SOURCE_COMMIT`), printing nothing. A failed fetch is
-a refusal naming the fix, never a fallback to the commit already checked out.
+is imported from the home: it refuses a worktree that is not one of its own or has changes, fetches the profile's
+integration branch into the worktree's repository (its common dir), resolves its remote-tracking ref, moves the
+worktree there, detached, when it differs, and returns the commit id (`common.SOURCE_COMMIT`), printing nothing. A
+failed fetch is a refusal naming the fix, never a fallback to the commit already checked out.
 
-Everything here is scratch: a bare `origin` standing in for GitHub, its bare clone `FlowState.git`, the home in the
-bare root and `trusted-src` in the home, a worktree of it. The scratch repositories have no .gitignore, so a
-bytecode file the signer's own imports wrote into the worktree would show as a change. The signer runs in a
-process of its own from the tool, under a temporary HOME: the attempts tree, the Pi store and the Plans folder it
-reads are under that HOME. Nothing reaches a real repository, the real home, a real key or Dropbox.
+Everything here is scratch: a bare `origin` standing in for GitHub, its bare clone (the project), the home in the
+bare root and `trusted-src` in the home, a worktree of it. The origin's branch holds the blank profile beside the
+pure modules, so the signer reads a project's identity from the reviewed commit of a scratch project as it does for
+a real one; the scratch repositories have no .gitignore, so a bytecode file the signer's own imports wrote into the
+worktree would show as a change. The signer runs in a process of its own from the tool, under a temporary HOME: the
+attempts tree is the profile's, under that HOME, and so is the Pi store. Nothing reaches a real repository, the
+real home, a real key or a real evidence folder.
 """
 import contextlib
 import io
@@ -37,51 +39,58 @@ TOOL = spec.BASE
 PROGRAM = r"""
 import os, sys
 sys.path.insert(0, os.environ["SIGNERS"])  # the tool's signers/, as attest.sh's path to attest.py does
-import attest, session_observation
-attest.META_ATTEMPTS = os.environ["SHIM_ATTEMPTS"]
-session_observation.PI_SESSIONS_DIR = os.environ["SHIM_SESSIONS"]
+import attest
 sys.argv = ["attest.py"] + sys.argv[1:]
 sys.exit(attest.main())
 """
 REAL_GIT = shutil.which("git")
 NO_STALE = "nothing is signed against a stale source"
 CLEAN = "commit or clean them"
+# The repository the retired pin named, built in two parts as test_signer_home.py builds the harness's name, so
+# this file never holds a project's name either.
+OLD_REPO = "Projects/Flow" + "State.git"
 
 
 class Scratch:
-    """A scratch FlowState under a temporary folder (made when absent): `origin` (bare, the stand-in for GitHub),
-    `project` (its bare clone, FlowState.git), `home` in the bare root, `trusted` (`<home>/trusted-src`), a worktree
-    of the project detached at origin/next, and `worktree`, where the signer is run from as attest.sh runs it.
-    `user_home` holds the hermetic git's config, which is none."""
+    """A scratch project under a temporary folder (made when absent): `origin` (bare, the stand-in for GitHub),
+    `project` (its bare clone), `home` in the bare root, `trusted` (`<home>/trusted-src`), a worktree of the
+    project detached at the integration branch, and `worktree`, where the signer is run from as attest.sh runs it.
+    The origin's branch holds the blank profile, its evidence root under the temporary folder, beside the pure
+    modules the signer imports. `user_home` holds the hermetic git's config, which is none."""
 
     def __init__(self, folder):
         self.tmp = os.path.realpath(folder)
         os.makedirs(self.tmp, exist_ok=True)
         self.user_home = os.path.join(self.tmp, "user-home")
         os.mkdir(self.user_home)
-        self.origin = spec.scratch_origin(os.path.join(self.tmp, "FlowState-origin.git"), self.user_home)
-        self.project = spec.clone_bare(self.origin, os.path.join(self.tmp, "FlowState.git"), self.user_home)
+        self.text = spec.profile_text(self.tmp)
+        self.values = spec.fixture.values_of(self.text)
+        self.origin = spec.scratch_origin(os.path.join(self.tmp, "origin.git"), self.user_home, self.text)
+        self.project = spec.clone_bare(self.origin, os.path.join(self.tmp, "project.git"), self.user_home)
         self.home = os.path.join(self.project, ".factory")
         os.mkdir(self.home, 0o700)
         spec.write(os.path.join(self.home, ".gitignore"), "*\n")
-        spec.write(os.path.join(self.home, "source.toml"), 'ref = "refs/remotes/origin/next"\n')
+        # The profile is read from the commit the origin was made at: nothing is fetched for it, so the one fetch
+        # under test is update_trusted_source's, and a failed one is its refusal that reaches the signer.
+        spec.write(os.path.join(self.home, "source.toml"), 'ref = "%s"\n' % self.ref())
         self.trusted = spec.add_trusted_worktree(self.project, self.home, self.user_home)
         self.worktree = os.path.join(self.tmp, "wt")
-        self.git(self.project, "worktree", "add", "-q", self.worktree, "next")
+        self.git(self.project, "worktree", "add", "-q", self.worktree, spec.BRANCH)
 
     def git(self, cwd, *args):
         return spec.git(cwd, *args, env=spec.git_env(self.user_home))
 
     def push(self, files):
-        """A new commit on the origin's next, pushed from a clone: the project's copy of the ref stays behind."""
+        """A new commit on the origin's integration branch, pushed from a clone: the project's copy of the ref stays
+        behind."""
         return spec.push(self.origin, self.user_home, files)
 
     def head(self):
         return self.git(self.trusted, "rev-parse", "HEAD")
 
     def ref(self):
-        """The project's copy of refs/remotes/origin/next: behind the origin until something fetches."""
-        return self.git(self.project, "rev-parse", "refs/remotes/origin/next")
+        """The project's copy of the remote-tracking ref: behind the origin until something fetches."""
+        return self.git(self.project, "rev-parse", spec.REF)
 
     def entries(self):
         """What git status lists in the trusted source: nothing when it is clean."""
@@ -94,50 +103,60 @@ class Scratch:
     def keys(self):
         return home_spec.mint_keys(os.path.join(self.home, "keys"), home_spec.HOME_KEYS)
 
+    def path(self, under_tree):
+        """A folder of the profile's tree: the evidence root, the tree, then the relative path."""
+        evidence = self.values["evidence"]
+        return os.path.join(evidence["root"], evidence["tree"], under_tree)
+
+    def reference(self, under_tree):
+        """A record's reference: the profile's prefix, then a path under the tree."""
+        return "%s/%s" % (self.values["evidence"]["ref_prefix"], under_tree)
+
     def signer(self, *args, **environment):
         """The tool's signer in a process of its own, run from the scratch worktree as attest.sh runs it: no
-        FACTORY_HOME, a temporary HOME, and no -B and no PYTHONDONTWRITEBYTECODE, because the signer itself must
-        not write into the worktree it requires clean. The attempts tree and the Pi store are hard-coded project
-        facts outside this change; the program points them at the temporary folder before it calls attest.main()."""
+        FACTORY_HOME, a temporary HOME (the Pi store the signer reads is under it, and the attempts tree is the
+        profile's, under it too), and no -B and no PYTHONDONTWRITEBYTECODE, because the signer itself must not
+        write into the worktree it requires clean."""
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("GIT_")
-               and key not in ("FACTORY_HOME", "FLOWSTATE_SRC", "PYTHONDONTWRITEBYTECODE")}
+               and key not in ("FACTORY_HOME", "FACTORY_SOURCE_WORKTREE", "PYTHONDONTWRITEBYTECODE")}
         env.update(HOME=self.tmp, LC_ALL="C.UTF-8", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-                   SIGNERS=os.path.join(TOOL, "signers"),
-                   SHIM_ATTEMPTS=os.path.join(self.tmp, "Dropbox", "FlowState", "Metadata", "attempts"),
-                   SHIM_SESSIONS=os.path.join(self.tmp, ".pi", "agent", "sessions"))
+                   SIGNERS=os.path.join(TOOL, "signers"))
         env.update(environment)
         return subprocess.run([sys.executable, "-I", "-c", PROGRAM, *args], cwd=self.worktree, env=env,
                               capture_output=True, text=True, timeout=120)
 
     def review_args(self, name="agent-review.json"):
-        """`attest.py review` over two Pi sessions under the temporary HOME; the record's path beside the arguments."""
-        attempts = os.path.join(self.tmp, "Dropbox", "FlowState", "Metadata", "attempts", "signer1")
+        """`attest.py review` over two Pi sessions under the temporary HOME; the record's path beside the arguments.
+        The attempts tree and the references are the profile's."""
+        attempts = self.path("%s/signer1" % self.values["evidence"]["attempts"])
         sessions = os.path.join(self.tmp, ".pi", "agent", "sessions")
         spec.write_session(sessions, spec.REVIEWER, "Code-Reviewer",
                            ["reviewed head %s of PR 7: PASS" % home_spec.HEAD])
         spec.write_session(sessions, spec.AUTHOR, "Senior-Engineer", ["implemented head " + home_spec.HEAD])
         findings = spec.write(os.path.join(self.tmp, "findings.json"), b"[]\n")
         out = os.path.join(attempts, name)
-        return ["review", "--metadata-ref", "dropbox:/FlowState/Metadata/attempts/signer1/" + name,
+        under = "%s/signer1" % self.values["evidence"]["attempts"]
+        return ["review", "--metadata-ref", self.reference("%s/%s" % (under, name)),
                 "--head-sha", home_spec.HEAD, "--base-sha", home_spec.BASE_SHA, "--pr-number", "7",
                 "--reviewer-session", spec.REVIEWER, "--implementer-session", spec.AUTHOR,
                 "--findings", findings, "--summary", "No findings", "--oracle-evidence", "nothing was run",
-                "--execution-ref", "dropbox:/FlowState/Metadata/attempts/signer1/review-execution.json",
+                "--execution-ref", self.reference("%s/review-execution.json" % under),
                 "--out", out], out
 
     def plan_approval_args(self):
-        """`attest.py plan-approval` over the fixture's inputs under the temporary HOME: the Plans folder (the
-        stand-in validator, the index, the plan), the attempt's packet, the reviewer's and the author's Pi sessions
-        and the home's plan-approval key. The arguments, the receipt's path and the key's public hex."""
-        plans = os.path.join(self.tmp, "Dropbox", "FlowState", "Knowledge", "Plans")
-        attempt = os.path.join(self.tmp, "Dropbox", "FlowState", "Metadata", "attempts", spec.ATTEMPT)
+        """`attest.py plan-approval` over the fixture's inputs under the temporary HOME: the profile's plans folder
+        (the stand-in validator, the index, the plan), the attempt's packet, the reviewer's and the author's Pi
+        sessions and the home's plan-approval key. The arguments, the receipt's path and the key's public hex."""
+        evidence = self.values["evidence"]
+        plans = self.path(evidence["plans"])
+        attempt = self.path("%s/%s" % (evidence["attempts"], spec.ATTEMPT))
         sessions = os.path.join(self.tmp, ".pi", "agent", "sessions")
         for directory in (plans, attempt, sessions):
             os.makedirs(directory, exist_ok=True)
-        validator = spec.write(os.path.join(plans, "validate_plan.py"), spec.FAKE_VALIDATOR)
-        spec.write(os.path.join(plans, "PLAN-INDEX.md"), (
-            "# FlowState planning index\n\n| File | SHA-256 |\n|---|---|\n"
+        validator = spec.write(os.path.join(plans, evidence["plan_validator"]), spec.FAKE_VALIDATOR)
+        spec.write(os.path.join(plans, evidence["plan_index"]), (
+            "# Example planning index\n\n| File | SHA-256 |\n|---|---|\n"
             "| `validate_plan.py` | `%s` |\n") % spec.sha256(spec.read_bytes(validator)))
         spec.write(os.path.join(plans, spec.PLAN_NAME), spec.PLAN)
         packet = spec.write(os.path.join(attempt, "packet.json"), json.dumps(spec.work_packet(), indent=2))
@@ -193,7 +212,7 @@ class UpdateTrustedSourceTest(unittest.TestCase):
         os.mkdir(folder)
         return Scratch(folder)
 
-    def test_a_commit_pushed_to_the_origin_s_next_is_the_trusted_source_after_one_call(self):
+    def test_a_commit_pushed_to_the_origin_s_integration_branch_is_the_trusted_source_after_one_call(self):
         scratch = self.scratch("pushed")
         old = scratch.head()
         new = scratch.push({"scripts/added.py": "ADDED = 1\n"})
@@ -218,22 +237,24 @@ class UpdateTrustedSourceTest(unittest.TestCase):
         scratch.push({"scripts/added.py": "ADDED = 1\n"})  # on the origin, never fetched
         gone = os.path.join(scratch.tmp, "gone.git")
         scratch.git(scratch.project, "remote", "set-url", "origin", gone)
-        message = refused(self, scratch, "fetch of refs/remotes/origin/next in %s failed" % scratch.project,
-                          NO_STALE, "git -C %s fetch origin next" % scratch.project, "run the signer again")
+        message = refused(self, scratch, "fetch of %s in %s failed" % (common.SOURCE_REF, scratch.project),
+                          NO_STALE, "git -C %s fetch %s %s" % (scratch.project, common.SOURCE_REMOTE,
+                                                                 common.SOURCE_BRANCH),
+                          "run the signer again")
         self.assertIn(gone, message)  # git's own line names the remote it could not reach
         self.assertEqual((scratch.head(), scratch.ref()), (old, old))
         scratch.git(scratch.project, "remote", "set-url", "origin", scratch.origin)
-        scratch.git(scratch.origin, "update-ref", "-d", "refs/heads/next")  # the branch is gone upstream
-        refused(self, scratch, "fetch of refs/remotes/origin/next in %s failed" % scratch.project,
-                "couldn't find remote ref refs/heads/next", NO_STALE)
+        scratch.git(scratch.origin, "update-ref", "-d", "refs/heads/%s" % spec.BRANCH)  # the branch is gone upstream
+        refused(self, scratch, "fetch of %s in %s failed" % (common.SOURCE_REF, scratch.project),
+                "couldn't find remote ref refs/heads/%s" % spec.BRANCH, NO_STALE)
         self.assertEqual((scratch.head(), scratch.ref()), (old, old))
         # A lock file a killed fetch left behind: git names it, and nothing moves.
-        scratch.git(scratch.origin, "update-ref", "refs/heads/next", old)
+        scratch.git(scratch.origin, "update-ref", "refs/heads/%s" % spec.BRANCH, old)
         scratch.push({"scripts/added.py": "ADDED = 1\n"})
-        lock = os.path.join(scratch.project, "refs", "remotes", "origin", "next.lock")
+        lock = os.path.join(scratch.project, "refs", "remotes", "origin", "%s.lock" % spec.BRANCH)
         os.makedirs(os.path.dirname(lock), exist_ok=True)
         spec.write(lock, "")
-        refused(self, scratch, "cannot lock ref 'refs/remotes/origin/next'", "refs/remotes/origin/next.lock",
+        refused(self, scratch, "cannot lock ref '%s'" % common.SOURCE_REF, "%s.lock" % common.SOURCE_REF,
                 "a left-over lock file", NO_STALE)
         self.assertEqual((scratch.head(), scratch.ref()), (old, old))
 
@@ -276,7 +297,7 @@ class UpdateTrustedSourceTest(unittest.TestCase):
                 refused(self, scratch, "trusted-src %s has changes" % scratch.trusted, entry, CLEAN)
                 self.assertEqual((scratch.head(), scratch.ref()), (old, old))  # neither moved nor fetched
 
-    def test_a_worktree_already_at_origin_next_is_left_alone(self):
+    def test_a_worktree_already_at_the_integration_branch_is_left_alone(self):
         scratch = self.scratch("current")
         before = os.stat(scratch.head_file()).st_mtime_ns
         module = os.path.join(scratch.trusted, "scripts", "review_signature.py")
@@ -313,8 +334,8 @@ class UpdateTrustedSourceTest(unittest.TestCase):
         old = scratch.head()
         scratch.push({"scripts/added.py": "ADDED = 1\n"})
         path = stub_git(scratch, '[ "$4" = rev-parse ] && [ "$5" = --verify ]', "exit 128")  # updated nothing
-        refused(self, scratch, "refs/remotes/origin/next does not resolve to a commit in %s after the fetch"
-                % scratch.project, "fetch it by hand", **path)
+        refused(self, scratch, "%s does not resolve to a commit in %s after the fetch"
+                % (common.SOURCE_REF, scratch.project), "fetch it by hand", **path)
         self.assertEqual(scratch.head(), old)
 
     def test_a_move_that_fails_is_refused_naming_the_command_to_run_by_hand(self):
@@ -338,10 +359,10 @@ class SignerSourceTest(unittest.TestCase):
     def scratch(self):
         return Scratch(os.path.join(self.tmp, "scratch"))
 
-    def test_the_signer_moves_the_home_s_trusted_src_to_origin_next_before_it_imports_from_it(self):
+    def test_the_signer_moves_the_home_s_trusted_src_to_the_integration_branch_before_it_imports_from_it(self):
         scratch = self.scratch()
         public = scratch.keys()
-        first = scratch.git(scratch.project, "rev-parse", "refs/remotes/origin/next^")  # before the modules
+        first = scratch.git(scratch.project, "rev-parse", spec.REF + "^")  # before the modules
         scratch.git(scratch.trusted, "checkout", "-q", "--detach", first)
         self.assertFalse(os.path.exists(os.path.join(scratch.trusted, "scripts")))
         args, out = scratch.review_args()
@@ -354,13 +375,13 @@ class SignerSourceTest(unittest.TestCase):
         self.assertEqual(scratch.entries(), "")  # the signer's own imports wrote no bytecode into the worktree
         self.assertFalse(os.path.exists(os.path.join(scratch.trusted, "scripts", "__pycache__")))
 
-    def test_plan_approval_without_flowstate_src_signs_with_the_source_fetched_from_origin_next(self):
+    def test_plan_approval_without_source_worktree_signs_with_the_source_fetched_from_the_integration_branch(self):
         scratch = self.scratch()
         args, out, public = scratch.plan_approval_args()
         old = scratch.head()
-        run = scratch.signer(*args)  # the home's trusted-src is origin/next, which holds no records module yet
+        run = scratch.signer(*args)  # the home's trusted-src is at the integration branch, which holds no records module yet
         self.assertEqual((run.returncode, run.stdout), (1, ""))
-        self.assertIn("FlowState worktree %s has no scripts/reconcile_records.py" % scratch.trusted, run.stderr)
+        self.assertIn("source checkout %s has no scripts/reconcile_records.py" % scratch.trusted, run.stderr)
         self.assertEqual(scratch.entries(), "")
         self.assertFalse(os.path.exists(out))
         new = scratch.push({"scripts/reconcile_config.py": spec.FAKE_CONFIG,
@@ -373,7 +394,7 @@ class SignerSourceTest(unittest.TestCase):
         receipt = json.loads(raw)
         verify_signature(receipt, public)
         self.assertEqual((receipt["record_type"], receipt["packet_id"], receipt["verdict"]),
-                         ("flowstate-plan-approval-v1", spec.PACKET_ID, "ACCEPT"))
+                         (spec.RECORDS["plan_approval_type"], spec.PACKET_ID, "ACCEPT"))
         self.assertEqual((scratch.head(), scratch.ref()), (new, new))
         self.assertEqual(scratch.entries(), "")
 
@@ -385,11 +406,11 @@ class SignerSourceTest(unittest.TestCase):
         spec.write(os.path.join(stand_in, "scripts", "reconcile_config.py"), spec.FAKE_CONFIG)
         spec.write(os.path.join(stand_in, "scripts", "reconcile_records.py"), spec.FAKE_RECORDS)
         old = scratch.head()
-        run = scratch.signer(*args, "--flowstate-src", stand_in)
+        run = scratch.signer(*args, "--source-worktree", stand_in)
         self.assertEqual(run.returncode, 0, run.stderr)
         verify_signature(json.loads(spec.read_bytes(out)), public)
         os.remove(out)
-        run = scratch.signer(*args, FLOWSTATE_SRC=stand_in)
+        run = scratch.signer(*args, FACTORY_SOURCE_WORKTREE=stand_in)
         self.assertEqual(run.returncode, 0, run.stderr)
         verify_signature(json.loads(spec.read_bytes(out)), public)
         self.assertEqual(scratch.head(), old)  # the home's source, fetched and found current, gained no module
@@ -404,7 +425,7 @@ class SignerSourceTest(unittest.TestCase):
         run = scratch.signer(*args)
         self.assertEqual((run.returncode, run.stdout), (1, ""))
         self.assertEqual(run.stderr.count("\n"), 1)
-        self.assertIn("fetch of refs/remotes/origin/next in %s failed" % scratch.project, run.stderr)
+        self.assertIn("fetch of %s in %s failed" % (common.SOURCE_REF, scratch.project), run.stderr)
         self.assertIn(NO_STALE, run.stderr)
         self.assertEqual(scratch.head(), old)
         self.assertFalse(os.path.exists(out))
@@ -427,15 +448,14 @@ class DefaultSourceTest(unittest.TestCase):
     """The imported signer: where its default source is, what names the commit, and what is left of the pin."""
 
     def test_plan_approval_s_default_source_is_the_home_s_trusted_src(self):
-        self.assertEqual(pa.FLOWSTATE_SRC, os.path.join(attest.common.PROJECT_HOME, "trusted-src"))
-        self.assertEqual(pa.FLOWSTATE_SRC, attest.common.PINNED_SRC)
-        self.assertFalse(pa.FLOWSTATE_SRC.startswith(TOOL), "a worktree named by hand, as the old default was")
+        self.assertEqual(pa.DEFAULT_SOURCE_WORKTREE, os.path.join(attest.common.PROJECT_HOME, "trusted-src"))
+        self.assertEqual(pa.DEFAULT_SOURCE_WORKTREE, attest.common.PINNED_SRC)
+        self.assertFalse(pa.DEFAULT_SOURCE_WORKTREE.startswith(TOOL), "a worktree named by hand, as the old default was")
 
     def test_source_commit_names_the_commit_the_trusted_source_was_moved_to(self):
-        project, home = spec.IMPORT_PROJECT, spec.IMPORT_HOME
-        git = lambda cwd, *args: spec.git(cwd, *args, env=spec.git_env(os.path.join(os.path.dirname(project),
-                                                                              "user-home")))
-        self.assertEqual(attest.common.SOURCE_COMMIT, git(project, "rev-parse", "refs/remotes/origin/next"))
+        project, home = spec.IMPORT_PROJECT.worktree, spec.IMPORT_HOME
+        git = lambda cwd, *args: spec.git(cwd, *args, env=spec.git_env(spec.IMPORT_USER_HOME))
+        self.assertEqual(attest.common.SOURCE_COMMIT, git(project, "rev-parse", spec.REF))
         self.assertEqual(attest.common.SOURCE_COMMIT, git(os.path.join(home, "trusted-src"), "rev-parse", "HEAD"))
         self.assertEqual(review_signature.__file__, os.path.join(home, "trusted-src", "scripts", "review_signature.py"))
 
@@ -447,7 +467,7 @@ class DefaultSourceTest(unittest.TestCase):
                 if not name.endswith(".py") or name.startswith("test_"):
                     continue
                 text = spec.read_bytes(os.path.join(TOOL, folder, name)).decode("utf-8")
-                for retired in ("source_sha", "pinned_source", "Projects/FlowState.git"):
+                for retired in ("source_sha", "pinned_source", OLD_REPO):
                     self.assertNotIn(retired, text, "%s/%s still names %s" % (folder, name, retired))
 
     def test_the_services_take_the_scripts_folder_of_the_fetched_source(self):

@@ -530,13 +530,22 @@ def validate_profile(data, path, where):
 def load(worktree=None, home=None):
     """The project's profile from the reviewed commit: frozen, validated, with its commit id and sha256."""
     home, common, root, layout = locate(worktree, home)
-    worktree_paths = worktrees(common)
-    check_home(home, worktree_paths, root, layout)
+    return read(home, common, root, layout)
+
+
+def read(home, common, root, layout, worktree_paths=None):
+    """The profile of a home that locate() has already placed: everything load() does after that.
+
+    For a program that has made the loader's home checks already and holds the located home (runner/common.py):
+    the home checks run again, then the source ref is resolved and the blob read from the common dir.
+    """
+    paths = worktree_paths if worktree_paths is not None else worktrees(common)
+    check_home(home, paths, root, layout)
     ref, path = read_source(home)
     commit, remote, branch = resolve_commit(common, ref)
     blob = read_blob(common, commit, path, project_name(root))
     values = freeze(validate_profile(parse(blob, path, commit), path, commit))
-    keys = keys_folder(values['paths']['keys'], home, worktree_paths)
+    keys = keys_folder(values['paths']['keys'], home, paths)
     return Profile(home=home, common=common, root=root, layout=layout, ref=ref, remote=remote, branch=branch,
                    path=path, commit=commit, sha256=hashlib.sha256(blob).hexdigest(), keys=keys, values=values)
 

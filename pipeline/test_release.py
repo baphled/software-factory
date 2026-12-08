@@ -1,33 +1,9 @@
-"""release.sh and protection_compare.py against stub gh and git: the restore is read back and compared,
-a mismatch or failed restore exits 6, and a missing payload refuses before protection is lifted."""
-import json
-import os
-import shutil
-import stat
-import subprocess
-import tempfile
+"""protection_compare.py: the protection a release puts back is read back and compared, a mismatch is named, and
+a flag omitted from the payload means false. (release.sh, the retired stub these tests once ran too, is gone: the
+release is the project's own tool, run by release_gate.sh.)"""
 import unittest
 
 import protection_compare
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPT = os.path.join(HERE, 'release.sh')
-
-GH = r'''#!/bin/bash
-echo "gh $*" >> "$STUB_DIR/calls.log"
-if [[ $1 == api && $2 == -X ]]; then
-  [[ $3 == PUT && -n ${PUT_FAILS:-} ]] && exit 1
-  exit 0
-fi
-if [[ $1 == api ]]; then cat "$LIVE_JSON"; exit 0; fi
-if [[ $1 == run ]]; then echo "completed success"; fi
-exit 0
-'''
-GIT = '''#!/bin/bash
-echo "git $*" >> "$STUB_DIR/calls.log"
-case $1 in rev-parse) echo deadbeef;; log) echo "chore(release): 1.0.0";; tag) echo v1.0.0;; esac
-exit 0
-'''
 
 PUT_PAYLOAD = {
     'required_status_checks': {'strict': True, 'contexts': ['Build', 'Lint & Format']},
@@ -68,12 +44,6 @@ class NormaliseTest(unittest.TestCase):
         payload = dict(PUT_PAYLOAD)
         del payload['allow_deletions']
         self.assertEqual(protection_compare.differences(payload, get_shape()), [])
-
-
-class ReleaseScriptTest(unittest.TestCase):
-    def test_retired_script_exits_one_and_names_make_release(self):
-        result = subprocess.run(['bash', SCRIPT], capture_output=True, text=True, timeout=30)
-        self.assertEqual((result.returncode, 'make release' in result.stderr), (1, True))
 
 
 if __name__ == '__main__':

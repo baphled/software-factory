@@ -1,11 +1,16 @@
 """install.sh as it runs today, recorded not designed (7 December 2026): the commands it runs in order, what it
 prints and how it exits, for a fresh directory, a second run, a target it must refuse, --force, and a bad argument,
 on the stub harness in test_support.py. No real link is touched: the script runs from a copy in a temporary source
-(the links point there) against PIPELINE_DIR, a temporary destination; the real ~/.cache/flowstate-pipeline is never
+(the links point there) against PIPELINE_DIR, a temporary destination; the real ~/.cache/software-factory is never
 named. A change to install.sh changes these records on purpose.
 
-What the fixture gives it: `~/tmp/src/` with a copy of install.sh, `one.sh`, `two.py`, a `test_skip.py` it must skip
-and a `notes.txt` it never looks at; `~/tmp/dest/` as the destination. The `date` stub answers 2026-12-07, so the
+The default folder (job project-agnostic): the script links into FACTORY_DEFAULT, the folder profile.sh names
+(~/.cache/software-factory), and names no project. The folder the scripts were linked into before is moved to it
+once: InstallMigrationTest records that, on a fresh HOME.
+
+What the fixture gives it: `~/tmp/src/` with a copy of install.sh and of profile.sh (which it reads the default
+folder from, and which it links like any other script), `one.sh`, `two.py`, a `test_skip.py` it must skip and a
+`notes.txt` it never looks at; `~/tmp/dest/` as the destination. The `date` stub answers 2026-12-07, so the
 backup folder's name is the same every run. `readlink`, `cmp`, `mkdir`, `cp` and `ln` are the real ones and leave no
 trace line.
 
@@ -13,8 +18,8 @@ trace line.
 --profile-ref REF [--profile-path PATH]` makes `<project>/.factory` (mode 0700, a .gitignore holding `*`, a
 source.toml) and nothing else; the project is found by the loader (`profile.py home --worktree DIR`), so the
 same run covers a bare repository and a plain checkout. The script refuses to run from a linked worktree unless
-PIPELINE_DIR is set, as the tests of the link mode do.
-"""
+PIPELINE_DIR is set, as the tests of the link mode do. Every copy of the script is made with profile.sh beside it,
+which it reads the default folder from."""
 import os
 import shutil
 import stat
@@ -26,6 +31,12 @@ from test_support import HERE, HarnessTest, Run, record, write_executable
 
 FILES = {"one.sh": "#!/bin/bash\necho one\n", "two.py": "print('two')\n", "test_skip.py": "# a test\n",
          "notes.txt": "not a script\n"}
+DEFAULT = os.path.join(".cache", "software-factory")
+# The folder the scripts were linked into before the tool was renamed, named for the first project: written in
+# two parts, as install.sh writes it, so that neither this file nor the record below holds the name.
+OLD = os.path.join(".cache", "flow" + "state-pipeline")
+MOVED = "moved     ~/moved/%s -> ~/moved/%s; a link is left at the old path" % (OLD, DEFAULT)
+COPIES = ("install.sh", "profile.py", "profile.sh")  # what a copy of the script needs beside it
 REFUSAL = ("REFUSED   %s: ~/tmp/dest/%s exists and is neither the expected symlink nor identical to the repo copy "
            "(use --force)\ninstall: some targets were refused; nothing was overwritten for them")
 
@@ -33,6 +44,7 @@ FRESH = record("""\
 exit 0
 --- stdout
 linked    one.sh
+linked    profile.sh
 linked    two.py
 --- stderr
 --- trace
@@ -42,6 +54,7 @@ AGAIN = record("""\
 exit 0
 --- stdout
 ok        one.sh
+ok        profile.sh
 ok        two.py
 --- stderr
 --- trace
@@ -50,6 +63,7 @@ bash ~/tmp/src/install.sh
 REFUSED = record("""\
 exit 1
 --- stdout
+ok        profile.sh
 ok        two.py
 --- stderr
 @REFUSAL@
@@ -61,6 +75,7 @@ exit 0
 --- stdout
 backed up one.sh -> ~/tmp/dest/backup-install-2026-12-07/
 linked    one.sh
+ok        profile.sh
 ok        two.py
 --- stderr
 --- trace
@@ -71,6 +86,7 @@ IDENTICAL_COPY = record("""\
 exit 0
 --- stdout
 ok        one.sh
+ok        profile.sh
 linked    two.py
 --- stderr
 --- trace
@@ -80,6 +96,7 @@ FOREIGN_LINK = record("""\
 exit 1
 --- stdout
 ok        one.sh
+ok        profile.sh
 --- stderr
 @REFUSAL@
 --- trace
@@ -101,7 +118,8 @@ class InstallTest(HarnessTest):
         self.src = os.path.join(self.h.home, "tmp", "src")
         self.dest = os.path.join(self.h.home, "tmp", "dest")
         os.makedirs(self.src)
-        shutil.copy(os.path.join(HERE, "install.sh"), self.src)
+        for name in ("install.sh", "profile.sh"):
+            shutil.copy(os.path.join(HERE, name), self.src)
         for name, text in FILES.items():
             self.h._write("tmp/src/" + name, text)
 
@@ -133,7 +151,8 @@ class InstallTest(HarnessTest):
 
     def test_a_fresh_directory_gets_every_script_linked_and_a_second_run_changes_nothing(self):
         self.assertEqual(self.install().pin(), FRESH)
-        self.assertEqual(self.targets(), {"one.sh": "~/tmp/src/one.sh", "two.py": "~/tmp/src/two.py"})
+        self.assertEqual(self.targets(), {"one.sh": "~/tmp/src/one.sh", "profile.sh": "~/tmp/src/profile.sh",
+                                         "two.py": "~/tmp/src/two.py"})
         self.assertEqual(self.install().pin(), AGAIN)
 
     def test_a_differing_file_is_refused_and_left_as_it_is_while_the_rest_are_linked(self):
@@ -141,7 +160,7 @@ class InstallTest(HarnessTest):
         self.put("one.sh", "#!/bin/bash\necho something else\n")
         self.assertEqual(self.install().pin(), REFUSED)
         self.assertEqual((self.targets()["one.sh"], sorted(os.listdir(self.dest))),
-                         ("NOT A LINK", ["one.sh", "two.py"]))
+                         ("NOT A LINK", ["one.sh", "profile.sh", "two.py"]))
         with open(os.path.join(self.dest, "one.sh")) as handle:
             self.assertEqual(handle.read(), "#!/bin/bash\necho something else\n")
 
@@ -151,7 +170,8 @@ class InstallTest(HarnessTest):
         self.assertEqual(self.install("--force").pin(), FORCED)
         backup = os.path.join(self.dest, "backup-install-2026-12-07")
         self.assertEqual((self.targets(), sorted(os.listdir(backup))),
-                         ({"one.sh": "~/tmp/src/one.sh", "two.py": "~/tmp/src/two.py"}, ["one.sh"]))
+                         ({"one.sh": "~/tmp/src/one.sh", "profile.sh": "~/tmp/src/profile.sh",
+                           "two.py": "~/tmp/src/two.py"}, ["one.sh"]))
         with open(os.path.join(backup, "one.sh")) as handle:
             self.assertEqual(handle.read(), "#!/bin/bash\necho something else\n")
 
@@ -174,7 +194,7 @@ class InstallTest(HarnessTest):
         resolves and the named one does not (a parent the account cannot traverse)."""
         write_executable(os.path.join(self.h.home, "bin", "realpath"),
                          "#!/bin/bash\n# Stub realpath: answers for the default folder, fails for any other path.\n"
-                         'path=${*: -1}; [[ $path == "$HOME"/.cache/flowstate-pipeline ]] && { echo "$path"; exit 0; }\n'
+                         'path=${*: -1}; [[ $path == "$HOME"/.cache/software-factory ]] && { echo "$path"; exit 0; }\n'
                          'echo "realpath: stub failure for $path" >&2; exit 1\n')
         process = subprocess.run([os.path.join(self.h.home, "bin", "bash"), os.path.join(self.src, "install.sh")],
                                   cwd=self.h.home, env=self.h.env(PIPELINE_DIR=self.dest), capture_output=True, text=True,
@@ -197,15 +217,15 @@ def mode(path):
 # The script's own folder (~/tmp/src) is no repository, so its one git call fails quietly and it is not a linked
 # worktree; the loader's call then finds the project's common dir.
 SRC_TRACE = ["git -C ~/tmp/src rev-parse --path-format=absolute --git-common-dir --git-dir"]
-LOOKUP_TRACE = ["python3 -I ~/tmp/src/profile.py home --worktree ~/Projects/FlowState.git",
-                "git -C ~/Projects/FlowState.git rev-parse --path-format=absolute --git-common-dir"]
-BARE_ARGS = "bash ~/tmp/src/install.sh --project ~/Projects/FlowState.git --profile-ref refs/remotes/origin/next"
+LOOKUP_TRACE = ["python3 -I ~/tmp/src/profile.py home --worktree ~/Projects/example.git",
+                "git -C ~/Projects/example.git rev-parse --path-format=absolute --git-common-dir"]
+BARE_ARGS = "bash ~/tmp/src/install.sh --project ~/Projects/example.git --profile-ref refs/remotes/origin/next"
 HOME_CREATED = record("""\
 exit 0
 --- stdout
-created   home ~/Projects/FlowState.git/.factory
-wrote     ~/Projects/FlowState.git/.factory/.gitignore
-wrote     ~/Projects/FlowState.git/.factory/source.toml
+created   home ~/Projects/example.git/.factory
+wrote     ~/Projects/example.git/.factory/.gitignore
+wrote     ~/Projects/example.git/.factory/source.toml
 --- stderr
 --- trace
 @BASH@
@@ -215,9 +235,9 @@ wrote     ~/Projects/FlowState.git/.factory/source.toml
 HOME_AGAIN = record("""\
 exit 0
 --- stdout
-ok        home ~/Projects/FlowState.git/.factory
-ok        ~/Projects/FlowState.git/.factory/.gitignore
-ok        ~/Projects/FlowState.git/.factory/source.toml
+ok        home ~/Projects/example.git/.factory
+ok        ~/Projects/example.git/.factory/.gitignore
+ok        ~/Projects/example.git/.factory/source.toml
 --- stderr
 --- trace
 @BASH@
@@ -227,22 +247,22 @@ ok        ~/Projects/FlowState.git/.factory/source.toml
 HOME_DIFFERS = record("""\
 exit 1
 --- stdout
-ok        home ~/Projects/FlowState.git/.factory
-ok        ~/Projects/FlowState.git/.factory/.gitignore
+ok        home ~/Projects/example.git/.factory
+ok        ~/Projects/example.git/.factory/.gitignore
 --- stderr
-install: ~/Projects/FlowState.git/.factory/source.toml exists and differs; change the ref by hand (nothing was overwritten)
+install: ~/Projects/example.git/.factory/source.toml exists and differs; change the ref by hand (nothing was overwritten)
 --- trace
 @BASH@
 @SRC@
 @LOOKUP@
 """, BASH=BARE_ARGS.replace("refs/remotes/origin/next", "MAIN"), SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE))
-HOME_MODE = ("exit 1\n--- stdout\n--- stderr\ninstall: home ~/Projects/FlowState.git/.factory has mode 755: chmod 700 it\n"
+HOME_MODE = ("exit 1\n--- stdout\n--- stderr\ninstall: home ~/Projects/example.git/.factory has mode 755: chmod 700 it\n"
              "--- trace\n@BASH@\n@SRC@\n@LOOKUP@\n")
 USAGE_LINE = USAGE.split("--- stderr\n")[1].split("\n--- trace")[0] + "\n"
-LINKED = ("install: ~/Projects/FlowState.git/wt-tool/pipeline is a linked worktree: install.sh runs from the live "
+LINKED = ("install: ~/Projects/example.git/wt-tool/pipeline is a linked worktree: install.sh runs from the live "
           "checkout and never from a feature worktree\n")
-GOOD = ("--project", "~/Projects/FlowState.git", "--profile-ref", "refs/remotes/origin/next")
-SHOWN = "~/Projects/FlowState.git/.factory"
+GOOD = ("--project", "~/Projects/example.git", "--profile-ref", "refs/remotes/origin/next")
+SHOWN = "~/Projects/example.git/.factory"
 LINK_MESSAGE = ("install: %s/%%s is a symbolic link: the home holds regular files only (nothing was written through "
                 "it)\n") % SHOWN
 REFUSED_SHAPE = "is refused: a 40-hex commit id or refs/remotes/<remote>/<branch>\n"
@@ -261,7 +281,7 @@ class InstallProjectTest(HarnessTest):
         super().setUp()
         self.src = os.path.join(self.h.home, "tmp", "src")
         os.makedirs(self.src)
-        for name in ("install.sh", "profile.py"):
+        for name in COPIES:
             shutil.copy(os.path.join(HERE, name), self.src)
         self.h.git(self.src, "init", "-q")
         self.home = self.h.factory
@@ -401,15 +421,15 @@ class InstallProjectTest(HarnessTest):
         self.assertEqual(os.path.exists(self.home), False)
 
     def copy_in_a_linked_worktree(self):
-        """A copy of install.sh (with profile.py and two scripts to link) under a linked worktree of the fixture."""
+        """A copy of install.sh (with profile.py, profile.sh and two scripts to link) under a linked worktree."""
         wt = os.path.join(self.h.root, "wt-tool")
         self.h.git(self.h.root, "worktree", "add", "-q", "-b", "tool", wt, "origin/next")
         scripts = os.path.join(wt, "pipeline")
         os.makedirs(scripts)
-        for name in ("install.sh", "profile.py"):
+        for name in COPIES:
             shutil.copy(os.path.join(HERE, name), scripts)
         for name in ("one.sh", "two.py"):
-            self.h._write("Projects/FlowState.git/wt-tool/pipeline/" + name, FILES[name])
+            self.h._write("Projects/example.git/wt-tool/pipeline/" + name, FILES[name])
         return os.path.join(scripts, "install.sh")
 
     def test_a_git_that_cannot_answer_for_the_scripts_own_folder_is_a_refusal(self):
@@ -417,11 +437,12 @@ class InstallProjectTest(HarnessTest):
         in both modes, before anything is made or linked."""
         norepo = os.path.join(self.h.home, "tmp", "norepo")
         os.makedirs(norepo)
-        for name in ("install.sh", "profile.py"):
+        for name in COPIES:
             shutil.copy(os.path.join(HERE, name), norepo)
         bash = os.path.join(self.h.home, "bin", "bash")
         dest = self.h.pipeline
         before = sorted(os.listdir(dest))
+        default = os.path.join(self.h.home, DEFAULT)
         for args in (["--project", self.h.root, "--profile-ref", "refs/remotes/origin/next"], []):
             with self.subTest(args=args):
                 run = Run(self.h, subprocess.run([bash, os.path.join(norepo, "install.sh"), *args], cwd=self.h.home,
@@ -431,7 +452,8 @@ class InstallProjectTest(HarnessTest):
                 self.assertEqual(run.stderr.startswith("install: cannot tell whether ~/tmp/norepo is a linked worktree: "
                                                     "fatal: not a git repository"), True, run.stderr)  # git names the mount
                 self.assertTrue(run.stderr.endswith("; run install.sh from the live checkout\n"), run.stderr)
-                self.assertEqual((os.path.exists(self.home), sorted(os.listdir(dest))), (False, before))
+                self.assertEqual((os.path.exists(self.home), sorted(os.listdir(dest)), os.path.exists(default)),
+                                 (False, before, False))
 
     def test_a_home_that_is_a_symlink_or_owned_by_another_user_is_refused_and_left_alone(self):
         elsewhere = os.path.join(self.h.home, "tmp", "elsewhere")
@@ -473,7 +495,7 @@ class InstallProjectTest(HarnessTest):
                 self.assertEqual(run.stderr, LINK_MESSAGE % name)
                 self.assertEqual((os.path.islink(path), os.path.lexists(target)), (True, False))
                 os.remove(path)
-                self.h._write("Projects/FlowState.git/.factory/" + name, whole[name])
+                self.h._write("Projects/example.git/.factory/" + name, whole[name])
         self.assertEqual(self.bare("--profile-ref", "refs/remotes/origin/next").pin(), HOME_AGAIN)
 
     def test_a_gitignore_holding_more_than_a_star_is_refused_and_left_alone(self):
@@ -481,7 +503,7 @@ class InstallProjectTest(HarnessTest):
         star = os.path.join(self.home, ".gitignore")
         for text in ("*\n!keys\n", "", " *\n", "*\r\n"):
             with self.subTest(gitignore=text):
-                self.h._write("Projects/FlowState.git/.factory/.gitignore", text)
+                self.h._write("Projects/example.git/.factory/.gitignore", text)
                 run = self.bare("--profile-ref", "refs/remotes/origin/next")
                 self.assertEqual((run.code, run.stdout), (1, "ok        home %s\n" % SHOWN))  # the home passed first
                 self.assertEqual(run.stderr, "install: %s/.gitignore exists and does not hold exactly *: the home must "
@@ -491,15 +513,16 @@ class InstallProjectTest(HarnessTest):
                 self.assertEqual(os.path.exists(os.path.join(self.home, "source.toml")), False)
         for text in ("*\n", "*", "*\n\n"):  # the star alone, with or without trailing newlines: the file it writes
             with self.subTest(gitignore=text):
-                self.h._write("Projects/FlowState.git/.factory/.gitignore", text)
+                self.h._write("Projects/example.git/.factory/.gitignore", text)
                 self.assertIn("ok        %s/.gitignore" % SHOWN, self.bare("--profile-ref", "refs/remotes/origin/next").stdout)
 
     def test_git_dir_or_a_pipeline_dir_naming_the_default_folder_cannot_skip_the_linked_worktree_check(self):
         """Either would let a worktree's copy link into the real destination: the first by answering for another
-        repository, the second by naming the very folder the check protects."""
+        repository, the second by naming the very folder the check protects (here made, with a file in it)."""
         script = self.copy_in_a_linked_worktree()
         bash = os.path.join(self.h.home, "bin", "bash")
-        dest = self.h.pipeline
+        dest = os.path.join(self.h.home, DEFAULT)
+        self.h._write(DEFAULT + "/notes.txt", "per-delivery state\n")
         before = sorted(os.listdir(dest))
         for extra in ({"GIT_DIR": self.h.root}, {"PIPELINE_DIR": dest}, {"PIPELINE_DIR": dest + os.sep}):
             with self.subTest(**extra):
@@ -513,23 +536,93 @@ class InstallProjectTest(HarnessTest):
     def test_from_a_linked_worktree_the_script_refuses_unless_pipeline_dir_is_set(self):
         script = self.copy_in_a_linked_worktree()
         bash = os.path.join(self.h.home, "bin", "bash")
-        dest = os.path.join(self.h.home, ".cache", "flowstate-pipeline")
-        before = sorted(os.listdir(dest))
+        default = os.path.join(self.h.home, DEFAULT)
         run = Run(self.h, subprocess.run([bash, script], cwd=self.h.home, env=self.h.env(), capture_output=True,
                                         text=True, timeout=60))
         self.h.forget_trace()
         self.assertEqual((run.code, run.stdout), (2, ""))
         self.assertEqual(run.stderr, LINKED)
-        self.assertEqual(run.trace, ["bash ~/Projects/FlowState.git/wt-tool/pipeline/install.sh",
-                                     "git -C ~/Projects/FlowState.git/wt-tool/pipeline rev-parse "
+        self.assertEqual(run.trace, ["bash ~/Projects/example.git/wt-tool/pipeline/install.sh",
+                                     "git -C ~/Projects/example.git/wt-tool/pipeline rev-parse "
                                      "--path-format=absolute --git-common-dir --git-dir"])
-        self.assertEqual(sorted(os.listdir(dest)), before)
+        self.assertEqual(os.path.exists(default), False)  # nothing linked, nothing moved to it
         # With PIPELINE_DIR, as the tests of the link mode do, the same copy links into the named folder.
         target = os.path.join(self.h.home, "tmp", "dest-tool")
         process = subprocess.run([bash, script], cwd=self.h.home, env=self.h.env(PIPELINE_DIR=target),
                                  capture_output=True, text=True, timeout=60)
         self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
-        self.assertEqual(sorted(os.listdir(target)), ["one.sh", "profile.py", "two.py"])
+        self.assertEqual(sorted(os.listdir(target)), ["one.sh", "profile.py", "profile.sh", "two.py"])
+
+
+class InstallMigrationTest(HarnessTest):
+    """The one-time move (job project-agnostic): the folder the scripts were linked into before the tool was renamed
+    is moved to the default folder and a link is left at the old path, once, when the old one exists, the default
+    one does not and PIPELINE_DIR names nothing else. Recorded on a fresh HOME under the temporary one (the
+    harness's own holds the links the other tests run through), from the copy in ~/tmp/src, a plain repository."""
+
+    MOVED = record("""\
+exit 0
+--- stdout
+@MOVED@
+linked    one.sh
+linked    profile.sh
+linked    two.py
+--- stderr
+--- trace
+bash ~/tmp/src/install.sh
+git -C ~/tmp/src rev-parse --path-format=absolute --git-common-dir --git-dir
+""", MOVED=MOVED)
+
+    def setUp(self):
+        super().setUp()
+        self.src = os.path.join(self.h.home, "tmp", "src")
+        os.makedirs(self.src)
+        for name in ("install.sh", "profile.sh"):
+            shutil.copy(os.path.join(HERE, name), self.src)
+        for name in ("one.sh", "two.py"):
+            self.h._write("tmp/src/" + name, FILES[name])
+        self.h.git(self.src, "init", "-q")
+        self.moved = os.path.join(self.h.home, "moved")  # the fresh HOME
+        self.h._write("moved/" + OLD + "/notes.txt", "per-delivery state\n")
+        self.old = os.path.join(self.moved, OLD)
+        self.new = os.path.join(self.moved, DEFAULT)
+
+    def install(self, **extra):
+        process = subprocess.run([os.path.join(self.h.home, "bin", "bash"), os.path.join(self.src, "install.sh")],
+                                 cwd=self.h.home, env=self.h.env(HOME=self.moved, **extra), capture_output=True,
+                                 text=True, timeout=60)
+        run = Run(self.h, process)
+        self.h.forget_trace()
+        return run
+
+    def listing(self, folder):
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else None
+
+    def test_the_old_folder_is_moved_and_a_link_left_at_its_path_once(self):
+        self.assertEqual(self.install().pin(), self.MOVED)
+        self.assertEqual((os.path.islink(self.old), os.readlink(self.old)), (True, self.new))
+        self.assertEqual(self.listing(self.new), ["notes.txt", "one.sh", "profile.sh", "two.py"])  # state came too
+        with open(os.path.join(self.new, "notes.txt")) as handle:
+            self.assertEqual(handle.read(), "per-delivery state\n")
+        again = self.install()  # the old path is a link and the new folder exists: nothing is moved
+        self.assertEqual((again.code, again.stdout), (0, "ok        one.sh\nok        profile.sh\nok        two.py\n"))
+        self.assertEqual((os.path.islink(self.old), self.listing(self.new)),
+                         (True, ["notes.txt", "one.sh", "profile.sh", "two.py"]))
+
+    def test_with_both_folders_present_nothing_is_moved_or_merged(self):
+        self.h._write("moved/" + DEFAULT + "/state.json", "{}\n")
+        run = self.install()
+        self.assertEqual((run.code, run.stdout), (0, "linked    one.sh\nlinked    profile.sh\nlinked    two.py\n"),
+                         run.pin())
+        self.assertEqual((self.listing(self.old), self.listing(self.new)),
+                         (["notes.txt"], ["one.sh", "profile.sh", "state.json", "two.py"]))
+
+    def test_another_folder_named_leaves_the_old_one_where_it_is(self):
+        elsewhere = os.path.join(self.moved, "elsewhere")
+        run = self.install(PIPELINE_DIR=elsewhere)
+        self.assertEqual((run.code, run.stdout), (0, "linked    one.sh\nlinked    profile.sh\nlinked    two.py\n"))
+        self.assertEqual((self.listing(self.old), self.listing(elsewhere), os.path.lexists(self.new)),
+                         (["notes.txt"], ["one.sh", "profile.sh", "two.py"], False))
 
 
 if __name__ == "__main__":

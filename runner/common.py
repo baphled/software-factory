@@ -1,16 +1,21 @@
-"""Shared trusted-runner plumbing for FlowState merge admission.
+"""Shared plumbing for the project's merge-admission runner and signer.
 
 The runtime files are read from the project's home and from nowhere else: keys/, config.json, trusted-src/ and
-state/ live in it (plan section 3), never in the tool's own folder. The home is FACTORY_HOME when set, else
-`<project>/.factory` of the repository the program is asked about, which is the one it runs in (attest.sh cds
-into the worktree); the loader's home lookup (pipeline/profile.py) is the one place that knows. A program with
-no home stops when this module is imported, naming the home and the fix, before any key, config or source is read.
+state/ live in it, never in the tool's own folder. The home is FACTORY_HOME when set, else `<project>/.factory` of
+the repository the program is asked about, which is the one it runs in (attest.sh cds into the worktree); the
+loader's home lookup (pipeline/profile.py) is the one place that knows. A program with no home stops when this
+module is imported, naming the home and the fix, before any key, config or source is read.
 
-The trusted source (the home's `trusted-src`, a worktree of the project's repository) is the project's latest
-`origin/next`, fetched every time a program imports this module: `update_trusted_source` runs before anything is
-imported from the worktree and exposes the commit as `SOURCE_COMMIT`. No pin is compared with it; the commit on
-origin is the only authority. A worktree with changes, and a fetch that fails or does not finish, are refusals
-naming the fix, never a fallback to the commit already checked out.
+The project's identity is its profile, read through the same loader from the reviewed commit of that repository:
+the repository slug, its remote and branches, the evidence root, tree and attempts folder, the reference grammar,
+the status context and the record types are the profile's, as module constants below, and nothing in this file
+names a project.
+
+The trusted source (the home's `trusted-src`, a worktree of the project's repository) is the tip of the project's
+integration branch on its remote, fetched every time a program imports this module: `update_trusted_source` runs
+before anything is imported from the worktree and exposes the commit as `SOURCE_COMMIT`. No pin is compared with
+it; the commit on the remote is the only authority. A worktree with changes, and a fetch that fails or does not
+finish, are refusals naming the fix, never a fallback to the commit already checked out.
 """
 import fcntl
 import hashlib
@@ -23,35 +28,27 @@ import sys
 import time
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the tool's code folder: runner/, pipeline/, signers/
-HOME = "/home/baphled"
-META_ROOT = os.path.join(HOME, "Dropbox")
-COMMIT = re.compile(r"[0-9a-f]{40}")
-SOURCE_REMOTE, SOURCE_BRANCH = "origin", "next"
-SOURCE_REF = "refs/remotes/origin/next"
-# The remote's branch is fetched straight into its remote-tracking ref. `git fetch origin next` updates that ref
-# only when the repository's config has a fetch refspec for it (a bare clone has none): the ref would then stay
-# behind, which is the stale commit this module refuses to sign against.
-SOURCE_REFSPEC = "+refs/heads/next:refs/remotes/origin/next"
-FETCH_TIMEOUT = 120  # seconds: a fetch that takes longer is a refusal, never a wait without end
-NO_STALE = "nothing is signed against a stale source"
 
 sys.path.insert(0, os.path.join(BASE, "pipeline"))
 import profile  # noqa: E402  (the loader; its home lookup is the one place that knows where the home is)
 
 
-def project_home():
-    """The home of the project the program is asked about, or a refusal naming what is missing and the fix.
+def project_profile():
+    """The home and the profile of the project the program is asked about, or a refusal naming what is missing
+    and the fix.
 
     The signer runs the loader's home checks, as every reader of the profile does, before any key is opened:
     the home is a folder inside no linked worktree, untracked and ignored by git, and its keys folder, when it
     exists, is mode 0700. Two checks are the loader's callers' to make, so they are made here: the home is mode
     0700 and is owned by the current user. Without them a plain checkout whose branch tracks `.factory/` could
-    replace the keys, the config or the trusted source once checked out.
+    replace the keys, the config or the trusted source once checked out. Then the trusted source must be in the
+    home, and last the profile is read from the reviewed commit: a project without one is refused, naming the fix.
 
     The program is asked about the repository it runs in; started from no repository, it is told its home by
     FACTORY_HOME, which must then sit beside its own repository (the loader's rule for the services).
     """
     given = os.environ.get("FACTORY_HOME") or None
+    in_repository = True
     try:
         try:
             home, common, root, layout = profile.locate(os.getcwd(), given)
@@ -59,6 +56,7 @@ def project_home():
             if not given:
                 raise
             # Started from no repository (a service): FACTORY_HOME names the home, which sits beside its own.
+            in_repository = False
             home, common, root, layout = profile.locate(None, given)
     except (profile.Refusal, OSError) as error:
         raise SystemExit("no home: %s; run install.sh --project DIR from the project's worktree or set FACTORY_HOME"
@@ -85,14 +83,47 @@ def project_home():
         raise SystemExit("home %s is owned by uid %d, not %d: chown it to the account that signs"
                          % (home, details.st_uid, os.getuid()))
     if not os.path.isdir(os.path.join(home, "trusted-src")):
-        raise SystemExit("home %s has no trusted-src/: make it a worktree of the project's repository at origin/next "
-                         "(git -C <repository> worktree add %s/trusted-src --detach origin/next)"
-                         % (home, home))
-    return home
+        raise SystemExit("home %s has no trusted-src/: make it a worktree of the project's repository at its "
+                         "integration branch (git -C <repository> worktree add %s/trusted-src --detach "
+                         "<remote>/<integration-branch>)" % (home, home))
+    try:
+        # Read where the home checks were made: the repository the program runs in, or the one beside a
+        # service's home.
+        loaded = profile.read(home, common, root, layout, worktree_paths) if in_repository else profile.load(
+            None, given)
+    except (profile.Refusal, OSError) as error:
+        raise SystemExit("profile: %s" % error) from None
+    return home, loaded
 
 
-PROJECT_HOME = project_home()
-PINNED_SRC = os.path.join(PROJECT_HOME, "trusted-src")  # the trusted source's worktree, named as it always was
+PROJECT_HOME, PROFILE = project_profile()
+PINNED_SRC = os.path.join(PROJECT_HOME, "trusted-src")  # the trusted source's worktree
+KEYS_DIR = os.path.join(PROJECT_HOME, "keys")
+STATE_DIR = os.path.join(PROJECT_HOME, "state")
+CONFIG = os.path.join(PROJECT_HOME, "config.json")
+
+COMMON_DIR = PROFILE.common  # where the profile's commit and the branches are read
+REPOSITORY = PROFILE["repository.slug"]
+REMOTE = PROFILE["repository.remote"]
+INTEGRATION_BRANCH = PROFILE["repository.integration_branch"]
+RELEASE_BRANCH = PROFILE["repository.release_branch"]
+EVIDENCE_ROOT = PROFILE["evidence.root"]
+TREE = PROFILE["evidence.tree"]
+ATTEMPTS = os.path.join(EVIDENCE_ROOT, TREE, PROFILE["evidence.attempts"])
+REF = re.compile(PROFILE["evidence.ref_pattern"])  # the references a record is read through
+REF_SCHEME = PROFILE["evidence.ref_prefix"].partition(":")[0]  # the scheme of the profile's references
+STATUS_CONTEXT = PROFILE["checks.admission_context"]
+
+# The trusted source is the profile's remote and integration branch. The remote's branch is fetched straight into
+# its remote-tracking ref: `git fetch <remote> <branch>` updates that ref only when the repository's config has a
+# fetch refspec for it (a bare clone has none), and the ref would then stay behind, which is the stale commit this
+# module refuses to sign against.
+COMMIT = re.compile(r"[0-9a-f]{40}")
+SOURCE_REMOTE, SOURCE_BRANCH = REMOTE, INTEGRATION_BRANCH
+SOURCE_REF = "refs/remotes/%s/%s" % (SOURCE_REMOTE, SOURCE_BRANCH)
+SOURCE_REFSPEC = "+refs/heads/%s:%s" % (SOURCE_BRANCH, SOURCE_REF)
+FETCH_TIMEOUT = 120  # seconds: a fetch that takes longer is a refusal, never a wait without end
+NO_STALE = "nothing is signed against a stale source"
 
 
 def _git(cwd, *args, timeout=None):
@@ -121,14 +152,15 @@ def _refuse_changes(worktree, entries):
 
 
 def update_trusted_source(worktree):
-    """Move the home's trusted-src worktree to the project's latest origin/next and return that commit id.
+    """Move the home's trusted-src worktree to the tip of the project's integration branch on its remote and return
+    that commit id.
 
     Runs when this module is imported, before anything is imported from the worktree, and prints nothing. The
-    worktree must be a worktree of its own; origin's next is fetched into its repository (the common dir), the
-    remote-tracking ref is resolved and the worktree is moved there, detached, when it differs. A worktree with
-    changes is refused before anything is fetched and again after the move (the fetch is the long window), a fetch
-    that fails or does not finish in FETCH_TIMEOUT seconds is a refusal with no fallback to the commit already
-    checked out, and so are a ref that does not resolve and a move that fails: each names the fix.
+    worktree must be a worktree of its own; the remote's integration branch is fetched into its repository (the
+    common dir), the remote-tracking ref is resolved and the worktree is moved there, detached, when it differs.
+    A worktree with changes is refused before anything is fetched and again after the move (the fetch is the long
+    window), a fetch that fails or does not finish in FETCH_TIMEOUT seconds is a refusal with no fallback to the
+    commit already checked out, and so are a ref that does not resolve and a move that fails: each names the fix.
     """
     worktree = os.path.realpath(worktree)
     top = _git(worktree, "rev-parse", "--show-toplevel")
@@ -179,12 +211,6 @@ SOURCE_COMMIT = update_trusted_source(PINNED_SRC)
 # whatever the project's own .gitignore says.
 sys.dont_write_bytecode = True
 sys.path.insert(0, PINNED_SRC)
-KEYS_DIR = os.path.join(PROJECT_HOME, "keys")
-STATE_DIR = os.path.join(PROJECT_HOME, "state")
-CONFIG = os.path.join(PROJECT_HOME, "config.json")
-
-REPOSITORY = "baphled/FlowState"
-REF = re.compile(r"dropbox:/FlowState/.*\.json$")
 
 
 def strict_json(content):
@@ -205,14 +231,19 @@ def load_config():
 
 def source_scripts(config):
     """The trusted source's scripts folder, for the services that put it on their path: the config must be the
-    project's own. The source is at SOURCE_COMMIT, the project's latest origin/next; no pin is compared with it."""
+    project's own. The source is at SOURCE_COMMIT, the tip of the integration branch on the remote; no pin is
+    compared with it."""
     if config.get("repository") != REPOSITORY:
         raise ValueError("unexpected trusted repository")
     return os.path.join(PINNED_SRC, "scripts")
 
 
-class LocalDropbox:
-    """Read-only adapter against the local, Dropbox-synced metadata tree."""
+class LocalEvidence:
+    """Read-only adapter against the local mirror of the reference tree: the profile's evidence root.
+
+    A reference is `<scheme>:/<path under the tree>` and must match the profile's reference pattern; a path that
+    leaves the tree, or a record over 128 KiB, is refused as the admission code's own error.
+    """
 
     def __init__(self, root, sys_path_first=None):
         if sys_path_first:
@@ -220,21 +251,24 @@ class LocalDropbox:
         from scripts.admission_transport import strict_json as strict
         from scripts.admission_metadata import AdmissionError
         self._strict, self._error, self.root = strict, AdmissionError, os.path.abspath(root)
+        self.tree = os.path.join(self.root, TREE)
 
     def record(self, reference):
+        """One record's bytes, read-only, for a reference of the profile's grammar that resolves to a regular file
+        inside the tree: through no symlink out of it, over no `..`, and within the bound."""
         if not REF.fullmatch(reference):
-            raise self._error("invalid Dropbox reference path")
-        path = os.path.abspath(os.path.join(
-            self.root, reference.removeprefix("dropbox:").lstrip("/")))
-        if not path.startswith(os.path.join(self.root, "FlowState") + os.sep):
-            raise self._error("Dropbox reference escapes the metadata root")
+            raise self._error("invalid %s reference path" % REF_SCHEME)
+        path = os.path.realpath(os.path.join(
+            self.root, reference.removeprefix(REF_SCHEME + ":").lstrip("/")))
+        if not path.startswith(os.path.realpath(self.tree) + os.sep):
+            raise self._error("reference escapes the tree")
         try:
             with open(path, "rb") as handle:
                 content = handle.read(131073)
         except OSError as error:
-            raise self._error("Dropbox record missing or unreadable") from error
+            raise self._error("record missing or unreadable") from error
         if len(content) > 131072:
-            raise self._error("Dropbox record exceeds 128KiB bound")
+            raise self._error("record exceeds 128KiB bound")
         return self._strict(content)
 
 

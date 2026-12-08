@@ -1,34 +1,34 @@
-"""Plan-approval and activation signing for FlowState work packets (D-SDLC-07).
+"""Plan-approval and activation signing for a project's work packets.
 
-`plan-approval` signs a `flowstate-plan-approval-v1` receipt and `activation` signs a
-`flowstate-activation-v1` record. Both use one dedicated Ed25519 key,
-`keys/plan-approval.pem`, which `keygen` creates and which is never the review
-or execution key. A receipt is signed only after every input is corroborated;
-every refusal names its reason and writes nothing:
+`plan-approval` signs a plan-approval receipt (the profile's records.plan_approval_type) and `activation` signs an
+activation record (records.activation_type). Both use one dedicated Ed25519 key, `keys/plan-approval.pem`, which
+`keygen` creates and which is never the review or execution key. A receipt is signed only after every input is
+corroborated; every refusal names its reason and writes nothing:
 
-  - plan bytes: read live from the file the packet's `plan_ref` names, run
-    through the pinned `validate_plan.py` on a temp copy (exit 0 required), where
-    the validator's own sha256 must equal the pin in `PLAN-INDEX.md`;
-  - packet record: loaded through FlowState's `scripts/reconcile_records.py`,
-    imported read-only from the home's `trusted-src`, which runner/common.py
-    fetched to the project's latest origin/next before this module was imported
-    (`common.SOURCE_COMMIT` names the commit); `--flowstate-src` or the
-    `FLOWSTATE_SRC` variable names another worktree instead; bound to the
+  - plan bytes: read live from the file the packet's `plan_ref` names under the profile's plans folder, run
+    through the profile's plan validator on a temp copy (exit 0 required), where the validator's own sha256 must
+    equal the pin in the profile's plan index;
+  - packet record: loaded through the project's records module (the profile's source modules),
+    imported read-only from the home's `trusted-src`, which runner/common.py fetched to
+    the project's latest integration-branch tip before this module was imported
+    (`common.SOURCE_COMMIT` names the commit); `--source-worktree` or the
+    `FACTORY_SOURCE_WORKTREE` variable names another checkout instead; bound to the
     validated plan bytes;
-  - reviewer: a persisted Pi session whose store entry carries the agent name
-    `plan-reviewer` or `QA-Engineer`, whose transcript contains the plan and
-    packet digests as literal terms and which differs from the packet's author
-    session, itself a persisted Pi session;
-  - key: present, readable by its owner only, and distinct from the review and
-    execution keys.
+  - reviewer: a persisted Pi session whose store entry carries one of the profile's plan reviewers as its agent
+    name, whose transcript contains the plan and packet digests as literal terms and which differs from the
+    packet's author session, itself a persisted Pi session;
+  - key: present, readable by its owner only, and distinct from the review and execution keys.
 
-The valid packet ids are taken from the plan bytes with the pinned validator's own
-grammar. The signed receipt is then loaded and verified through the same FlowState
-module before it is written, so a receipt the gate would refuse is never emitted.
-The `review` and `execution` subcommands are unchanged.
+The valid packet ids are taken from the plan bytes with the pinned validator's own grammar, under the profile's
+packets heading. The signed receipt is then loaded and verified through the same records module before it is
+written, so a receipt the gate would refuse is never emitted. The `review` and `execution` subcommands are
+unchanged.
 
-The plan-approval key is read from the project's home (`<home>/keys`), as the review
-and execution keys are (runner/common.py finds the home, or stops naming it).
+Every path, name, type and role is the project's profile (pipeline/profile.py), read by runner/common.py from the
+reviewed commit of the repository the signer runs in: the plans folder, validator and index, the attempts tree and
+reference prefix, the record types and file names, the reviewer roles and the source modules. The plan-approval
+key is read from the project's home (`<home>/keys`), as the review and execution keys are (runner/common.py finds
+the home, or stops naming it).
 """
 import hashlib
 import json
@@ -44,28 +44,35 @@ import session_observation
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the code folder: paths are shown relative to it
 sys.path.insert(0, os.path.join(BASE, "runner"))
-import common  # noqa: E402  (the home; attest.py has imported it already)
+import common  # noqa: E402  (the home and the profile; attest.py has imported it already)
 
+PROFILE = common.PROFILE
+EVIDENCE, RECORDS = PROFILE["evidence"], PROFILE["records"]
 KEYS = common.KEYS_DIR
 APPROVAL_KEY = os.path.join(KEYS, "plan-approval.pem")
 PUBLIC_KEY_HEX = os.path.join(KEYS, "plan-approval.pub.hex")
-PLANS_DIR = os.path.expanduser("~/Dropbox/FlowState/Knowledge/Plans")
-VALIDATOR = os.path.join(PLANS_DIR, "validate_plan.py")
-PLAN_INDEX = os.path.join(PLANS_DIR, "PLAN-INDEX.md")
-# The trusted source: the home's trusted-src, which runner/common.py moved to the project's latest origin/next
-# before this module was imported. It has held the RECORDS1 module since origin/next 70f84ef5; a worktree without
-# it is refused, naming that remedy.
-FLOWSTATE_SRC = common.PINNED_SRC
-FLOWSTATE_MODULES = ("scripts/reconcile_records.py", "scripts/review_signature.py")
-REVIEWER_AGENTS = frozenset(("plan-reviewer", "QA-Engineer"))
+PLANS_DIR = os.path.join(EVIDENCE["root"], EVIDENCE["tree"], EVIDENCE["plans"])
+VALIDATOR = os.path.join(PLANS_DIR, EVIDENCE["plan_validator"])
+PLAN_INDEX = os.path.join(PLANS_DIR, EVIDENCE["plan_index"])
+PACKETS_HEADING = EVIDENCE["packets_heading"]
+REF_PREFIX = EVIDENCE["ref_prefix"]  # a reference is REF_PREFIX + "/" + a path under the tree
+ATTEMPTS_NAME = EVIDENCE["attempts"]
+# The source checkout must hold each of the profile's source modules; a checkout that lacks one is refused and
+# named, with the remedy.
+SOURCE_MODULES = tuple(PROFILE["source.modules"])
+# The default source: the home's trusted-src, which runner/common.py moved to the project's latest
+# integration-branch tip before this module was imported (common.SOURCE_COMMIT names the commit).
+DEFAULT_SOURCE_WORKTREE = common.PINNED_SRC
+SOURCE_VARIABLE = "FACTORY_SOURCE_WORKTREE"
+REVIEWER_AGENTS = frozenset(PROFILE["review"]["plan_reviewers"])
 MAX_READ = 1024 * 1024
 EVIDENCE_BOUND = 200
-RECORD_TYPE, ACTIVATION_TYPE = "flowstate-plan-approval-v1", "flowstate-activation-v1"
-RECEIPT_NAME = "plan-approval.json"
+RECORD_TYPE, ACTIVATION_TYPE = RECORDS["plan_approval_type"], RECORDS["activation_type"]
+RECEIPT_NAME = RECORDS["plan_approval_file"]
 COMMIT = re.compile(r"[0-9a-f]{40}")
 
 # Each program runs under the signer's interpreter in isolated mode (-I -B): one import
-# root, no environment, and no bytecode written into Dropbox or into the worktree.
+# root, no environment, and no bytecode written into the evidence tree or into the checkout.
 _PACKET_IDS_PROGRAM = r"""
 import importlib.util, json, re, sys
 spec = importlib.util.spec_from_file_location("pinned_validate_plan", sys.argv[1])
@@ -77,14 +84,14 @@ plan_id = re.search(r"^id: (" + validator.PLAN + r")$", text, re.M)[1]
 ids, packets = {plan_id}, False
 for line in validator.unfenced(text.splitlines()):
     if line.startswith("## "):
-        packets = line.startswith("## 9. ")
+        packets = line.startswith(sys.argv[3])
     heading = re.fullmatch(r"### (" + validator.PACKET + r") — (\S.*)", line)
     if packets and heading:
         ids.add(plan_id + "/" + heading[1])
 print(json.dumps(sorted(ids)))
 """
 
-_FLOWSTATE_PROGRAM = r"""
+_RECORDS_PROGRAM = r"""
 import json, sys
 root, verb = sys.argv[1], sys.argv[2]
 sys.path.insert(0, root)
@@ -153,39 +160,41 @@ def refuse_existing(path):
 
 
 def resolve_source_root(explicit):
-    """The FlowState worktree whose modules the signer imports: a flag, the environment, or the home's trusted-src."""
-    root = os.path.abspath(os.path.expanduser(explicit or os.environ.get("FLOWSTATE_SRC") or FLOWSTATE_SRC))
-    for name in FLOWSTATE_MODULES:
+    """The checkout whose modules the signer imports: a flag, the environment, or the home's trusted-src. Each of
+    the profile's source modules must be in it; the first one missing is named with the remedy."""
+    root = os.path.abspath(os.path.expanduser(explicit or os.environ.get(SOURCE_VARIABLE)
+                                              or DEFAULT_SOURCE_WORKTREE))
+    for name in SOURCE_MODULES:
         if not os.path.isfile(os.path.join(root, name)):
             raise SystemExit(
-                "FlowState worktree {0} has no {1}; point --flowstate-src or FLOWSTATE_SRC at a "
-                "worktree that contains the RECORDS1 module (on origin/next since 70f84ef5)".format(root, name))
+                "source checkout {0} has no {1}; point --source-worktree or {2} at a checkout that holds the "
+                "profile's source modules ([source].modules)".format(root, name, SOURCE_VARIABLE))
     return root
 
 
-def flowstate(root, verb, raw, *args):
-    """Run one FlowState-module verb in an isolated interpreter inside the worktree; return its result.
+def records(root, verb, raw, *args):
+    """Run one records-module verb in an isolated interpreter inside the checkout; return its result.
 
-    The worktree is the only import root, so the module and everything it imports come
+    The checkout is the only import root, so the module and everything it imports come
     from one checkout and nothing is written into it.
     """
     run = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", _FLOWSTATE_PROGRAM, root, verb, *args],
+        [sys.executable, "-I", "-B", "-c", _RECORDS_PROGRAM, root, verb, *args],
         input=raw, capture_output=True, cwd=root, check=False)
     if run.returncode != 0:
-        raise SystemExit("refused by FlowState {0}: {1}".format(
-            FLOWSTATE_MODULES[0], _last_line(run.stderr)))
+        raise SystemExit("refused by {0}: {1}".format(
+            SOURCE_MODULES[0] if SOURCE_MODULES else "the project's records module", _last_line(run.stderr)))
     return json.loads(run.stdout)
 
 
 def _pinned_validator_sha256(index_raw):
     for line in index_raw.decode("utf-8").splitlines():
         cells = [cell.strip() for cell in line.split("|")]
-        if len(cells) > 2 and cells[1] == "`validate_plan.py`":
+        if len(cells) > 2 and cells[1] == "`%s`" % EVIDENCE["plan_validator"]:
             if re.fullmatch(r"`[0-9a-f]{64}`", cells[2]):
                 return cells[2].strip("`")
-            raise SystemExit("PLAN-INDEX.md pins a malformed validate_plan.py digest")
-    raise SystemExit("PLAN-INDEX.md pins no validate_plan.py digest")
+            raise SystemExit("%s pins a malformed %s digest" % (EVIDENCE["plan_index"], EVIDENCE["plan_validator"]))
+    raise SystemExit("%s pins no %s digest" % (EVIDENCE["plan_index"], EVIDENCE["plan_validator"]))
 
 
 def check_validator_pin(validator_path, index_path):
@@ -193,8 +202,8 @@ def check_validator_pin(validator_path, index_path):
     actual = hashlib.sha256(_read(validator_path, "plan validator")).hexdigest()
     pinned = _pinned_validator_sha256(_read(index_path, "plan index"))
     if actual != pinned:
-        raise SystemExit("validate_plan.py sha256 {0} differs from its PLAN-INDEX.md pin {1}".format(
-            actual, pinned))
+        raise SystemExit("{0} sha256 {1} differs from its {2} pin {3}".format(
+            EVIDENCE["plan_validator"], actual, EVIDENCE["plan_index"], pinned))
     return validator_path
 
 
@@ -209,8 +218,8 @@ def admit_plan(plan_raw, validator_path):
                              capture_output=True, check=False)
         if run.returncode != 0:
             raise SystemExit("plan bytes fail the pinned validator: {0}".format(_last_line(run.stderr)))
-        run = subprocess.run([sys.executable, "-I", "-B", "-c", _PACKET_IDS_PROGRAM, validator_path, copy],
-                             capture_output=True, check=False)
+        run = subprocess.run([sys.executable, "-I", "-B", "-c", _PACKET_IDS_PROGRAM, validator_path, copy,
+                              PACKETS_HEADING], capture_output=True, check=False)
         if run.returncode != 0:
             raise SystemExit("pinned validator yielded no packet ids: {0}".format(_last_line(run.stderr)))
         return digest, json.loads(run.stdout)
@@ -228,7 +237,7 @@ def _pi_session(role, session_id):
 def _reviewer_identity(observed, session_id, models):
     """The receipt's reviewer triple: the observed actor and session, plus the observation's evidence.
 
-    RECORDS1 bounds `actor` to 64 and `evidence` to 200 printable characters and admits
+    The records module bounds `actor` to 64 and `evidence` to 200 printable characters and admits
     no colon, so the observed `user:<name>:<agent>` is written with dots and the
     observation's evidence line is condensed to what the receipt binds: the store, the
     session, the two digests and as many of the answering models as fit.
@@ -249,7 +258,7 @@ def observe_reviewer(session_id, terms):
 
     The session must be a persisted Pi session whose transcript contains every term as a
     literal, that a model answered, and whose latest recorded session name is one of the
-    review roles; a session whose agent name cannot be read is refused.
+    profile's plan reviewers; a session whose agent name cannot be read is refused.
     """
     _pi_session("reviewer", session_id)
     try:
@@ -274,15 +283,16 @@ def observe_author(session_id):
 
 
 def packet_reference(packet_path):
-    """The Dropbox reference of a packet record that sits directly in an attempt directory."""
+    """The reference of a packet record that sits directly in an attempt directory: the profile's prefix, its
+    attempts folder, the attempt's name and the file's."""
     import attest
     path = os.path.abspath(packet_path)
-    if not path.startswith(attest.META_ATTEMPTS + os.sep):
-        raise SystemExit("work-packet record {0} must sit in the Metadata attempts tree".format(path))
-    relative = os.path.relpath(path, attest.META_ATTEMPTS)
+    if not path.startswith(attest.ATTEMPTS + os.sep):
+        raise SystemExit("work-packet record {0} must sit in the attempts tree {1}".format(path, attest.ATTEMPTS))
+    relative = os.path.relpath(path, attest.ATTEMPTS)
     if os.sep in os.path.dirname(relative):
         raise SystemExit("work-packet record {0} must sit directly in an attempt directory".format(path))
-    return "dropbox:/FlowState/Metadata/attempts/" + relative
+    return "%s/%s/%s" % (REF_PREFIX, ATTEMPTS_NAME, relative)
 
 
 def _located_plan_ref(packet_raw):
@@ -298,7 +308,7 @@ def _located_plan_ref(packet_raw):
 
 
 def _inputs(verdict, findings_path, delivered_commit):
-    """The reviewer's verdict, findings and delivered commit; RECORDS1 re-checks their grammar."""
+    """The reviewer's verdict, findings and delivered commit; the records module re-checks their grammar."""
     if not isinstance(verdict, str) or not verdict.strip():
         raise SystemExit("verdict is required")
     findings = _read_json(findings_path, "findings file")
@@ -318,7 +328,7 @@ def _inputs(verdict, findings_path, delivered_commit):
 
 
 def build_receipt(packet, packet_ref, packet_sha, reviewer, verdict, findings, delivered_commit):
-    """The closed key set of plan section 6, every packet-bound field copied from the loaded record."""
+    """The closed key set of the plan's receipt, every packet-bound field copied from the loaded record."""
     return {
         "record_type": RECORD_TYPE,
         "packet_id": packet["packet_id"],
@@ -413,7 +423,7 @@ def generate_key(key_path, public_path):
 def cmd_plan_approval(args):
     """Sign a plan-approval receipt beside the packet record, or refuse and write nothing."""
     import attest
-    root = resolve_source_root(args.flowstate_src)
+    root = resolve_source_root(args.source_worktree)
     key = approval_key()
     validator_path = check_validator_pin(VALIDATOR, PLAN_INDEX)
     packet_path = os.path.abspath(args.packet)
@@ -425,7 +435,7 @@ def cmd_plan_approval(args):
     plan_path = os.path.join(PLANS_DIR, os.path.basename(plan_ref))
     plan_raw = _read(plan_path, "plan bytes of {0} at".format(plan_ref))
     plan_sha, packet_ids = admit_plan(plan_raw, validator_path)
-    packet = flowstate(root, "load-packet", packet_raw, json.dumps(packet_ids))["packet"]
+    packet = records(root, "load-packet", packet_raw, json.dumps(packet_ids))["packet"]
     if packet["plan_sha256"] != plan_sha:
         raise SystemExit("work-packet record binds plan sha256 {0} but the plan bytes at {1} hash to {2}".format(
             packet["plan_sha256"], plan_path, plan_sha))
@@ -440,7 +450,7 @@ def cmd_plan_approval(args):
     # The exact bytes write_record emits: they must load and verify through the gate's own
     # module before anything is written.
     blob = json.dumps(signed, indent=2, sort_keys=True).encode("utf-8")
-    flowstate(root, "check-approval", blob, json.dumps(packet_ids), public_key_hex(key))
+    records(root, "check-approval", blob, json.dumps(packet_ids), public_key_hex(key))
     attest.write_record(signed, out)
     return 0
 

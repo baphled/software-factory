@@ -1,0 +1,261 @@
+# factory.toml: the example project's profile for the software factory (schema factory-profile-v1).
+# A worked example of every table, naming no real project. The stub harness of pipeline/test_support.py installs
+# it, byte for byte, as the profile of its fixture project, and the records of the pipeline/test_*_sh.py specs hold
+# its values: change it together with them. The blank starting file (`profile.py template` prints it) is
+# blank-profile.toml beside it.
+# A project copies one of the two to its root as factory.toml and merges it through its own review; the factory
+# reads it from that reviewed commit, never from a worktree. A path starting with ~ is expanded when the file is
+# loaded; every other path is absolute. Review texts are printed, or given to an agent, as they are, with the values
+# they name in braces filled in by the script. Gates and commands take their inputs as $FACTORY_* variables.
+
+schema = "factory-profile-v1"
+name = "Example"                       # the project as the review prompts name it
+
+[repository]
+slug = "example/project"               # owner/name on the forge
+integration_branch = "next"            # pull requests target it; the profile is read from its remote copy
+release_branch = "main"                # releases are cut from it
+release_worktree = "~/Projects/example.git/main"  # the worktree the release command runs in
+remote = "origin"                      # the remote the integration branch is fetched from
+
+[evidence]
+root = "~/evidence"                    # the local folder that mirrors the reference tree
+tree = "example"                       # the project's folder under root
+attempts = "Metadata/attempts"         # under tree: one folder per delivery
+ref_prefix = "local:/example"          # a reference is ref_prefix + "/" + a path under tree
+ref_pattern = 'local:/example/.*\.json$'  # the references the admission runner accepts (a Python regex)
+plans = "Knowledge/Plans"              # under tree
+plan_validator = "validate_plan.py"    # under plans: the plan validator the signer runs (pinned by the index)
+plan_index = "PLAN-INDEX.md"           # under plans: the table that pins the validator's digest
+packets_heading = "## 9. "             # the plan heading whose section lists the packets
+release_sets = "RELEASE-SETS.json"     # under plans: which packets ship together
+pack = "Dev"                           # under tree: the sealed governance pack
+pack_manifest = "SHA256SUMS.txt"       # inside pack: its seal
+pack_exempt = []                       # file name suffixes the manifest does not list (none: every file is listed)
+active = "Metadata/ACTIVE.json"        # under tree: names the sealed pack's digest
+required_reads = ["/example/Dev/00-START-HERE.md", "/example/Dev/AGENTS.md",
+                  "/example/Dev/governance/CHANGE-LEDGER.md", "/example/Metadata/ACTIVE.json"]
+repair_hint = "repair the pack under /example/Dev/governance/CHANGE-LEDGER.md (change it through the ledger, reseal, update ACTIVE)"
+read_source = "local-folder"           # the record's label for where the reads came from
+
+[records]
+project_metadata_type = "example-project-metadata-v1"
+agent_review_type = "example-agent-review-v1"
+review_execution_type = "example-review-execution-v1"
+plan_approval_type = "example-plan-approval-v1"
+activation_type = "example-activation-v1"
+delivery_type = "example-packet-delivery-v1"
+admission_file = "admission.json"      # under a delivery's folder in attempts
+packet_file = "packet.json"
+plan_approval_file = "plan-approval.json"
+delivery_file = "delivery.json"
+agent_review_file = "agent-review-{head}.json"        # {head}: the reviewed commit
+review_execution_file = "review-execution-{head}.json"
+review_trailer = "Agent-Review"        # the pull request body's trailer for the review record
+
+[checks]
+required = ["Lint & Format", "Test (ubuntu-latest)", "Build"]  # the check names that gate a merge
+admission_context = "example/merge-admission"  # the status the admission publisher writes
+admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
+workflow = ".github/workflows/ci-next.yml"     # the integration branch's push workflow
+red_job_prefix = "Test ("                      # its jobs whose failure stop new deliveries
+real_failure = '\[FAIL\]|^--- FAIL|^FAIL\b|panic:'  # log lines that mean a real failure (a Python regex)
+infrastructure = 'runner has received a shutdown signal|lost communication'  # log lines that earn one rerun
+repair_env = "EXAMPLE_REPAIR_NEXT"             # the variable that lets a repair delivery start on a red branch
+repair_note = "next-red-repair.txt"            # under the delivery's folder: the red run it records
+
+[services]
+publisher = "example-admission.service"  # the admission publisher's user unit
+
+[paths]
+links = "~/.cache/example-pipeline"     # where the scripts are linked
+work = "~/.cache/example-pipeline"      # per-delivery state and logs
+scratch = "~/.cache/example-scratch"    # temporary files
+tools = "~/.cache/example-pipeline"     # the linter and scanner binaries (bin/ under it)
+keys = ""                               # empty means <home>/keys; else an absolute folder outside every worktree, mode 0700
+
+[commands]                              # empty means the built-in; argv runs without a shell
+records_env = "EXAMPLE_ADMISSION_RECORDS"  # the variable that names the records file during a push
+push_env = {}                           # variables the project's git hooks expect during a push
+
+[commands.free_disk]
+argv = ["go", "clean", "-cache"]        # the regenerable cache a nearly full disk costs
+
+[commands.commit]
+argv = ["make", "ai-commit", "FILE=$FACTORY_MSG", "RECORD=$FACTORY_RECORD"]
+filter = 'lines,|FAIL|rror|must be|subject'  # the commit's lint lines (ship.sh's grep, as a Python regex)
+output = "tail:4"
+
+[commands.push]
+argv = ["git", "push", "-f", "-u", "origin", "$FACTORY_BRANCH"]
+filter = '^(?!(?:PASS|OK|ok)).*(?:qualified|rejected|rror|->|FAIL)'  # what the hook prints, minus the suite's passes
+output = "tail:6"
+
+[commands.merge]
+argv = ["bash", "scripts/merge_pr.sh", "--pr", "$FACTORY_PR", "--base", "next"]
+output = "tail:1"
+
+[commands.release]
+argv = ["python3", "-B", "-m", "scripts.release_cli", "--worktree", "$FACTORY_RELEASE_WORKTREE"]
+log = "release.log"
+output = "tail:8"
+
+[commands.release_dry_run]
+argv = ["python3", "-B", "-m", "scripts.release_cli", "--worktree", "$FACTORY_RELEASE_WORKTREE", "--dry-run"]
+log = "dry-run.log"
+output = "tail:5"
+
+[review]
+default_agent = "QA-Engineer"
+plan_reviewers = ["plan-reviewer", "QA-Engineer"]
+review_model = "router/review"         # the review session's model
+agent_model = "router/smart"           # a session's model when its agent file names none
+thinking = "high"                      # the thinking level a session runs with
+review_timeout = 1500                  # seconds before a review is stopped
+rebase_timeout = 900                   # seconds before a rebase confirmation is stopped
+rebase_agent = "QA-Engineer"
+intro = 'Exact-head review of {name} PR #{pr} "{title}". TIME BUDGET: {budget} minutes; you will be stopped at 25.'
+bot_reviewer = "copilot"               # the bot reviewer's login, matched without case
+bot_intro = "The bot's review of this head follows; confirm or refute each comment against the code:"
+rules = "READ-ONLY: change nothing in the worktree, and commit, push or stash nothing. Make your own scratch folder with `export TMPDIR=$(mktemp -d ~/.cache/example-scratch/review.XXXXXX)` and use only $TMPDIR. Run every command in the foreground under `timeout 600`."
+bar = "P0-P2 block the merge; P2 is a false claim, a broken gate or a broken stated contract; wording is P3. One pull request at a time."
+hunt = "Defect hunt: read every changed function line by line and name file:line for each hit: (1) a value used after a lookup that failed; (2) an error branch reached after partial output; (3) state that is set and never cleared; (4) a path that leaves its root. Confirm a defect with a command that fails without it."
+report = "Report: verdict APPROVE or REJECT first; findings with severity, file:line, evidence and a fix. Separate what you ran from what you inferred. End by restating the PR number and the head SHA."
+rebase = '''
+Rebase confirmation for Example PR #{pr}. READ-ONLY. TIME BUDGET: 5 minutes.
+
+You approved head {old_head} on base {old_base}. The integration branch has moved (see `git log --oneline {old_base}..{base}`). The branch was rebased with no other change. New head SHA: {head} on base {base}. Worktree: {worktree}.
+
+Confirm: (1) `git diff {old_base} {old_head} | git patch-id --stable` equals `git diff {base} {head} | git patch-id --stable` (computed: {old_patch_id} and {new_patch_id}); (2) the new head's parent is {base}, the integration branch's tip; (3) in a git archive copy of the new head this passes: {test_command} ; (4) nothing merged in between touches the files this pull request changes.
+
+Report APPROVE or REJECT as the first word. End by restating PR number {pr} and the head SHA {head}.
+'''
+
+[source]
+modules = []                           # the project modules the signer imports
+worktree = "~/src/example"             # read by nothing: the signer imports from the home's trusted-src (runner/common.py)
+
+[docs]
+columns = 120                          # the longest documentation line
+citation = '([\w./-]+\.(?:go|py|md)):(\d+)(?:-(\d+))?'  # a file:line(-end) citation; the file is group 1, the line group 2
+pr_number = '(?:Merged in|in) #([0-9]+)'  # how pull requests are numbered in prose
+base_name = "origin/next"              # how the base is named in messages
+
+[app]
+name = "Example Merge Admission"       # the GitHub App that signs statuses
+url = "https://github.com/example/project"
+record_type = "example-issuer-app-v1"
+install_text = "Install the App on example/project."
+
+# The gates, as ship.sh (pre-commit, then pre-push) and precheck.sh (precheck) run them: a Go project with a
+# documentation site. Until the scripts read them from here (job gate-extraction) they are held as literals there,
+# and this records what they are. A gate that needs a value the worktree computes names bash -c with a fixed
+# script; $0, $1... are its arguments, as precheck.sh passes them. {exit} is the exit status. The confirmation
+# text names the project as a literal: rebase-confirm.sh fills the commits, the bases, the patch ids, the test
+# command and the PR, not the project's name (open-pr.sh fills the intro's {name}).
+[[gates]]
+name = "test-contract"
+argv = ["python3", "-B", "scripts/check_test_contract.py", "--base", "$FACTORY_BASE_SHA", "--worktree"]
+phase = "pre-commit"
+blocking = true
+output = "tail:1"
+
+[[gates]]
+name = "code-contract"
+argv = ["make", "check-code-contract", "BASE_SHA=$FACTORY_BASE_SHA"]
+phase = "pre-push"
+blocking = true
+output = "tail:9"
+
+[[gates]]
+name = "dependencies"                  # the documentation gate needs node_modules
+argv = ["bash", "-c", "[[ -d node_modules ]] || npm ci --no-audit --no-fund"]
+phase = "pre-push"
+blocking = true
+output = "quiet"
+
+[[gates]]
+name = "docs-report"                   # the documentation gate's summary lines, reported only
+argv = ["make", "check-documentation", "BASE_SHA=$FACTORY_BASE_SHA"]
+phase = "pre-push"
+blocking = false
+filter = "MD[0-9]+|Error|PASS"
+output = "tail:6"
+
+[[gates]]
+name = "docs"                          # the documentation gate itself, on the committed tree
+argv = ["make", "check-documentation", "BASE_SHA=$FACTORY_BASE_SHA"]
+phase = "pre-push"
+blocking = true
+output = "quiet"
+
+[[gates]]
+name = "lint"                          # the CI-pinned linter on the repository's Go toolchain
+argv = ["bash", "-c", '''GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod) "$0" run --new-from-rev="$1" ./...''',
+       "$FACTORY_TOOLS/bin/golangci-lint", "$FACTORY_BASE_SHA"]
+phase = "pre-push"
+blocking = true
+strip_colour = true
+filter = '^[a-z].*\.go:[0-9]+|issues'
+output = "head:12"
+
+[[gates]]
+name = "security"                      # the security scanner: reported, not required
+argv = ["python3", "-B", "scripts/security_gate.py", "--base", "$FACTORY_BASE_SHA", "--output", "$FACTORY_REPORT"]
+phase = "pre-push"
+blocking = false
+timeout = 480
+log = "$FACTORY_SLUG-gosec.txt"
+filter = '^New findings|^NEW '
+output = "head:5"
+on_timeout = "gosec scan timed out after 8 minutes (advisory; reported, CI still scans)"
+on_error = "gosec scan error (exit {exit}; advisory, reported below)"
+
+[[gates]]
+name = "govulncheck"                   # only when the module files changed; CI enforces it
+argv = ["bash", "-c", '''vuln=$(sed -n "s/^ *GOVULNCHECK_VERSION: *//p" "$0" | head -1 | tr -d "\"'"); go run "golang.org/x/vuln/cmd/govulncheck@${vuln:-latest}" ./...''',
+       ".github/workflows/ci-next.yml"]
+phase = "pre-push"
+blocking = false
+when_paths = ["go.mod", "go.sum"]
+on_error = "govulncheck failed (reported; CI enforces it)"
+
+[[gates]]
+name = "security"                      # precheck.sh: the same scan on the uncommitted tree
+argv = ["python3", "-B", "scripts/security_gate.py", "--base", "$FACTORY_BASE_SHA", "--output", "$FACTORY_REPORT"]
+phase = "precheck"
+blocking = false
+timeout = 480
+filter = '^New findings|^NEW '
+output = "head:5"
+on_timeout = "== security: scan timed out after 8 minutes (advisory)"
+on_error = "== security: scan error exit {exit} (advisory)"
+
+[[gates]]
+name = "code-contract"
+argv = ["make", "-s", "check-code-contract", "BASE_SHA=$FACTORY_BASE_SHA"]
+phase = "precheck"
+blocking = true
+output = "tail:4"
+
+[[gates]]
+name = "test-contract"
+argv = ["make", "-s", "check-test-contract", "BASE_SHA=$FACTORY_BASE_SHA"]
+phase = "precheck"
+blocking = true
+output = "tail:4"
+
+[[gates]]
+name = "lint"                          # the whole tree, as the project's preflight does
+argv = ["bash", "-c", '''GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod) "$0" run ./...''', "$FACTORY_TOOLS/bin/golangci-lint"]
+phase = "precheck"
+blocking = true
+output = "tail:4"
+
+[[gates]]
+name = "lint-contract"                 # the contract config on the changed files
+argv = ["bash", "-c", '''c=$(mktemp -d) && python3 -B scripts/base_checkers.py config --base "$0" --dest "$c/g.yml" && GOTOOLCHAIN=go$(sed -n "s/^go //p" go.mod) "$1" run --config "$c/g.yml" --new-from-rev="$0" --whole-files; r=$?; rm -rf "$c"; exit $r''',
+       "$FACTORY_BASE_SHA", "$FACTORY_TOOLS/bin/golangci-lint"]
+phase = "precheck"
+blocking = true
+output = "tail:4"

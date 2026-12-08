@@ -2,9 +2,9 @@
 
 The execution/review signing authorities must attest actual observed agent
 execution, not supplied identity strings. This module corroborates claimed
-session identities against a local harness session store: the FlowState
-store (`~/.local/share/flowstate/sessions`), the Pi coding-agent store
-(`~/.pi/agent/sessions`), or the retired OpenCode store:
+session identities against a local harness session store: one of three agent
+harnesses, each known by its own name -- the `flowstate` harness, the Pi coding-agent
+(`pi`), or the retired OpenCode (`opencode`) -- before anything is signed:
 
   - the session exists in the store (meta descriptor present) and its id
     matches the claim,
@@ -18,10 +18,17 @@ candidate, cannot be attested and nothing is signed.
 Store dispatch is by session-id shape, never by configuration, so evidence
 always names the store it was observed in:
   - ``ses_*`` ids  -> legacy OpenCode sqlite store (opencode.db)
-  - uuid4 ids      -> FlowState session store (sessions/<id>.meta.json plus
+  - uuid4 ids      -> the flowstate harness store (sessions/<id>.meta.json plus
     sessions/recordings/<id>.jsonl)
   - uuid7 ids      -> Pi session store (sessions/<cwd-slug>/<stamp>_<id>.jsonl;
     Pi mints time-ordered uuid7 ids, so the shapes cannot collide)
+
+Where each store lives is ``DEFAULT_STORES``: the harness's own place under the
+user's home, or ``FACTORY_SESSION_STORE_<HARNESS>`` when that variable is set
+(the harness's name in upper case). ``flowstate`` is the name of the FlowState
+agent harness, one harness of three like Pi and OpenCode and named for the tool
+that writes its store; it is a harness name, never the project a record is
+signed for, which the project's profile names.
 
 A Pi session is one jsonl file: a ``session`` header binding the id, an
 optional ``session_info`` entry naming the acting agent, and ``message``
@@ -36,12 +43,14 @@ import pwd
 import re
 import uuid
 
-FLOWSTATE_SESSIONS_DIR = os.path.expanduser(
-    "~/.local/share/flowstate/sessions")
-FLOWSTATE_RECORDINGS_DIR = os.path.join(
-    FLOWSTATE_SESSIONS_DIR, "recordings")
-OPENCODE_DB_PATH = "/home/baphled/.local/share/opencode/opencode.db"
-PI_SESSIONS_DIR = os.path.expanduser("~/.pi/agent/sessions")
+# The three harness session stores, by the harness's own name, under the user's home.
+DEFAULT_STORES = {
+    "opencode": "~/.local/share/opencode/opencode.db",
+    "pi": "~/.pi/agent/sessions",
+    "flowstate": "~/.local/share/flowstate/sessions",  # the FlowState agent harness: a harness name, not a project
+}
+RECORDINGS = "recordings"  # beside the flowstate store's descriptors: its transcripts
+STORE_VARIABLE = "FACTORY_SESSION_STORE_{}"
 PI_DEFAULT_AGENT = "pi"
 
 _UUID_RE = re.compile(
@@ -49,6 +58,17 @@ _UUID_RE = re.compile(
     re.IGNORECASE)
 _UUID7_RE = re.compile(
     "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+
+def store_path(harness):
+    """Where a harness's sessions live: FACTORY_SESSION_STORE_<HARNESS> when set, else the harness's default."""
+    return os.path.expanduser(
+        os.environ.get(STORE_VARIABLE.format(harness.upper())) or DEFAULT_STORES[harness])
+
+
+def recordings_path():
+    """The flowstate harness's transcripts: a recordings folder beside its session descriptors."""
+    return os.path.join(store_path("flowstate"), RECORDINGS)
 
 
 def _store_for(session_id):
@@ -71,7 +91,7 @@ def _pi_entries(session_id):
     evidence, so both are rejected.
     """
     paths = glob.glob(os.path.join(
-        glob.escape(PI_SESSIONS_DIR), "*", "*_{0}.jsonl".format(session_id)))
+        glob.escape(store_path("pi")), "*", "*_{0}.jsonl".format(session_id)))
     if not paths:
         raise ValueError(
             "harness session {0} not found in local store".format(session_id))
@@ -113,7 +133,7 @@ def _pi_models(entries):
 
 def _opencode_connect():
     import sqlite3
-    con = sqlite3.connect("file:{0}?mode=ro".format(OPENCODE_DB_PATH), uri=True)
+    con = sqlite3.connect("file:{0}?mode=ro".format(store_path("opencode")), uri=True)
     con.row_factory = sqlite3.Row
     return con
 
@@ -135,8 +155,7 @@ def load_session(session_id):
         return dict(row)
     if store == "pi":
         return dict(_pi_entries(session_id)[0])
-    meta_path = os.path.join(
-        FLOWSTATE_SESSIONS_DIR, "{0}.meta.json".format(session_id))
+    meta_path = os.path.join(store_path(store), "{0}.meta.json".format(session_id))
     try:
         with open(meta_path, "r", encoding="utf-8") as handle:
             meta = json.load(handle)
@@ -174,8 +193,7 @@ def session_transcript(session_id):
                 "harness session {0} has no transcript".format(session_id))
         fragments = [json.dumps(entry, ensure_ascii=False) for entry in entries]
     else:
-        recording_path = os.path.join(
-            FLOWSTATE_RECORDINGS_DIR, "{0}.jsonl".format(session_id))
+        recording_path = os.path.join(recordings_path(), "{0}.jsonl".format(session_id))
         try:
             with open(recording_path, "r", encoding="utf-8") as handle:
                 fragments = [handle.read()]
@@ -224,8 +242,7 @@ def _session_agent(session_id):
                 if isinstance(name, str) and name.strip():
                     agent = name.strip()
         return agent
-    recording_path = os.path.join(
-        FLOWSTATE_RECORDINGS_DIR, "{0}.jsonl".format(session_id))
+    recording_path = os.path.join(recordings_path(), "{0}.jsonl".format(session_id))
     agent = None
     try:
         with open(recording_path, "r", encoding="utf-8") as handle:
@@ -278,9 +295,8 @@ def observe(role, session_id, required_terms):
         raise ValueError(
             "{0} session {1} transcript does not reference candidate terms {2}".format(
                 role, session_id, missing))
-    store_path = {"opencode": OPENCODE_DB_PATH,
-                  "pi": PI_SESSIONS_DIR}.get(store, FLOWSTATE_SESSIONS_DIR)
-    actor = pwd.getpwuid(os.stat(store_path).st_uid).pw_name
+    store_path_ = store_path(store)
+    actor = pwd.getpwuid(os.stat(store_path_).st_uid).pw_name
     agent = _session_agent(session_id)
     if store == "opencode":
         label = record.get("slug") or record.get("title")
@@ -289,7 +305,7 @@ def observe(role, session_id, required_terms):
     evidence = (
         "local {0} harness store {1}: session {2} ({3}) transcript "
         "references {4}".format(
-            store, store_path, session_id, label, ", ".join(required_terms)))
+            store, store_path_, session_id, label, ", ".join(required_terms)))
     if store == "pi":
         evidence += "; answered by {0}".format(
             ", ".join(_pi_models(_pi_entries(session_id))))
@@ -303,11 +319,12 @@ def observe(role, session_id, required_terms):
 
 
 def current_session(directory):
-    """Return the most recently updated session id for a working directory.
+    """Return the most recently created session id in the flowstate harness store.
 
-    Only the FlowState store indexes sessions by working directory; the
-    legacy OpenCode lookup is retained for callers that still pass legacy
-    directories.
+    Only that store lists its sessions as one descriptor each; the legacy
+    OpenCode lookup is retained for callers that still pass legacy
+    directories. The descriptors record no working directory, so `directory`
+    scopes nothing for the flowstate store: the newest session is returned.
     """
     if directory.startswith("opencode:"):
         con = _opencode_connect()
@@ -324,14 +341,14 @@ def current_session(directory):
         return row["id"]
     best = None
     try:
-        candidates = sorted(os.listdir(FLOWSTATE_SESSIONS_DIR))
+        candidates = sorted(os.listdir(store_path("flowstate")))
     except FileNotFoundError:
         raise ValueError(
             "no harness session observed for {0}".format(directory))
     for name in candidates:
         if not name.endswith(".meta.json"):
             continue
-        path = os.path.join(FLOWSTATE_SESSIONS_DIR, name)
+        path = os.path.join(store_path("flowstate"), name)
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 meta = json.load(handle)

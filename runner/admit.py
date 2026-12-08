@@ -2,22 +2,26 @@
 """Admit one candidate PR and, only after verified evidence, squash-merge it.
 
 Sequence (fail closed at every step):
-  1. The trusted source is the project's latest origin/next: runner/common.py
+  1. The trusted source is the project's latest integration-branch tip: runner/common.py
      fetches it and moves the home's trusted-src there before anything is
      imported from it.
-  2. Publish flowstate/merge-admission pending and acquire a merge lease.
-  3. admission_io.execute(): full evidence revalidation (Dropbox review record,
+  2. Publish the profile's admission status context pending and acquire a merge lease.
+  3. admission_io.execute(): full evidence revalidation (the evidence record,
      signed review + separately signed observed execution receipt, candidate
-     commit chain and blob digests, final Dropbox recheck).
+     commit chain and blob digests, final evidence recheck).
   4. Wait until every other required check on the head SHA is green.
   5. Squash-merge via gh under full branch protection, then confirm MERGED.
-  6. Publish a terminal flowstate/merge-admission failure that consumes the
+  6. Publish a terminal admission failure that consumes the
      success status, so no stale success can authorise any later merge.
+
+The repository, the branches, the evidence root and the status context are the project's profile, read by
+runner/common.py from the reviewed commit of the repository the service is asked about; nothing here names one.
 """
 import json
 import os
 import sys
 import time
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 if not os.environ.get("FACTORY_HOME"):  # before common: the service's home is named, never taken from its working folder
@@ -26,9 +30,15 @@ if not os.environ.get("FACTORY_HOME"):  # before common: the service's home is n
                      "makes it)")
 import common
 
-# The runner's own status context; main() cross-checks the pinned
+# The runner's own status context: the profile's; main() cross-checks the pinned
 # scripts.status_issuer constant against this before publishing anything.
-STATUS_CONTEXT = "flowstate/merge-admission"
+STATUS_CONTEXT = common.STATUS_CONTEXT
+
+
+def protection_branch(branch=None):
+    """The API path of the integration branch's protection, whose required checks are waited for. The branch is
+    the profile's; as a path segment it is encoded, so `release/1.0` is one name."""
+    return "/branches/%s/protection" % quote(branch or common.INTEGRATION_BRANCH, safe="")
 
 
 def main(argv):
@@ -64,7 +74,7 @@ def main(argv):
     )
     try:
         publisher = status_issuer.StatusIssuer(common.REPOSITORY, credentials, github)
-        dropbox = common.LocalDropbox(common.META_ROOT, sys_path_first=script_dir)
+        evidence = common.LocalEvidence(common.EVIDENCE_ROOT, sys_path_first=script_dir)
         head = (github.pr(pr).get("head") or {}).get("sha")
         if not head:
             print("unable to read candidate head", file=sys.stderr)
@@ -74,7 +84,7 @@ def main(argv):
         admission_io.execute(
             event=event,
             github=github,
-            dropbox_token=dropbox,
+            dropbox_token=evidence,  # the parameter is the admission code's own name for the record reader
             publisher=publisher,
             review_key=config["review_key"],
             execution_key=config["execution_key"],
@@ -115,7 +125,7 @@ def main(argv):
 
 def wait_other_required_checks(github, publisher, head, timeout_s=1800):
     """Every required check except our own must be success before merging."""
-    protection = github.request("GET", "/branches/next/protection")
+    protection = github.request("GET", protection_branch())
     checks = (protection.get("required_status_checks") or {}).get("checks") or []
     required = [item for item in checks if isinstance(item, dict)
                 and item.get("context") != STATUS_CONTEXT]

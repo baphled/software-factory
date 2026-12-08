@@ -1,7 +1,12 @@
 #!/bin/bash
 # review-status.sh [KEY...] : show what each running review is doing right now, so a slow review can be
 # told from a stuck one. KEY is the artefact prefix (e.g. "ev" for ev.sid / ev-review.out); default: all.
-P=~/.cache/flowstate-pipeline
+# The script takes no worktree: with FACTORY_HOME naming a project's home it reads that profile (profile.sh,
+# profile.py) and looks for the files in the profile's paths.work; otherwise in FACTORY_DEFAULT, the folder
+# install.sh links the scripts into.
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"
+[[ -n ${FACTORY_HOME:-} ]] && factory_load
+P=${FACTORY_PATHS_WORK:-$FACTORY_DEFAULT}
 keys=("$@"); [[ ${#keys[@]} -eq 0 ]] && keys=($(ls $P/*.sid 2>/dev/null | xargs -n1 basename | sed 's/\.sid$//'))
 for k in "${keys[@]}"; do
   sid=$(cat $P/$k.sid 2>/dev/null) || continue

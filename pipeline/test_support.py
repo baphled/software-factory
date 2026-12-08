@@ -1,19 +1,22 @@
 """Stub harness for the delivery scripts: a temporary HOME, real git on temporary repositories, stubs on PATH.
 
-Nothing here reaches GitHub, the real ~/.cache, ~/Dropbox, a key or a unit. What the harness builds under the
-temporary HOME, mirroring the paths the scripts hard-code:
+Nothing here reaches GitHub, the real ~/.cache, a real evidence folder, a key or a unit. The project is the example
+of pipeline/testdata/example-profile.toml, a worked profile of the schema that names no real project: the harness
+installs it as the fixture project's own (Harness.use_profile), so every script that reads a project finds one, and
+every path and name in the records of the script specs is the profile's. What the harness builds under the temporary
+HOME, as that profile names it:
 
 | Under HOME | What it is |
 |---|---|
-| `bin/` | first on PATH: stubs for `gh`, `make`, `npm`, `go`, `systemctl`, `journalctl`, `date`, `sleep`, `nohup` and `pi`, and wrappers for `git`, `bash`, `python3` and `timeout` that log their arguments and run the real one. `STUB_FAIL=make:<target>` or `STUB_FAIL=systemctl` makes that one fail; `GH_PR_NUMBER` is the PR `gh pr view` answers (7; empty: no PR; `GH_PR_CREATE=1`: not there yet, so `gh pr create` runs), `GH_COPILOT_REVIEWS`/`GH_COPILOT_COMMENTS` what Copilot has given a head |
-| `.cache/flowstate-pipeline/` | as `install.sh` leaves it: every `*.sh` a wrapper that logs its arguments and runs the real script, every `*.py` a link to it, `bin/golangci-lint` a stub where the scripts look for it |
-| `.cache/flowstate-scratch/`, `tmp/` | the scratch folder the scripts expect to exist, and `$TMPDIR` |
+| `bin/` | first on PATH: stubs for `gh`, `make`, `npm`, `go`, `systemctl`, `journalctl`, `date`, `sleep`, `nohup` and `pi`, and wrappers for `git`, `bash`, `python3` and `timeout` that log their arguments and run the real one. `STUB_FAIL=make:<target>` or `STUB_FAIL=systemctl` makes that one fail; `GH_PR_NUMBER` is the PR `gh pr view` answers (7; empty: no PR; `GH_PR_CREATE=1`: not there yet, so `gh pr create` runs), `GH_COPILOT_REVIEWS`/`GH_COPILOT_COMMENTS` what Copilot has given a head. The `gh` stub answers any repository: the slug a script asks for is the one the profile gave it, and the trace pins it |
+| `.cache/example-pipeline/` | the profile's `paths.links`, `work` and `tools`, as `install.sh` would leave them: every `*.sh` a wrapper that logs its arguments and runs the real script, every `*.py` a link to it, `bin/golangci-lint` a stub where the scripts look for it |
+| `.cache/example-scratch/`, `tmp/` | the profile's `paths.scratch`, which the scripts expect to exist, and `$TMPDIR` |
 | `.pi/agent/agents/` | one definition per agent in AGENTS, for `pi-review.sh`; `.pi/agent/sessions/` is left to the tests |
 | `Projects/origin.git` | the bare `origin`: `main` one commit behind `next` |
-| `Projects/FlowState.git` | a bare clone of it with two linked worktrees, `main` and `wt-ship`; the scripts are given `wt-ship` |
-| `Projects/FlowState.git/.factory/` | FlowState's runtime home, as `install.sh --project` leaves it before the move: `venv/bin/python` is the signer's Python, a stub that writes the `--out` file |
-| `Projects/software-factory/` | the tool's checkout, as the links point into it: a copy of `pipeline/` (every script a script finds beside itself, and `attest.sh` the signer beside it) |
-| `Dropbox/FlowState/` | a sealed Dev pack (the four reads and the seal `record_reads.py` checks), `Metadata/attempts/<slug>/`, `Knowledge/Plans/RELEASE-SETS.json` |
+| `Projects/example.git` | a bare clone of it with two linked worktrees, `main` and `wt-ship`; the scripts are given `wt-ship` |
+| `Projects/example.git/.factory/` | the project's runtime home, as `install.sh --project` and a review leave it: mode 0700, a `.gitignore` holding `*`, a `source.toml` naming the commit that holds `factory.toml` (off every branch, so it is pinned and never fetched), and `venv/bin/python`, a stub that writes the `--out` file. Keys, config and trusted-src are not the harness's to make |
+| `Projects/software-factory/` | the tool's checkout, as the links point into it: a copy of `pipeline/` (every script a script finds beside itself, `attest.sh` the signer beside it) |
+| `evidence/example/` | the profile's evidence tree: `Metadata/attempts/<slug>/`, a sealed `Dev` pack (the reads and the seal `record_reads.py` checks), `Knowledge/Plans/RELEASE-SETS.json` |
 | `.gitconfig` | the commit identity; every commit is dated FIXED_DATE, so SHAs are stable |
 
 Every stub and wrapper appends one line, `NAME ARGS...`, to one log: the trace. The project's own scripts the
@@ -39,10 +42,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRATCH = "/var/tmp"  # the temporary HOME: ship.sh's 5 GB disk guard must see a real disk, and /tmp is a tmpfs here
 FIXED_DATE = "2026-12-07T00:00:00 +0000"
+PROFILE = "example-profile.toml"  # the example project's profile (pipeline/testdata): the fixture project's own
 SLUG = "fixture-packet"
 PACKET = "P/fixture"
 MKTEMP = re.compile(r"\b(ship|security|push|carry|precheck|release-tool|tmp)\.[A-Za-z0-9]{6,10}\b")
@@ -52,28 +57,29 @@ HEX = re.compile(r"(?<![0-9a-fA-F])([0-9a-f]{7,40})(?![0-9a-fA-F])")
 LOG = r'''log() { local a="${*}"; a=${a//$'\n'/⏎}; [[ -n $a ]] && a=" $a"; printf '%s%s\n' "$NAME" "$a" >> "$STUB_LOG"; }
 '''
 GH = r'''#!/bin/bash
-# Stub gh: answers the calls the pipeline makes from the harness's inputs; a call it has no answer for fails.
+# Stub gh: answers the calls the pipeline makes, for any repository the pipeline names (the slug is the profile's
+# and the trace pins it), from the harness's inputs; a call it has no answer for fails.
 NAME=gh
 ''' + LOG + r'''log "$@"
 case "$1 $2" in
   "api graphql") printf '%s' "$GH_THREADS";;
-  "api repos/baphled/FlowState/actions/runs?"*)
+  "api repos/"*"/actions/runs?"*)
     runs=${GH_RUNS:-}; [[ -n $runs ]] || runs='{"workflow_runs": []}'; printf '%s' "$runs";;
-  "api repos/baphled/FlowState/actions/runs/"*)
+  "api repos/"*"/actions/runs/"*)
     jobs=${GH_JOBS:-}; [[ -n $jobs ]] || jobs='{"jobs": []}'; printf '%s' "$jobs";;
-  "api repos/baphled/FlowState/commits/"*)
+  "api repos/"*"/commits/"*)
     case "$*" in
       *"/check-runs"*) echo "${GH_PENDING:-0}";;
       *"[0].description"*) echo "${GH_ADMISSION_DESCRIPTION:-admitted}";;
       *"[0].state"*) echo "${GH_ADMISSION_STATE:-success}";;
     esac;;
-  "api repos/baphled/FlowState/pulls/"*)
+  "api repos/"*"/pulls/"*)
     case "$2" in
       */reviews) echo "${GH_COPILOT_REVIEWS:-0}";;
       */comments) printf '%s' "${GH_COPILOT_COMMENTS:-}";;
     esac;;
   "pr checks"*) printf 'Lint & Format\tpass\nTest (ubuntu-latest)\tpass\nBuild\tpass\n';;
-  "pr create") echo "${GH_PR_URL:-https://github.com/baphled/FlowState/pull/${GH_PR_NUMBER:-7}}";;
+  "pr create") echo "${GH_PR_URL:-https://github.com/example/project/pull/${GH_PR_NUMBER:-7}}";;
   "pr edit") ;;
   "pr view")
     case "$*" in
@@ -212,6 +218,12 @@ AGENTS = {
 }
 
 
+def fixture_text(name):
+    """A profile of pipeline/testdata, as text: the example project's (PROFILE) or the blank one."""
+    with open(os.path.join(HERE, "testdata", name), encoding="utf-8") as handle:
+        return handle.read()
+
+
 def logged(*args):
     """The trace line for one call to a wrapper or stub: the arguments as bash's "${*}" prints them, every newline
     as the ⏎ the log uses."""
@@ -322,14 +334,17 @@ class Harness:
         os.makedirs(self.state)
         self.real = {name: os.path.realpath(tool(name)) for name in ("git", "bash", "timeout")}
         self.path = os.path.join(self.home, "bin") + os.pathsep + base_path()
-        self.root = os.path.join(self.home, "Projects", "FlowState.git")
+        self.root = os.path.join(self.home, "Projects", "example.git")  # the project's bare repository
         self.main_wt = os.path.join(self.root, "main")
         self.wt = os.path.join(self.root, "wt-ship")
-        self.pipeline = os.path.join(self.home, ".cache", "flowstate-pipeline")
-        self.factory = os.path.join(self.root, ".factory")  # FlowState's runtime home
+        self.factory = os.path.join(self.root, ".factory")  # the project's runtime home
         self.tool = os.path.join(self.home, "Projects", "software-factory")  # the tool's checkout
-        self.attempt = os.path.join(self.home, "Dropbox", "FlowState", "Metadata", "attempts", SLUG)
+        self.pipeline = os.path.join(self.home, ".cache", "example-pipeline")  # the profile's links, work and tools
+        self.scratch = os.path.join(self.home, ".cache", "example-scratch")
+        self.tree = os.path.join(self.home, "evidence", "example")  # the profile's evidence tree
+        self.attempt = os.path.join(self.tree, "Metadata", "attempts", SLUG)  # this delivery's folder
         self.message = os.path.join(self.home, "msg.txt")
+        self.profile_commit = ""  # the commit holding factory.toml, set by use_profile
         self.names = {}  # more object names a test names after the run: label -> sha (a patch-id, a commit made)
         try:
             self._build()
@@ -350,9 +365,9 @@ class Harness:
         return path
 
     def _build(self):
-        for folder in (".cache/flowstate-scratch", "tmp", ".cache/flowstate-pipeline/bin",
-                       "Dropbox/FlowState/Metadata/attempts", "Dropbox/FlowState/Knowledge/Plans",
-                       "Dropbox/FlowState/Dev/governance"):
+        for folder in (".cache/example-scratch", "tmp", ".cache/example-pipeline/bin",
+                       "evidence/example/Metadata/attempts", "evidence/example/Knowledge/Plans",
+                       "evidence/example/Dev/governance"):
             os.makedirs(os.path.join(self.home, folder))
         self._write(".gitconfig", "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n"
                                   "[init]\n\tdefaultBranch = main\n")
@@ -386,26 +401,43 @@ class Harness:
                     os.symlink(os.path.join(scripts, name), os.path.join(self.pipeline, name))
         write_executable(os.path.join(self.pipeline, "bin", "golangci-lint"), LINT)
         self._seal_pack()
-        self._write("Dropbox/FlowState/Knowledge/Plans/RELEASE-SETS.json",
+        self._write("evidence/example/Knowledge/Plans/RELEASE-SETS.json",
                     json.dumps({"sets": [{"id": "S1", "packets": [PACKET]}]}) + "\n")
-        self._write("Dropbox/FlowState/Metadata/attempts/%s/packet.json" % SLUG,
+        self._write("evidence/example/Metadata/attempts/%s/packet.json" % SLUG,
                     json.dumps({"packet_id": PACKET}) + "\n")
-        self._write("Dropbox/FlowState/Metadata/attempts/%s/findings.json" % SLUG, "[]\n")
-        self._write("Dropbox/FlowState/Metadata/attempts/%s/body.md" % SLUG, "# Fixture PR\n\nThe body.\n")
+        self._write("evidence/example/Metadata/attempts/%s/findings.json" % SLUG, "[]\n")
+        self._write("evidence/example/Metadata/attempts/%s/body.md" % SLUG, "# Fixture PR\n\nThe body.\n")
         self._write("msg.txt", "test: ship the fixture\n\nA body line.\n")
 
     def _home(self):
-        """FlowState's runtime home in the bare repository, inside no worktree: the virtualenv attest.sh and ship.sh
-        name (a stub), nothing else; the real home is made by install.sh --project and the move."""
+        """The project's runtime home in the bare repository, inside no worktree: what install.sh --project makes
+        (mode 0700, a .gitignore holding *), the profile a review merged (use_profile), and the virtualenv attest.sh
+        and ship.sh name (a stub)."""
         os.makedirs(os.path.join(self.factory, "venv", "bin"))
         write_executable(os.path.join(self.factory, "venv", "bin", "python"), SIGNER_PYTHON)
         os.chmod(self.factory, 0o700)  # the mode install.sh --project gives it
+        self._write(os.path.relpath(os.path.join(self.factory, ".gitignore"), self.home), "*\n")
+        self.use_profile()
+
+    def use_profile(self, name=PROFILE):
+        """Give the fixture project a profile, as a project that has one: a commit of its repository holding
+        factory.toml (a file of pipeline/testdata), made off every branch (a pinned id is never fetched), so the
+        worktrees and their heads stay as the fixture made them; the home's source.toml names it. The harness does
+        this for the example profile; a test may put another in its place."""
+        path = self._write("tmp/factory.toml", fixture_text(name))
+        blob = self.git(self.root, "hash-object", "-w", path)
+        os.remove(path)
+        tree = self.git(self.root, "mktree", text="100644 blob %s\tfactory.toml\n" % blob)
+        self.profile_commit = self.git(self.root, "commit-tree", tree, "-m", "factory.toml")
+        self._write(os.path.relpath(os.path.join(self.factory, "source.toml"), self.home),
+                    'ref = "%s"\n' % self.profile_commit)
 
     def _seal_pack(self):
-        """The Dev pack record_reads.py checks: three files, their manifest, and ACTIVE.json sealing it."""
-        for relative in ("00-AGENT-READ-FIRST.md", "AGENTS.md", "governance/OWNER-DECISIONS-AND-OPEN-QUESTIONS.md"):
-            self._write("Dropbox/FlowState/Dev/" + relative, "# %s\n\nFixture text.\n" % relative)
-        dev = os.path.join(self.home, "Dropbox", "FlowState", "Dev")
+        """The Dev pack record_reads.py checks: the profile's three reads, their manifest, and ACTIVE.json sealing
+        it."""
+        for relative in ("00-START-HERE.md", "AGENTS.md", "governance/CHANGE-LEDGER.md"):
+            self._write("evidence/example/Dev/" + relative, "# %s\n\nFixture text.\n" % relative)
+        dev = os.path.join(self.tree, "Dev")
         rows = []
         for here, _dirs, names in sorted(os.walk(dev)):
             for name in sorted(names):
@@ -414,8 +446,8 @@ class Harness:
                     digest = hashlib.sha256(handle.read()).hexdigest()
                 rows.append("%s  %s" % (digest, os.path.relpath(path, dev)))
         manifest = "\n".join(rows) + "\n"
-        self._write("Dropbox/FlowState/Dev/SHA256SUMS.txt", manifest)
-        self._write("Dropbox/FlowState/Metadata/ACTIVE.json", json.dumps(
+        self._write("evidence/example/Dev/SHA256SUMS.txt", manifest)
+        self._write("evidence/example/Metadata/ACTIVE.json", json.dumps(
             {"docs_pack_manifest_sha256": hashlib.sha256(manifest.encode()).hexdigest()}) + "\n")
 
     def _repository(self):
@@ -448,13 +480,14 @@ class Harness:
         # The change to ship: an edited file and a new one, uncommitted, on feature/x at next.
         with open(os.path.join(self.wt, "README.md"), "a") as handle:
             handle.write("\nAn edit to ship.\n")
-        self._write("Projects/FlowState.git/wt-ship/docs/NEW.md", "# New\n\nA new page.\n")
+        self._write("Projects/example.git/wt-ship/docs/NEW.md", "# New\n\nA new page.\n")
         return main, next_sha
 
-    def git(self, repo, *args):
-        """Real git in one repository of the fixture, under the temporary HOME, never in the caller's directory."""
+    def git(self, repo, *args, text=None):
+        """Real git in one repository of the fixture, under the temporary HOME, never in the caller's directory;
+        `text` is the command's standard input."""
         return subprocess.run([self.real["git"], "-C", repo, *args], env=self.env(), capture_output=True, text=True,
-                              check=True).stdout.strip()
+                              check=True, input=text).stdout.strip()
 
     def env(self, **extra):
         """What a script gets: nothing of this process's environment, the stubs first on PATH, the temp HOME."""
@@ -545,7 +578,7 @@ class Harness:
         """The delivery note record_delivery.py writes, for a packet already merged."""
         with open(os.path.join(self.attempt, "delivery.json"), "w") as handle:
             json.dump({"commit": commit, "packet_id": PACKET, "packet_sha256": "0" * 64,
-                       "record_type": "flowstate-packet-delivery-v1"}, handle, indent=2, sort_keys=True)
+                       "record_type": "example-packet-delivery-v1"}, handle, indent=2, sort_keys=True)
 
     def reject_pushes(self):
         """A pre-receive hook on the local origin that refuses every push silently: a real refusal, nothing stubbed."""
@@ -559,3 +592,103 @@ class HarnessTest(unittest.TestCase):
     def setUp(self):
         self.h = Harness()
         self.addCleanup(self.h.cleanup)
+
+
+class HarnessFixtureTest(HarnessTest):
+    """The fixture itself, on which every script spec relies: the example project has its profile, and the harness
+    built what that profile names."""
+
+    def check(self):
+        """`profile.py check --worktree wt-ship`: the tool's copy of the loader, run as the scripts run it, under
+        the harness's environment. Its lines, or the failure."""
+        result = subprocess.run([sys.executable, "-I", os.path.join(self.h.tool, "pipeline", "profile.py"), "check",
+                                 "--worktree", self.h.wt], env=self.h.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        return result.stdout.splitlines()
+
+    def loaded(self):
+        """The fixture project's profile as the loader returns it, read in-process with the temporary HOME, so
+        that a path written with ~ expands under it as it does for a script."""
+        import profile
+        with mock.patch.dict(os.environ, {"HOME": self.h.home}):
+            return profile.load(self.h.wt, self.h.factory)
+
+    def test_the_project_has_its_profile_in_its_home_and_the_loader_reads_it_from_a_pinned_commit(self):
+        """The home is what install.sh --project makes and a review completes: mode 0700, ignored by itself, inside
+        no worktree, its source.toml naming a commit that holds factory.toml. The commit is off every branch, so
+        the loader neither fetches nor moves anything, and no worktree holds a copy of the profile."""
+        h, home, commit = self.h, self.h.factory, self.h.profile_commit
+        self.assertEqual(self.check(), [
+            "home: " + home,
+            "layout: bare (%s), common dir %s" % (h.root, h.root),
+            "source: %s (pinned commit), path factory.toml" % commit,
+            "commit: " + commit,
+            "factory.toml: sha256 " + hashlib.sha256(fixture_text(PROFILE).encode()).hexdigest(),
+            "evidence: root %s, tree example, attempts Metadata/attempts, plans Knowledge/Plans"
+            % os.path.dirname(h.tree),
+            "paths: links %s, work %s, scratch %s, tools %s" % (h.pipeline, h.pipeline, h.scratch, h.pipeline),
+            "keys: %s (missing)" % os.path.join(home, "keys")])
+        # The file the commit was made from is gone, and the commit is in no branch: the worktrees are as the
+        # fixture made them (main clean; wt-ship at next, holding the change to ship and nothing else).
+        self.assertEqual((os.listdir(os.path.join(h.home, "tmp")), h.git(h.root, "branch", "-a", "--contains", commit)),
+                         ([], ""))
+        self.assertEqual((h.git(h.wt, "ls-files", "--", "factory.toml"),
+                          os.path.exists(os.path.join(h.wt, "factory.toml"))), ("", False))
+        self.assertEqual((h.git(h.wt, "rev-parse", "HEAD"), h.git(h.root, "rev-parse", "origin/next"),
+                          h.git(h.root, "rev-parse", "origin/main")), (h.next_sha, h.next_sha, h.main_sha))
+        self.assertEqual((h.git(h.main_wt, "status", "--porcelain"), h.git(h.wt, "status", "--porcelain")),
+                         ("", "M README.md\n?? docs/NEW.md"))
+        self.assertEqual(stat.S_IMODE(os.stat(home).st_mode), 0o700)
+        with open(os.path.join(home, ".gitignore")) as handle:
+            self.assertEqual(handle.read(), "*\n")
+
+    def test_another_profile_of_testdata_takes_the_example_one_s_place_the_same_way(self):
+        """A test may put another profile of pipeline/testdata in the home: a pinned commit again, read the same,
+        its paths (the blank profile's) expanded under the temporary HOME."""
+        self.h.use_profile("blank-profile.toml")
+        home, links = self.h.home, os.path.join(self.h.home, ".cache", "factory")
+        self.assertEqual(self.check(), [
+            "home: " + self.h.factory,
+            "layout: bare (%s), common dir %s" % (self.h.root, self.h.root),
+            "source: %s (pinned commit), path factory.toml" % self.h.profile_commit,
+            "commit: " + self.h.profile_commit,
+            "factory.toml: sha256 " + hashlib.sha256(fixture_text("blank-profile.toml").encode()).hexdigest(),
+            "evidence: root %s, tree blank, attempts Metadata/attempts, plans Knowledge/Plans"
+            % os.path.join(home, "factory", "evidence"),
+            "paths: links %s, work %s, scratch %s, tools %s"
+            % (links, links, os.path.join(home, ".cache", "factory-scratch"), links),
+            "keys: %s (missing)" % os.path.join(self.h.factory, "keys")])
+
+    def test_the_harness_built_what_the_profile_names_and_the_pack_is_sealed(self):
+        """Every folder the harness built is where the profile's tables put it (so a change to one without the
+        other fails here, not in a script's record), and the pack is sealed as record_reads.py checks it: every
+        script that builds a record reads it there."""
+        import record_reads
+        loaded = self.loaded()
+        evidence, paths = loaded.values["evidence"], loaded.values["paths"]
+        tree = os.path.join(evidence["root"], evidence["tree"])
+        self.assertEqual((loaded["name"], loaded["repository.slug"], evidence["root"], tree),
+                         ("Example", "example/project", os.path.dirname(self.h.tree), self.h.tree))
+        for key in ("attempts", "plans", "pack", "active"):  # under the tree; the manifest, inside the pack
+            self.assertTrue(os.path.exists(os.path.join(tree, evidence[key])), key)
+        self.assertTrue(os.path.exists(os.path.join(tree, evidence["pack"], evidence["pack_manifest"])),
+                        "pack_manifest")
+        self.assertEqual((os.path.join(tree, evidence["attempts"], SLUG), loaded["repository.release_worktree"],
+                          paths["links"], paths["work"], paths["tools"], paths["scratch"]),
+                         (self.h.attempt, self.h.main_wt, self.h.pipeline, self.h.pipeline, self.h.pipeline,
+                          self.h.scratch))
+        with open(os.path.join(tree, evidence["active"])) as handle:
+            self.assertEqual(json.load(handle)["docs_pack_manifest_sha256"], record_reads.check_pack(evidence))
+        self.assertEqual([read["path"] for read in record_reads.required_reads(evidence)],
+                         list(evidence["required_reads"]))
+
+    def test_the_gh_stub_answers_any_repository_and_fails_a_call_it_has_no_answer_for(self):
+        """The slug a script asks for is the profile's and the trace pins it: the stub itself asks for none."""
+        gh = os.path.join(self.h.home, "bin", "gh")
+        for slug in ("example/project", "someone/else"):
+            answered = subprocess.run([gh, "api", "repos/%s/actions/runs?head_sha=x&event=push" % slug],
+                                      env=self.h.env(), capture_output=True, text=True, timeout=60)
+            self.assertEqual((answered.returncode, answered.stdout), (0, '{"workflow_runs": []}'), slug)
+        refused = subprocess.run([gh, "pr", "merge"], env=self.h.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                         (1, "", "gh stub: no answer for: pr merge\n"))

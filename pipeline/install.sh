@@ -1,8 +1,12 @@
 #!/bin/bash
-# install.sh [--force] : link every versioned pipeline script into ~/.cache/flowstate-pipeline.
+# install.sh [--force] : link every versioned pipeline script into FACTORY_DEFAULT, the folder profile.sh names
+# (~/.cache/software-factory), or into PIPELINE_DIR.
 # Idempotent. A target that is the expected symlink is left alone; a byte-identical regular file is replaced by
 # the symlink; anything else makes the script refuse unless --force, which first backs the target up under
 # $PIPELINE_DIR/backup-install-<UTC timestamp>/. Per-PR state and one-off wrappers in that directory are never touched.
+# One-time move: the scripts used to be linked into a folder named for the first project. When that folder exists,
+# the default one does not and PIPELINE_DIR names nothing else, it is moved to the default folder and a link is left
+# at the old path, so a path that still names it keeps working. Two folders are never merged.
 # install.sh --project DIR --profile-ref REF [--profile-path PATH] : make the project's runtime home instead of
 # linking anything: <project>/.factory (mode 0700) with a .gitignore holding * and a source.toml naming REF (and
 # PATH, else factory.toml). DIR is a repository, a checkout or a worktree of it; profile.py home says where the home
@@ -13,11 +17,12 @@
 # Run it from the live checkout: from a linked worktree the script refuses unless PIPELINE_DIR names another folder.
 set -euo pipefail
 SRC=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
-DEST=${PIPELINE_DIR:-$HOME/.cache/flowstate-pipeline}
+. "$SRC/profile.sh"  # FACTORY_DEFAULT: the folder the scripts are linked into
+DEST=${PIPELINE_DIR:-$FACTORY_DEFAULT}
 usage() { echo "usage: install.sh [--force] | install.sh --project DIR --profile-ref REF [--profile-path PATH]" >&2; exit 2; }
 refuse() { echo "install: $*" >&2; exit 1; }
 badarg() { echo "install: $*" >&2; exit 2; }
-default=$(realpath -m -- "$HOME/.cache/flowstate-pipeline")
+default=$(realpath -m -- "$FACTORY_DEFAULT")
 named=${PIPELINE_DIR:-}
 [[ -z $named ]] || named=$(realpath -m -- "$named")  # a realpath that cannot answer stops the script here
 if [[ -z $named || $named == "$default" ]]; then
@@ -94,6 +99,18 @@ if [[ -n $project ]]; then
     echo "wrote     $source"
   fi
   exit 0
+fi
+if [[ -z $named || $named == "$default" ]]; then
+  # The old folder's name is that of the first project; it is written in two parts, as test_layout.py writes the
+  # tool's old folder. An old path that is a link (the move already happened) or a default folder that exists
+  # (two folders) moves nothing.
+  old=$HOME/.cache/"flowstate"-pipeline
+  if [[ -d $old && ! -L $old && ! -e $DEST ]]; then
+    mv -- "$old" "$DEST" || refuse "cannot move $old to $DEST"
+    # A link that cannot be made puts the folder back where it was: nothing is left half-moved.
+    ln -s -- "$DEST" "$old" || { mv -- "$DEST" "$old"; refuse "cannot leave a link at $old; the folder was put back"; }
+    echo "moved     $old -> $DEST; a link is left at the old path"
+  fi
 fi
 mkdir -p "$DEST"
 backup=""

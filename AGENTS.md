@@ -1,7 +1,8 @@
 # Software factory
 
 The generic delivery tool: pipeline scripts that take a reviewed change to merge, the signer that attests reviews,
-and the tests and installer for both. Any project can use it; FlowState is the first.
+and the tests and installer for both. Any project can use it: a project's identity is its own `factory.toml` and
+its runtime home (`README.md`, "The profile"), and no file here names one.
 
 ## Where the work is recorded
 
@@ -14,7 +15,7 @@ Every change here is one job in that workspace, made and checked by the stages i
 | Task | Read |
 |---|---|
 | What a pipeline step does | the script's header line under `pipeline/`, then the script |
-| Installing the scripts | `README.md`, "Installing the pipeline" |
+| Installing the scripts, giving a project its profile | `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py`, its docstring |
 | Changing a script | its test beside it (`pipeline/test_*.py`); the test first |
 | The signer | `signers/attest.py`, its docstring |
 | Model lanes and rate limits | the `provider-lanes` skill |

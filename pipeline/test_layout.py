@@ -1,5 +1,6 @@
-"""The repository names itself and points at its working record: no tracked file holds the old folder path, the
-README and the entry file name the tool, and the entry file is tracked and not ignored."""
+"""The repository names itself and points at its working record: no file of the repository (tracked, or new and not
+ignored) holds the old folder path or names the first project beyond the lines the owner allowed, the README and
+the entry file name the tool and the profile, and the entry file is tracked and not ignored."""
 
 import os
 import subprocess
@@ -7,7 +8,15 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-OLD_FOLDER = b'Projects/' + b'flowstate-admission'  # built in two parts so this file never holds the string it forbids
+# The first project's name, and the tool's own folder before it was renamed: built in two parts so this file never
+# holds what it forbids.
+FIRST_PROJECT = b'flow' + b'state'
+OLD_FOLDER = b'Projects/' + FIRST_PROJECT + b'-admission'
+# Where the first project may be named, and how many lines do: the one-time move of the folder the scripts were
+# linked into before the tool was renamed (pipeline/install.sh), and the session store of the first project's own
+# agent harness, a harness of three like Pi and OpenCode and named for the tool that writes the store.
+ALLOWED = {b'pipeline/install.sh': 1, b'signers/session_observation.py': 12,
+           b'signers/test_session_observation.py': 14}
 TOOL = b'software-factory'
 WORKSPACE = b'Dropbox/software-factory'
 
@@ -18,23 +27,39 @@ def git(*args):
 
 
 class LayoutTest(unittest.TestCase):
-    def test_no_tracked_file_holds_the_old_folder_path(self):
-        holders = []
-        for name in filter(None, git('ls-files', '-z').split(b'\0')):
+    def files(self):
+        """Every file git lists: tracked, and new ones the allowlist does not ignore (the candidates to be added);
+        a tracked path deleted from the working tree is not read."""
+        for name in filter(None, git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split(b'\0')):
             path = os.path.join(ROOT, name.decode())
             if os.path.isfile(path):
                 with open(path, 'rb') as handle:
-                    if OLD_FOLDER in handle.read():
-                        holders.append(name.decode())
+                    yield name, handle.read()
+
+    def test_no_file_of_the_repository_holds_the_old_folder_path(self):
+        holders = [name.decode() for name, blob in self.files() if OLD_FOLDER in blob]
         self.assertEqual(holders, [])
 
-    def test_readme_and_entry_file_name_the_tool_and_its_record(self):
+    def test_no_file_of_the_repository_names_the_first_project_beyond_the_allowed_lines(self):
+        """Every file, read as bytes without regard to case: the lines that name the first project are the allowed
+        ones, file by file and count by count. A project's identity is its factory.toml, never a file here."""
+        found = {name: sum(1 for line in blob.lower().split(b'\n') if FIRST_PROJECT in line)
+                 for name, blob in self.files() if FIRST_PROJECT in blob.lower()}
+        self.assertEqual(found, ALLOWED)
+
+    def test_readme_and_entry_file_name_the_tool_its_record_and_the_profile(self):
         with open(os.path.join(ROOT, 'README.md'), 'rb') as handle:
-            self.assertTrue(handle.readline().startswith(b'# ' + TOOL))
+            readme = handle.read()
+        self.assertTrue(readme.startswith(b'# ' + TOOL))
+        self.assertNotIn(b'release.sh', readme)  # the retired stub is gone: the release is the project's own tool
+        for wanted in (b'factory.toml', b'~/.cache/software-factory', b'install.sh --project',
+                       b'example-profile.toml'):
+            self.assertIn(wanted, readme)
         with open(os.path.join(ROOT, 'AGENTS.md'), 'rb') as handle:
             entry = handle.read()
         self.assertTrue(entry.startswith(b'# Software factory'))
         self.assertIn(WORKSPACE, entry)
+        self.assertIn(b'Any project can use it', entry)
 
     def test_entry_file_is_tracked_and_not_ignored(self):
         self.assertIn(b'AGENTS.md', git('ls-files', 'AGENTS.md').split())

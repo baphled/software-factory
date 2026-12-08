@@ -6,18 +6,26 @@ an agent definition, changes these records on purpose.
 
 What the fixture gives it: the agent definitions under `~/.pi/agent/agents/` (AGENTS in test_support.py), a prompt
 file, and the virtualenv's python with the system's PyYAML on PYTHONPATH (the one thing the virtualenv lacks).
+
+The project in code (job project-agnostic): a session's model, when its agent file names none, is the worktree's
+profile (`review.agent_model`), read after the agent's definition is found and before anything is run: the six
+lines `profile.py env` and the loader's git calls in every record that gets that far. The fixture project is the
+example of `testdata/example-profile.toml`, which the harness installs as its profile (test_support.py), so the
+default model in these records is the profile's review.agent_model; the last test puts the blank profile in its
+place and runs the same agent.
 """
 import hashlib
 import os
 import unittest
 
 from test_support import UUID7, HarnessTest, agent_body, logged, record, yaml_path
+from test_ship_sh import LOOKUP
 
 PROMPT = "Review the fixture PR. Answer APPROVE or REJECT first.\n"
 # What pi is handed: the prompt file read with $(cat ...), which strips its trailing newlines.
 PASSED = PROMPT.rstrip("\n")
 REPLY = "APPROVE: the fixture change is sound."
-ARGV = "pi-review.sh QA-Engineer ~/Projects/FlowState.git/wt-ship ~/prompt.txt reviewer-session-0002"
+ARGV = "pi-review.sh QA-Engineer ~/Projects/example.git/wt-ship ~/prompt.txt reviewer-session-0002"
 PARSE = "python3 - ~/.pi/agent/agents/QA-Engineer.md ~/tmp/tmp.XXXXXX"
 # The system prompt: the agent definition's text after its front matter, handed to pi as a file (named after
 # --append-system-prompt) that the script removes on exit. One sha256 per agent; the text is AGENTS in test_support.
@@ -43,10 +51,12 @@ reviewer-session-0002
 --- stderr
 --- trace
 @ARGV@
+@LOOKUP@
 @PARSE@
 @PI_CALL@
 pi 14 args; exit 0
-""", ARGV=ARGV, PARSE=PARSE, PI_CALL=pi_call(1500, "QA-Engineer", "router/smart", "read,grep,bash"))
+""", ARGV=ARGV, LOOKUP="\n".join(LOOKUP), PARSE=PARSE,
+    PI_CALL=pi_call(1500, "QA-Engineer", "router/smart", "read,grep,bash"))
 
 GENERATED = record("""\
 exit 0
@@ -55,12 +65,14 @@ UUID
 """ + REPLY + """
 --- stderr
 --- trace
-pi-review.sh QA-Engineer ~/Projects/FlowState.git/wt-ship ~/prompt.txt
+pi-review.sh QA-Engineer ~/Projects/example.git/wt-ship ~/prompt.txt
 python3 -c import uuid;print(uuid.uuid7())
+@LOOKUP@
 @PARSE@
 @PI_CALL@
 pi 14 args; exit 0
-""", PARSE=PARSE, PI_CALL=pi_call(1500, "QA-Engineer", "router/smart", "read,grep,bash", sid="UUID"))
+""", LOOKUP="\n".join(LOOKUP), PARSE=PARSE,
+    PI_CALL=pi_call(1500, "QA-Engineer", "router/smart", "read,grep,bash", sid="UUID"))
 
 UNKNOWN_AGENT = record("""\
 exit 1
@@ -68,7 +80,7 @@ exit 1
 --- stderr
 unknown agent nobody
 --- trace
-pi-review.sh nobody ~/Projects/FlowState.git/wt-ship ~/prompt.txt reviewer-session-0002
+pi-review.sh nobody ~/Projects/example.git/wt-ship ~/prompt.txt reviewer-session-0002
 """)
 
 TIMED_OUT = record("""\
@@ -79,10 +91,12 @@ REVIEW TIMED OUT after 1500s without a verdict (session reviewer-session-0002). 
 --- stderr
 --- trace
 @ARGV@
+@LOOKUP@
 @PARSE@
 @PI_CALL@
 pi 14 args; exit 124
-""", ARGV=ARGV, PARSE=PARSE, PI_CALL=pi_call(1500, "QA-Engineer", "router/smart", "read,grep,bash"))
+""", ARGV=ARGV, LOOKUP="\n".join(LOOKUP), PARSE=PARSE,
+    PI_CALL=pi_call(1500, "QA-Engineer", "router/smart", "read,grep,bash"))
 
 
 class PiReviewTest(HarnessTest):
@@ -124,22 +138,34 @@ class PiReviewTest(HarnessTest):
     def test_the_environment_sets_the_model_and_the_timeout(self):
         run = self.review("QA-Engineer", self.h.wt, self.prompt, "reviewer-session-0002",
                           REVIEW_MODEL="router/review", REVIEW_TIMEOUT="900")
-        self.assertEqual(run.trace, [ARGV, PARSE, pi_call(900, "QA-Engineer", "router/review", "read,grep,bash"),
+        self.assertEqual(run.trace, [ARGV, *LOOKUP, PARSE, pi_call(900, "QA-Engineer", "router/review", "read,grep,bash"),
                                      "pi 14 args; exit 0"])
         self.assertEqual(run.code, 0)
 
     def test_the_agent_definition_decides_the_tools_and_the_default_model(self):
-        for agent, model, tools in (("reader", "flowstate/smart", "read,grep"), ("minimal", "flowstate/smart", None)):
+        for agent, model, tools in (("reader", "router/smart", "read,grep"), ("minimal", "router/smart", None)):
             self.h.forget_trace()
             run = self.review(agent, self.h.wt, self.prompt, "reviewer-session-0002")
-            self.assertEqual(run.trace, ["pi-review.sh %s ~/Projects/FlowState.git/wt-ship ~/prompt.txt "
-                                         "reviewer-session-0002" % agent,
+            self.assertEqual(run.trace, ["pi-review.sh %s ~/Projects/example.git/wt-ship ~/prompt.txt "
+                                         "reviewer-session-0002" % agent, *LOOKUP,
                                          PARSE.replace("QA-Engineer", agent), pi_call(1500, agent, model, tools),
                                          "pi %d args; exit 0" % (14 if tools else 12)], agent)
             argv = self.pi_argv()
             self.assertEqual((argv[argv.index("--tools") + 1] if tools else "--tools" in argv,
                               self.system_prompt(agent)),
                              (tools if tools else False, agent_body(agent)), agent)
+
+    def test_with_the_blank_profile_the_default_model_is_its_agent_model(self):
+        """The blank profile in the example's place (its review.agent_model differs): with no model in the agent
+        file and none in the environment, the profile's review.agent_model is used."""
+        self.h.use_profile("blank-profile.toml")
+        run = self.review("reader", self.h.wt, self.prompt, "reviewer-session-0002")
+        self.assertEqual(run.trace, ["pi-review.sh reader ~/Projects/example.git/wt-ship ~/prompt.txt "
+                                     "reviewer-session-0002", *LOOKUP,
+                                     PARSE.replace("QA-Engineer", "reader"),
+                                     pi_call(1500, "reader", "local/smart", "read,grep"), "pi 14 args; exit 0"],
+                         run.pin())
+        self.assertEqual(run.code, 0)
 
     def test_an_unknown_agent_stops_before_anything_is_run(self):
         self.assertEqual(self.review("nobody", self.h.wt, self.prompt, "reviewer-session-0002").pin(), UNKNOWN_AGENT)

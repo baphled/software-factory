@@ -1,22 +1,24 @@
 """Tests for the plan-approval and activation signer (signers).
 
-Hermetic tests use a stand-in validator, a stand-in FlowState root and fake Pi sessions.
-`RealFlowStateModulesTest` runs the same signer against the real pinned validator and
-index and against a real FlowState worktree that holds RECORDS1 and APPROVAL1, and
-ends in APPROVAL1's own decision. It is skipped, naming the remedy, when neither
-`FLOWSTATE_SRC` nor the signer default points at such a worktree or when the Dropbox
-Plans directory is not synced. No test writes into Dropbox or into a worktree.
+Hermetic tests use a stand-in plan validator, a stand-in source checkout and fake Pi sessions. The project's
+identity is the profile its temporary repository commits: a copy of pipeline/testdata/blank-profile.toml whose
+evidence root and source modules are the test's own (pipeline/test_profile_home.py builds the project).
 
 `attest.py` reads `trusted-src/` from the project's home (FACTORY_HOME, else `<project>/.factory` of the working
-directory's repository) and from nowhere else, and the trusted source is the project's latest `origin/next`,
-fetched every time the signer runs (runner/common.py). So before the signer is imported this module makes a
-scratch FlowState: a bare `origin` whose `next` holds the pure modules the signer imports, a bare clone of it
-(`FlowState.git`), the home in the bare root and `trusted-src` in the home as a worktree of it; it sets
-`FACTORY_HOME` to that home for the process. The modules are copied read-only from `SOFTWARE_FACTORY_TRUSTED_SRC`,
-a folder whose `scripts/` hold them and everything they import (the live checkout's `trusted-src`, or a copy).
+directory's repository) and from nowhere else, and its record types, evidence paths, reviewer roles and source
+modules from the profile that repository commits; the trusted source is the tip of the integration branch on the
+remote, fetched every time the signer runs (runner/common.py). So before the signer is imported this module makes a
+temporary project, commits its profile (pipeline/test_profile_home.py builds it), installs the home, gives the
+project a scratch origin whose integration branch holds the pure modules the signer imports and adds `trusted-src`
+in the home as a worktree of it; it sets `FACTORY_HOME` to that home for the process and changes into the project
+for the import (the program is asked about the repository it runs in). The modules are copied read-only from
+`SOFTWARE_FACTORY_TRUSTED_SRC`, a folder whose `scripts/` hold them and everything they import (a project's
+trusted-src, or a copy); without one these specs are skipped, naming it, because the signature module is the
+project's own and is never faked here. No test writes into a real evidence folder or into a worktree.
 
-`scratch_origin`, `clone_bare`, `add_trusted_worktree`, `link_trusted_source` and `push` build such scratch
-repositories for the other test modules: nothing in them reaches a real repository.
+The scratch project's remote and integration branch are the blank profile's, which every temporary project here
+commits: `scratch_origin`, `clone_bare`, `add_trusted_worktree`, `link_trusted_source` and `push` build such
+scratch repositories for the other test modules, and nothing in them reaches a real repository.
 """
 import argparse
 import atexit
@@ -33,15 +35,24 @@ import unittest
 from unittest import mock
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The modules the signer imports come from this folder's scripts/, read-only: the live checkout's trusted-src or a
-# copy of one. They are committed into each scratch origin's next, so the home's trusted-src is a real worktree.
+sys.path.insert(0, os.path.join(BASE, "pipeline"))
+import test_profile_home as fixture  # noqa: E402  (a temporary project whose profile is committed and home installed)
+
+# A project's trusted source, for the pure modules the signer imports; only a real checkout holds them.
 TRUSTED_SRC = os.path.abspath(os.path.expanduser(
-    os.environ.get("SOFTWARE_FACTORY_TRUSTED_SRC") or "/home/baphled/Projects/software-factory/trusted-src"))
+    os.environ.get("SOFTWARE_FACTORY_TRUSTED_SRC") or os.path.join(BASE, "trusted-src")))
 if not os.path.isfile(os.path.join(TRUSTED_SRC, "scripts", "review_signature.py")):
-    raise ImportError("SOFTWARE_FACTORY_TRUSTED_SRC must name a checkout's trusted-src, which holds "
-                      "scripts/review_signature.py; " + TRUSTED_SRC + " does not")
+    raise unittest.SkipTest("SOFTWARE_FACTORY_TRUSTED_SRC must name a project's trusted source, which holds "
+                            "scripts/review_signature.py; " + TRUSTED_SRC + " does not")
+# The pure modules the signer imports: every module of the checkout's scripts/, read-only. They are committed
+# into each scratch origin's integration branch, so the home's trusted-src is a real worktree holding them all.
 HOME_MODULES = tuple(sorted(name for name in os.listdir(os.path.join(TRUSTED_SRC, "scripts"))
-                             if name.endswith(".py")))
+                            if name.endswith(".py")))
+SOURCE_MODULES = ("scripts/reconcile_records.py", "scripts/review_signature.py")  # the profile's source.modules
+# The scratch project's remote and integration branch: the blank profile's, which every temporary project here
+# commits, so the trusted source is fetched from the branch the profile names.
+BRANCH = fixture.values_of(fixture.blank_text())["repository"]["integration_branch"]
+REF = "refs/remotes/origin/%s" % BRANCH  # the remote-tracking ref the trusted source is fetched to
 COMMITTER = ("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t")
 
 
@@ -74,28 +85,38 @@ def copy_modules(source, target):
         shutil.copy(os.path.join(source, "scripts", name), os.path.join(target, "scripts", name))
 
 
-def scratch_origin(path, user_home):
-    """A scratch stand-in for GitHub at PATH: a bare repository whose `next` holds two commits, a README and the
-    pure modules the signer imports (TRUSTED_SRC's scripts/). Made through a temporary clone, removed after."""
+def profile_text(evidence_root):
+    """The blank profile with its evidence root under EVIDENCE_ROOT and this test's source modules: what each
+    temporary project here commits."""
+    text = fixture.set_key(fixture.blank_text(), "evidence", "root", evidence_root)
+    return fixture.set_key(text, "source", "modules", list(SOURCE_MODULES))
+
+
+def scratch_origin(path, user_home, profile=None):
+    """A scratch stand-in for GitHub at PATH: a bare repository whose integration branch holds two commits, a
+    README and the pure modules the signer imports (TRUSTED_SRC's scripts/), with PROFILE (a factory.toml's text)
+    beside them when a project's profile is to be read from it. Made through a temporary clone, removed after."""
     env = git_env(user_home)
     seed = path + "-seed"
-    git(os.path.dirname(path), "init", "-q", "-b", "next", seed, env=env)
+    git(os.path.dirname(path), "init", "-q", "-b", BRANCH, seed, env=env)
     try:
-        write(os.path.join(seed, "README.md"), "# A scratch FlowState\n")
+        write(os.path.join(seed, "README.md"), "# A scratch project\n")
         git(seed, "add", "-A", env=env)
         git(seed, *COMMITTER, "commit", "-q", "-m", "one", env=env)
         copy_modules(TRUSTED_SRC, seed)
+        if profile is not None:
+            write(os.path.join(seed, fixture.PROFILE), profile)
         git(seed, "add", "-A", env=env)
         git(seed, *COMMITTER, "commit", "-q", "-m", "the pure modules the signer imports", env=env)
-        git(os.path.dirname(path), "init", "-q", "--bare", "-b", "next", path, env=env)
-        git(seed, "push", "-q", path, "next", env=env)
+        git(os.path.dirname(path), "init", "-q", "--bare", "-b", BRANCH, path, env=env)
+        git(seed, "push", "-q", path, BRANCH, env=env)
     finally:
         shutil.rmtree(seed, True)
     return path
 
 
 def clone_bare(origin, path, user_home):
-    """A bare clone of a scratch origin, as FlowState's repository is: `next` fetched into refs/remotes/origin/next."""
+    """A bare clone of a scratch origin, as a project's repository is: the integration branch fetched into REF."""
     env = git_env(user_home)
     git(os.path.dirname(path), "clone", "-q", "--bare", origin, path, env=env)
     git(path, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", env=env)
@@ -104,32 +125,32 @@ def clone_bare(origin, path, user_home):
 
 
 def add_trusted_worktree(project, home, user_home):
-    """`<home>/trusted-src`, a worktree of PROJECT (plain or bare) detached at origin/next: what the move leaves in
-    the real home. PROJECT must already know origin/next."""
+    """`<home>/trusted-src`, a worktree of PROJECT (plain or bare) detached at the remote's integration branch: what
+    the move leaves in the real home. PROJECT must already know that ref."""
     trusted = os.path.join(home, "trusted-src")
-    git(project, "worktree", "add", "-q", "--detach", trusted, "origin/next", env=git_env(user_home))
+    git(project, "worktree", "add", "-q", "--detach", trusted, "origin/%s" % BRANCH, env=git_env(user_home))
     return trusted
 
 
 def link_trusted_source(project, home, user_home):
     """Gives PROJECT (a repository with no origin worth keeping) a scratch origin and the home its trusted-src.
 
-    The origin's `next` is PROJECT's own history and, on top of it, the pure modules the signer imports; PROJECT
-    takes it as `origin`, fetches `refs/remotes/origin/next` and adds `<home>/trusted-src` there, detached.
-    Returns the origin's path, for the tests that push to it.
+    The origin's integration branch is PROJECT's own history (its committed profile with it) and, on top of it,
+    the pure modules the signer imports; PROJECT takes it as `origin`, fetches REF and adds `<home>/trusted-src`
+    there, detached. Returns the origin's path, for the tests that push to it.
     """
     project = os.path.abspath(project)
     origin = os.path.join(os.path.dirname(project), os.path.basename(project) + "-origin.git")
     seed = os.path.join(os.path.dirname(project), os.path.basename(project) + "-origin-seed")
     env = git_env(user_home)
-    git(os.path.dirname(project), "init", "-q", "--bare", "-b", "next", origin, env=env)
+    git(os.path.dirname(project), "init", "-q", "--bare", "-b", BRANCH, origin, env=env)
     git(os.path.dirname(project), "clone", "-q", project, seed, env=env)
     try:
-        git(seed, "checkout", "-q", "-b", "next", env=env)
+        git(seed, "checkout", "-q", "-b", BRANCH, env=env)
         copy_modules(TRUSTED_SRC, seed)
         git(seed, "add", "-A", env=env)
         git(seed, *COMMITTER, "commit", "-q", "-m", "the pure modules the signer imports", env=env)
-        git(seed, "push", "-q", origin, "next", env=env)
+        git(seed, "push", "-q", origin, BRANCH, env=env)
     finally:
         shutil.rmtree(seed, True)
     subprocess.run(["git", "-C", project, "remote", "remove", "origin"], env=env, capture_output=True)
@@ -140,8 +161,8 @@ def link_trusted_source(project, home, user_home):
 
 
 def push(origin, user_home, files):
-    """A new commit on a scratch origin's `next`: FILES (path to bytes) written through a temporary clone and
-    pushed; the commit id."""
+    """A new commit on a scratch origin's integration branch: FILES (path to bytes) written through a temporary
+    clone and pushed; the commit id."""
     work = tempfile.mkdtemp(prefix="signer-push.")
     env = git_env(user_home)
     try:
@@ -150,97 +171,91 @@ def push(origin, user_home, files):
             write(os.path.join(work, path), raw)
         git(work, "add", "-A", env=env)
         git(work, *COMMITTER, "commit", "-q", "-m", "pushed by a test", env=env)
-        git(work, "push", "-q", "origin", "next", env=env)
+        git(work, "push", "-q", "origin", BRANCH, env=env)
         return git(work, "rev-parse", "HEAD", env=env)
     finally:
         shutil.rmtree(work, True)
 
 
 def make_import_home():
-    """A scratch FlowState with its home, and FACTORY_HOME naming it: what the signer needs to be importable.
+    """A temporary project with its profile committed, its home installed and a trusted source that is a worktree
+    of a scratch origin: what the signer needs to be importable.
 
-    The layout of the real one: a bare `FlowState.git` cloned from a scratch origin, the home in the bare root
-    (mode 0700, a .gitignore holding *, source.toml naming refs/remotes/origin/next) and `trusted-src` in the
-    home, a worktree at origin/next whose commit holds the modules the signer imports. The home holds no key
-    and no config.json, which every test makes for itself. Both paths are module attributes, for the specs on the
-    home itself. It lives as long as the process (removed at exit): every later test module imports the same
-    signer, which keeps its paths.
+    pipeline/test_profile_home.py's project (the blank profile with this test's evidence root and source modules,
+    committed) with the home it installs (mode 0700, a .gitignore holding *). Its source.toml names the remote's
+    integration branch, as a real home does, and `link_trusted_source` gives the project a scratch origin whose
+    branch is the project's own history plus the pure modules the signer imports, with `<home>/trusted-src` a
+    worktree there, detached. The home holds no key and no config.json, which every test makes for itself. The
+    signer is imported from inside the project: the repository it is asked about is the one it runs in. The paths
+    are module attributes, for the specs on the home itself. It lives as long as the process (removed at exit):
+    every later test module imports the same signer, which keeps its paths.
     """
-    tmp = os.path.realpath(tempfile.mkdtemp(prefix="signer-import-home."))
-    atexit.register(shutil.rmtree, tmp, True)
-    user_home = os.path.join(tmp, "user-home")
+    project = fixture.Project(lambda text: fixture.set_key(text, "source", "modules", list(SOURCE_MODULES)))
+    atexit.register(shutil.rmtree, project.tmp, True)
+    user_home = os.path.join(project.tmp, "user-home")
     os.mkdir(user_home)
-    origin = scratch_origin(os.path.join(tmp, "FlowState-origin.git"), user_home)
-    project = clone_bare(origin, os.path.join(tmp, "FlowState.git"), user_home)
-    home = os.path.join(project, ".factory")
-    os.mkdir(home, 0o700)
-    with open(os.path.join(home, ".gitignore"), "w", encoding="utf-8") as handle:
-        handle.write("*\n")
-    with open(os.path.join(home, "source.toml"), "w", encoding="utf-8") as handle:
-        handle.write('ref = "refs/remotes/origin/next"\n')
-    add_trusted_worktree(project, home, user_home)
+    write(os.path.join(project.home, "source.toml"), 'ref = "%s"\n' % REF)
+    link_trusted_source(project.worktree, project.home, user_home)
     previous = os.environ.get("FACTORY_HOME")
-    os.environ["FACTORY_HOME"] = home
-
-    def restore():
-        if previous is None:
-            os.environ.pop("FACTORY_HOME", None)
-        else:
-            os.environ["FACTORY_HOME"] = previous
-    atexit.register(restore)
-    return project, home
+    os.environ["FACTORY_HOME"] = project.home
+    atexit.register(restore_home, previous)
+    return project
 
 
-IMPORT_PROJECT, IMPORT_HOME = make_import_home()
+def restore_home(previous):
+    if previous is None:
+        os.environ.pop("FACTORY_HOME", None)
+    else:
+        os.environ["FACTORY_HOME"] = previous
+
+
+IMPORT_PROJECT = make_import_home()
+IMPORT_HOME = IMPORT_PROJECT.home
+IMPORT_USER_HOME = os.path.join(IMPORT_PROJECT.tmp, "user-home")
+IMPORT_VALUES = IMPORT_PROJECT.values
+EVIDENCE, RECORDS = IMPORT_VALUES["evidence"], IMPORT_VALUES["records"]
 sys.path.insert(0, os.path.join(BASE, "signers"))
 
-import attest  # noqa: E402  (binds FlowState's scripts.review_signature from the home's trusted-src, read-only)
-import plan_approval as pa  # noqa: E402
-import session_observation as so  # noqa: E402
-from scripts.review_signature import verify_signature  # noqa: E402
+_imported = os.getcwd()
+os.chdir(IMPORT_PROJECT.worktree)  # the signer asks the loader about the repository it runs in
+try:
+    import attest  # noqa: E402  (binds the project's scripts.review_signature from the home's trusted-src, read-only)
+    import plan_approval as pa  # noqa: E402
+    import session_observation as so  # noqa: E402
+    from scripts.review_signature import verify_signature  # noqa: E402
+finally:
+    os.chdir(_imported)
 
 ATTEMPT = "2026-11-27-signer1"
-PLAN_NAME = "PLAN-SDLC-001-r11-continuous-reconciliation.md"
-PLAN_REF = "dropbox:/FlowState/Knowledge/Plans/" + PLAN_NAME
-PACKET_ID, PACKET_NAME = "PLAN-SDLC-001/SIGNER1", "Signer subcommand for plan approvals"
-IDS = ["PLAN-SDLC-001", PACKET_ID]
+PLANS_REF = "%s/%s" % (EVIDENCE["ref_prefix"], EVIDENCE["plans"])  # a reference: ref_prefix, the plans folder
+ATTEMPTS_REF = "%s/%s" % (EVIDENCE["ref_prefix"], EVIDENCE["attempts"])
+PLAN_NAME = "PLAN-EXAMPLE-001-r1-signing.md"
+PLAN_REF = PLANS_REF + "/" + PLAN_NAME
+PACKET_ID, PACKET_NAME = "PLAN-EXAMPLE-001/SIGNER1", "Signer subcommand for plan approvals"
+IDS = ["PLAN-EXAMPLE-001", PACKET_ID]
 REVIEWER = "01a2b3c4-8d8e-7061-9621-50a9cec592e1"
 AUTHOR = "01a3c4d5-9e9f-7061-9621-50a9cec592e2"
 UNKNOWN = "01a2b3c4-8d8e-7061-9621-000000000000"
-TEMPLATE = "PLAN-TEMPLATE-v1.md"
-# The template's own name is outside the plan_ref grammar, so the real-module tests copy it under one.
-TEMPLATE_COPY = "PLAN-EXAMPLE-001-r1-template.md"
-TEMPLATE_REF = "dropbox:/FlowState/Knowledge/Plans/" + TEMPLATE_COPY
-REAL_MODULES = ("scripts/reconcile_records.py", "scripts/reconcile_approval.py",
-                "scripts/reconcile_disposition.py", "scripts/reconcile_paths.py",
-                "scripts/reconcile_config.py", "scripts/review_signature.py",
-                "scripts/admission_metadata.py", "scripts/admission_transport.py")
 RECEIPT_KEYS = {"record_type", "packet_id", "packet_ref", "packet_sha256", "plan_ref", "plan_sha256",
                 "reviewer", "author_session", "protected_paths_approved", "verdict", "findings",
                 "approved_at", "delivered_commit", "attestation"}
 ACTIVATION_KEYS = {"record_type", "exempt", "issued_at", "attestation"}
 MOMENT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
-TOPICS = ("semantic_versioning", "breaking_changes", "api_schema_compatibility",
-          "database_migrations", "dependency_management", "packaging_distribution", "supported_platforms",
-          "artefact_integrity", "release_qualification", "documentation_changelogs",
-          "rollback_forward_recovery", "post_release_acceptance")
-STATEMENT = ("This packet touches nothing in this area, so there is no behaviour or record for "
-             "the topic to constrain.")
 
 PLAN = """---
-schema: flowstate-plan-v1
-id: PLAN-SDLC-001
-revision: r11
+schema: example-plan-v1
+id: PLAN-EXAMPLE-001
+revision: r1
 status: draft
 ---
 
-# PLAN-SDLC-001 — Continuous reconciliation and release management (r11)
+# PLAN-EXAMPLE-001 — Signing plan approvals (r1)
 
 ## 9. Delivery packets
 
 | Packet | Plain name | Status |
 |---|---|---|
-| SIGNER1 | Signer subcommand for plan approvals | Blocked on D-SDLC-07 |
+| SIGNER1 | Signer subcommand for plan approvals | Blocked on a decision |
 
 ### SIGNER1 — Signer subcommand for plan approvals
 
@@ -278,7 +293,7 @@ FAKE_CONFIG = """class ReconcileError(Exception):
     pass
 """
 
-FAKE_RECORDS = '''"""Stand-in for FlowState's reconcile_records: closed keys and packet-id membership only."""
+FAKE_RECORDS = '''"""Stand-in for the project's records module: closed keys and packet-id membership only."""
 import json
 from scripts.reconcile_config import ReconcileError
 
@@ -312,20 +327,6 @@ def load_approval(raw, packet_ids):
         raise ReconcileError("approval receipt reviewer is invalid")
     return record
 '''
-
-VERIFY_APPROVAL = r"""
-import json, sys
-sys.path.insert(0, sys.argv[1])
-from scripts.reconcile_approval import verify_approval
-from scripts.reconcile_config import ReconcileError
-read = lambda path: open(path, "rb").read()
-try:
-    verify_approval(read(sys.argv[2]), read(sys.argv[3]), read(sys.argv[4]), bytes.fromhex(sys.argv[5]),
-                    json.loads(sys.argv[6]))
-except ReconcileError as error:
-    sys.exit(str(error))
-print("accepted")
-"""
 
 
 def sha256(raw):
@@ -384,7 +385,7 @@ def quiet():
 
 def work_packet(**changes):
     """A work-packet record over the fixed plan, as the fixture and the signer's subprocess specs write it."""
-    record = {"record_type": "flowstate-work-packet-v1", "packet_id": PACKET_ID, "title": PACKET_NAME,
+    record = {"record_type": "example-work-packet-v1", "packet_id": PACKET_ID, "title": PACKET_NAME,
               "plan_ref": PLAN_REF, "plan_sha256": sha256(PLAN.encode()), "author_session": AUTHOR,
               "allowed_paths": ["signers/attest.py", "signers/*.py"],
               "protected_paths": ["signers/plan_approval.py", "signers/attest.py"],
@@ -395,38 +396,27 @@ def work_packet(**changes):
 
 
 class SignerFixture:
-    """Temp plans directory, attempts tree, Pi store, keys and a stand-in FlowState root."""
-
-    REAL_PLANS = False
+    """Temp plans folder, attempts tree, Pi store, keys and a stand-in source checkout, under one temporary folder;
+    the signer's paths are pointed at them, its record types, roles and names stay the profile's."""
 
     def setUp(self):
-        real_plans = pa.PLANS_DIR
-        if self.REAL_PLANS:
-            self._require_real_inputs(real_plans)
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.plans = os.path.join(self.tmp, "Dropbox", "FlowState", "Knowledge", "Plans")
-        self.attempts = os.path.join(self.tmp, "Dropbox", "FlowState", "Metadata", "attempts")
+        self.plans = os.path.join(self.tmp, "evidence", "plans")
+        self.attempts = os.path.join(self.tmp, "evidence", "attempts")
         self.attempt = os.path.join(self.attempts, ATTEMPT)
         self.sessions = os.path.join(self.tmp, "sessions")
         self.keys = os.path.join(self.tmp, "keys")
-        self.root = os.path.join(self.tmp, "flowstate")
+        self.root = os.path.join(self.tmp, "source")
         for directory in (self.plans, self.attempt, self.sessions, self.keys,
                           os.path.join(self.root, "scripts")):
             os.makedirs(directory, exist_ok=True)
-        if self.REAL_PLANS:
-            # The real pinned bytes, copied so that no test writes into Dropbox.
-            self.validator = shutil.copy(os.path.join(real_plans, "validate_plan.py"), self.plans)
-            self.index = shutil.copy(os.path.join(real_plans, "PLAN-INDEX.md"), self.plans)
-            shutil.copy(os.path.join(real_plans, TEMPLATE), os.path.join(self.plans, TEMPLATE_COPY))
-            self.real_plans = real_plans
-        else:
-            self.validator = write(os.path.join(self.plans, "validate_plan.py"), FAKE_VALIDATOR)
-            self.index = write(os.path.join(self.plans, "PLAN-INDEX.md"), (
-                "# FlowState planning index\n\n| File | SHA-256 |\n|---|---|\n"
-                "| `validate_plan.py` | `%s` |\n") % sha256(read_bytes(self.validator)))
-            write(os.path.join(self.plans, PLAN_NAME), PLAN)
-        # The stand-in worktree: FlowState's pure signature modules plus the fake records module.
+        self.validator = write(os.path.join(self.plans, EVIDENCE["plan_validator"]), FAKE_VALIDATOR)
+        self.index = write(os.path.join(self.plans, EVIDENCE["plan_index"]), (
+            "# Example planning index\n\n| File | SHA-256 |\n|---|---|\n"
+            "| `validate_plan.py` | `%s` |\n") % sha256(read_bytes(self.validator)))
+        write(os.path.join(self.plans, PLAN_NAME), PLAN)
+        # The stand-in source checkout: the project's pure modules plus the fake records module.
         copy_modules(TRUSTED_SRC, self.root)
         write(os.path.join(self.root, "scripts", "reconcile_config.py"), FAKE_CONFIG)
         write(os.path.join(self.root, "scripts", "reconcile_records.py"), FAKE_RECORDS)
@@ -438,42 +428,30 @@ class SignerFixture:
         mint(self.execution_key, 65)
         self.findings = write(os.path.join(self.tmp, "findings.json"),
                               json.dumps([{"id": "F1", "severity": "P3", "status": "resolved"}]))
-        self.out = os.path.join(self.attempt, "plan-approval.json")
+        self.out = os.path.join(self.attempt, RECORDS["plan_approval_file"])
         self.write_packet(self.packet())
         patches = [
             mock.patch.multiple(
                 pa, PLANS_DIR=self.plans, VALIDATOR=self.validator, PLAN_INDEX=self.index,
                 APPROVAL_KEY=self.approval_key,
                 PUBLIC_KEY_HEX=os.path.join(self.keys, "plan-approval.pub.hex"),
-                FLOWSTATE_SRC=self.root),
-            mock.patch.multiple(attest, META_ATTEMPTS=self.attempts, REVIEW_KEY=self.review_key,
+                DEFAULT_SOURCE_WORKTREE=self.root),
+            mock.patch.multiple(attest, ATTEMPTS=self.attempts, REVIEW_KEY=self.review_key,
                                 EXECUTION_KEY=self.execution_key),
-            mock.patch.object(so, "PI_SESSIONS_DIR", self.sessions),
+            mock.patch.dict(so.DEFAULT_STORES, {"pi": self.sessions}),
             mock.patch.dict(os.environ),
         ]
         for patcher in patches:
             patcher.start()
             self.addCleanup(patcher.stop)
-        os.environ.pop("FLOWSTATE_SRC", None)
-
-    def _require_real_inputs(self, real_plans):
-        """Skip, naming the remedy, unless a real worktree and the real Plans files are available."""
-        root = os.path.abspath(os.path.expanduser(os.environ.get("FLOWSTATE_SRC") or pa.FLOWSTATE_SRC))
-        missing = [name for name in REAL_MODULES if not os.path.isfile(os.path.join(root, name))]
-        if missing:
-            self.skipTest("FLOWSTATE_SRC (or the signer default) must name a FlowState worktree at or "
-                          "after origin/next 70f84ef5; {0} lacks {1}".format(root, ", ".join(missing)))
-        for name in ("validate_plan.py", "PLAN-INDEX.md", TEMPLATE, PLAN_NAME):
-            if not os.path.isfile(os.path.join(real_plans, name)):
-                self.skipTest("Dropbox Plans directory is not synced: no " + name)
-        self.real_root = root
+        os.environ.pop("FACTORY_SOURCE_WORKTREE", None)
 
     def packet(self, **changes):
         return work_packet(**changes)
 
     def write_packet(self, record):
         """Write the packet bytes; the reviewer's transcript cites the live digests of both inputs."""
-        path = write(os.path.join(self.attempt, "packet.json"), json.dumps(record, indent=2).encode("utf-8"))
+        path = write(os.path.join(self.attempt, RECORDS["packet_file"]), json.dumps(record, indent=2).encode("utf-8"))
         self.packet_sha = sha256(read_bytes(path))
         plan_path = os.path.join(self.plans, os.path.basename(record["plan_ref"]))
         # The plan digest the reviewer saw is the live file's, so a packet that binds other plan
@@ -486,9 +464,9 @@ class SignerFixture:
         return path
 
     def sign(self, **overrides):
-        options = {"packet": os.path.join(self.attempt, "packet.json"), "reviewer_session": REVIEWER,
-                   "verdict": "ACCEPT", "findings": self.findings, "delivered_commit": "",
-                   "flowstate_src": None}
+        options = {"packet": os.path.join(self.attempt, RECORDS["packet_file"]),
+                   "reviewer_session": REVIEWER, "verdict": "ACCEPT", "findings": self.findings,
+                   "delivered_commit": "", "source_worktree": None}
         options.update(overrides)
         with quiet():
             return pa.cmd_plan_approval(argparse.Namespace(**options))
@@ -503,6 +481,44 @@ class SignerFixture:
         return str(raised.exception)
 
 
+class ProfileIdentityTest(unittest.TestCase):
+    """What the signer took from the profile at import: the import home's values, nothing hard-coded."""
+
+    def test_the_record_types_and_names_are_the_profiles(self):
+        self.assertEqual((attest.REVIEW_TYPE, attest.EXECUTION_TYPE),
+                         (RECORDS["agent_review_type"], RECORDS["review_execution_type"]))
+        self.assertEqual((pa.RECORD_TYPE, pa.ACTIVATION_TYPE),
+                         (RECORDS["plan_approval_type"], RECORDS["activation_type"]))
+        self.assertEqual((pa.RECEIPT_NAME, pa.PACKETS_HEADING),
+                         (RECORDS["plan_approval_file"], EVIDENCE["packets_heading"]))
+
+    def test_the_evidence_paths_and_the_reference_prefix_are_the_profiles(self):
+        self.assertEqual(attest.ATTEMPTS, os.path.join(EVIDENCE["root"], EVIDENCE["tree"], EVIDENCE["attempts"]))
+        self.assertEqual(attest.common.EVIDENCE_ROOT, EVIDENCE["root"])
+        self.assertEqual((pa.PLANS_DIR, pa.VALIDATOR, pa.PLAN_INDEX), (
+            os.path.join(EVIDENCE["root"], EVIDENCE["tree"], EVIDENCE["plans"]),
+            os.path.join(EVIDENCE["root"], EVIDENCE["tree"], EVIDENCE["plans"], EVIDENCE["plan_validator"]),
+            os.path.join(EVIDENCE["root"], EVIDENCE["tree"], EVIDENCE["plans"], EVIDENCE["plan_index"])))
+        self.assertEqual((pa.REF_PREFIX, pa.ATTEMPTS_NAME), (EVIDENCE["ref_prefix"], EVIDENCE["attempts"]))
+
+    def test_the_reviewer_roles_and_the_source_checkout_are_the_profiles(self):
+        self.assertEqual(pa.REVIEWER_AGENTS, frozenset(IMPORT_VALUES["review"]["plan_reviewers"]))
+        self.assertEqual(pa.SOURCE_MODULES, tuple(SOURCE_MODULES))
+        # The default source is the home's trusted-src (runner/common.py moves it to the integration branch's tip
+        # before the signer is imported), never a checkout the profile names by hand.
+        self.assertEqual((pa.DEFAULT_SOURCE_WORKTREE, attest.common.PINNED_SRC),
+                         (os.path.join(IMPORT_HOME, "trusted-src"),) * 2)
+
+    def test_the_runner_takes_the_repository_and_the_status_context_from_the_profile(self):
+        common = attest.common
+        self.assertEqual(common.REPOSITORY, IMPORT_VALUES["repository"]["slug"])
+        self.assertEqual((common.REMOTE, common.INTEGRATION_BRANCH, common.RELEASE_BRANCH), (
+            IMPORT_VALUES["repository"]["remote"], IMPORT_VALUES["repository"]["integration_branch"],
+            IMPORT_VALUES["repository"]["release_branch"]))
+        self.assertEqual(common.STATUS_CONTEXT, IMPORT_VALUES["checks"]["admission_context"])
+        self.assertEqual(common.REF.pattern, EVIDENCE["ref_pattern"])
+
+
 class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
     def test_valid_inputs_sign_a_receipt_that_verifies_under_the_public_key(self):
         self.assertEqual(self.sign(), 0)
@@ -511,11 +527,10 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
         verify_signature(receipt, self.public)
         self.assertEqual(raw, json.dumps(receipt, indent=2, sort_keys=True).encode("utf-8"))
         self.assertEqual(set(receipt), RECEIPT_KEYS)
-        packet = read_json(os.path.join(self.attempt, "packet.json"))
-        self.assertEqual(receipt["record_type"], "flowstate-plan-approval-v1")
+        packet = read_json(os.path.join(self.attempt, RECORDS["packet_file"]))
+        self.assertEqual(receipt["record_type"], RECORDS["plan_approval_type"])
         self.assertEqual(receipt["packet_id"], PACKET_ID)
-        self.assertEqual(receipt["packet_ref"],
-                         "dropbox:/FlowState/Metadata/attempts/%s/packet.json" % ATTEMPT)
+        self.assertEqual(receipt["packet_ref"], "%s/%s/%s" % (ATTEMPTS_REF, ATTEMPT, RECORDS["packet_file"]))
         self.assertEqual(receipt["packet_sha256"], self.packet_sha)
         self.assertEqual(receipt["plan_ref"], PLAN_REF)
         self.assertEqual(receipt["plan_sha256"], sha256(PLAN.encode()))
@@ -526,7 +541,7 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
         self.assertRegex(receipt["approved_at"], "^" + MOMENT + "$")
         self.assertEqual(receipt["delivered_commit"], "")
         self.assertEqual(receipt["attestation"]["algorithm"], "Ed25519")
-        self.assertEqual(receipt["attestation"]["key_id"], hashlib.sha256(bytes.fromhex(self.public)).hexdigest())
+        self.assertEqual(receipt["attestation"]["key_id"], sha256(bytes.fromhex(self.public)))
         self.assertRegex(receipt["attestation"]["signature"], "^[0-9a-f]{128}$")
 
     def test_reviewer_triple_is_projected_from_the_observation(self):
@@ -534,7 +549,8 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
         reviewer = read_json(self.out)["reviewer"]
         self.assertEqual(set(reviewer), {"actor", "session", "evidence"})
         self.assertEqual(reviewer["session"], REVIEWER)
-        # RECORDS1 admits no colon in a label: the observed user:<name>:<agent> is written with dots.
+        # The project's records module admits no colon in a label: the observed user:<name>:<agent> is written
+        # with dots.
         self.assertRegex(reviewer["actor"], r"^user\.[a-z_][a-z0-9_-]*\.plan-reviewer$")
         self.assertLessEqual(len(reviewer["actor"]), 64)
         self.assertTrue(reviewer["evidence"].startswith("local pi harness store: session " + REVIEWER))
@@ -546,9 +562,9 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
         self.sign(delivered_commit="ab" * 20)
         self.assertEqual(read_json(self.out)["delivered_commit"], "ab" * 20)
 
-    def test_packet_ids_reach_the_flowstate_module_from_the_plan_bytes(self):
-        self.write_packet(self.packet(packet_id="PLAN-SDLC-001/OTHER9"))
-        self.refused("refused by FlowState scripts/reconcile_records.py", "packet_id is invalid")
+    def test_packet_ids_reach_the_records_module_from_the_plan_bytes(self):
+        self.write_packet(self.packet(packet_id="PLAN-EXAMPLE-001/OTHER9"))
+        self.refused("refused by scripts/reconcile_records.py", "packet_id is invalid")
 
     def test_reviewer_transcript_lacking_the_digests_is_refused(self):
         write_session(self.sessions, REVIEWER, "plan-reviewer", ["reviewed something else"])
@@ -617,29 +633,30 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
     def test_validator_digest_differing_from_its_pin_is_refused(self):
         with open(self.validator, "a", encoding="utf-8") as handle:
             handle.write("\n# one more byte\n")
-        self.refused("differs from its PLAN-INDEX.md pin")
+        self.refused("differs from its %s pin" % EVIDENCE["plan_index"])
 
     def test_index_without_a_pin_is_refused(self):
-        write(self.index, "# FlowState planning index\n\nNo table here.\n")
-        self.refused("pins no validate_plan.py digest")
+        write(self.index, "# Example planning index\n\nNo table here.\n")
+        self.refused("pins no %s digest" % EVIDENCE["plan_validator"])
 
     def test_packet_that_does_not_load_is_refused(self):
         self.write_packet(self.packet(extra="x"))
-        self.refused("refused by FlowState scripts/reconcile_records.py", "closed set")
+        self.refused("refused by scripts/reconcile_records.py", "closed set")
 
     def test_packet_binding_other_plan_bytes_is_refused(self):
         self.write_packet(self.packet(plan_sha256="ab" * 32))
         self.refused("binds plan sha256 " + "ab" * 32)
 
     def test_plan_named_by_the_packet_must_exist(self):
-        self.write_packet(self.packet(plan_ref="dropbox:/FlowState/Knowledge/Plans/PLAN-OTHER-999-r1-x.md"))
-        self.refused("plan bytes of dropbox:/FlowState/Knowledge/Plans/PLAN-OTHER-999-r1-x.md", "is unreadable")
+        other = PLANS_REF + "/PLAN-OTHER-999-r1-x.md"
+        self.write_packet(self.packet(plan_ref=other))
+        self.refused("plan bytes of " + other, "is unreadable")
 
     def test_packet_outside_the_attempts_tree_is_refused(self):
         os.makedirs(os.path.join(self.tmp, "elsewhere"))
         elsewhere = write(os.path.join(self.tmp, "elsewhere", "packet.json"),
-                          read_bytes(os.path.join(self.attempt, "packet.json")))
-        self.refused("must sit in the Metadata attempts tree", packet=elsewhere)
+                          read_bytes(os.path.join(self.attempt, RECORDS["packet_file"])))
+        self.refused("must sit in the attempts tree", packet=elsewhere)
 
     def test_missing_key_is_refused_and_nothing_is_signed(self):
         os.remove(self.approval_key)
@@ -686,22 +703,22 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
     def test_a_resolved_p2_finding_is_signable(self):
         path = write(os.path.join(self.tmp, "resolved.json"),
                      json.dumps([{"id": "F1", "severity": "P2", "status": "resolved"}]))
-        receipt = self.sign(findings=path)
+        self.sign(findings=path)
         self.assertTrue(os.path.exists(self.out), "a resolved finding signs")
 
-    def test_worktree_without_the_records_module_is_refused(self):
+    def test_source_checkout_without_the_records_module_is_refused(self):
         os.remove(os.path.join(self.root, "scripts", "reconcile_records.py"))
-        self.refused("has no scripts/reconcile_records.py", "FLOWSTATE_SRC", "70f84ef5")
+        self.refused("has no scripts/reconcile_records.py", "FACTORY_SOURCE_WORKTREE")
 
-    def test_source_root_comes_from_the_flag_then_the_environment_then_the_default(self):
-        empty = os.path.join(self.tmp, "empty-worktree")
+    def test_the_source_checkout_comes_from_the_flag_then_the_environment_then_the_profile(self):
+        empty = os.path.join(self.tmp, "empty-checkout")
         os.makedirs(os.path.join(empty, "scripts"))
-        with mock.patch.object(pa, "FLOWSTATE_SRC", empty):
-            self.refused("FlowState worktree " + empty)
-            os.environ["FLOWSTATE_SRC"] = self.root
+        with mock.patch.object(pa, "DEFAULT_SOURCE_WORKTREE", empty):
+            self.refused("source checkout " + empty)
+            os.environ["FACTORY_SOURCE_WORKTREE"] = self.root
             self.assertEqual(self.sign(), 0)
             os.remove(self.out)
-            self.assertEqual(self.sign(flowstate_src=self.root), 0)
+            self.assertEqual(self.sign(source_worktree=self.root), 0)
 
 
 class ActivationRecordTest(SignerFixture, unittest.TestCase):
@@ -728,7 +745,7 @@ class ActivationRecordTest(SignerFixture, unittest.TestCase):
         record = json.loads(raw)
         self.assertEqual(raw, json.dumps(record, indent=2, sort_keys=True).encode("utf-8"))
         self.assertEqual(set(record), ACTIVATION_KEYS)
-        self.assertEqual(record["record_type"], "flowstate-activation-v1")
+        self.assertEqual(record["record_type"], RECORDS["activation_type"])
         self.assertEqual(record["exempt"], [pairs[2], pairs[0], pairs[1]])
         self.assertRegex(record["issued_at"], "^" + MOMENT + "$")
         verify_signature(record, self.public)  # the plan-approval key, not a new one
@@ -753,7 +770,7 @@ class ActivationRecordTest(SignerFixture, unittest.TestCase):
         self.activation_refused("is missing")
 
     def test_outside_the_attempts_tree_is_refused(self):
-        self.activation_refused("refusing to write outside the Metadata attempts tree",
+        self.activation_refused("refusing to write outside the attempts tree",
                                 out=os.path.join(self.tmp, "activation.json"))
 
     def test_existing_record_is_never_overwritten(self):
@@ -794,7 +811,7 @@ class KeygenTest(unittest.TestCase):
 
 
 class ReviewerIdentityTest(unittest.TestCase):
-    """The pure projection of an observation into RECORDS1's reviewer triple."""
+    """The pure projection of an observation into the records module's reviewer triple."""
 
     def test_actor_drops_colons_and_evidence_is_bounded(self):
         models = ["anthropic/" + "m" * 30] * 6
@@ -828,76 +845,10 @@ class SubcommandWiringTest(unittest.TestCase):
         for name in ("review", "execution", "plan-approval", "activation", "keygen"):
             self.assertIn(name, self.help_for())
 
-
-class RealFlowStateModulesTest(SignerFixture, unittest.TestCase):
-    """The real pinned validator and index, the real RECORDS1 and APPROVAL1, and the gate's own decision."""
-
-    REAL_PLANS = True
-
-    def gate(self, receipt, packet, plan, public, ids):
-        """APPROVAL1's own decision, in an isolated interpreter inside the real worktree."""
-        run = subprocess.run([sys.executable, "-I", "-B", "-c", VERIFY_APPROVAL, self.real_root,
-                              receipt, packet, plan, public, json.dumps(ids)],
-                             capture_output=True, cwd=self.real_root, check=False)
-        return run.returncode, run.stdout.decode().strip(), run.stderr.decode().strip()
-
-    def template_packet(self, **changes):
-        record = {"record_type": "flowstate-work-packet-v1", "packet_id": "PLAN-EXAMPLE-001/E0",
-                  "title": "Resolve source and contract", "plan_ref": TEMPLATE_REF,
-                  "plan_sha256": sha256(read_bytes(os.path.join(self.plans, TEMPLATE_COPY))),
-                  "author_session": AUTHOR, "allowed_paths": ["signers/attest.py", "signers/tests/**"],
-                  "protected_paths": ["signers/attest.py"], "deliverables_new": ["signers/plan_approval.py"],
-                  "watched": ["**/Makefile"], "dependencies": [],
-                  "release_disposition": {topic: {"status": "not-applicable", "statement": STATEMENT}
-                                          for topic in TOPICS}}
-        record.update(changes)
-        return record
-
-    def test_pinned_validator_matches_the_index_today(self):
-        self.assertEqual(pa.check_validator_pin(os.path.join(self.real_plans, "validate_plan.py"),
-                                               os.path.join(self.real_plans, "PLAN-INDEX.md")),
-                         os.path.join(self.real_plans, "validate_plan.py"))
-
-    def test_receipt_signs_through_the_real_modules_and_passes_the_real_gate(self):
-        ids = ["PLAN-EXAMPLE-001", "PLAN-EXAMPLE-001/E0"]
-        self.write_packet(self.template_packet())
-        self.assertEqual(self.sign(flowstate_src=self.real_root), 0)
-        receipt_path, packet_path = self.out, os.path.join(self.attempt, "packet.json")
-        plan_path = os.path.join(self.plans, TEMPLATE_COPY)
-        self.assertEqual(self.gate(receipt_path, packet_path, plan_path, self.public, ids),
-                         (0, "accepted", ""))
-        # Under any other key, or after one changed byte of the packet, the gate refuses it.
-        receipt = read_json(receipt_path)
-        receipt.pop("attestation")
-        with quiet():
-            forged_path = write(os.path.join(self.tmp, "forged.json"),
-                                json.dumps(attest.ed25519_sign(receipt, self.review_key)).encode("utf-8"))
-        self.assertIn("signature refused",
-                      self.gate(forged_path, packet_path, plan_path, self.public, ids)[2])
-        changed = write(os.path.join(self.tmp, "changed-packet.json"), read_bytes(packet_path) + b" ")
-        self.assertIn("packet digest differs",
-                      self.gate(receipt_path, changed, plan_path, self.public, ids)[2])
-
-    def test_packet_ids_come_from_the_pinned_validators_own_grammar(self):
-        validator = os.path.join(self.real_plans, "validate_plan.py")
-        _, ids = pa.admit_plan(read_bytes(os.path.join(self.real_plans, PLAN_NAME)), validator)
-        self.assertIn("PLAN-SDLC-001", ids)
-        self.assertIn("PLAN-SDLC-001/SIGNER1", ids)
-        self.assertIn("PLAN-SDLC-001/RECORDS1", ids)
-        self.assertNotIn("PLAN-SDLC-001/R4", ids)  # an earlier label in the section 9 table, not a heading
-        template = read_bytes(os.path.join(self.real_plans, TEMPLATE)).decode("utf-8")
-        fenced = template.replace(
-            "### E0 — Resolve source and contract",
-            "```\n### Z9 — Not a packet\n```\n\n### E0 — Resolve source and contract", 1)
-        self.assertEqual(pa.admit_plan(fenced.encode("utf-8"), validator)[1],
-                         ["PLAN-EXAMPLE-001", "PLAN-EXAMPLE-001/E0"])
-
-    def test_a_packet_the_real_module_refuses_never_reaches_the_key(self):
-        self.write_packet(self.template_packet(deliverables_new=["*.py"]))  # a pattern, not a literal
-        with self.assertRaises(SystemExit) as raised:
-            self.sign(flowstate_src=self.real_root)
-        self.assertIn("refused by FlowState scripts/reconcile_records.py", str(raised.exception))
-        self.assertFalse(os.path.exists(self.out))
+    def test_the_source_checkout_flag_is_the_neutral_one_and_names_the_variable(self):
+        help_text = self.help_for("plan-approval")
+        self.assertIn("--source-worktree SOURCE_WORKTREE", help_text)
+        self.assertIn("FACTORY_SOURCE_WORKTREE", help_text)
 
 
 if __name__ == "__main__":

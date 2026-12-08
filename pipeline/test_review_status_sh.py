@@ -9,6 +9,13 @@ What the fixture gives it: `fx.sid` naming reviewer-session-0002, and (unless a 
 file for it, `~/.pi/agent/sessions/2026-12-07/abc_reviewer-session-0002.jsonl`: a session record at 19:00:00, two
 tool calls, the last at 19:01:00. The seconds since the file changed are the wall clock's, so the records hold NS
 for them. `ls`, `pgrep`, `basename` and `sed` are the real ones and leave no trace line.
+
+The project in code (job project-agnostic): the script takes no worktree, so it reads the profile when FACTORY_HOME
+names a home (the six lines after its own in every record: `profile.py env`, then the loader's git calls) and looks
+for the session files in the profile's paths.work; with no home named it looks in the default folder,
+~/.cache/software-factory, and reads no profile. The fixture project is the example of
+`testdata/example-profile.toml`, which the harness installs as its profile (test_support.py): the folder is the
+one the harness made for it.
 """
 import os
 import re
@@ -20,20 +27,35 @@ from test_support import HarnessTest, record
 
 SID = "reviewer-session-0002"
 SESSION = "~/.pi/agent/sessions/2026-12-07/abc_reviewer-session-0002.jsonl"
-LAST = "   last command (19:01:00): cd ~/Projects/FlowState.git/wt-ship && git diff --stat origin/next HEAD"
+LAST = "   last command (19:01:00): cd ~/Projects/example.git/wt-ship && git diff --stat origin/next HEAD"
 STATUS = "fx: %s; started 19:00:00 UTC; 2 tool calls; no session activity for NS"
 DECOY = 'exec -a "pi-review.sh QA-Engineer /x %s" sleep 60' % SID  # what pgrep -f "pi-review.sh .* <sid>" finds
+# The loader with a home and no worktree: the common dir is found from the home's repository. Every record but the
+# last holds these lines after the script's own.
+LOOKUP = ["python3 -I ~/Projects/software-factory/pipeline/profile.py env",
+          "git -C ~/Projects/example.git rev-parse --path-format=absolute --git-common-dir",
+          "git -C ~/Projects/example.git worktree list --porcelain",
+          "git -C ~/Projects/example.git rev-parse --verify <commit>^{commit}",
+          "git -C ~/Projects/example.git ls-tree -l -z <commit> -- factory.toml",
+          "git -C ~/Projects/example.git cat-file blob <commit>:factory.toml"]
+
+
+def record_with_lookup(text, **long_lines):
+    """record() with the loader's lines put after the script's own line in the trace."""
+    lines = text.split("\n")
+    at = next(i for i, line in enumerate(lines) if line.startswith("review-status.sh")) + 1
+    return record("\n".join(lines[:at] + LOOKUP + lines[at:]), **long_lines)
 LINES = [
     '{"type":"session","timestamp":"2026-12-07T19:00:00.000Z","id":"reviewer-session-0002"}',
     '{"timestamp":"2026-12-07T19:00:05.000Z","message":{"role":"user","content":[{"type":"text","text":"review"}]}}',
     '{"timestamp":"2026-12-07T19:00:10.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1",'
     '"name":"read","arguments":{"path":"README.md"}}]}}',
     '{"timestamp":"2026-12-07T19:01:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c2",'
-    '"name":"bash","arguments":{"command":"cd ~/Projects/FlowState.git/wt-ship && git diff --stat origin/next HEAD"}}]}}',
+    '"name":"bash","arguments":{"command":"cd ~/Projects/example.git/wt-ship && git diff --stat origin/next HEAD"}}]}}',
     "not json",
 ]
 
-WORKING = record("""\
+WORKING = record_with_lookup("""\
 exit 0
 --- stdout
 @WORKING@
@@ -43,7 +65,7 @@ exit 0
 review-status.sh fx
 python3 - fx yes @SESSION@
 """, WORKING=STATUS % "working", LAST=LAST, SESSION=SESSION)
-STALLED = record("""\
+STALLED = record_with_lookup("""\
 exit 0
 --- stdout
 @STALLED@
@@ -53,7 +75,7 @@ exit 0
 review-status.sh fx
 python3 - fx yes @SESSION@
 """, STALLED=STATUS % "STALLED?", LAST=LAST, SESSION=SESSION)
-FINISHED = record("""\
+FINISHED = record_with_lookup("""\
 exit 0
 --- stdout
 @FINISHED@
@@ -63,14 +85,14 @@ exit 0
 review-status.sh fx
 python3 - fx no @SESSION@
 """, FINISHED=STATUS % "finished", LAST=LAST, SESSION=SESSION)
-NOT_RUNNING = record("""\
+NOT_RUNNING = record_with_lookup("""\
 exit 0
 --- stdout
 --- stderr
 --- trace
 review-status.sh fx
 """)
-NO_FILE_YET = record("""\
+NO_FILE_YET = record_with_lookup("""\
 exit 0
 --- stdout
 fx: running=yes, no session file yet
@@ -79,21 +101,21 @@ fx: running=yes, no session file yet
 review-status.sh fx
 @PY@
 """, PY="python3 - fx yes ")
-NOT_RUNNING_NO_FILE = record("""\
+NOT_RUNNING_NO_FILE = record_with_lookup("""\
 exit 0
 --- stdout
 --- stderr
 --- trace
 review-status.sh fx
 """)
-UNKNOWN_KEY = record("""\
+UNKNOWN_KEY = record_with_lookup("""\
 exit 0
 --- stdout
 --- stderr
 --- trace
 review-status.sh zz
 """)
-EVERY_SID = record("""\
+EVERY_SID = record_with_lookup("""\
 exit 0
 --- stdout
 @WORKING@
@@ -103,7 +125,7 @@ exit 0
 review-status.sh
 python3 - fx yes @SESSION@
 """, WORKING=STATUS % "working", LAST=LAST, SESSION=SESSION)
-NO_SID_AT_ALL = record("""\
+NO_SID_AT_ALL = record_with_lookup("""\
 exit 0
 --- stdout
 --- stderr
@@ -123,7 +145,7 @@ class ReviewStatusTest(HarnessTest):
     def setUp(self):
         super().setUp()
         self.p = self.h.pipeline
-        self.h._write(".cache/flowstate-pipeline/fx.sid", SID + "\n")
+        self.h._write(".cache/example-pipeline/fx.sid", SID + "\n")
         self.session = self.h._write(".pi/agent/sessions/2026-12-07/abc_" + SID + ".jsonl", "\n".join(LINES) + "\n")
 
     def running(self):
@@ -143,6 +165,8 @@ class ReviewStatusTest(HarnessTest):
         return decoy
 
     def status(self, *args, **extra):
+        """One run with the fixture's home named (the script takes no worktree)."""
+        extra.setdefault("FACTORY_HOME", self.h.factory)
         return pin(self.h.run("review-status.sh", *args, **extra))
 
     def test_a_running_review_with_a_session_file_is_working_and_shows_its_last_command(self):
@@ -181,6 +205,13 @@ class ReviewStatusTest(HarnessTest):
     def test_with_no_sid_at_all_nothing_is_shown_and_basename_complains(self):
         os.remove(os.path.join(self.p, "fx.sid"))
         self.assertEqual(self.status(), NO_SID_AT_ALL)
+
+    def test_with_no_home_named_the_default_folder_is_read_and_no_profile(self):
+        """FACTORY_HOME empty: the script reads FACTORY_DEFAULT, ~/.cache/software-factory, which holds nothing here
+        (fx.sid is where the profile puts it), so nothing is shown; no loader runs."""
+        run = self.h.run("review-status.sh", "fx", FACTORY_HOME="")
+        self.assertEqual((run.code, run.stdout, run.stderr), (0, "", ""))
+        self.assertEqual(run.trace, ["review-status.sh fx"])
 
 
 if __name__ == "__main__":
