@@ -420,6 +420,27 @@ class InstallProjectTest(HarnessTest):
         self.assertIn("profile: ~/tmp is not a git worktree: fatal: not a git repository", run.stderr)
         self.assertEqual(os.path.exists(self.home), False)
 
+    def test_a_project_in_a_path_holding_a_space_or_a_colon_is_refused_by_the_loader_and_no_home_is_made(self):
+        """The home takes the project's path: one under a path with whitespace or ':' in it is refused by the loader
+        (the scripts pass the home as one word and put its venv on PATH), and install.sh stops with the loader's exit
+        code before it makes anything."""
+        for name, character in (("with space", "' '"), ("with:colon", "':'")):
+            with self.subTest(project=name):
+                project = os.path.join(self.h.home, "Projects", name)
+                os.mkdir(project)
+                self.h.git(project, "init", "-q", "-b", "main")
+                shown = "~/Projects/" + name
+                run = self.install("--project", project, "--profile-ref", "refs/remotes/origin/next")
+                self.assertEqual((run.code, run.stdout), (4, ""))
+                self.assertEqual(run.stderr, "profile: home %s/.factory holds %s: a home path holds neither "
+                                 "whitespace nor ':' (the scripts pass it as one word and put its venv on PATH); move "
+                                 "the project, or set FACTORY_HOME to a path without either\n" % (shown, character))
+                self.assertEqual(run.trace, ["bash ~/tmp/src/install.sh --project %s --profile-ref "
+                                             "refs/remotes/origin/next" % shown,
+                                             *SRC_TRACE, "python3 -I ~/tmp/src/profile.py home --worktree %s" % shown,
+                                             "git -C %s rev-parse --path-format=absolute --git-common-dir" % shown])
+                self.assertEqual(os.listdir(project), [".git"])
+
     def copy_in_a_linked_worktree(self):
         """A copy of install.sh (with profile.py, profile.sh and two scripts to link) under a linked worktree."""
         wt = os.path.join(self.h.root, "wt-tool")

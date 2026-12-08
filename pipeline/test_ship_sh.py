@@ -20,7 +20,7 @@ import subprocess
 import unittest
 
 import test_support
-from test_support import HarnessTest, record
+from test_support import HarnessTest, record, write_executable
 
 RUNS_PARSE = ('python3 -c ⏎import json, sys⏎runs = [r for r in json.load(sys.stdin).get("workflow_runs", []) '
               'if r.get("path") == ".github/workflows/ci-next.yml"]⏎runs.sort(key=lambda r: r.get("created_at", ""))⏎'
@@ -316,6 +316,21 @@ class ShipTest(HarnessTest):
             self.assertEqual(handle.read(), url + "\n")
         with open(os.path.join(self.h.attempt, "admission.json")) as handle:
             self.assertEqual(json.load(handle)["record_type"], "example-project-metadata-v1")
+
+    def test_the_push_runs_with_the_home_s_venv_on_its_path_from_a_home_whose_path_holds_a_space(self):
+        """The venv goes on PATH for the push as one entry, a space in the home's path notwithstanding (the loader
+        refuses one itself: test_support.spaced_home stands it in to answer it): a pre-push hook records the PATH the
+        push ran with."""
+        home = test_support.spaced_home(self.h)
+        write_executable(os.path.join(self.h.root, "hooks", "pre-push"),
+                         '#!/bin/bash\nprintf "%s\\n" "$PATH" > "$STUB_STATE/push.path"\ncat > /dev/null\n')
+        run = self.ship(SPACED_HOME=home)
+        self.assertEqual(run.pin(), NORMAL)
+        with open(os.path.join(self.h.state, "push.path")) as handle:
+            entries = handle.read().rstrip("\n").split(os.pathsep)
+        venv = os.path.join(home, "venv", "bin")
+        # git puts its own exec-path first for a hook; after it comes what ship.sh set, the venv as one entry.
+        self.assertEqual(entries[1:], [venv] + self.h.path.split(os.pathsep))
 
 
 class NoProfileTest(HarnessTest):

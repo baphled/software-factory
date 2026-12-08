@@ -17,7 +17,7 @@ runtime home.
 | `signers/attest.py` | Signs review and execution records for a pull request (`attest.sh` in the pipeline calls it). |
 | `signers/session_observation.py` | Observes agent-harness sessions before anything is signed; rejects an id present in two session files. |
 | `signers/test_session_observation.py` | Specs for the observation; run with the virtualenv Python. |
-| `runner/` | Earlier runner helpers (`admit`, `common`, `watchdog`); each reads the project's profile from its home. |
+| `runner/` | The signer's shared module (`common`); it reads the project's profile from its home. |
 | `app_manifest_flow.py` | One-off flow that registers the GitHub App. |
 | `.releaserc.json`, `.github/workflows/`, `Makefile`, `VERSION`, `CHANGELOG.md` | The factory's own release: `ci.yml` (pull requests to `next`), `ci-next.yml` (pushes to `next`) and `release.yml` (pushes to `main`, where semantic-release computes the version from conventional commits and writes `VERSION` and `CHANGELOG.md`). `make check` runs both test commands; `make release` is the release tool, run by hand from the release worktree (`DRY_RUN=1` only prints; `make release-restore RECORD=` restores a record's protection), and `release_gate.sh` runs the tool after a merge. |
 | `factory.toml` | This repository's own profile. |
@@ -29,7 +29,13 @@ reviewed commit of its repository, and its runtime home, `.factory` beside the r
 itself), whose `source.toml` names the commit or the `refs/remotes/<remote>/<branch>` the profile is read from.
 The profile holds the repository slug and branches, the evidence folder and its references, the record types and
 file names, the checks, the review texts, and where the scripts, the delivery's state, the scratch files and the
-tools live. Nothing is defaulted.
+tools live. Nothing is defaulted. `paths.keys` moves the keys out of the home to a folder of mode 0700 outside
+every worktree; the signer and the services read them there.
+
+The home's path holds neither whitespace nor `:` (the scripts pass it as one word and put its venv on `PATH`),
+and `FACTORY_HOME` names another place for it only when that place is the working folder's own default home or
+sits beside no repository: another project's home is refused, naming both repositories, so one project's keys
+never sign for another.
 
 To give a project its profile: copy `pipeline/testdata/blank-profile.toml` to the project's root as `factory.toml`
 (the example beside it shows every table filled), merge it through the project's own review, then run

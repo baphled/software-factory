@@ -5,6 +5,7 @@ reaches GitHub or the real home."""
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -663,6 +664,52 @@ class HomeTest(RepoTestCase):
         home = os.path.join(self.bare, '.factory')
         self.make_home(home)
         self.assertEqual(profile.load(None, home).commit, self.tip)  # the services' case
+
+    def test_a_home_path_holding_whitespace_or_a_colon_is_refused_naming_the_characters(self):
+        """FACTORY_HOME and --home alike, with a worktree and without: the scripts pass the home as one word and put
+        its venv on PATH, so a home whose path holds whitespace or ':' is refused by every command before anything in
+        it is read."""
+        for name, character in (('with space', ' '), ('with:colon', ':')):
+            with self.subTest(home=name):
+                home = os.path.join(self.tmp, 'homes', name)
+                self.make_home(home)
+                self.assertRefused(self.loader('home', worktree=self.blank, home=home), 'home %s' % home,
+                                   'holds %r' % character, "neither whitespace nor ':'", 'FACTORY_HOME')
+                for result in (self.loader('env', worktree=self.blank, home=home),
+                               self.loader('home', '--home', home, worktree=self.blank),
+                               self.loader('home', home=home)):
+                    self.assertRefused(result, 'holds %r' % character)
+                with self.assertRaisesRegex(profile.Refusal, re.escape('holds %r' % character)):
+                    profile.home_path(self.blank, home)
+                with self.assertRaisesRegex(profile.Refusal, re.escape('holds %r' % character)):
+                    profile.locate(self.blank, home)
+
+    def test_a_project_in_a_path_holding_a_space_is_refused_naming_its_default_home(self):
+        """The default home takes the project's path: a checkout under a path with a space in it is refused, naming the
+        home that would be made and the fix, and nothing is made."""
+        self.unset_factory_home()
+        spaced = os.path.join(self.tmp, 'with space')
+        self.git(self.tmp, 'clone', '-q', self.origin, spaced)
+        home = os.path.join(spaced, '.factory')
+        self.assertRefused(self.loader('home', worktree=spaced), 'home %s' % home, "holds ' '", 'move the project')
+        with self.assertRaisesRegex(profile.Refusal, re.escape("holds '")):
+            profile.load(spaced)
+        self.assertFalse(os.path.exists(home))
+
+    def test_a_factory_home_of_another_repository_is_refused_naming_both_even_when_its_ref_resolves(self):
+        """The bare clone's home, complete and with a ref that resolves in the plain clone as well (both hold origin's
+        trunk), is refused from the plain clone's working folder: two repositories are two projects, and one's keys
+        must not sign for the other. From its own worktree the same home loads."""
+        home = os.path.join(self.bare, '.factory')
+        self.make_home(home)
+        for command in (self.loader('home', worktree=self.blank, home=home),
+                        self.loader('env', worktree=self.blank, home=home)):
+            self.assertRefused(command, 'home %s' % home, 'belongs to the repository %s' % self.bare,
+                               "not to the working folder's (%s)" % self.blank, 'unset FACTORY_HOME')
+        with self.assertRaisesRegex(profile.Refusal, 'belongs to the repository %s' % re.escape(self.bare)):
+            profile.load(self.blank, home)
+        self.assertEqual(profile.load(self.wt, home).commit, self.tip)
+        self.assertEqual(self.loader('env', home=home).returncode, 0)  # a service: the home beside its own repository
 
 
 class CliTest(RepoTestCase):

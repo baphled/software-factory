@@ -17,11 +17,11 @@ review=$(factory_fill "$FACTORY_RECORDS_AGENT_REVIEW_FILE" head="$H")        # t
 execution=$(factory_fill "$FACTORY_RECORDS_REVIEW_EXECUTION_FILE" head="$H")
 # Every review conversation, including a bot reviewer's, is answered and resolved before anything is signed.
 "$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" || { echo "attest: not signing PR $pr while review conversations are open (see above)" >&2; exit 1; }
-$PY $AT review --metadata-ref "$D/$review" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
+"$PY" "$AT" review --metadata-ref "$D/$review" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
     --reviewer-session "$rs" --implementer-session "$PI_SESSION_ID" --findings "$findings" \
     --summary "$summary" --oracle-evidence "$oracle" \
     --execution-ref "$D/$execution" --out "$A/$review" | tail -1
-$PY $AT execution --review-file "$A/$review" --out "$A/$execution" | tail -1
+"$PY" "$AT" execution --review-file "$A/$review" --out "$A/$execution" | tail -1
 # Every line that starts with the trailer goes, and one is written at the end: a literal match on the profile's
 # trailer (read from the environment, as awk -v would read escape sequences into it), and a body of nothing else
 # is not an error, as a `grep -v` that selects no line would be under `set -e`.

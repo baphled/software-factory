@@ -18,7 +18,6 @@ profile it must refuse and name the fix. A few lines of Python stand in for `pyt
 Pi store at the temporary folder and call `attest.main()` with the arguments given.
 """
 import hashlib
-import importlib
 import json
 import os
 import shutil
@@ -42,7 +41,7 @@ TOOL = spec.BASE
 SLUG = spec.IMPORT_VALUES["repository"]["slug"]
 HOME_MODULES = spec.HOME_MODULES
 RUNTIME_FILES = ("signers/attest.py", "signers/plan_approval.py", "signers/session_observation.py",
-                 "runner/common.py", "runner/admit.py", "runner/watchdog.py", "pipeline/profile.py",
+                 "runner/common.py", "pipeline/profile.py",
                  "pipeline/profile.sh", "pipeline/install.sh")
 # The old signer read these beside the script; a file that joins BASE to one of them falls back to the tool's folder.
 OLD_PATHS = ('BASE, "keys"', 'BASE, "config.json"', 'BASE, "trusted-src"', 'BASE, "state"',
@@ -504,6 +503,81 @@ class SignerHomeTest(unittest.TestCase):
         self.assertIn("profile: ref %s does not resolve to a commit in %s" % (other_head, self.project), run.stderr)
         self.assertEqual(os.path.exists(self.review_out), False)
 
+    def test_a_factory_home_of_another_project_is_refused_from_this_one_naming_both_and_nothing_is_signed(self):
+        """FACTORY_HOME naming the home of a second project, complete with keys of its own, whose source.toml names the
+        integration branch (a ref that resolves in this project too, so the ref guard does not hold): the signer
+        running in this project refuses, naming the home's repository and the working folder's, before any key is
+        read. The same home signs from its own project, and the refusal is not retried as a service's (which would
+        sign this project's record with the other home's key)."""
+        self.copy_tool(decoys=False)
+        self.move_runtime_files_in(self.install_home())
+        other, other_head = self.new_project("other")
+        other_home = self.install_home(other, other_head)
+        other_public = self.move_runtime_files_in(other_home, other)
+        write(os.path.join(other_home, "source.toml"), 'ref = "%s"\n' % spec.REF)  # as a real home names it
+        run = self.signer(*self.review_args(), FACTORY_HOME=other_home)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "home %s belongs to the repository %s, not to the working folder's (%s): unset "
+                         "FACTORY_HOME, or point it at %s\n" % (other_home, other, self.project, self.home))
+        self.assertEqual(os.path.exists(self.review_out), False)
+        run = self.signer(*self.review_args(), cwd=other, FACTORY_HOME=other_home)  # its own project: the home signs
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(read_bytes(self.review_out))["attestation"]["key_id"],
+                         key_id(other_public["review-attestor.pem"]))
+
+    def keys_project(self):
+        """A second project whose profile sets paths.keys to a folder outside every worktree; its home, installed, with
+        trusted-src and config.json in it; (project, home, keys folder, the keys minted there, the home's own keys)."""
+        keys = os.path.join(self.tmp, "elsewhere", "keys")
+        self.text = spec.fixture.set_key(self.text, "paths", "keys", keys)
+        project, head = self.new_project("keys-project")
+        home = self.install_home(project, head)
+        spec.link_trusted_source(project, home, self.user_home)
+        public = mint_keys(keys, HOME_KEYS)
+        write(os.path.join(home, "config.json"),
+              config(public["review-attestor.pem"], public["execution-authority.pem"]))
+        own = mint_keys(os.path.join(home, "keys"), DECOY_KEYS)  # the home's own keys/: the same file names, other keys
+        return project, home, keys, public, own
+
+    def test_the_signer_signs_with_the_keys_of_the_profiles_paths_keys_and_keygen_writes_there(self):
+        """paths.keys names a folder outside every worktree: the review, execution and plan-approval keys are read from
+        it, never from the home's own keys/; keygen writes into it; a path under it is named as the home's are."""
+        self.copy_tool(decoys=False)
+        project, home, keys, public, own = self.keys_project()
+        run = self.signer(*self.review_args(), cwd=project)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        review = json.loads(read_bytes(self.review_out))
+        self.assertEqual(review["attestation"]["key_id"], key_id(public["review-attestor.pem"]))
+        self.assertNotEqual(review["attestation"]["key_id"], key_id(own["review-attestor.pem"]))
+        verify_signature(review, public["review-attestor.pem"])
+        run = self.signer(*self.execution_args(), cwd=project)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        execution = json.loads(read_bytes(self.execution_out))
+        self.assertEqual(execution["attestation"]["key_id"], key_id(public["execution-authority.pem"]))
+        verify_signature(execution, public["execution-authority.pem"])
+        os.remove(os.path.join(keys, "plan-approval.pem"))
+        run = self.signer("keygen", cwd=project)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, "generated keys/plan-approval.pem (mode 0600) and keys/plan-approval.pub.hex\n")
+        self.assertEqual(mode(os.path.join(keys, "plan-approval.pem")), 0o600)
+        self.assertEqual(sorted(os.listdir(os.path.join(home, "keys"))), sorted(name for name, _ in DECOY_KEYS))
+        regenerated = read_bytes(os.path.join(keys, "plan-approval.pub.hex")).decode("ascii")  # the key keygen made
+        self.assertNotEqual(regenerated, public["plan-approval.pem"])
+        activation = os.path.join(self.attempts, "activation.json")
+        self.assertEqual(self.signer("activation", "--out", activation, cwd=project).returncode, 0)
+        verify_signature(json.loads(read_bytes(activation)), regenerated)
+
+    def test_the_profiles_keys_folder_of_another_mode_is_refused_before_any_key_is_read(self):
+        """The loader's rule for the default keys folder holds for the one the profile names: 0700, or refused."""
+        self.copy_tool(decoys=False)
+        project, _home, keys, _public, _own = self.keys_project()
+        os.chmod(keys, 0o755)
+        run = self.signer(*self.review_args(), cwd=project)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "profile: keys folder %s has mode 0755: chmod 700 it (the keys are for the owner "
+                         "alone)\n" % keys)
+        self.assertEqual(os.path.exists(self.review_out), False)
+
 
 class ImportHomeTest(unittest.TestCase):
     """The home test_attest_plan_approval.py made for importing the signer: a temporary project's, complete."""
@@ -623,6 +697,56 @@ class KeygenFolderTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.keys), [])
 
 
+class StateFolderTest(unittest.TestCase):
+    """lease_acquired makes the home's state folder as the loader demands of the keys folder: mode 0700 whatever the
+    umask, and one that exists with another mode, or is not a folder, is refused, never used, and no lease is
+    written."""
+
+    def setUp(self):
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="signer-state-test."))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.home = os.path.join(tmp, "home")  # as the home is: 0700
+        self.state = os.path.join(self.home, "state")
+        os.mkdir(self.home, 0o700)
+        patched = mock.patch.object(attest.common, "STATE_DIR", self.state)  # the import home's state is left alone
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_the_lease_makes_the_state_folder_0700_whatever_the_umask(self):
+        previous = os.umask(0)  # the widest there is: a mode left to the umask would come out 0777
+        self.addCleanup(os.umask, previous)
+        attest.common.lease_acquired("7", HEAD)
+        self.assertEqual((mode(self.home), mode(self.state), mode(attest.common.lease_path())), (0o700, 0o700, 0o600))
+        self.assertEqual(attest.common.lease_valid("7", HEAD), True)
+
+    def test_an_existing_state_folder_of_another_mode_is_refused_and_no_lease_is_written(self):
+        os.mkdir(self.state, 0o755)
+        os.chmod(self.state, 0o755)
+        with self.assertRaises(SystemExit) as raised:
+            attest.common.lease_acquired("7", HEAD)
+        self.assertEqual(str(raised.exception), "home %s: state folder has mode 0755: chmod 700 it (the home's files "
+                         "are for the owner alone)" % attest.common.PROJECT_HOME)
+        self.assertEqual(os.listdir(self.state), [])
+
+    def test_a_folder_another_run_made_between_the_check_and_the_mkdir_is_used_when_it_is_0700(self):
+        real_mkdir = os.mkdir
+
+        def racing(folder, mode):
+            real_mkdir(folder, 0o700)  # the other run's folder, as it makes it
+            raise FileExistsError(17, "exists", folder)
+
+        with mock.patch.object(attest.common.os, "mkdir", side_effect=racing):
+            attest.common.lease_acquired("7", HEAD)
+        self.assertEqual((mode(self.state), attest.common.lease_valid("7", HEAD)), (0o700, True))
+
+    def test_a_state_folder_that_is_not_a_folder_is_refused_and_no_lease_is_written(self):
+        write(self.state, "not a folder")
+        with self.assertRaises(SystemExit) as raised:
+            attest.common.lease_acquired("7", HEAD)
+        self.assertEqual(str(raised.exception), "home %s: state folder is not a folder" % attest.common.PROJECT_HOME)
+        self.assertEqual(read_bytes(self.state), b"not a folder")
+
+
 class LocalEvidenceTest(unittest.TestCase):
     """The legacy runner's reader of the evidence tree: a reference must match the profile's grammar and resolve to a
     file inside the profile's tree, read-only, within the admission code's bound."""
@@ -725,89 +849,21 @@ class NoFallbackTest(unittest.TestCase):
         for line in lines:
             self.assertRegex(line, r'harness|store|"%s"' % HARNESS, line)
 
-    def test_admit_and_watchdog_take_the_app_key_from_the_home(self):
-        sys.path.insert(0, os.path.join(TOOL, "runner"))
-        self.addCleanup(sys.path.remove, os.path.join(TOOL, "runner"))
-        for name in ("admit", "watchdog"):
-            with self.subTest(script=name):
-                module = importlib.import_module(name)
-                text = read_bytes(os.path.join(TOOL, "runner", name + ".py")).decode("utf-8")
-                self.assertIn('os.path.join(common.KEYS_DIR, "app.private-key.pem")', text)
-                self.assertNotIn("common.BASE", text)
-                self.assertEqual(module.common.KEYS_DIR, os.path.join(spec.IMPORT_HOME, "keys"))
-
-    def test_the_services_publish_under_the_profiles_context_and_wait_on_its_branch(self):
-        sys.path.insert(0, os.path.join(TOOL, "runner"))
-        self.addCleanup(sys.path.remove, os.path.join(TOOL, "runner"))
-        admit, watchdog = importlib.import_module("admit"), importlib.import_module("watchdog")
-        context, branch = spec.IMPORT_VALUES["checks"]["admission_context"], spec.IMPORT_VALUES["repository"][
-            "integration_branch"]
-        self.assertEqual(admit.STATUS_CONTEXT, context)
-        self.assertEqual(watchdog.STATUS_CONTEXT, context)
-        self.assertEqual(admit.protection_branch(), "/branches/%s/protection" % branch)
-        self.assertEqual(watchdog.open_prs_query(), "/pulls?state=open&base=%s" % branch)
-
-    def test_the_branch_reaches_each_api_path_encoded(self):
-        """A branch is the profile's; in a path segment or a query value every character that would read as
-        structure is encoded, so `release/1.0` or a `#` is one name."""
-        sys.path.insert(0, os.path.join(TOOL, "runner"))
-        self.addCleanup(sys.path.remove, os.path.join(TOOL, "runner"))
-        admit, watchdog = importlib.import_module("admit"), importlib.import_module("watchdog")
-        self.assertEqual(admit.protection_branch("release/1.0#x"), "/branches/release%2F1.0%23x/protection")
-        self.assertEqual(watchdog.open_prs_query("release/1.0#x"), "/pulls?state=open&base=release%2F1.0%23x")
-
-    def test_the_services_refuse_unless_factory_home_names_the_home_however_complete_the_working_folder_s_home(self):
-        """admit.py and watchdog.py hold the App key and import the trusted source: their home is named by
-        FACTORY_HOME and is never taken from the working folder, which is wherever the launcher started them."""
-        tmp = os.path.realpath(tempfile.mkdtemp(prefix="runner-factory-home-test."))
-        self.addCleanup(shutil.rmtree, tmp, True)
-        tool, user_home = os.path.join(tmp, "tool"), os.path.join(tmp, "user-home")
-        os.makedirs(user_home)
-        os.makedirs(os.path.join(tool, "runner"))
-        os.makedirs(os.path.join(tool, "pipeline"))
-        for name in ("common.py", "admit.py", "watchdog.py"):
-            shutil.copy(os.path.join(TOOL, "runner", name), os.path.join(tool, "runner", name))
-        shutil.copy(os.path.join(TOOL, "pipeline", "profile.py"), os.path.join(tool, "pipeline", "profile.py"))
-        # A complete home found from the working folder (0700, ignored, untracked, the profile committed, with
-        # trusted-src a worktree of the project at its origin's branch): not enough.
-        project = spec.fixture.Project(lambda text: spec.fixture.set_key(text, "evidence", "root",
-                                                                        os.path.join(tmp, "evidence")))
-        worktree, home = project.worktree, project.home
-        spec.link_trusted_source(worktree, home, user_home)
-        env = git_env(user_home)
-        for name, args in (("admit.py", ["1"]), ("watchdog.py", [])):
-            script = os.path.join(tool, "runner", name)
-            with self.subTest(script=name, FACTORY_HOME="unset"):
-                run = subprocess.run([sys.executable, "-B", script, *args], cwd=worktree, capture_output=True,
-                                     text=True, env=env, timeout=120)
-                self.assertEqual((run.returncode, run.stdout), (1, ""))
-                self.assertEqual(run.stderr, "%s: FACTORY_HOME is not set; the home of this service is named by that variable "
-                                 "and is never taken from the working folder; set FACTORY_HOME to the project's home "
-                                 "(install.sh --project DIR makes it)\n" % name)
-            with self.subTest(script=name, FACTORY_HOME="set"):
-                run = subprocess.run([sys.executable, "-B", script, *args], cwd=tmp, capture_output=True, text=True,
-                                     env=dict(env, FACTORY_HOME=home), timeout=120)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertNotIn("FACTORY_HOME is not set", run.stderr)  # past the check, even from no repository
-                self.assertIn(os.path.join(home, "config.json"), run.stderr)  # to the first file the home lacks
-        project.remove()
-
-    def test_the_runners_refuse_without_a_home(self):
+    def test_the_shared_module_refuses_without_a_home(self):
+        """A program that imports runner/common.py from no repository, told no home, stops before any key, config or
+        source is read, naming the home and the fix."""
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="runner-home-test."))
         self.addCleanup(shutil.rmtree, tmp, True)
         tool = os.path.join(tmp, "tool")
-        for name in ("common.py", "admit.py", "watchdog.py"):
-            os.makedirs(os.path.join(tool, "runner"), exist_ok=True)
-            shutil.copy(os.path.join(TOOL, "runner", name), os.path.join(tool, "runner", name))
+        os.makedirs(os.path.join(tool, "runner"))
+        shutil.copy(os.path.join(TOOL, "runner", "common.py"), os.path.join(tool, "runner", "common.py"))
         os.makedirs(os.path.join(tool, "pipeline"))
         shutil.copy(os.path.join(TOOL, "pipeline", "profile.py"), os.path.join(tool, "pipeline", "profile.py"))
-        for name, args in (("admit.py", ["1"]), ("watchdog.py", [])):
-            with self.subTest(script=name):
-                run = subprocess.run([sys.executable, "-B", os.path.join(tool, "runner", name), *args],
-                                     cwd=tmp, capture_output=True, text=True, env=git_env(tmp), timeout=120)
-                self.assertEqual((run.returncode, run.stdout), (1, ""))
-                self.assertIn("FACTORY_HOME", run.stderr)
-                self.assertIn("install.sh --project", run.stderr)
+        run = subprocess.run([sys.executable, "-B", os.path.join(tool, "runner", "common.py")], cwd=tmp,
+                             capture_output=True, text=True, env=git_env(tmp), timeout=120)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("FACTORY_HOME", run.stderr)
+        self.assertIn("install.sh --project", run.stderr)
 
 
 class TrackedTest(unittest.TestCase):

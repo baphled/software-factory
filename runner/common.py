@@ -1,9 +1,11 @@
 """Shared plumbing for the project's merge-admission runner and signer.
 
-The runtime files are read from the project's home and from nowhere else: keys/, config.json, trusted-src/ and
-state/ live in it, never in the tool's own folder. The home is FACTORY_HOME when set, else `<project>/.factory` of
-the repository the program is asked about, which is the one it runs in (attest.sh cds into the worktree); the
-loader's home lookup (pipeline/profile.py) is the one place that knows. A program with no home stops when this
+The runtime files are read from the project's home and from nowhere else: its keys (the profile's paths.keys, else
+keys/ in the home), config.json, trusted-src/ and state/ live there, never in the tool's own folder. The home is
+FACTORY_HOME when set, else `<project>/.factory` of the repository the program is asked about, which is the one it
+runs in (attest.sh cds into the worktree); the loader's home lookup (pipeline/profile.py) is the one place that
+knows, and it refuses a home path holding whitespace or ':' and a FACTORY_HOME that is another repository's: an
+inherited value from project A never makes project B's signature use A's keys. A program with no home stops when this
 module is imported, naming the home and the fix, before any key, config or source is read.
 
 The project's identity is its profile, read through the same loader from the reviewed commit of that repository:
@@ -44,20 +46,18 @@ def project_profile():
     replace the keys, the config or the trusted source once checked out. Then the trusted source must be in the
     home, and last the profile is read from the reviewed commit: a project without one is refused, naming the fix.
 
-    The program is asked about the repository it runs in; started from no repository, it is told its home by
-    FACTORY_HOME, which must then sit beside its own repository (the loader's rule for the services).
+    The program is asked about the repository it runs in; started from no repository (a service), it is told its home by
+    FACTORY_HOME, which must then sit beside its own repository (the loader's rule for the services). A FACTORY_HOME
+    that is another repository's is refused as itself, naming both repositories (profile.WrongProject): it is not
+    retried as a service's, which would sign this project's record with the other home's keys.
     """
     given = os.environ.get("FACTORY_HOME") or None
-    in_repository = True
     try:
-        try:
-            home, common, root, layout = profile.locate(os.getcwd(), given)
-        except (profile.Refusal, OSError):
-            if not given:
-                raise
-            # Started from no repository (a service): FACTORY_HOME names the home, which sits beside its own.
-            in_repository = False
-            home, common, root, layout = profile.locate(None, given)
+        cwd = os.getcwd()
+        in_repository = in_a_repository(cwd)
+        home, common, root, layout = profile.locate(cwd if in_repository else None, given)
+    except profile.WrongProject as error:
+        raise SystemExit(str(error)) from None
     except (profile.Refusal, OSError) as error:
         raise SystemExit("no home: %s; run install.sh --project DIR from the project's worktree or set FACTORY_HOME"
                          % error) from None
@@ -96,9 +96,19 @@ def project_profile():
     return home, loaded
 
 
+def in_a_repository(folder):
+    """Whether the program runs inside a git worktree (a project's checkout) or outside every one (a service): the
+    loader's own answer about that folder."""
+    try:
+        profile.common_dir(folder)
+        return True
+    except (profile.Refusal, OSError):
+        return False
+
+
 PROJECT_HOME, PROFILE = project_profile()
 PINNED_SRC = os.path.join(PROJECT_HOME, "trusted-src")  # the trusted source's worktree
-KEYS_DIR = os.path.join(PROJECT_HOME, "keys")
+KEYS_DIR = PROFILE.keys  # the profile's paths.keys, else <home>/keys: the loader resolved and checked it
 STATE_DIR = os.path.join(PROJECT_HOME, "state")
 CONFIG = os.path.join(PROJECT_HOME, "config.json")
 
@@ -292,8 +302,28 @@ def lease_path():
     return os.path.join(STATE_DIR, "lease.json")
 
 
+def state_folder():
+    """The home's state folder, as the loader demands of the keys folder: made mode 0700 when absent, whatever the
+    umask; one that exists with another mode, or is not a folder, is refused, never used. The home itself must be
+    there (the loader refused it otherwise): a missing parent is not this function's to make."""
+    if not os.path.lexists(STATE_DIR):
+        try:
+            os.mkdir(STATE_DIR, 0o700)
+        except FileExistsError:  # another run made it since the check: checked below as any existing folder
+            pass
+        else:
+            os.chmod(STATE_DIR, 0o700)  # the umask may narrow what mkdir was given
+            return
+    if not os.path.isdir(STATE_DIR):
+        raise SystemExit("home %s: state folder is not a folder" % PROJECT_HOME)
+    mode = stat.S_IMODE(os.stat(STATE_DIR).st_mode)
+    if mode != 0o700:
+        raise SystemExit("home %s: state folder has mode %04o: chmod 700 it (the home's files are for the owner alone)"
+                         % (PROJECT_HOME, mode))
+
+
 def lease_acquired(pr, head, minutes=10):
-    os.makedirs(STATE_DIR, exist_ok=True)
+    state_folder()
     record = {"repository": REPOSITORY, "pr": pr, "head": head,
               "published_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "expires": time.time() + minutes * 60 + 30}

@@ -76,7 +76,7 @@ def wait_for_release(ctx, merge_sha, sleep, interval=POLL_INTERVAL, timeout=POLL
     try:
         while ctx.now() < deadline:
             run = next((r for r in ctx.transport.release_runs(ctx.repo, merge_sha)
-                        if r.get("name") == RELEASE_RUN), None)
+                        if str(r.get("name")).lower() == RELEASE_RUN.lower()), None)
             if run and run.get("status") == "completed":
                 if run.get("conclusion") == "success":
                     return "success"

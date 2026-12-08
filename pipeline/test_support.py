@@ -255,6 +255,56 @@ def write_executable(path, body):
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
 
 
+# The loader, stood in for a test by spaced_home(): the real module (real_profile.py beside it) with its home lookup
+# answering SPACED_HOME, a home whose path holds a space. The real lookup refuses such a home (test_profile.py), so
+# without the stand-in no script could be run against one; what runs is the script's own handling of a home path that
+# is not one word. Run as a script (profile.sh) or imported (a helper), it is the loader for every consumer alike.
+LOADER_STAND_IN = '''#!/usr/bin/env python3
+import importlib.util, os, sys
+HERE = os.path.dirname(os.path.realpath(__file__))
+_spec = importlib.util.spec_from_file_location("profile", os.path.join(HERE, "real_profile.py"))
+profile = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(profile)
+SPACED = os.environ["SPACED_HOME"]
+_locate = profile.locate
+
+
+def locate(worktree=None, home=None):
+    saved = os.environ.pop("FACTORY_HOME", None)  # the spaced home a script exported: the real lookup refuses it
+    try:
+        return (SPACED,) + _locate(worktree, home)[1:]
+    finally:
+        if saved is not None:
+            os.environ["FACTORY_HOME"] = saved
+
+
+def home_path(worktree=None, home=None):
+    return SPACED
+
+
+profile.locate, profile.home_path = locate, home_path
+globals().update({name: value for name, value in vars(profile).items() if not name.startswith("_")})
+if __name__ == "__main__":
+    sys.exit(profile.main(sys.argv[1:]))
+'''
+
+
+def spaced_home(harness, folder="fac tory"):
+    """A second home whose path holds a space, complete as the fixture's (mode 0700, its .gitignore, its source.toml,
+    the virtualenv stub), and the tool's copy of the loader stood in to answer it to every script and helper: the
+    harness's own home is then found by none. Returns the home's path; pass it to Harness.run as SPACED_HOME."""
+    home = os.path.join(harness.root, folder)
+    os.mkdir(home, 0o700)
+    shutil.copytree(os.path.join(harness.factory, "venv"), os.path.join(home, "venv"))
+    for name in (".gitignore", "source.toml"):
+        shutil.copy2(os.path.join(harness.factory, name), os.path.join(home, name))
+    loader = os.path.join(harness.tool, "pipeline", "profile.py")
+    os.rename(loader, os.path.join(os.path.dirname(loader), "real_profile.py"))
+    with open(loader, "w") as handle:
+        handle.write(LOADER_STAND_IN)
+    return home
+
+
 def base_path():
     """/bin:/usr/bin, then whatever else the current PATH has for the tools the scripts use unwrapped."""
     tools = ("git bash timeout date mktemp df tar xargs sed awk grep cut paste wc head tail tr seq rm ln mv cp"

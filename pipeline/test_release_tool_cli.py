@@ -96,6 +96,13 @@ class WaitSpec(unittest.TestCase):
                          "success")
         self.assertEqual(slept, [5])
 
+    def test_the_workflow_name_is_matched_without_regard_to_case(self):
+        """This repository's own workflow is named `release`; a first release waited the full timeout for `Release`."""
+        runs = [[{"name": "ci", "status": "completed", "conclusion": "failure"},
+                 {"name": "release", "status": "completed", "conclusion": "success"}]]
+        self.assertEqual(cli.wait_for_release(_Ctx(runs, _Clock()), "sha", lambda s: None, interval=5, timeout=600),
+                         "success")
+
     def test_a_failed_conclusion_raises(self):
         runs = [[{"name": "Release", "status": "completed", "conclusion": "failure"}]]
         with self.assertRaises(rc.ReleaseError):

@@ -26,9 +26,9 @@ unchanged.
 
 Every path, name, type and role is the project's profile (pipeline/profile.py), read by runner/common.py from the
 reviewed commit of the repository the signer runs in: the plans folder, validator and index, the attempts tree and
-reference prefix, the record types and file names, the reviewer roles and the source modules. The plan-approval
-key is read from the project's home (`<home>/keys`), as the review and execution keys are (runner/common.py finds
-the home, or stops naming it).
+reference prefix, the record types and file names, the reviewer roles and the source modules. The keys are read from
+the folder the profile's paths.keys names (the loader resolved and checked it: mode 0700, outside every worktree),
+else from `<home>/keys`, as the review and execution keys are (runner/common.py finds the home, or stops naming it).
 """
 import hashlib
 import json
@@ -144,11 +144,14 @@ def _now():
 
 
 def _display(path):
-    """A path as the signer names it: under the home, relative to the home (`keys/plan-approval.pem`), so no
-    absolute key path reaches a transcript; under the code folder, relative to it; any other path as it is."""
+    """A path as the signer names it: under the home, relative to the home (`keys/plan-approval.pem`), or under the
+    profile's keys folder when that is elsewhere, relative to it with the same `keys/` in front, so no absolute key
+    path reaches a transcript; under the code folder, relative to it; any other path as it is."""
     home = common.PROJECT_HOME
     if path.startswith(home + os.sep):
         return os.path.relpath(path, home)
+    if path.startswith(KEYS + os.sep):
+        return os.path.join("keys", os.path.relpath(path, KEYS))
     return os.path.relpath(path, BASE) if path.startswith(BASE + os.sep) else path
 
 
