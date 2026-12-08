@@ -10,6 +10,10 @@
 # The release bot (release.yml) commits VERSION and CHANGELOG.md: allow them, so its commit is never ignored.
 !VERSION
 !CHANGELOG.md
+# The packages the release job installs with `npm ci` (semantic-release and its plugins, locked): allow both, so
+# the lockfile is committed; node_modules, what they install into, stays ignored.
+!package.json
+!package-lock.json
 !signers/
 !signers/*.py
 !runner/
@@ -25,3 +29,4 @@
 !.github/workflows/*.yml
 __pycache__/
 *.pyc
+node_modules/

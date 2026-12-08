@@ -3,6 +3,9 @@
 # both test commands of README.md run, then semantic-release reads .releaserc.json: it computes the version from
 # the conventional commits, tags, publishes the GitHub release and commits CHANGELOG.md and VERSION. It needs the
 # whole history (fetch-depth 0) and the token kept in the checkout (persist-credentials) to push that commit.
+# semantic-release and its plugins are the exact versions of package.json, and package-lock.json locks every
+# package they pull in: `npm ci` installs from the two files alone, so no transitive version floats in the one job
+# that holds the write token. The test jobs keep no credentials in their checkouts.
 # Only the release job writes; the two test jobs read.
 name: release
 on:
@@ -20,6 +23,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
@@ -30,6 +35,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
@@ -51,10 +58,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
-      # semantic-release 26 needs Node 26.13 or later; every package at an exact version.
-      - run: npm install --no-audit --no-fund semantic-release@26.0.2 @semantic-release/changelog@7.0.0
-          @semantic-release/exec@7.1.0 @semantic-release/git@11.0.1
-          conventional-changelog-conventionalcommits@10.4.1
+      # semantic-release 26 needs Node 26.13 or later; npm ci installs what package-lock.json locks, nothing else.
+      - run: npm ci --no-audit --no-fund
       - run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

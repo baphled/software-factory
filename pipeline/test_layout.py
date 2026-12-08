@@ -1,9 +1,10 @@
 """The repository names itself and points at its working record: no file of the repository (tracked, or new and not
 ignored) holds the old folder path or names the first project beyond the lines the owner allowed, the README and
-the entry file name the tool and the profile, the earlier runner is retired, and the entry file is tracked and not
-ignored."""
+the entry file name the tool and the profile, the earlier runner is retired, and the entry file is tracked, not
+ignored, routes releasing to `make release` and states the release rules."""
 
 import os
+import re
 import subprocess
 import unittest
 
@@ -79,6 +80,20 @@ class LayoutTest(unittest.TestCase):
         self.assertIn(b'AGENTS.md', git('ls-files', 'AGENTS.md').split())
         ignored = subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', 'AGENTS.md']).returncode
         self.assertEqual(ignored, 1)
+
+    def test_the_entry_file_routes_releasing_and_states_the_release_rules(self):
+        """Releasing is routed to `make release` in the task table, and the owner's rules are stated: changes reach the
+        integration branch by pull request only; the changelog and the version file are never edited (the release bot
+        writes them); nothing is tagged by hand; the release branch is never merged back."""
+        with open(os.path.join(ROOT, 'AGENTS.md'), 'rb') as handle:
+            entry = handle.read()
+        row = re.search(rb'^\| Releasing \|.*`make release`.*\|$', entry, re.M)
+        self.assertIsNotNone(row, 'no Releasing row routing to make release')
+        lowered = entry.lower()
+        for rule in (b'pull request', b'never edit `changelog.md` or `version`', b'never tag by hand',
+                     b'never merge `main` into `next`'):
+            self.assertIn(rule, lowered, rule)
+        self.assertLess(len(entry.splitlines()), 40)  # an entry file routes; it stays short
 
 
 if __name__ == '__main__':

@@ -1,17 +1,20 @@
 """The release shape of the tool's own repository: the configuration semantic-release reads (.releaserc.json), the
-three workflows (a pull request to next and a push to next run the tests; a push to main cuts the release), the
-Makefile's check and release targets, and the project profile the loader accepts. Every action is pinned to a
-commit id with the release it is at in a comment; no workflow reads a secret or writes anything beyond what the
-release job needs. The release target is the release tool (pipeline/release_cli.py), run for real by `make` in a
-temporary clone whose origin is a local bare repository and whose forge is the stub gh of
-test_release_tool_forge.py, so nothing reaches GitHub: the clone holds the tool and a profile, its home names the
-commit that holds the profile, and a post-receive hook on the origin stands in for the Release workflow.
-PyYAML parses the workflows: a python without it is given the system python's copy, as pi-review.sh is
-(test_support.yaml_path)."""
+package files that pin it and lock its dependencies (package.json, package-lock.json), the three workflows (a pull
+request to next and a push to next run the tests; a push to main cuts the release), the Makefile's check and release
+targets, and the project profile the loader accepts. Every action is pinned to a commit id with the release it is
+at in a comment; no workflow reads a secret or writes anything beyond what the release job needs, the test jobs
+keep no credentials, and nothing is installed by name: the release job runs `npm ci` from the lockfile. The
+release target is the release tool (pipeline/release_cli.py), run for real by `make` in a temporary clone whose
+origin is a local bare repository and whose forge is the stub gh of test_release_tool_forge.py, so nothing reaches
+GitHub: the clone holds the tool and a profile, its home names the commit that holds the profile, and a
+post-receive hook on the origin stands in for the Release workflow. DRY_RUN, BOUNDARY and RECORD reach the tool
+through the environment as they were given. PyYAML parses the workflows: a python without it is given the system
+python's copy, as pi-review.sh is (test_support.yaml_path)."""
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,14 +30,16 @@ MAKEFILE = os.path.join(ROOT, 'Makefile')
 PROFILE = os.path.join(ROOT, 'factory.toml')
 LOADER = os.path.join(HERE, 'profile.py')
 WORKFLOW_FILES = ('ci.yml', 'ci-next.yml', 'release.yml')
-NEW_FILES = ('.releaserc.json', 'Makefile', 'factory.toml') + tuple(
+NEW_FILES = ('.releaserc.json', 'Makefile', 'factory.toml', 'package.json', 'package-lock.json') + tuple(
     '.github/workflows/' + name for name in WORKFLOW_FILES)
 BOT_FILES = ('VERSION', 'CHANGELOG.md')  # the release bot commits them: they must not be ignored
-RELEASE_PACKAGES = {'semantic-release', '@semantic-release/changelog', '@semantic-release/exec',
-                    '@semantic-release/git', 'conventional-changelog-conventionalcommits'}
+# semantic-release and its plugins, at the exact versions package.json pins and package-lock.json locks.
+RELEASE_PACKAGES = {'semantic-release': '26.0.2', '@semantic-release/changelog': '7.0.0',
+                    '@semantic-release/exec': '7.1.0', '@semantic-release/git': '11.0.1',
+                    'conventional-changelog-conventionalcommits': '10.4.1'}
+BY_NAME = re.compile(r'\bnpm\s+(?:install|i|add)\s+[^\n]*[\w"\']@')  # a package installed by name: a version that floats
 # A step that uses an action: the action, the commit it is pinned to and, in a comment, the release that is.
 PINNED = re.compile(r'\s*(?:- )?uses:\s*[\w.-]+/[\w.-]+@(?P<sha>[0-9a-f]{40})\s+#\s*(?P<release>v\d+\.\d+\.\d+)\s*$')
-PACKAGE = re.compile(r'(?<![\w@])((?:@[\w-]+/)?[\w.-]+)@(\d[\w.]*)')
 MERGE_MESSAGE = "Merge branch 'next' into main for release"
 TOOL = ('release_cli.py', 'release_cut.py', 'release_git.py', 'release_protection.py', 'release_record.py',
         'release_transport.py', 'release_verify.py', 'profile.py')  # what `make release` needs in the checkout
@@ -190,18 +195,69 @@ class WorkflowTest(unittest.TestCase):
             for command in TEST_COMMANDS:
                 self.assertIn(command, runs, (name, command))
 
-    def test_the_release_job_checks_out_the_history_and_runs_semantic_release_at_exact_versions(self):
+    def test_the_release_job_installs_semantic_release_from_the_lockfile_and_runs_it(self):
+        """npm ci, from the committed package.json and package-lock.json, then npx: nothing is installed by name in the
+        one job that holds the write token, so no transitive version floats there."""
         job = workflow('release.yml')['jobs']['release']
         checkout = next(step for step in job['steps'] if 'actions/checkout' in step.get('uses', ''))
         self.assertEqual(checkout['with'], {'fetch-depth': 0, 'persist-credentials': True})
-        install = next(step['run'] for step in job['steps'] if 'npm install' in step.get('run', ''))
-        self.assertEqual({name: spec for name, spec in PACKAGE.findall(install)}.keys(), RELEASE_PACKAGES)
-        for name, spec in PACKAGE.findall(install):
-            self.assertRegex(spec, r'^\d+\.\d+\.\d+$', name)  # exact: no caret, tilde, tag or range
+        runs = [step.get('run', '').strip() for step in job['steps'] if 'run' in step]
+        self.assertEqual(runs, ['npm ci --no-audit --no-fund', 'npx semantic-release'])
         self.assertTrue(any('setup-node' in step.get('uses', '') for step in job['steps']))
-        run = next(step for step in job['steps']
-                   if 'semantic-release' in step.get('run', '') and 'install' not in step['run'])
+        run = next(step for step in job['steps'] if step.get('run', '').strip() == 'npx semantic-release')
         self.assertEqual(run['env'], {'GITHUB_TOKEN': '${{ secrets.GITHUB_TOKEN }}'})
+
+    def test_no_workflow_installs_a_package_by_name(self):
+        for name, text in workflow_texts().items():
+            self.assertIsNone(BY_NAME.search(text), name)
+            self.assertNotIn('npm install', text, name)
+
+    def test_every_test_job_checks_out_without_kept_credentials(self):
+        """A test job keeps no token in its checkout; only the release job does, to push the bot commit."""
+        for name in WORKFLOW_FILES:
+            for job_id, job in workflow(name)['jobs'].items():
+                checkout = next(step for step in job['steps'] if 'actions/checkout' in step.get('uses', ''))
+                with self.subTest(workflow=name, job=job_id):
+                    if job_id == 'release':
+                        self.assertIs(checkout['with']['persist-credentials'], True)
+                    else:
+                        self.assertEqual(checkout.get('with', {}).get('persist-credentials'), False)
+
+    def test_package_json_pins_semantic_release_and_its_plugins_and_the_lockfile_locks_them(self):
+        """A private package with no script: its devDependencies are the exact versions of the five packages the
+        release job runs; the lockfile is npm's own (version 3), holds the same devDependencies, and every package
+        in it is either resolved from the registry with an integrity or bundled in one that is."""
+        package = json.loads(read(os.path.join(ROOT, 'package.json')))
+        self.assertIs(package['private'], True)
+        self.assertNotIn('scripts', package)
+        self.assertEqual(package['devDependencies'], RELEASE_PACKAGES)
+        for spec in package['devDependencies'].values():
+            self.assertRegex(spec, r'^\d+\.\d+\.\d+$', spec)  # exact: no caret, tilde, tag or range
+        lock = json.loads(read(os.path.join(ROOT, 'package-lock.json')))
+        self.assertEqual((lock['name'], lock['lockfileVersion']), (package['name'], 3))
+        self.assertEqual(lock['packages']['']['devDependencies'], package['devDependencies'])
+        for name, spec in RELEASE_PACKAGES.items():
+            entry = lock['packages']['node_modules/' + name]
+            self.assertEqual((entry['version'], entry.get('dev')), (spec, True), name)
+        bundled = []
+        for path, entry in lock['packages'].items():
+            if not path:
+                continue
+            if entry.get('resolved'):
+                self.assertRegex(entry['resolved'], r'^https://registry\.npmjs\.org/', path)
+                self.assertIn('integrity', entry, path)
+            else:
+                bundled.append(path)
+                folder = path.rsplit('/node_modules/', 1)[0]  # bundled in the nearest package around it
+                while folder and 'integrity' not in lock['packages'][folder]:  # which may itself be bundled
+                    folder = folder.rsplit('/node_modules/', 1)[0]
+                self.assertRegex(folder, r'^node_modules/[^/]+$|^node_modules/@[^/]+/[^/]+$', path)
+        self.assertTrue(bundled)  # npm's own dependencies come inside its tarball
+
+    def test_node_modules_stays_ignored(self):
+        for path in ('node_modules', 'node_modules/semantic-release/package.json'):
+            ignored = subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', path]).returncode
+            self.assertEqual(ignored, 0, path)
 
 
 class MakefileTest(unittest.TestCase):
@@ -359,6 +415,50 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn('release refused: candidate is not the integration tip: candidate-malformed', run.stderr)
         self.assertEqual(self.git(self.origin, 'rev-parse', 'refs/heads/main'), self.main)
 
+    def test_a_dry_run_value_other_than_empty_0_or_1_is_refused_and_nothing_is_released(self):
+        """DRY_RUN=true, yes or 2 once cut a real release: anything but empty, 0 or 1 now stops the recipe before
+        the tool runs, so no record is made and nothing moves."""
+        for value in ('true', 'yes', '2', '01', '1 0'):
+            with self.subTest(value=value):
+                run = self.release('DRY_RUN=' + value)
+                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                self.assertIn("release: DRY_RUN must be empty, 0 or 1, not '%s': nothing is released" % value,
+                              run.stderr)
+                self.assertEqual(self.records(), [])  # the tool never ran
+                self.assertEqual(self.git(self.origin, 'rev-parse', 'refs/heads/main'), self.main)
+
+    def test_a_boundary_holding_a_quote_or_a_command_is_one_argument_and_never_run(self):
+        """BOUNDARY reaches the tool as it was given, one argument. A quote in it used to end the Makefile's own
+        quoting, so a valid sha followed by a shell command ran that command in the release worktree; a `$(...)`
+        or a backtick, given in the environment, is the tool's to refuse too."""
+        for number, hostile in enumerate(("'; touch %s; '", '$(touch %s)', '`touch %s`')):
+            marker = os.path.join(self.tmp, 'injected%d' % number)  # one per subtest: an earlier one's is not this one's
+            with self.subTest(hostile=hostile):
+                given = self.next + hostile % marker
+                if '$' in hostile or '`' in hostile:  # make would expand them on its command line: the environment then
+                    self.env['BOUNDARY'] = given
+                    run = self.release('DRY_RUN=1')
+                    self.env.pop('BOUNDARY')
+                else:
+                    run = self.release('DRY_RUN=1', 'BOUNDARY=' + given)
+                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                self.assertIn('release refused: candidate is not the integration tip: candidate-malformed', run.stderr)
+                self.assertNotIn('command not found', run.stderr)
+                self.assertFalse(os.path.exists(marker), 'the shell ran what BOUNDARY held')
+                self.assertEqual(self.git(self.origin, 'rev-parse', 'refs/heads/main'), self.main)
+
+    def test_a_record_holding_a_quote_or_a_command_is_one_argument_and_never_run(self):
+        """RECORD reaches --restore as it was given: a double quote in it used to end the Makefile's quoting."""
+        self.protect()
+        record = self.release().stdout.strip().rsplit('/', 1)[-1]
+        marker = os.path.join(self.tmp, 'injected')
+        run = self.release('RECORD=%s/%s"; touch %s; "' % (self.attempts(), record, marker),
+                           target='release-restore')
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn('release-restore failed: cannot read', run.stderr)
+        self.assertNotIn('command not found', run.stderr)
+        self.assertFalse(os.path.exists(marker), 'the shell ran what RECORD held')
+
     def test_nothing_is_released_when_next_is_already_on_main(self):
         self.git(self.origin, 'update-ref', 'refs/heads/next', self.main)
         run = self.release()
@@ -426,6 +526,11 @@ class ReleaseTest(unittest.TestCase):
                                'prepared candidate ' + self.next, 'lifted protection on main',
                                'published merge ' + self.git(self.clone, 'rev-parse', 'HEAD'), 'verified v0.1.0',
                                'restored protection; match=True'])
+        # Every file of the record is the owner's alone (the appended log too), in a folder that is 0700.
+        folder = os.path.join(self.attempts(), record)
+        self.assertEqual({stat.S_IMODE(os.stat(os.path.join(folder, name)).st_mode) for name in os.listdir(folder)},
+                         {0o600})
+        self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
         with open(self.env['STUB_LOG']) as handle:
             puts = [line for line in handle.read().splitlines() if line.startswith('gh api --method PUT')]
         self.assertEqual(puts, 2 * ['gh api --method PUT repos/o/r/branches/main/protection --input -'])

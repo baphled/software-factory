@@ -148,7 +148,10 @@ def restore_from_record(ctx, record_dir):
         reason = note.get("reason") if isinstance(note, dict) else None
         return "nothing to restore from %s: protection was unavailable (%s)" % (record_dir, reason or "no reason recorded")
     body = rec.read_json(record_dir, rec.BACKUP)
-    prot.require_restorable(body)  # a record's backup that is not a protection body is refused, not sent
+    try:  # a record's backup that is not a protection body the tool can read is refused, not sent
+        prot.require_restorable(body)
+    except prot.ProtectionError as error:
+        raise prot.ProtectionError("protection of %s: %s" % (ctx.release_branch, error)) from None
     ctx.transport.put_protection(ctx.repo, ctx.release_branch, prot.restore_payload(body))
     try:
         after = ctx.transport.get_protection(ctx.repo, ctx.release_branch)

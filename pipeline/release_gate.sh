@@ -14,7 +14,8 @@
 # from an export of the integration branch (git archive of its remote ref, under the scratch folder) against the
 # release worktree, never from what the release branch holds. Lifting and restoring the release branch's
 # protection, the --no-ff merge, the push, the wait for the Release workflow and the verification of the bot
-# commit and its tag are the tool's; a separate record of each is under the attempts folder.
+# commit and its tag are the tool's; a separate record of each is under the attempts folder. A due set on an
+# integration branch that holds no pipeline/release_cli.py is refused first: nothing is waited for or touched.
 set -uo pipefail
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "${1:-}"
 ROOT=$FACTORY_PROJECT_ROOT; L=$FACTORY_PATHS_LINKS  # the repository; the scripts
@@ -27,6 +28,9 @@ git -C "$ROOT" fetch -q "$REMOTE" "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" "$MAI
 due=$(python3 -B "$L/release_gate.py" "${args[@]}" --sets "$SETS" --attempts "$D/$FACTORY_EVIDENCE_ATTEMPTS" --repo "$ROOT"); rc=$?
 [[ $rc -eq 0 ]] && { echo "release gate: no release set is complete and unreleased"; exit 0; }
 [[ $rc -eq 10 ]] || exit "$rc"
+# Nothing is released without the tool: a due set on an integration branch that holds no pipeline/release_cli.py is
+# refused here, before any check is waited for and before the release worktree is touched.
+git -C "$ROOT" cat-file -e "$NEXT_REF:pipeline/release_cli.py" 2>/dev/null || { echo "release gate: the integration branch holds no pipeline/release_cli.py: nothing to release with" >&2; exit 2; }
 LOG=$D/$FACTORY_EVIDENCE_ATTEMPTS/$(date -u +%Y-%m-%d)-release-gate; mkdir -p "$LOG"; printf '%s\n' "$due" > "$LOG/due.jsonl"
 echo "RELEASE DUE:"; printf '%s\n' "$due"
 # The candidate is the integration tip; its push CI starts at the merge, so wait (up to 45 minutes) until every check run
@@ -40,8 +44,6 @@ done
 cd "$MAIN_WT" || exit 2
 [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "release gate: release worktree is dirty; not releasing" >&2; exit 2; }
 git switch -q "$MAIN" && git merge -q --ff-only "$MAIN_REF" || { echo "release gate: release worktree cannot fast-forward to $REMOTE/$MAIN" >&2; exit 2; }
-# The tool is run from an export of the integration branch (the release branch may predate it) against the release worktree.
-git -C "$ROOT" cat-file -e "$NEXT_REF:pipeline/release_cli.py" 2>/dev/null || { echo "release gate: the integration branch holds no pipeline/release_cli.py: nothing to release with" >&2; exit 2; }
 TOOL=$(mktemp -d "$FACTORY_PATHS_SCRATCH/release-tool.XXXXXX"); git -C "$ROOT" archive "$NEXT_REF" pipeline | tar -x -C "$TOOL"
 release() { python3 -B "$TOOL/pipeline/release_cli.py" --worktree "$MAIN_WT" "$@"; }
 release --dry-run > "$LOG/dry-run.log" 2>&1; rc=$?

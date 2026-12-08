@@ -8,7 +8,8 @@ then reads and keeps the release branch's protection backup: it does not lift ye
 integration branch's live protection minus the profile's admission context (a pull request head carries it, the
 integration tip does not); a forge that cannot protect the branch answers 403 or 404, and the profile's
 ``checks.required`` are the required checks instead, which the record says. Likewise a release branch the forge
-cannot protect is released without a lift or a restore, and the record says so. ``cut`` lifts, publishes
+cannot protect is released without a lift or a restore, and the record says so. A protection the forge answers in
+a shape the tool cannot read is refused, naming the branch. ``cut`` lifts, publishes
 (``--no-ff`` merge, history checks, push), waits for the Release workflow (injected, so the polling lives in the
 CLI), and verifies by observing the ``chore(release)`` bot commit and its tag: the version is read, never
 chosen; a pushed merge with no bot commit is a partial-release failure. Restore, seal and finalize always run
@@ -130,7 +131,8 @@ def _messages(ctx, old_main, candidate):
 
 def required_contexts(ctx, staging):
     """The contexts the candidate must be green on: the integration branch's live protection minus the admission
-    context; the profile's checks.required when the forge cannot protect the branch. Either way, logged."""
+    context; the profile's checks.required when the forge cannot protect the branch. Either way, logged. A
+    protection in a shape the tool cannot read is refused, naming the branch."""
     try:
         protection = ctx.transport.get_protection(ctx.repo, ctx.integration_branch)
     except ProtectionUnavailable as error:
@@ -138,7 +140,10 @@ def required_contexts(ctx, staging):
         rec.log(staging, "required checks are the profile's [%s]: protection unavailable (%s)"
                 % (", ".join(required) or "none", error), ctx.now())
         return required
-    contexts = list((protection.get("required_status_checks") or {}).get("contexts") or [])
+    try:
+        contexts = prot.required_contexts(protection)
+    except prot.ProtectionError as error:
+        raise ReleaseError("protection of %s: %s" % (ctx.integration_branch, error)) from None
     required = release_contexts(contexts, ctx.pr_only)
     rec.log(staging, "required checks from the protection of %s: [%s]"
             % (ctx.integration_branch, ", ".join(required) or "none"), ctx.now())
@@ -147,14 +152,18 @@ def required_contexts(ctx, staging):
 
 def protection(ctx, staging):
     """The release branch's protection (the GET shape) and ''; or None and the reason when the forge cannot
-    protect the branch, which the record then says (protection-unavailable.json)."""
+    protect the branch, which the record then says (protection-unavailable.json). A backup that could not be
+    safely restored is refused, naming the branch, before anything is lifted."""
     try:
         backup = ctx.transport.get_protection(ctx.repo, ctx.release_branch)
     except ProtectionUnavailable as error:
         rec.write_json(staging, rec.UNAVAILABLE, {"branch": ctx.release_branch, "reason": str(error)})
         rec.log(staging, "protection unavailable (%s): nothing is lifted or restored" % error, ctx.now())
         return None, str(error)
-    prot.require_restorable(backup)
+    try:
+        prot.require_restorable(backup)
+    except prot.ProtectionError as error:
+        raise ReleaseError("protection of %s: %s" % (ctx.release_branch, error)) from None
     rec.write_json(staging, rec.BACKUP, backup)
     return backup, ""
 
