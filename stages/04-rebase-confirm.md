@@ -30,3 +30,6 @@ Do NOT load: the previous head's review prompt, `.factory`.
 Exit 0 and `confirmed: <new head>`: then stage 05. Exit 1: the ship failed (see `$KEY-ship.log`). Exit 2: the
 patch changed in the rebase: a full re-review, stage 03. Exit 3: the reviewer did not confirm (see
 `$KEY-rebase.out`): fix it, stage 02 in `amend` mode, then this again. Exit 4: no profile.
+
+To run the confirmation by hand, use `pi-review.sh --turn --slug KEY --role rebase --session SID AGENT WORKTREE PROMPT`,
+which saves `$KEY-rebase.out` and `$KEY-rebase.session` after checking the session is the one under the worktree.

@@ -16,6 +16,7 @@ place and runs the same agent.
 """
 import hashlib
 import os
+import shutil
 import unittest
 
 from test_support import UUID7, HarnessTest, agent_body, logged, record, yaml_path
@@ -26,6 +27,7 @@ PROMPT = "Review the fixture PR. Answer APPROVE or REJECT first.\n"
 PASSED = PROMPT.rstrip("\n")
 REPLY = "APPROVE: the fixture change is sound."
 ARGV = "pi-review.sh QA-Engineer ~/Projects/example.git/wt-ship ~/prompt.txt reviewer-session-0002"
+GIVEN = "01990000-0000-7000-8000-000000000001"  # a uuid7: what the observation accepts as a Pi session
 PARSE = "python3 - ~/.pi/agent/agents/QA-Engineer.md ~/tmp/tmp.XXXXXX"
 # The system prompt: the agent definition's text after its front matter, handed to pi as a file (named after
 # --append-system-prompt) that the script removes on exit. One sha256 per agent; the text is AGENTS in test_support.
@@ -175,6 +177,120 @@ class PiReviewTest(HarnessTest):
             self.h.forget_trace()
             run = self.review("QA-Engineer", self.h.wt, self.prompt, "reviewer-session-0002", PI_EXIT=str(code))
             self.assertEqual(run.pin(), TIMED_OUT.replace("124", str(code)), code)
+
+
+class TurnTest(HarnessTest):
+    """`pi-review.sh --turn [--slug SLUG] [--role ROLE] [--branch BRANCH] [--session SID] AGENT CWD PROMPT_FILE`: one
+    command for a reviewer's or a planner's turn. It refuses the wrong place before pi runs, runs the turn with the
+    persisted session in CWD, saves the reply and the session id under the delivery's names, checks that the
+    signer's observation finds that one session under CWD, and prints the next command. The fixture's worktree is on
+    feature/x, so the slug `x` is its delivery; the stub pi writes a session under the cwd it ran in."""
+
+    def setUp(self):
+        super().setUp()
+        self.prompt = self.h._write("prompt.txt", PROMPT)
+
+    def turn(self, *args, **extra):
+        extra.setdefault("PYTHONPATH", yaml_path())
+        extra.setdefault("PI_REPLY", REPLY)
+        if extra.pop("PI_SESSION", "here") == "here":
+            extra.setdefault("PI_SESSION", "here")
+        return self.h.run("pi-review.sh", "--turn", *args, **extra)
+
+    def work(self, name):
+        return os.path.join(self.h.pipeline, name)
+
+    def saved(self, name):
+        with open(self.work(name)) as handle:
+            return handle.read()
+
+    def pi_ran(self):
+        return os.path.exists(os.path.join(self.h.state, "pi.argv"))
+
+    def test_a_delivery_turn_saves_the_reply_and_the_session_and_prints_the_next_command(self):
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt)
+        self.assertEqual((run.code, self.pi_argv_session(), self.saved("x-review.session"),
+                          self.saved("x-review.out").splitlines()),
+                         (0, GIVEN, GIVEN + "\n", [GIVEN, REPLY]), run.process.stderr)
+        self.assertIn("next: python3 -I", run.process.stdout.splitlines()[-1])
+
+    def pi_argv_session(self):
+        with open(os.path.join(self.h.state, "pi.argv"), "rb") as handle:
+            argv = [arg.decode() for arg in handle.read().split(b"\0")[:-1]]
+        return argv[argv.index("--session-id") + 1]
+
+    def test_the_delivery_status_sees_the_saved_review_and_a_saved_plan_turn(self):
+        self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt)
+        self.turn("--slug", "y", "--role", "plan", "--branch", "feature/x", "QA-Engineer", self.h.wt, self.prompt)
+        status = self.h.run("delivery_status.py", "--all", "--worktree", self.h.wt).process.stdout
+        self.assertEqual([line.split("\t")[:2] for line in status.splitlines()],
+                         [["x", "review approved"], ["y", "plan turn saved"]], status)
+
+    def test_a_planner_turn_without_a_slug_runs_and_saves_nothing(self):
+        run = self.turn("--role", "planner", "QA-Engineer", self.h.wt, self.prompt)
+        self.assertEqual((run.code, REPLY in run.process.stdout, os.path.exists(self.work("x-review.out"))),
+                         (0, True, False), run.process.stderr)
+
+    def refused(self, label, cwd, phrase):
+        run = self.turn("QA-Engineer", cwd, self.prompt)
+        self.assertEqual((run.code, phrase in run.process.stderr, self.pi_ran()), (2, True, False), label + run.pin())
+
+    def test_a_folder_that_is_no_worktree_is_refused_before_pi_runs(self):
+        self.refused("no worktree", self.h.home, "not a git worktree")
+
+    def test_another_deliverys_branch_is_refused_before_pi_runs(self):
+        run = self.turn("--slug", "other", "QA-Engineer", self.h.wt, self.prompt)
+        self.assertEqual((run.code, "not the branch of delivery other" in run.process.stderr, self.pi_ran()),
+                         (2, True, False), run.pin())
+
+    def test_a_detached_head_is_refused_before_pi_runs(self):
+        detached = os.path.join(self.h.root, "wt-detached")
+        self.h.git(self.h.root, "worktree", "add", "-q", "--detach", detached, "origin/next")
+        self.refused("detached", detached, "detached HEAD")
+
+    def test_the_release_branch_in_an_ordinary_worktree_is_refused_before_pi_runs(self):
+        self.h.git(self.h.main_wt, "checkout", "-q", "-b", "spare")  # frees main for another worktree
+        other = os.path.join(self.h.root, "wt-main")
+        self.h.git(self.h.root, "worktree", "add", "-q", other, "main")
+        self.refused("release branch", other, "is on the release branch")
+
+    def test_the_release_worktree_is_refused_even_on_another_branch(self):
+        self.h.git(self.h.main_wt, "checkout", "-q", "-b", "spare")
+        self.refused("release worktree", self.h.main_wt, "is the release worktree")
+
+    def test_the_main_checkout_is_refused_before_pi_runs(self):
+        plain = os.path.join(self.h.home, "Projects", "plain")
+        self.h.git(self.h.home, "clone", "-q", self.h.root, plain)
+        self.h.git(plain, "checkout", "-q", "-b", "feature/x", "origin/next")
+        shutil.copytree(self.h.factory, os.path.join(plain, ".factory"))
+        self.refused("main checkout", plain, "is the main checkout")
+
+    def test_a_slug_or_role_that_starts_with_a_dot_is_refused_before_pi_runs(self):
+        for args in (["--slug", ".."], ["--slug", ".x"], ["--role", ".x"]):
+            run = self.turn(*args, "QA-Engineer", self.h.wt, self.prompt)
+            self.assertEqual((run.code, "must start with" in run.process.stderr, self.pi_ran()), (2, True, False),
+                             " ".join(args) + run.pin())
+
+    def test_the_saved_session_is_the_id_the_turn_was_passed(self):
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt)
+        self.assertEqual(self.saved("x-review.session"), self.pi_argv_session() + "\n", run.pin())
+
+    def test_a_session_with_no_model_turn_is_refused(self):
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_SESSION_TURN="none")
+        self.assertEqual((run.code, os.path.exists(self.work("x-review.session"))), (5, False), run.process.stderr)
+
+    def test_a_session_started_in_another_directory_is_refused_with_its_path(self):
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_SESSION_CWD=self.h.main_wt)
+        self.assertEqual((run.code, "--" in run.process.stderr and "stray" in run.process.stderr,
+                          os.path.exists(self.work("x-review.session"))), (5, True, False), run.process.stderr)
+
+    def test_a_turn_that_left_no_session_is_refused(self):
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_SESSION="none")
+        self.assertEqual((run.code, os.path.exists(self.work("x-review.session"))), (5, False), run.pin())
+
+    def test_a_stopped_turn_keeps_the_exit_code_and_saves_no_session(self):
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_EXIT="124")
+        self.assertEqual((run.code, os.path.exists(self.work("x-review.session"))), (124, False), run.pin())
 
 
 if __name__ == "__main__":

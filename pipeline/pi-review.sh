@@ -3,12 +3,85 @@
 # Usage: pi-review.sh AGENT CWD PROMPT_FILE [SESSION_ID]. Prints the session id, then the reply.
 # The model is the agent definition's, else REVIEW_MODEL's, else the one the project's profile gives a session whose
 # agent file names none (review.agent_model): the profile of CWD, a worktree of the project (profile.sh, profile.py).
+# One command for a whole turn, reviewer or planner (stages/03-open-pr.md):
+#   pi-review.sh --turn [--slug SLUG] [--role ROLE] [--branch BRANCH] [--session SID] AGENT CWD PROMPT_FILE
+# It refuses (exit 2, pi not run) a CWD that is not a linked worktree of the profile's repository, is its release
+# worktree or release branch, or, with a SLUG, is not on the delivery's branch (SLUG, or ending /SLUG, or BRANCH).
+# It runs the turn (the legacy form above) in CWD, checks that the signer's observation (signers/
+# session_observation.py) finds exactly that session under CWD (else exit 5, naming the stray file), and with a SLUG
+# saves the reply as W/SLUG-ROLE.out and the session id as W/SLUG-ROLE.session (ROLE: review by default; rebase for
+# the rebase confirmation; W is the profile's work folder). It ends with the next command. A stopped turn keeps its
+# exit code (124) and saves no session. Without a SLUG (a planner's turn) nothing is saved.
 set -euo pipefail
+HERE=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+turn_refuse() { echo "pi-review --turn: $1" >&2; exit "${2:-2}"; }
+turn() {
+  local slug= role=review branch= sid=
+  while [[ ${1:-} == --* ]]; do
+    [[ $# -ge 2 ]] || turn_refuse "$1 needs a value"
+    case $1 in --slug) slug=$2;; --role) role=$2;; --branch) branch=$2;; --session) sid=$2;; *) turn_refuse "unknown option $1";; esac
+    shift 2
+  done
+  [[ $# -eq 3 ]] || turn_refuse "usage: pi-review.sh --turn [--slug SLUG] [--role ROLE] [--branch BRANCH] [--session SID] AGENT CWD PROMPT_FILE"
+  local agent=$1 cwd=$2 prompt=$3 tok='^[A-Za-z0-9_][A-Za-z0-9._-]*$'
+  [[ -z $slug || $slug =~ $tok ]] || turn_refuse "slug $slug must start with a letter, digit or _, then letters, digits, . _ -"
+  [[ $role =~ $tok ]] || turn_refuse "role $role must start with a letter, digit or _, then letters, digits, . _ -"
+  [[ -f $prompt ]] || turn_refuse "no prompt file $prompt"
+  [[ -d $cwd ]] || turn_refuse "$cwd is not a worktree of the project"
+  cwd=$(cd "$cwd" && pwd -P)
+  local top gitdir common here_branch
+  top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || turn_refuse "$cwd is not a git worktree"
+  [[ $(cd "$top" && pwd -P) == "$cwd" ]] || turn_refuse "$cwd is not the root of a git worktree"
+  . "$HERE/profile.sh"; factory_load "$cwd"
+  gitdir=$(git -C "$cwd" rev-parse --path-format=absolute --git-dir)
+  common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir)
+  [[ $gitdir != "$common" ]] || turn_refuse "$cwd is the main checkout, not a linked worktree of the project"
+  [[ $(cd "$FACTORY_REPOSITORY_RELEASE_WORKTREE" 2>/dev/null && pwd -P) != "$cwd" ]] \
+    || turn_refuse "$cwd is the release worktree"
+  here_branch=$(git -C "$cwd" branch --show-current)
+  [[ -n $here_branch ]] || turn_refuse "$cwd has a detached HEAD, not a delivery branch"
+  [[ $here_branch != "$FACTORY_REPOSITORY_RELEASE_BRANCH" ]] || turn_refuse "$cwd is on the release branch $here_branch"
+  if [[ -n $slug && $here_branch != "$slug" && $here_branch != */"$slug" && $here_branch != "$branch" ]]; then
+    turn_refuse "$cwd is on branch $here_branch, not the branch of delivery $slug (pass --branch if it is)"
+  fi
+  [[ -n $sid ]] || sid=$(python3 -c "import uuid;print(uuid.uuid7())")
+  local out rc=0 W=$FACTORY_PATHS_WORK
+  out=$(mktemp); TURN_OUT=$out; trap 'rm -f -- "$TURN_OUT"' EXIT
+  "$HERE/pi-review.sh" "$agent" "$cwd" "$prompt" "$sid" 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
+  [[ $rc -eq 0 ]] || { [[ -z $slug ]] || { mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; }; exit "$rc"; }
+  python3 -I - "$HERE/../signers/session_observation.py" "$sid" "$cwd" << 'PY' \
+    || { echo "pi-review --turn: session $sid is not the one observed under $cwd" >&2; exit 5; }
+import glob, json, os, re, sys
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import session_observation as so
+sid, cwd = sys.argv[2], sys.argv[3]
+try:
+    so.session_transcript(sid)  # exactly one file, its header binds the id, a model answered
+    paths = glob.glob(os.path.join(glob.escape(so.store_path("pi")), "*", "*_%s.jsonl" % sid))
+    with open(paths[0], encoding="utf-8") as handle:
+        header = json.loads(handle.readline())
+except (ValueError, OSError, IndexError) as error:
+    near = glob.glob(os.path.join(glob.escape(so.store_path("pi")), "*", "*_%s.jsonl" % re.sub(r"[^0-9a-f-]", "", sid)))
+    print("%s; stray session file(s): %s" % (error, ", ".join(near) or "none"), file=sys.stderr)
+    sys.exit(1)
+if os.path.realpath(header.get("cwd") or "") != cwd:
+    print("stray session %s: started in %s, not %s" % (paths[0], header.get("cwd"), cwd), file=sys.stderr)
+    sys.exit(1)
+PY
+  if [[ -n $slug ]]; then
+    mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; printf '%s\n' "$sid" > "$W/$slug-$role.session"
+    echo "saved $W/$slug-$role.out and $W/$slug-$role.session"
+    echo "next: python3 -I $FACTORY_PATHS_LINKS/delivery_status.py --worktree $cwd"
+  else
+    echo "next: session $sid ran in $cwd; pass --slug SLUG to save it with a delivery"
+  fi
+}
+if [[ ${1:-} == --turn ]]; then shift; turn "$@"; exit 0; fi
 agent=$1; cwd=$2; prompt=$3
 sid=${4:-$(python3 -c "import uuid;print(uuid.uuid7())")}
 def="$HOME/.pi/agent/agents/$agent.md"
 [[ -f $def ]] || { echo "unknown agent $agent" >&2; exit 1; }
-. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$cwd"
+. "$HERE/profile.sh"; factory_load "$cwd"
 body=$(mktemp); trap 'rm -f -- "$body"' EXIT
 read -r model tools < <(python3 - "$def" "$body" << 'PY'
 import sys, yaml
