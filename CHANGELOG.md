@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.1.2](https://github.com/baphled/software-factory/compare/v1.1.1...v1.1.2) (2026-12-08)
+
+### Bug Fixes
+
+* **pipeline:** harden the release tool and write the release rules down ([#9](https://github.com/baphled/software-factory/issues/9)) ([2578984](https://github.com/baphled/software-factory/commit/2578984cadcc5f01c08be32ef773bbd368c6fe27))
+* **pipeline:** release a branch whose protection has nothing to lift ([#11](https://github.com/baphled/software-factory/issues/11)) ([c0baa8f](https://github.com/baphled/software-factory/commit/c0baa8f8e106e74350d244fe519aa05904ccc9b6))
+
 ## [1.1.1](https://github.com/baphled/software-factory/compare/v1.1.0...v1.1.1) (2026-12-08)
 
 ### Bug Fixes
