@@ -1,0 +1,32 @@
+# A push to next runs both test commands of README.md on Python 3.14, as ci.yml does for a pull request.
+# A "Test (...)" job that fails here is a red next: next_red.sh stops new deliveries until it is repaired.
+name: ci-next
+on:
+  push:
+    branches: [next]
+permissions:
+  contents: read
+concurrency:
+  group: ci-next-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  signers:
+    name: Test (signers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python3 -B -m unittest discover -s signers -p 'test_*.py'
+  pipeline:
+    name: Test (pipeline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python3 -B -m unittest discover -s pipeline -p 'test_*.py'
