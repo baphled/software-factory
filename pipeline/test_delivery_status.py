@@ -1,0 +1,232 @@
+"""delivery_status.py on the stub harness (test_support.py): from the files of the profile's work folder alone it
+prints, for each delivery that is not finished, `slug<TAB>stage<TAB>next command`; finished ones (the merge is
+recorded: the delivery note of the attempt, or a MERGED line in the attest log) only with --all. It writes
+nothing: the work folder is the same, byte for byte and in modification time, after every run."""
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+
+from test_support import HarnessTest
+import delivery_status
+
+APPROVE = "01a200bb\nWarning: no model matches\n**Verdict: APPROVE.** Nothing to fix.\n"
+REJECT = "01a200bb\nREJECT\nP1 pipeline/x.sh:3 the guard is wrong.\n"
+TIMED_OUT = "REVIEW TIMED OUT after 1500s without a verdict (session s). See review-status.sh.\n"
+
+
+class StatusTest(HarnessTest):
+    def put(self, name, text="x\n"):
+        with open(os.path.join(self.h.pipeline, name), "w") as handle:
+            handle.write(text)
+
+    def deliver(self, slug):
+        folder = os.path.join(self.h.tree, "Metadata", "attempts", slug)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "delivery.json"), "w") as handle:
+            json.dump({"commit": "a" * 40}, handle)
+
+    def status(self, *args):
+        tool = os.path.join(self.h.tool, "pipeline", "delivery_status.py")
+        done = subprocess.run([sys.executable, "-B", "-I", tool, *args], env=self.h.env(), capture_output=True,
+                              text=True, timeout=60)
+        return done.returncode, done.stdout.splitlines(), done.stderr
+
+    def rows(self, *args):
+        code, lines, err = self.status("--worktree", self.h.wt, *args)
+        self.assertEqual((code, err), (0, ""))
+        return [line.split("\t") for line in lines]
+
+    def test_a_folder_with_no_delivery_in_it_says_so(self):
+        self.assertEqual(self.status("--worktree", self.h.wt), (0, ["no deliveries in %s: start one with new-delivery.sh SLUG" % self.h.pipeline], ""))
+
+    def test_a_message_alone_is_ready_to_ship(self):
+        self.put("a-msg.txt")
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "message written"])
+        self.assertIn("ship.sh %s a a-msg.txt SOURCE" % self.h.wt, row[2])
+
+    def test_shipped_with_no_body_or_task_asks_for_them(self):
+        self.put("a-msg.txt")
+        self.put("a-ship.log")
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "shipped; body and task missing"])
+
+    def test_a_body_and_a_task_are_ready_to_open_the_pull_request(self):
+        self.put("a-body.md")
+        self.put("a-task.txt")
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "ready to open the pull request"])
+        self.assertIn("open-pr.sh a %s TITLE BUDGET_MINUTES" % self.h.wt, row[2])
+
+    def test_one_of_the_two_is_not_ready(self):
+        self.put("a-body.md")
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "task missing"])
+
+    def test_a_review_with_no_verdict_points_at_review_status(self):
+        self.put("a-body.md")
+        self.put("a-task.txt")
+        self.put("a-review.out", "01a200bb\nthinking\n")
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "review running"])
+        self.assertIn("review-status.sh a", row[2])
+
+    def test_a_timed_out_review_says_so(self):
+        self.put("a-review.out", TIMED_OUT)
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "review timed out"])
+
+    def test_an_approved_review_is_ready_to_attest_with_the_pull_request_number(self):
+        self.put("a-review.out", APPROVE)
+        self.put("a.num", "7\n")
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "review approved (PR 7)"])
+        self.assertIn("attest.sh %s a 7 SESSION a-findings.json SUMMARY ORACLE a-body.md" % self.h.wt, row[2])
+
+    def test_a_rejected_review_goes_back_to_ship_in_amend_mode(self):
+        self.put("a-review.out", REJECT)
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "review rejected"])
+        self.assertIn("amend", row[2])
+
+    def test_the_newest_review_output_decides(self):
+        self.put("a-review.out", REJECT)
+        self.put("a-rereview.out", APPROVE)
+        os.utime(os.path.join(self.h.pipeline, "a-review.out"), (1, 1))
+        [row] = self.rows()
+        self.assertEqual(row[1], "review approved")
+
+    def test_an_attest_log_with_no_merge_goes_to_wait_merge(self):
+        self.put("a-review.out", APPROVE)
+        self.put("a-attest.log", "admission=failure not yet\n")
+        self.put("a.num", "7\n")
+        [row] = self.rows()
+        self.assertEqual(row[:2], ["a", "attested, not merged (PR 7): admission=failure not yet"])
+        self.assertIn("wait-merge.sh %s 7" % self.h.wt, row[2])
+
+    def test_a_merged_line_in_the_attest_log_finishes_the_delivery(self):
+        self.put("a-attest.log", "admission=success ok\nMERGED " + "b" * 40 + "\n")
+        self.put("live-body.md")
+        self.assertEqual([row[0] for row in self.rows()][:1], ["live"])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged"], ["live", "task missing"]])
+
+    def test_a_delivery_note_in_the_attempts_folder_finishes_the_delivery(self):
+        self.put("a-review.out", APPROVE)
+        self.deliver("a")
+        self.assertEqual(self.rows(), [["(1 finished deliveries not listed; --all lists them)"]])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged"]])
+
+    def attempt(self, name, file="delivery.json"):
+        folder = os.path.join(self.h.tree, "Metadata", "attempts", name)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, file), "w") as handle:
+            handle.write("{}")
+
+    def test_a_delivery_note_under_a_dated_attempt_name_ending_in_the_slug_finishes_the_delivery(self):
+        self.put("a-review.out", APPROVE)
+        self.attempt("2026-11-21-a")
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged"]])
+
+    def test_an_attempt_that_only_ends_like_the_slug_does_not_finish_it(self):
+        self.put("a-review.out", APPROVE)
+        self.attempt("2026-11-21-ba")
+        self.assertEqual([row[1] for row in self.rows("--all")], ["review approved"])
+
+    def test_glob_characters_in_a_slug_match_nothing_else(self):
+        self.put("a*-review.out", APPROVE)
+        self.put("[ab]-review.out", APPROVE)
+        self.attempt("2026-11-21-ab")
+        self.assertEqual(sorted(row[1] for row in self.rows("--all")), ["review approved", "review approved"])
+
+    def test_a_merge_log_holding_a_merged_line_finishes_the_delivery(self):
+        self.put("a-review.out", APPROVE)
+        self.put("a-merge.log", "waiting\nMERGED " + "c" * 40 + "\n")
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged"]])
+
+    def test_a_merge_log_with_no_merged_line_does_not(self):
+        self.put("a-review.out", APPROVE)
+        self.put("a-merge.log", "waiting\n")
+        self.assertEqual([row[1] for row in self.rows("--all")], ["review approved"])
+
+    def test_accept_and_a_verdict_line_count_as_approved(self):
+        for slug, text in (("a", "id\nACCEPT\nAll fine.\n"), ("b", "id\n**ACCEPT** the plan\n"),
+                           ("c", "id\nnotes\nVERDICT: approve\n")):
+            self.put(slug + "-review.out", text)
+        self.assertEqual([row[1] for row in self.rows()], ["review approved"] * 3)
+
+    def age_days(self, name, days):
+        stamp = time.time() - days * 86400
+        os.utime(os.path.join(self.h.pipeline, name), (stamp, stamp))
+
+    def test_rows_waiting_longer_than_the_stale_age_are_stale_and_listed_only_with_all(self):
+        self.put("a-review.out", APPROVE)
+        self.age_days("a-review.out", delivery_status.STALE_DAYS + 1)
+        self.put("b-review.out", APPROVE)
+        self.age_days("b-review.out", delivery_status.STALE_DAYS - 1)
+        self.assertEqual([row[0] for row in self.rows()], ["b", "(1 stale deliveries not listed; --all lists them)"])
+        self.assertEqual([row[1][:5] for row in self.rows("--all")], ["stale", "revie"])
+        self.assertIn("review approved", self.rows("--all")[0][1])
+
+    def test_each_waiting_state_goes_stale(self):
+        for name, text in (("r-review.out", REJECT), ("u-review.out", "id\nthinking\n"), ("m-body.md", "x\n")):
+            self.put(name, text)
+            self.age_days(name, delivery_status.STALE_DAYS + 1)
+        self.assertEqual([row[1][:5] for row in self.rows("--all")], ["stale"] * 3)
+
+    def test_an_attested_delivery_is_stale_only_after_the_longer_age(self):
+        for slug, days in (("a", delivery_status.STALE_DAYS + 1), ("b", delivery_status.ATTESTED_STALE_DAYS + 1)):
+            self.put(slug + "-attest.log", "waiting\n")
+            self.age_days(slug + "-attest.log", days)
+        self.assertEqual([row[1][:5] for row in self.rows("--all")], ["attes", "stale"])
+
+    def test_the_default_hides_finished_ones_and_counts_them(self):
+        self.put("a-attest.log", "MERGED " + "b" * 40 + "\n")
+        self.put("b-msg.txt")
+        _, lines, _ = self.status("--worktree", self.h.wt)
+        self.assertEqual((len(lines), lines[-1]), (2, "(1 finished deliveries not listed; --all lists them)"))
+
+    def test_a_delivery_with_only_its_ship_records_left_is_closed_and_listed_only_with_all(self):
+        self.put("old-records.json")
+        self.put("old-gosec.txt")
+        self.assertEqual(self.rows(), [["(1 finished deliveries not listed; --all lists them)"]])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["old", "closed: only ship records remain"]])
+
+    def test_every_name_a_script_writes_belongs_to_its_slug(self):
+        for name in ("a-body.md", "a-task.txt", "a-review.txt", "a-review.out", "a-copilot.txt", "a.patch", "a.sid",
+                     "a.num", "a-gosec.txt", "a-records.json", "a-ship2.log", "a-rereview2.out", "a-attest2.log",
+                     "a-rebase.out", "a-confirm.log", "a-release.log", "a-findings.json", "a-msg.txt",
+                     "a-rebase.txt"):
+            self.put(name, "" if name.endswith(".out") else "x\n")
+        self.assertEqual([row[0] for row in self.rows("--all")], ["a"])
+
+    def test_each_row_ends_with_the_age_of_its_newest_file(self):
+        self.put("a-msg.txt")
+        os.utime(os.path.join(self.h.pipeline, "a-msg.txt"), (1, 1))
+        self.put("b-msg.txt")
+        self.assertEqual([row[3] for row in self.rows()][1:], ["0h ago"])
+        self.assertEqual(self.rows()[0][3][-5:], "d ago")
+
+    def test_it_writes_nothing_to_the_work_folder(self):
+        self.put("a-body.md")
+        self.put("a-review.out", APPROVE)
+        self.put("b-attest.log", "MERGED x\n")
+
+        def state():
+            return {name: (os.stat(os.path.join(self.h.pipeline, name)).st_mtime_ns,
+                           os.stat(os.path.join(self.h.pipeline, name)).st_size)
+                    for name in sorted(os.listdir(self.h.pipeline))}
+        before = state()
+        self.rows("--all")
+        self.assertEqual(state(), before)
+
+    def test_a_worktree_with_no_profile_is_refused_with_the_loaders_exit(self):
+        code, lines, err = self.status("--worktree", self.h.home)
+        self.assertEqual((code, lines), (4, []))
+        self.assertIn("delivery_status:", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

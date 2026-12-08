@@ -6,7 +6,8 @@ Command: `pipeline/attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY 
 
 ## Inputs
 - Arguments: the worktree at the reviewed head; SLUG; the pull request number; REVIEWER_SESSION, the id in
-  `$W/$K.sid`; FINDINGS, the path of a JSON file (the findings list); SUMMARY and ORACLE, texts (not files):
+  `$W/$K.sid`; FINDINGS, the path of a JSON file (a list of `{id, severity, status}`, as the signer's help says; `[]` from
+  `templates/`); SUMMARY and ORACLE, texts (not files):
   the review's summary and its negative-oracle evidence;
   BODYFILE, the pull request's body file (`$W/$K-body.md`).
 - Files: `<attempts>/SLUG/packet.json` (the delivery note's packet id); both sessions' files under

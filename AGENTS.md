@@ -14,11 +14,11 @@ Every change here is one job in that workspace, made and checked by the stages i
 
 | If | Read |
 |---|---|
-| a change sits uncommitted in a worktree | [01 precheck](stages/01-precheck.md), then [02 ship](stages/02-ship.md) |
+| a delivery is to start, or where one stands | `pipeline/new-delivery.sh SLUG` copies its glue files from `templates/`; `python3 -I pipeline/delivery_status.py [--all]` says its stage and next command |
+| a change sits uncommitted in a worktree | [01 precheck](stages/01-precheck.md), then [02 ship](stages/02-ship.md); `next` red: its repair variable |
 | the branch is pushed; its pull request is to be opened, or its review checked or redone | [03 the pull request and its review](stages/03-open-pr.md) |
 | `next` moved under an approved pull request | [04 rebase confirmation](stages/04-rebase-confirm.md) |
 | the review said APPROVE | [05 attest](stages/05-attest.md) |
-| ship stopped: `next` is red | [02 ship](stages/02-ship.md), its repair variable |
 | the merge wait stopped (exit 2 to 6) | [06 wait for the merge](stages/06-wait-merge.md) |
 | a delivery merged, or a release is due | [07 release](stages/07-release.md) |
 

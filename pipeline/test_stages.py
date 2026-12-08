@@ -28,7 +28,7 @@ ENTRY = os.path.join(ROOT, "AGENTS.md")
 # The page (its file stem) and the step scripts it is the contract of; the first is the page's own.
 PAGES = {
     "01-precheck": ("precheck.sh",),
-    "02-ship": ("ship.sh",),
+    "02-ship": ("ship.sh", "new-delivery.sh"),
     "03-open-pr": ("open-pr.sh", "pi-review.sh", "review-status.sh"),
     "04-rebase-confirm": ("rebase-confirm.sh",),
     "05-attest": ("attest.sh",),
