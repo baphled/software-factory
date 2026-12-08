@@ -2,10 +2,13 @@
 # with --no-ff, lifts main's protection and pushes it; on that push
 # both test commands of README.md run, then semantic-release reads .releaserc.json: it computes the version from
 # the conventional commits, tags, publishes the GitHub release and commits CHANGELOG.md and VERSION. It needs the
-# whole history (fetch-depth 0) and the token kept in the checkout (persist-credentials) to push that commit.
+# whole history (fetch-depth 0) and a token that may push to a main protected against its workflow's own token: the
+# repository secret RELEASE_TOKEN (the owner's credential, which only the owner sets), or the workflow's
+# GITHUB_TOKEN while that secret is not set. No checkout keeps credentials (persist-credentials false in every
+# job): semantic-release gets its token as GITHUB_TOKEN, and nothing else does.
 # semantic-release and its plugins are the exact versions of package.json, and package-lock.json locks every
 # package they pull in: `npm ci` installs from the two files alone, so no transitive version floats in the one job
-# that holds the write token. The test jobs keep no credentials in their checkouts.
+# that holds the token. The test jobs keep none.
 # Only the release job writes; the two test jobs read.
 name: release
 on:
@@ -54,7 +57,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
@@ -62,4 +65,4 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx semantic-release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}

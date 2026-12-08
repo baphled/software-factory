@@ -3,7 +3,9 @@ from a record and the exit codes (ported from the first project's release tool; 
 project's own configuration, the dry run prints what would be merged and pushed, and a forge that cannot protect
 a branch is new here; so is a protection that holds nothing to lift, this repository's own main's shape, which the
 dry run names and the release reads back without a put; and so is a pending record of a release that did not end,
-which refuses a release and a dry run alike).
+which refuses a release and a dry run alike until ``--restore`` puts its protection back and closes it: a restore
+that reads back equal seals the record as restored and renames it off the pending name, one that does not (exit 6)
+leaves it pending).
 
 The wait is driven with an injected sleep and clock and a fake transport that returns pending then completed
 runs, so the polling, the failure conclusion and the timeout are all exercised without real time or signals.
@@ -11,6 +13,7 @@ Dry-run runs the prepare checks over a real temporary record directory and write
 touching protection. ``main`` is driven with ``build_context`` replaced by a context over fakes, so nothing
 reaches GitHub, a real home or a real evidence folder."""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -26,7 +29,7 @@ import release_cut as rc
 import release_git as rgit
 import release_protection as prot
 import release_record as rec
-from release_record import AFTER, BACKUP, SEAL, UNAVAILABLE, read_json
+from release_record import AFTER, BACKUP, LOG, RESTORE, SEAL, UNAVAILABLE, read_json
 from release_transport import ProtectionUnavailable, TransportError
 from test_profile_home import Project
 from test_release_tool_cut import CANDIDATE, UPGRADE, FakeGit, FakeTransport, _backup, context
@@ -266,6 +269,159 @@ class RestoreFromRecordSpec(unittest.TestCase):
             cli.restore_from_record(ctx, self.tmp)
 
 
+class RestorePendingRecordSpec(unittest.TestCase):
+    """--restore of a record still on the pending name, the record of a release that did not end: once the protection
+    reads back equal the record is closed (sealed with the outcome restored, renamed `<day>-release-restored-<sha12>`),
+    so it refuses no longer; a read-back that differs leaves it pending as it was. A record that ended, or was
+    closed already, is restored as before and left as it is."""
+
+    PENDING = "2026-11-29-release-pending-" + TIP[:12]
+    CLOSED = "2026-11-29-release-restored-" + TIP[:12]
+    SEALED = {"record": PENDING, "outcome": "restored"}  # the seal names the record it closed, and what became of it
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.attempts = os.path.join(self.tmp, "attempts")
+
+    def _fresh(self):
+        shutil.rmtree(self.attempts, ignore_errors=True)
+
+    def _pending(self, files=(BACKUP,), body=None):
+        """A pending record as a crash after the lift leaves it, under the attempts folder; each of `files` holds
+        `body`, the strict backup unless given."""
+        path = os.path.join(self.attempts, self.PENDING)
+        os.makedirs(path)
+        for name in files:
+            write_json(os.path.join(path, name), body if body is not None else _backup())
+        return path
+
+    def _closed(self, suffix=""):
+        return os.path.join(self.attempts, self.CLOSED + suffix)
+
+    def _ctx(self, read_back):
+        transport = FakeTransport(read_back=read_back)
+        transport.get_protection = lambda repo, branch: read_back
+        return context(transport, FakeGit(), self.attempts), transport
+
+    def _assert_closed(self, pending, protection, kept, suffix=""):
+        """The pending name is gone; the record is at its restored name with exactly `kept` and the seal, the seal's
+        digests are the files' bytes and it names the pending record and the state of the protection."""
+        self.assertFalse(os.path.exists(pending))
+        closed = self._closed(suffix)
+        self.assertEqual(sorted(os.listdir(closed)), sorted(list(kept) + [SEAL]))
+        self.assertEqual(read_json(closed, SEAL), {"files": self._digests(closed, kept),
+                                                   "observed": dict(self.SEALED, protection=protection),
+                                                   "outcome": "restored"})
+
+    @staticmethod
+    def _digests(record, names):
+        """The sha256 of each of a record's files: what its seal lists."""
+        digests = {}
+        for name in names:
+            with open(os.path.join(record, name), "rb") as handle:
+                digests[name] = hashlib.sha256(handle.read()).hexdigest()
+        return digests
+
+    def _lines(self, record):
+        with open(os.path.join(record, LOG), encoding="utf-8") as handle:
+            return handle.read().splitlines()
+
+    def test_a_pending_record_is_closed_by_a_restore_that_reads_back_equal(self):
+        """The record of a release that did not end: its backup is put back and read back equal, and the record is
+        closed: what was put and what was read back are kept in it, the restore is logged, it is sealed with the
+        outcome restored (the seal of any record: every other file's digest and the observed facts) and renamed
+        `<day>-release-restored-<sha12>`. The line printed names both names."""
+        pending = self._pending()
+        ctx, transport = self._ctx(_backup())
+        self.assertEqual(cli.restore_from_record(ctx, pending),
+                         "protection restored from %s; record closed as %s" % (pending, self._closed()))
+        self.assertEqual([body for _, body in transport.puts], [prot.restore_payload(_backup())])
+        self._assert_closed(pending, "restored", [AFTER, BACKUP, RESTORE, LOG])
+        self.assertEqual((read_json(self._closed(), RESTORE), read_json(self._closed(), AFTER)),
+                         (prot.restore_payload(_backup()), _backup()))
+        self.assertEqual(self._lines(self._closed()), ["2026-11-30T18:00:00Z restored protection; match=True"])
+
+    def test_a_pending_record_whose_log_ends_at_the_lift_keeps_that_line_and_takes_the_restore_s(self):
+        pending = self._pending()
+        with open(os.path.join(pending, LOG), "w", encoding="utf-8") as handle:
+            handle.write("2026-11-29T18:00:01Z lifted protection on main\n")
+        ctx, _ = self._ctx(_backup())
+        cli.restore_from_record(ctx, pending)
+        self.assertEqual(self._lines(self._closed()), ["2026-11-29T18:00:01Z lifted protection on main",
+                                                      "2026-11-30T18:00:00Z restored protection; match=True"])
+
+    def test_a_pending_record_that_does_not_read_back_equal_stays_pending_as_it_was(self):
+        """A read-back that differs in a field, is not a protection body, or cannot be read at all (404): a
+        RestoreMismatch, and the record is left on the pending name, unsealed, with the files it had."""
+        drift = _backup()
+        drift["enforce_admins"] = {"enabled": False}
+        for read_back in (drift, []):
+            with self.subTest(read_back=read_back):
+                self._fresh()
+                pending = self._pending()
+                ctx, _ = self._ctx(read_back)
+                with self.assertRaises(rc.RestoreMismatch):
+                    cli.restore_from_record(ctx, pending)
+                self.assertEqual((sorted(os.listdir(pending)), os.listdir(self.attempts)), ([BACKUP], [self.PENDING]))
+        self._fresh()
+        pending = self._pending()
+        ctx, _ = self._ctx(_backup())
+        ctx.transport.get_protection = mock.Mock(side_effect=ProtectionUnavailable("main: the forge answers 404: x"))
+        with self.assertRaises(rc.RestoreMismatch):
+            cli.restore_from_record(ctx, pending)
+        self.assertEqual((sorted(os.listdir(pending)), os.listdir(self.attempts)), ([BACKUP], [self.PENDING]))
+
+    def test_a_pending_record_with_nothing_to_lift_or_no_protection_is_closed_the_same_way(self):
+        """A backup that held nothing to lift is put back as it was and read back; a record that says the protection
+        was unavailable has nothing to restore, puts nothing and says so. Both are closed, and each seal says which."""
+        pending = self._pending(body=LIGHT)
+        ctx, transport = self._ctx(LIGHT)
+        self.assertEqual(cli.restore_from_record(ctx, pending), "protection restored from %s; record closed as %s"
+                         % (pending, self._closed()))
+        self.assertEqual([body for _, body in transport.puts], [prot.restore_payload(LIGHT)])
+        self._assert_closed(pending, "restored", [AFTER, BACKUP, RESTORE, LOG])
+        self._fresh()
+        pending = self._pending(files=(UNAVAILABLE,), body={"branch": "main", "reason": "main: " + UPGRADE})
+        ctx, transport = self._ctx(_backup())
+        self.assertEqual(cli.restore_from_record(ctx, pending), "nothing to restore from %s: protection was "
+                         "unavailable (main: %s); record closed as %s" % (pending, UPGRADE, self._closed()))
+        self.assertEqual(transport.puts, [])
+        self._assert_closed(pending, "unavailable", [UNAVAILABLE, LOG])
+        self.assertEqual(self._lines(self._closed()), ["2026-11-30T18:00:00Z nothing restored: protection was "
+                                                      "unavailable; the read-back equal check is vacuous (match=True)"])
+
+    def test_a_pending_record_named_with_a_trailing_slash_is_closed_and_a_second_close_of_one_name_is_2(self):
+        """A shell's completion adds the slash: the record is still the one closed. When the restored name is taken
+        already (an earlier close of a record of that day and candidate), that one is kept and this one is `-2`."""
+        pending = self._pending()
+        ctx, _ = self._ctx(_backup())
+        self.assertEqual(cli.restore_from_record(ctx, pending + os.sep), "protection restored from %s; record "
+                         "closed as %s" % (pending, self._closed()))
+        pending = self._pending()
+        ctx, _ = self._ctx(_backup())
+        self.assertEqual(cli.restore_from_record(ctx, pending), "protection restored from %s; record closed as %s"
+                         % (pending, self._closed("-2")))
+        self.assertEqual(sorted(os.listdir(self.attempts)), sorted([self.CLOSED, self.CLOSED + "-2"]))
+
+    def test_a_record_that_ended_or_was_closed_is_restored_and_left_as_it_was(self):
+        """A released record, a failed one and one closed already are sealed: the protection is put back as before,
+        no file of it is written and nothing is renamed."""
+        for name in ("2026-11-29-release-v1.15.0", "2026-11-29-release-failed-" + TIP[:12], self.CLOSED):
+            with self.subTest(name=name):
+                self._fresh()
+                record = os.path.join(self.attempts, name)
+                os.makedirs(record)
+                write_json(os.path.join(record, BACKUP), _backup())
+                write_json(os.path.join(record, SEAL), {"outcome": "sealed before"})
+                ctx, transport = self._ctx(_backup())
+                self.assertEqual(cli.restore_from_record(ctx, record), "protection restored from " + record)
+                self.assertEqual([body for _, body in transport.puts], [prot.restore_payload(_backup())])
+                self.assertEqual((sorted(os.listdir(record)), read_json(record, SEAL)),
+                                 ([BACKUP, SEAL], {"outcome": "sealed before"}))
+                self.assertEqual(os.listdir(self.attempts), [name])
+
+
 def write_json(path, body):
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(body, handle)
@@ -408,6 +564,42 @@ class MainExitSpec(unittest.TestCase):
                 mock.patch.object(cli, "restore_from_record", return_value="restored"):
             self.assertEqual(cli.main(["--restore", "/r"]), 0)
         ctx.git.assert_not_called()
+
+    def test_restore_closes_the_pending_record_that_refused_the_release_and_the_release_goes_on(self):
+        """End to end over the fakes: the pending record refuses the release (exit 2, naming the command); --restore
+        puts its protection back, reads it back equal and closes it (exit 0); the release then proceeds."""
+        pending = os.path.join(self.attempts, "2026-11-29-release-pending-" + TIP[:12])
+        os.makedirs(pending)
+        write_json(os.path.join(pending, BACKUP), _backup())
+        code, _, _, err = self._main([], self._fake(), real=True)
+        self.assertEqual(code, 2)
+        self.assertIn("make release-restore RECORD=" + pending, err)
+        code, _, out, err = self._main(["--restore", pending], self._fake(), real=True)
+        self.assertEqual((code, err), (0, ""))
+        closed = os.path.join(self.attempts, "2026-11-29-release-restored-" + TIP[:12])
+        self.assertEqual(out, "protection restored from %s; record closed as %s\n" % (pending, closed))
+        self.assertEqual(read_json(closed, SEAL)["outcome"], "restored")
+        code, _, out, err = self._main([], self._fake(), real=True)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, "release record: %s\n" % os.path.join(self.attempts, "2026-11-30-release-v1.16.0"))
+        self.assertEqual(sorted(os.listdir(self.attempts)),
+                         sorted([os.path.basename(closed), "2026-11-30-release-failed-" + CANDIDATE[:12],
+                                 "2026-11-30-release-v1.16.0"]))
+
+    def test_restore_of_a_pending_record_that_does_not_read_back_equal_exits_6_and_leaves_it_pending(self):
+        """The record's backup is the strict protection and the forge reads back a lighter one: the restore does not
+        match (exit 6), the record stays pending as it was and goes on refusing the release."""
+        pending = os.path.join(self.attempts, "2026-11-29-release-pending-" + TIP[:12])
+        os.makedirs(pending)
+        write_json(os.path.join(pending, BACKUP), _backup())
+        ctx = self._fake(FakeTransport(backup=LIGHT, read_back=LIGHT))
+        code, _, _, err = self._main(["--restore", pending], ctx, real=True)
+        self.assertEqual(code, 6)
+        self.assertIn("RESTORE MISMATCH (exit 6): restore did not match; first differing field: enforce_admins", err)
+        self.assertEqual((os.listdir(pending), os.listdir(self.attempts)), ([BACKUP], [os.path.basename(pending)]))
+        code, _, _, err = self._main([], ctx, real=True)
+        self.assertEqual(code, 2)
+        self.assertIn("unfinished release: a release that did not end may have left main lifted", err)
 
     def test_a_successful_release_exits_0(self):
         self.assertEqual(self._run(cut_result="/record"), 0)

@@ -193,13 +193,13 @@ def _require_no_pending(ctx, staging):
     """Refuse while a pending record of another release is under the attempts folder, before anything is read: a
     release that did not end (a crash after its lift, which no ``finally`` covers) may have left the release branch
     lifted, and the lifted protection is all this release could read as its own backup. That record holds the true
-    one: ``--restore`` puts it back. The record then stays, and goes on refusing until it is renamed off the
-    pending name."""
+    one: ``--restore`` puts it back, and a restore that reads back equal closes the record (renamed off the pending
+    name, ``release_cli``), after which this refusal no longer applies."""
     found = rec.pending(ctx.attempts, exclude=staging)
     if found:
         raise ReleaseError("unfinished release: a release that did not end may have left %s lifted; put its "
-                           "protection back first: %s. A record so restored then stays, and refuses every release "
-                           "until it is renamed off the pending name"
+                           "protection back first: %s. That command closes the record as restored when the "
+                           "read-back equals the backup, and the release goes on; until then it refuses every release"
                            % (ctx.release_branch, "; ".join("make release-restore RECORD=" + path for path in found)))
 
 
