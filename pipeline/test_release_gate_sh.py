@@ -335,6 +335,19 @@ class ReleaseGateTest(HarnessTest):
                          ["%s-release-failed-%s" % (datetime.now(timezone.utc).strftime("%Y-%m-%d"),
                                                     self.h.git(self.origin, "rev-parse", "refs/heads/next")[:12])])
 
+    def test_a_due_set_with_nothing_releasable_says_so_and_never_runs_the_release_or_prints_the_released_line(self):
+        """The tool's dry run answers "nothing to release" (exit 0) when the range holds no releasable commit: the gate
+        stops there, runs no release and claims none."""
+        clone = os.path.join(self.h.home, "next-mover")
+        self.h.git(clone, "commit", "-q", "--amend", "-m", "chore: the release tool")
+        self.h.git(clone, "push", "-q", "-f", "origin", "next")
+        self.deliver()
+        run = self.gate(self.h.wt)
+        log = os.path.join(self.h.tree, "Metadata", "attempts", "2026-12-07-release-gate")
+        self.assertEqual((run.code, "RELEASED:" in run.stdout, "release gate: nothing to release" in run.stdout,
+                          os.path.exists(os.path.join(log, "release.log")), self.h.git(self.origin, "tag", "-l")),
+                         (0, False, True, False, ""))
+
     def test_nothing_due_exits_zero_after_the_fetch_and_the_check(self):
         self.assertEqual(self.gate(self.h.wt).pin(), NOTHING_DUE)
 

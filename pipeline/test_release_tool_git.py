@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import unittest
 
-from release_git import (ReleaseGitError, Result, git_runner, merge, merge_message, parents, push,
+from release_git import (NothingToMerge, ReleaseGitError, Result, git_runner, merge, merge_message, parents, push,
                          require_candidate, require_originals, require_two_parents, require_worktree)
 
 MESSAGE = merge_message("next", "main")
@@ -177,9 +177,13 @@ class CandidateSpec(_Repo):
         with self.assertRaises(ReleaseGitError):
             require_candidate("0" * 40, self.run, NEXT, MAIN)
 
-    def test_a_candidate_already_on_main_is_refused(self):
-        with self.assertRaises(ReleaseGitError):
+    def test_a_candidate_already_on_main_is_nothing_to_release_still_a_refusal(self):
+        """Already on the release branch: the range holds no commit, so there is nothing to release. It is raised as
+        its own error, one every handler of a git refusal still catches."""
+        with self.assertRaises(NothingToMerge) as caught:
             require_candidate(self.old_main, self.run, NEXT, MAIN)
+        self.assertEqual(str(caught.exception), "candidate is already on " + MAIN + ": " + self.old_main)
+        self.assertTrue(issubclass(NothingToMerge, ReleaseGitError))
 
 
 class WorktreeSpec(_Repo):

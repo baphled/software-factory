@@ -205,6 +205,15 @@ for ((i = 1; i < ${#args[@]}; i++)); do
   [[ ${args[i]} == --append-system-prompt && -f ${args[i + 1]} ]] && cp -- "${args[i + 1]}" "$STUB_STATE/pi.system-prompt"
 done
 printf 'pi %d args; exit %s\n' "$#" "${PI_EXIT:-0}" >> "$STUB_LOG"
+# Like the real pi, a session file under ~/.pi/agent/sessions/<cwd folder>/ with the header (id, cwd) and one assistant
+# turn: only when PI_SESSION=here (the cwd it ran in) or PI_SESSION_CWD names another cwd (a stray session).
+for ((i = 0; i < ${#args[@]} - 1; i++)); do [[ ${args[i]} == --session-id ]] && sid=${args[i + 1]}; done
+if [[ -n ${sid:-} && (${PI_SESSION:-} == here || -n ${PI_SESSION_CWD:-}) ]]; then
+  there=${PI_SESSION_CWD:-$PWD}; dir=$HOME/.pi/agent/sessions/--${there//\//-}--; mkdir -p "$dir"
+  printf '{"type":"session","version":3,"id":"%s","cwd":"%s"}\n' "$sid" "$there" > "$dir/2026-12-08T00-00-00-000Z_$sid.jsonl"
+  [[ ${PI_SESSION_TURN:-} == none ]] || printf '{"type":"message","message":{"role":"assistant","provider":"router","model":"smart"}}\n' \
+    >> "$dir/2026-12-08T00-00-00-000Z_$sid.jsonl"
+fi
 [[ -n ${PI_REPLY:-} ]] && printf '%s\n' "$PI_REPLY"
 exit "${PI_EXIT:-0}"
 '''
@@ -438,6 +447,9 @@ class Harness:
         scripts = os.path.join(self.tool, "pipeline")
         os.makedirs(scripts)
         shutil.copytree(os.path.join(HERE, "testdata"), os.path.join(scripts, "testdata"))
+        shutil.copytree(os.path.join(os.path.dirname(HERE), "templates"), os.path.join(self.tool, "templates"))
+        shutil.copytree(os.path.join(os.path.dirname(HERE), "signers"), os.path.join(self.tool, "signers"),
+                        ignore=shutil.ignore_patterns("test_*", "__pycache__"))
         for name in sorted(os.listdir(HERE)):
             if name.startswith("test_") or name in ("testdata", "__pycache__"):
                 continue

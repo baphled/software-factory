@@ -21,12 +21,15 @@ import shutil
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 import release_cut as rc
 import release_protection as prot
+import release_git as rgit
+import release_record as rec
 from release_cut import (Context, ReleaseError, RestoreMismatch, ci_green, cut, has_releasable, release_contexts,
                          restore)
-from release_git import Result
+from release_git import NothingToMerge, Result
 from release_record import (AFTER, BACKUP, LOG, RESTORE, SEAL, UNAVAILABLE, log, read_json, seal, start)
 from release_transport import ProtectionUnavailable
 from test_release_tool_forge import LIGHT, PR_REQUIRED
@@ -519,10 +522,12 @@ class CutRefusalSpec(_Staged):
         self._refuses(transport, FakeGit(), error=ReleaseError)
         self.assertEqual(transport.puts, [])
 
-    def test_a_candidate_already_on_the_release_branch_is_refused_before_lift(self):
+    def test_a_candidate_already_on_the_release_branch_is_nothing_to_release_before_lift_and_no_record(self):
+        """The candidate is on main already: release_git's NothingToMerge, one of the two nothing-to-release errors;
+        nothing is lifted, and the staging record is removed, so nothing refuses the next release."""
         transport = FakeTransport()
-        self._refuses(transport, FakeGit(on_main=True))  # ReleaseGitError from require_candidate
-        self.assertEqual(transport.puts, [])
+        self._refuses(transport, FakeGit(on_main=True), error=rgit.NothingToMerge)
+        self.assertEqual((transport.puts, os.listdir(self.attempts)), ([], []))
 
     def _refuses_a_worktree(self, git):
         transport = FakeTransport()
@@ -580,11 +585,13 @@ class CutRefusalSpec(_Staged):
         self.assertIn("Build", str(caught.exception))
         self.assertEqual(transport.puts, [])
 
-    def test_a_no_op_release_is_refused_before_lift_and_recorded_failed(self):
+    def test_a_range_with_nothing_releasable_is_nothing_to_release_no_lift_and_no_record(self):
+        """Only docs, chore and test commits since main: nothing is lifted, and the staging record the release
+        started is removed, so no pending record refuses the next release and nothing is named failed (before, both
+        were refusals recorded `-failed-`)."""
         transport = FakeTransport()
-        self._refuses(transport, FakeGit(messages="docs: only\x00chore: nope\x00"), error=ReleaseError)
-        self.assertEqual(transport.puts, [])
-        self.assertEqual(os.listdir(self.attempts), [os.path.basename(self._failed())])
+        self._refuses(transport, FakeGit(messages="docs: only\x00chore: nope\x00"), error=rc.NothingToRelease)
+        self.assertEqual((transport.puts, os.listdir(self.attempts)), ([], []))
 
     def _answers(self, branch, malformed):
         """A transport whose answer for `branch` is `malformed`; the other branch's answer is the fixture's."""
@@ -612,6 +619,48 @@ class CutRefusalSpec(_Staged):
                     names = os.listdir(self.attempts)  # each refusal is a failed record of its own; none replaced
                     self.assertTrue(names and all(name.startswith(os.path.basename(self._failed()))
                                                   for name in names), names)
+
+
+class CutNothingToReleaseSpec(_Staged):
+    """Nothing to release: a range with no commit of a releasable type, or a candidate already on the release branch.
+    Both are one family to the caller (``NOTHING_TO_RELEASE``), keep no record (nothing was read, lifted or pushed)
+    and can be run again; every other refusal of prepare still leaves a failed record."""
+
+    def _nothing(self, **git):
+        with self.assertRaises(rc.NOTHING_TO_RELEASE):
+            cut(self._ctx(FakeTransport(), FakeGit(**git)), CANDIDATE, ASSETS, lambda s: None)
+
+    def test_the_two_errors_are_one_family_and_each_is_still_an_error_of_its_module(self):
+        self.assertEqual(rc.NOTHING_TO_RELEASE, (rc.NothingToRelease, rgit.NothingToMerge))
+        self.assertTrue(issubclass(rc.NothingToRelease, ReleaseError))
+        self.assertTrue(issubclass(rgit.NothingToMerge, rgit.ReleaseGitError))
+
+    def test_nothing_to_release_twice_leaves_no_staging_record_behind_either_time(self):
+        """The pending name is free again: a second run of the same candidate the same day is not refused over a
+        staging directory the first one left."""
+        for _ in range(2):
+            self._nothing(messages="docs: only\x00")
+        self.assertEqual(os.listdir(self.attempts), [])
+
+    def test_a_staging_record_that_cannot_be_removed_is_recorded_failed_like_any_refusal(self):
+        """The removal is the one step that can fail (a full disk): then the error is a refusal, and the record ends
+        `-failed-` as every refusal's does, so it refuses no release."""
+        with mock.patch.object(rec.shutil, "rmtree", side_effect=OSError(28, "No space left on device")), \
+                self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(FakeTransport(), FakeGit(messages="docs: only\x00")), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("nothing to release (nothing releasable in main.." + CANDIDATE + "), but the empty record it "
+                      "started could not be removed", str(caught.exception))
+        self.assertEqual(os.listdir(self.attempts), [os.path.basename(self._failed())])
+        with open(os.path.join(self._failed(), SEAL), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["outcome"], "failed")
+
+    def test_any_other_refusal_of_prepare_still_leaves_a_failed_record(self):
+        """A dirty worktree is a refusal still (release_git's error, not one of the family): recorded failed."""
+        transport, git = FakeTransport(), FakeGit(status=" M README.md")
+        with self.assertRaises(rgit.ReleaseGitError):
+            cut(self._ctx(transport, git), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual((transport.puts, os.listdir(self.attempts)),
+                         ([], [os.path.basename(self._failed())]))
 
 
 class CutAfterLiftSpec(_Staged):

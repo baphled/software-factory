@@ -2,9 +2,10 @@
 # release_gate.sh [WORKTREE] : after a merge, fire the release when a release set is complete on the integration
 # branch and not on the release branch.
 # Runs the release tool (pipeline/release_cli.py) against the release worktree (the profile's
-# repository.release_worktree): a dry run first, then the release. Exits 0 when nothing is due or the release
-# succeeded; otherwise the tool's exit (2 refused, 4 no profile, 6 protection restore mismatch). Every release log
-# goes to <attempts>/<date>-release-gate/. RELEASE_GATE_DRY=1 stops after the dry run.
+# repository.release_worktree): a dry run first, then the release. Exits 0 when nothing is due, when the dry run
+# finds nothing to release, or when the release succeeded; otherwise the tool's exit (2 refused, 4 no profile,
+# 6 protection restore mismatch). Every release log goes to <attempts>/<date>-release-gate/. RELEASE_GATE_DRY=1
+# stops after the dry run.
 # The project is the worktree's profile (profile.sh, profile.py), or the home's when no worktree is given and
 # FACTORY_HOME names one: the repository, the branches and their remote, the evidence folder with its attempts and
 # plans, the release sets file, the release worktree and the scratch folder. attest.sh passes the worktree of the
@@ -49,6 +50,8 @@ release() { python3 -B "$TOOL/pipeline/release_cli.py" --worktree "$MAIN_WT" "$@
 release --dry-run > "$LOG/dry-run.log" 2>&1; rc=$?
 tail -5 "$LOG/dry-run.log"
 [[ $rc -eq 0 ]] || { echo "release gate: dry run refused (exit $rc); see $LOG/dry-run.log" >&2; exit "$rc"; }
+# The tool's dry run answers "nothing to release" (exit 0) when the range holds no releasable commit: stop there.
+grep -q '^release: nothing to release' "$LOG/dry-run.log" && { echo "release gate: nothing to release"; exit 0; }
 [[ ${RELEASE_GATE_DRY:-0} == 1 ]] && { echo "release gate: dry run only (RELEASE_GATE_DRY=1)"; exit 0; }
 release > "$LOG/release.log" 2>&1; rc=$?
 tail -8 "$LOG/release.log"

@@ -815,8 +815,8 @@ class ReviewerIdentityTest(unittest.TestCase):
 
     def test_actor_drops_colons_and_evidence_is_bounded(self):
         models = ["anthropic/" + "m" * 30] * 6
-        identity = pa._reviewer_identity({"actor_id": "user:baphled:plan-reviewer"}, REVIEWER, models)
-        self.assertEqual(identity["actor"], "user.baphled.plan-reviewer")
+        identity = pa._reviewer_identity({"actor_id": "user:someone:plan-reviewer"}, REVIEWER, models)
+        self.assertEqual(identity["actor"], "user.someone.plan-reviewer")
         self.assertEqual(identity["session"], REVIEWER)
         self.assertLessEqual(len(identity["evidence"]), 200)
         self.assertTrue(identity["evidence"].startswith("local pi harness store: session " + REVIEWER))
@@ -824,8 +824,8 @@ class ReviewerIdentityTest(unittest.TestCase):
         self.assertLess(identity["evidence"].count("anthropic/"), len(models))
 
     def test_evidence_without_models_names_the_session_only(self):
-        identity = pa._reviewer_identity({"actor_id": "user:baphled:QA-Engineer"}, REVIEWER, [])
-        self.assertEqual(identity["actor"], "user.baphled.QA-Engineer")
+        identity = pa._reviewer_identity({"actor_id": "user:someone:QA-Engineer"}, REVIEWER, [])
+        self.assertEqual(identity["actor"], "user.someone.QA-Engineer")
         self.assertNotIn("answered by", identity["evidence"])
 
 

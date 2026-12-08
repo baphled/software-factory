@@ -13,6 +13,7 @@ Dry-run runs the prepare checks over a real temporary record directory and write
 touching protection. ``main`` is driven with ``build_context`` replaced by a context over fakes, so nothing
 reaches GitHub, a real home or a real evidence folder."""
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -177,6 +178,16 @@ class DryRunSpec(unittest.TestCase):
         self.assertEqual(read_json(final, BACKUP), LIGHT)
         self.assertEqual(lines[-2:], ["$ git push --no-verify origin <merge>:refs/heads/main", NOTHING_TO_LIFT])
         self.assertEqual(ctx.transport.puts, [])
+
+    def test_a_dry_run_with_nothing_to_release_keeps_no_record(self):
+        """A candidate already on main, or a range with no releasable commit: the dry run has nothing to validate and
+        keeps no record (before, a `-release-dryrun-failed-` one)."""
+        for git in (FakeGit(on_main=True), FakeGit(messages="docs: only\x00")):
+            with self.subTest(git=git.messages, on_main=git.on_main):
+                ctx = self._ctx(git=git)
+                with self.assertRaises(rc.NOTHING_TO_RELEASE):
+                    self._dry(ctx)
+                self.assertEqual((ctx.transport.puts, os.listdir(self.attempts)), ([], []))
 
     def test_a_refused_dry_run_leaves_a_failed_dry_run_record(self):
         with self.assertRaises((rc.ReleaseError, rgit.ReleaseGitError)):
@@ -413,6 +424,68 @@ class RestorePendingRecordSpec(unittest.TestCase):
                          % (pending, self._closed("-2")))
         self.assertEqual(sorted(os.listdir(self.attempts)), sorted([self.CLOSED, self.CLOSED + "-2"]))
 
+    def _bytes(self, record):
+        """Every file of a record with its bytes."""
+        files = {}
+        for name in sorted(os.listdir(record)):
+            with open(os.path.join(record, name), "rb") as handle:
+                files[name] = handle.read()
+        return files
+
+    def test_an_oserror_part_way_through_the_close_leaves_the_record_pending_and_unchanged(self):
+        """The protection was put back and read back equal; then the close fails writing its seal (a full disk). The
+        record is as the crash left it, on the pending name, byte for byte, with no copy beside it, and the error is
+        the OSError's. Before, the files the close wrote first were left in the pending record."""
+        pending = self._pending()
+        with open(os.path.join(pending, LOG), "w", encoding="utf-8") as handle:
+            handle.write("2026-11-29T18:00:01Z lifted protection on main\n")
+        before = self._bytes(pending)
+        real = rec.write_json
+
+        def failing(record, name, body):
+            if name == SEAL:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(record, name, body)
+
+        ctx, transport = self._ctx(_backup())
+        with mock.patch.object(rec, "write_json", failing), self.assertRaises(OSError) as caught:
+            cli.restore_from_record(ctx, pending)
+        self.assertEqual(caught.exception.errno, errno.ENOSPC)
+        # The protection is back:
+        self.assertEqual([body for _, body in transport.puts], [prot.restore_payload(_backup())])
+        self.assertEqual((self._bytes(pending), os.listdir(self.attempts)), (before, [self.PENDING]))
+
+    def test_a_file_of_the_record_that_cannot_be_read_leaves_it_pending_and_unchanged_naming_the_file(self):
+        """The copy the close makes needs every file of the record: one the account cannot read (a stray file of
+        another hand) stops the close before anything is written, and the error names it."""
+        pending = self._pending(files=(BACKUP, "notes.json"))
+        os.chmod(os.path.join(pending, "notes.json"), 0)
+        ctx, transport = self._ctx(_backup())
+        with self.assertRaises(OSError) as caught:
+            cli.restore_from_record(ctx, pending)
+        self.assertIn("notes.json", str(caught.exception))
+        self.assertEqual((sorted(os.listdir(pending)), os.listdir(self.attempts)),
+                         (sorted([BACKUP, "notes.json"]), [self.PENDING]))
+
+    def test_a_folder_that_cannot_be_written_in_leaves_the_record_pending_and_unchanged(self):
+        """The attempts folder read-only: no temporary name can be made beside the record and nothing can be renamed
+        (a real failure, nothing mocked). The protection is back, the record is as it was, and the same command
+        closes it once the folder is writable again."""
+        pending = self._pending()
+        before = self._bytes(pending)
+        os.chmod(self.attempts, 0o500)
+        ctx, transport = self._ctx(_backup())
+        try:
+            with self.assertRaises(OSError):
+                cli.restore_from_record(ctx, pending)
+        finally:
+            os.chmod(self.attempts, 0o700)
+        self.assertEqual([body for _, body in transport.puts], [prot.restore_payload(_backup())])
+        self.assertEqual((self._bytes(pending), os.listdir(self.attempts)), (before, [self.PENDING]))
+        ctx, _ = self._ctx(_backup())
+        self.assertEqual(cli.restore_from_record(ctx, pending),
+                         "protection restored from %s; record closed as %s" % (pending, self._closed()))
+
     def test_a_record_that_ended_or_was_closed_is_restored_and_left_as_it_was(self):
         """A released record, a failed one and one closed already are sealed: the protection is put back as before,
         no file of it is written and nothing is renamed."""
@@ -543,6 +616,34 @@ class MainExitSpec(unittest.TestCase):
                                  "2026-11-30-release-dryrun-failed-" + CANDIDATE[:12]]))
         self.assertEqual(os.listdir(pending), [BACKUP])  # left as it was
 
+    NOTHING = ((FakeGit(on_main=True), "candidate is already on refs/remotes/origin/main: " + CANDIDATE),
+               (FakeGit(messages="docs: only\x00chore: nope\x00"), "nothing releasable in main.." + CANDIDATE))
+
+    def test_nothing_to_release_exits_0_says_so_and_keeps_no_record_in_a_release_and_a_dry_run(self):
+        """A candidate already on main, or a range with no releasable commit: neither is a refusal. The tool says so
+        and exits 0, nothing is lifted, merged or pushed, and no record is kept (none named failed); the dry run
+        likewise, so running either again finds nothing in the way."""
+        for git, reason in self.NOTHING:
+            with self.subTest(reason=reason):
+                for argv in ([], ["--dry-run"]):
+                    ctx = self._fake(git=git)
+                    code, _, out, err = self._main(argv, ctx, real=True)
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertEqual(out, "release: nothing to release: %s\n" % reason)
+                    self.assertEqual((ctx.transport.puts, os.listdir(self.attempts)), ([], []))
+
+    def test_nothing_to_release_from_either_module_is_exit_0_with_its_reason_on_stdout(self):
+        """Only the family exit 0: cut raising either error is not caught as a refusal (exit 2, stderr) and is never
+        a traceback (exit 1)."""
+        for error in (rc.NothingToRelease("nothing releasable in main..x"), rgit.NothingToMerge("already on main")):
+            with self.subTest(error=type(error).__name__):
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.object(cli, "build_context", return_value=self._fake()), \
+                        mock.patch.object(cli.rc, "cut", side_effect=error), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(cli.main([]), 0)
+                self.assertEqual((out.getvalue(), err.getvalue()), ("release: nothing to release: %s\n" % error, ""))
+
     def test_a_drift_in_one_of_the_four_newer_flags_of_a_branch_with_nothing_to_lift_exits_6(self):
         """required_signatures, block_creations, lock_branch and allow_fork_syncing are compared like the other
         flags: for a branch with nothing to lift the read-back is the release's only protection check."""
@@ -594,6 +695,31 @@ class MainExitSpec(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.attempts)),
                          sorted([os.path.basename(closed), "2026-11-30-release-failed-" + CANDIDATE[:12],
                                  "2026-11-30-release-v1.16.0"]))
+
+    def test_a_restore_that_fails_part_way_exits_2_and_the_record_still_refuses_the_release(self):
+        """The close fails writing the seal (exit 2, the OSError's text, no traceback): the record is pending and
+        unchanged, so the release is still refused over it until the same command closes it."""
+        pending = os.path.join(self.attempts, "2026-11-29-release-pending-" + TIP[:12])
+        os.makedirs(pending)
+        write_json(os.path.join(pending, BACKUP), _backup())
+        real = rec.write_json
+
+        def failing(record, name, body):
+            if name == SEAL:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(record, name, body)
+
+        with mock.patch.object(rec, "write_json", failing):
+            code, _, _, err = self._main(["--restore", pending], self._fake(), real=True)
+        self.assertEqual((code, "Traceback" in err), (2, False))
+        self.assertIn("release-restore failed: [Errno 28] No space left on device", err)
+        self.assertEqual((os.listdir(pending), os.listdir(self.attempts)), ([BACKUP], [os.path.basename(pending)]))
+        code, _, _, err = self._main([], self._fake(), real=True)
+        self.assertEqual(code, 2)
+        self.assertIn("make release-restore RECORD=" + pending, err)
+        code, _, out, err = self._main(["--restore", pending], self._fake(), real=True)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("record closed as", out)
 
     def test_restore_of_a_pending_record_that_does_not_read_back_equal_exits_6_and_leaves_it_pending(self):
         """The record's backup is the strict protection and the forge reads back a lighter one: the restore does not
