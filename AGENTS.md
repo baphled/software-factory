@@ -16,7 +16,7 @@ Every change here is one job in that workspace, made and checked by the stages i
 |---|---|
 | a delivery is to start, or where one stands | `pipeline/new-delivery.sh SLUG` copies its glue files from `templates/`; `python3 -I pipeline/delivery_status.py [--all]` says its stage and next command |
 | a change sits uncommitted in a worktree | [01 precheck](stages/01-precheck.md), then [02 ship](stages/02-ship.md); `next` red: its repair variable |
-| the branch is pushed; its pull request is to be opened, or its review checked or redone | [03 the pull request and its review](stages/03-open-pr.md) |
+| the branch is pushed; its pull request, review or a reviewer or planner turn (`pi-review.sh --turn`) is to run | [03 the pull request and its review](stages/03-open-pr.md) |
 | `next` moved under an approved pull request | [04 rebase confirmation](stages/04-rebase-confirm.md) |
 | the review said APPROVE | [05 attest](stages/05-attest.md) |
 | the merge wait stopped (exit 2 to 6) | [06 wait for the merge](stages/06-wait-merge.md) |

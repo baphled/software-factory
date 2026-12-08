@@ -35,3 +35,5 @@ pull requests' files, `.factory`.
 or a finding to fix: change it, stage 02 in `amend` mode, then this again. `review-status.sh KEY` says whether a
 slow review is working, `STALLED?` (no activity for 5 minutes) or finished; `pi-review.sh` exits 124 when the
 review timed out (`REVIEW TIMED OUT ... See review-status.sh`). Exit 4: no profile.
+Another turn (re-review, planner): `pi-review.sh --turn [--slug K] [--role ROLE] AGENT WORKTREE PROMPT` refuses the
+wrong worktree (exit 2) or a stray session (exit 5), saves `$W/$K-ROLE.out` and `.session`, prints the next command.

@@ -35,7 +35,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile  # noqa: E402
 
 SUFFIX = (r"(?:body\.md|task\.txt|findings\.json|msg\.txt|ship\d*\.log|review\.txt|review\d*\.out|rereview\d*\.out"
-          r"|attest\d*\.log|rebase\.(?:out|txt)|confirm\.log|merge\.log|release\.log|copilot\.txt|records\.json|gosec\.txt)")
+          r"|attest\d*\.log|rebase\.(?:out|txt)|confirm\.log|merge\.log|release\.log|copilot\.txt|records\.json|gosec\.txt"
+          r"|plan[a-z-]*\.out|[a-z][a-z0-9-]*\.session)")
 GLUE = re.compile(r"^(?P<slug>.+?)(?:-%s|\.(?:sid|num|patch))$" % SUFFIX)
 REVIEW = re.compile(r"^.+?-(?:re)?review\d*\.out$")
 ATTEST = re.compile(r"^.+?-attest\d*\.log$")
@@ -157,6 +158,8 @@ def stage(work, slug, files, attempts, worktree):
         return "shipped; body and task missing", "write %s-body.md and %s-task.txt" % (slug, slug)
     if slug + "-msg.txt" in files:
         return "message written", "pipeline/ship.sh %s %s %s-msg.txt SOURCE" % (wt, slug, slug)
+    if any(name.startswith(slug + "-plan") and name.endswith(".out") for name in files):
+        return "plan turn saved", "write %s-msg.txt (new-delivery.sh %s), then ship.sh" % (slug, slug)
     return CLOSED, "nothing"
 
 
