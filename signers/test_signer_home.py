@@ -18,7 +18,6 @@ profile it must refuse and name the fix. A few lines of Python stand in for `pyt
 Pi store at the temporary folder and call `attest.main()` with the arguments given.
 """
 import hashlib
-import importlib
 import json
 import os
 import shutil
@@ -42,7 +41,7 @@ TOOL = spec.BASE
 SLUG = spec.IMPORT_VALUES["repository"]["slug"]
 HOME_MODULES = spec.HOME_MODULES
 RUNTIME_FILES = ("signers/attest.py", "signers/plan_approval.py", "signers/session_observation.py",
-                 "runner/common.py", "runner/admit.py", "runner/watchdog.py", "pipeline/profile.py",
+                 "runner/common.py", "pipeline/profile.py",
                  "pipeline/profile.sh", "pipeline/install.sh")
 # The old signer read these beside the script; a file that joins BASE to one of them falls back to the tool's folder.
 OLD_PATHS = ('BASE, "keys"', 'BASE, "config.json"', 'BASE, "trusted-src"', 'BASE, "state"',
@@ -850,89 +849,21 @@ class NoFallbackTest(unittest.TestCase):
         for line in lines:
             self.assertRegex(line, r'harness|store|"%s"' % HARNESS, line)
 
-    def test_admit_and_watchdog_take_the_app_key_from_the_home(self):
-        sys.path.insert(0, os.path.join(TOOL, "runner"))
-        self.addCleanup(sys.path.remove, os.path.join(TOOL, "runner"))
-        for name in ("admit", "watchdog"):
-            with self.subTest(script=name):
-                module = importlib.import_module(name)
-                text = read_bytes(os.path.join(TOOL, "runner", name + ".py")).decode("utf-8")
-                self.assertIn('os.path.join(common.KEYS_DIR, "app.private-key.pem")', text)
-                self.assertNotIn("common.BASE", text)
-                self.assertEqual(module.common.KEYS_DIR, os.path.join(spec.IMPORT_HOME, "keys"))
-
-    def test_the_services_publish_under_the_profiles_context_and_wait_on_its_branch(self):
-        sys.path.insert(0, os.path.join(TOOL, "runner"))
-        self.addCleanup(sys.path.remove, os.path.join(TOOL, "runner"))
-        admit, watchdog = importlib.import_module("admit"), importlib.import_module("watchdog")
-        context, branch = spec.IMPORT_VALUES["checks"]["admission_context"], spec.IMPORT_VALUES["repository"][
-            "integration_branch"]
-        self.assertEqual(admit.STATUS_CONTEXT, context)
-        self.assertEqual(watchdog.STATUS_CONTEXT, context)
-        self.assertEqual(admit.protection_branch(), "/branches/%s/protection" % branch)
-        self.assertEqual(watchdog.open_prs_query(), "/pulls?state=open&base=%s" % branch)
-
-    def test_the_branch_reaches_each_api_path_encoded(self):
-        """A branch is the profile's; in a path segment or a query value every character that would read as
-        structure is encoded, so `release/1.0` or a `#` is one name."""
-        sys.path.insert(0, os.path.join(TOOL, "runner"))
-        self.addCleanup(sys.path.remove, os.path.join(TOOL, "runner"))
-        admit, watchdog = importlib.import_module("admit"), importlib.import_module("watchdog")
-        self.assertEqual(admit.protection_branch("release/1.0#x"), "/branches/release%2F1.0%23x/protection")
-        self.assertEqual(watchdog.open_prs_query("release/1.0#x"), "/pulls?state=open&base=release%2F1.0%23x")
-
-    def test_the_services_refuse_unless_factory_home_names_the_home_however_complete_the_working_folder_s_home(self):
-        """admit.py and watchdog.py hold the App key and import the trusted source: their home is named by
-        FACTORY_HOME and is never taken from the working folder, which is wherever the launcher started them."""
-        tmp = os.path.realpath(tempfile.mkdtemp(prefix="runner-factory-home-test."))
-        self.addCleanup(shutil.rmtree, tmp, True)
-        tool, user_home = os.path.join(tmp, "tool"), os.path.join(tmp, "user-home")
-        os.makedirs(user_home)
-        os.makedirs(os.path.join(tool, "runner"))
-        os.makedirs(os.path.join(tool, "pipeline"))
-        for name in ("common.py", "admit.py", "watchdog.py"):
-            shutil.copy(os.path.join(TOOL, "runner", name), os.path.join(tool, "runner", name))
-        shutil.copy(os.path.join(TOOL, "pipeline", "profile.py"), os.path.join(tool, "pipeline", "profile.py"))
-        # A complete home found from the working folder (0700, ignored, untracked, the profile committed, with
-        # trusted-src a worktree of the project at its origin's branch): not enough.
-        project = spec.fixture.Project(lambda text: spec.fixture.set_key(text, "evidence", "root",
-                                                                        os.path.join(tmp, "evidence")))
-        worktree, home = project.worktree, project.home
-        spec.link_trusted_source(worktree, home, user_home)
-        env = git_env(user_home)
-        for name, args in (("admit.py", ["1"]), ("watchdog.py", [])):
-            script = os.path.join(tool, "runner", name)
-            with self.subTest(script=name, FACTORY_HOME="unset"):
-                run = subprocess.run([sys.executable, "-B", script, *args], cwd=worktree, capture_output=True,
-                                     text=True, env=env, timeout=120)
-                self.assertEqual((run.returncode, run.stdout), (1, ""))
-                self.assertEqual(run.stderr, "%s: FACTORY_HOME is not set; the home of this service is named by that variable "
-                                 "and is never taken from the working folder; set FACTORY_HOME to the project's home "
-                                 "(install.sh --project DIR makes it)\n" % name)
-            with self.subTest(script=name, FACTORY_HOME="set"):
-                run = subprocess.run([sys.executable, "-B", script, *args], cwd=tmp, capture_output=True, text=True,
-                                     env=dict(env, FACTORY_HOME=home), timeout=120)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertNotIn("FACTORY_HOME is not set", run.stderr)  # past the check, even from no repository
-                self.assertIn(os.path.join(home, "config.json"), run.stderr)  # to the first file the home lacks
-        project.remove()
-
-    def test_the_runners_refuse_without_a_home(self):
+    def test_the_shared_module_refuses_without_a_home(self):
+        """A program that imports runner/common.py from no repository, told no home, stops before any key, config or
+        source is read, naming the home and the fix."""
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="runner-home-test."))
         self.addCleanup(shutil.rmtree, tmp, True)
         tool = os.path.join(tmp, "tool")
-        for name in ("common.py", "admit.py", "watchdog.py"):
-            os.makedirs(os.path.join(tool, "runner"), exist_ok=True)
-            shutil.copy(os.path.join(TOOL, "runner", name), os.path.join(tool, "runner", name))
+        os.makedirs(os.path.join(tool, "runner"))
+        shutil.copy(os.path.join(TOOL, "runner", "common.py"), os.path.join(tool, "runner", "common.py"))
         os.makedirs(os.path.join(tool, "pipeline"))
         shutil.copy(os.path.join(TOOL, "pipeline", "profile.py"), os.path.join(tool, "pipeline", "profile.py"))
-        for name, args in (("admit.py", ["1"]), ("watchdog.py", [])):
-            with self.subTest(script=name):
-                run = subprocess.run([sys.executable, "-B", os.path.join(tool, "runner", name), *args],
-                                     cwd=tmp, capture_output=True, text=True, env=git_env(tmp), timeout=120)
-                self.assertEqual((run.returncode, run.stdout), (1, ""))
-                self.assertIn("FACTORY_HOME", run.stderr)
-                self.assertIn("install.sh --project", run.stderr)
+        run = subprocess.run([sys.executable, "-B", os.path.join(tool, "runner", "common.py")], cwd=tmp,
+                             capture_output=True, text=True, env=git_env(tmp), timeout=120)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("FACTORY_HOME", run.stderr)
+        self.assertIn("install.sh --project", run.stderr)
 
 
 class TrackedTest(unittest.TestCase):

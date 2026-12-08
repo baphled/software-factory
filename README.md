@@ -17,7 +17,7 @@ runtime home.
 | `signers/attest.py` | Signs review and execution records for a pull request (`attest.sh` in the pipeline calls it). |
 | `signers/session_observation.py` | Observes agent-harness sessions before anything is signed; rejects an id present in two session files. |
 | `signers/test_session_observation.py` | Specs for the observation; run with the virtualenv Python. |
-| `runner/` | Earlier runner helpers (`admit`, `common`, `watchdog`); each reads the project's profile from its home. |
+| `runner/` | The signer's shared module (`common`); it reads the project's profile from its home. |
 | `app_manifest_flow.py` | One-off flow that registers the GitHub App. |
 | `.releaserc.json`, `.github/workflows/`, `Makefile`, `VERSION`, `CHANGELOG.md` | The factory's own release: `ci.yml` (pull requests to `next`), `ci-next.yml` (pushes to `next`) and `release.yml` (pushes to `main`, where semantic-release computes the version from conventional commits and writes `VERSION` and `CHANGELOG.md`). `make check` runs both test commands; `make release` is the release tool, run by hand from the release worktree (`DRY_RUN=1` only prints; `make release-restore RECORD=` restores a record's protection), and `release_gate.sh` runs the tool after a merge. |
 | `factory.toml` | This repository's own profile. |
