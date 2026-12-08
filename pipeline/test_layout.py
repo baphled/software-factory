@@ -17,6 +17,9 @@ OLD_FOLDER = b'Projects/' + FIRST_PROJECT + b'-admission'
 # agent harness, a harness of three like Pi and OpenCode and named for the tool that writes the store.
 ALLOWED = {b'pipeline/install.sh': 1, b'signers/session_observation.py': 12,
            b'signers/test_session_observation.py': 14}
+# CHANGELOG.md is written by the release bot from the commit subjects of the history, which cannot be rewritten: its
+# lines that name the first project quote commits made before the tool was renamed, and are never counted.
+GENERATED = (b'CHANGELOG.md',)
 TOOL = b'software-factory'
 WORKSPACE = b'Dropbox/software-factory'
 
@@ -44,7 +47,7 @@ class LayoutTest(unittest.TestCase):
         """Every file, read as bytes without regard to case: the lines that name the first project are the allowed
         ones, file by file and count by count. A project's identity is its factory.toml, never a file here."""
         found = {name: sum(1 for line in blob.lower().split(b'\n') if FIRST_PROJECT in line)
-                 for name, blob in self.files() if FIRST_PROJECT in blob.lower()}
+                 for name, blob in self.files() if FIRST_PROJECT in blob.lower() and name not in GENERATED}
         self.assertEqual(found, ALLOWED)
 
     def test_readme_and_entry_file_name_the_tool_its_record_and_the_profile(self):

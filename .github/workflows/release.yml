@@ -1,4 +1,5 @@
-# A push to main is a release. The owner merges next into main with `make release` and pushes it; on that push
+# A push to main is a release. `make release` (the release tool, pipeline/release_cli.py) merges next into main
+# with --no-ff, lifts main's protection and pushes it; on that push
 # both test commands of README.md run, then semantic-release reads .releaserc.json: it computes the version from
 # the conventional commits, tags, publishes the GitHub release and commits CHANGELOG.md and VERSION. It needs the
 # whole history (fetch-depth 0) and the token kept in the checkout (persist-credentials) to push that commit.

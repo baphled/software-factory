@@ -82,8 +82,8 @@ free_disk = {}
 records_env = "SOFTWARE_FACTORY_ADMISSION_RECORDS"  # the variable that names the records file during a push
 push_env = {}                           # variables the project's git hooks expect during a push
 
-[commands.release]                      # run in the release worktree; release_gate.sh runs it once the release
-argv = ["make", "release"]              # tool is its own (job release-tool-extraction); until then it is run by hand
+[commands.release]                      # run by hand in the release worktree: `make release` is the release tool
+argv = ["make", "release"]              # (pipeline/release_cli.py); release_gate.sh calls the tool itself
 log = "release.log"
 output = "tail:8"
 

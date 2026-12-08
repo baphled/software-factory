@@ -1,0 +1,283 @@
+"""Release cut orchestration: prepare, publish and verify a release, and always put the release branch's
+protection back, leaving a sealed evidence record.
+
+The flow is fixed. ``require_worktree`` (release_git) first: the worktree is on the release branch, clean and at
+its remote tip. Prepare then refuses a candidate that is not the live integration tip (the forge's own answer,
+in the profile's repository), whose required checks are not all green, or whose range holds nothing releasable,
+then reads and keeps the release branch's protection backup: it does not lift yet. The required checks are the
+integration branch's live protection minus the profile's admission context (a pull request head carries it, the
+integration tip does not); a forge that cannot protect the branch answers 403 or 404, and the profile's
+``checks.required`` are the required checks instead, which the record says. Likewise a release branch the forge
+cannot protect is released without a lift or a restore, and the record says so. ``cut`` lifts, publishes
+(``--no-ff`` merge, history checks, push), waits for the Release workflow (injected, so the polling lives in the
+CLI), and verifies by observing the ``chore(release)`` bot commit and its tag: the version is read, never
+chosen; a pushed merge with no bot commit is a partial-release failure. Restore, seal and finalize always run
+after the main steps, on success and on any caught failure, so protection is restored and the record sealed on
+every path, including an exception after the lift (for an unprotected release branch the restore's read-back
+equal check is vacuous, and the record logs exactly that). Restore reads the protection back and compares it,
+and a mismatch raises ``RestoreMismatch`` (exit 6), which takes priority over any other failure, even when the
+release itself succeeded.
+
+Every collaborator (the project, the transport, the git runner, the clock and the attempts directory) is
+injected through a ``Context``, so the whole flow is testable with fakes.
+"""
+import dataclasses
+import os
+import re
+
+import release_git as rgit
+import release_protection as prot
+import release_record as rec
+import release_verify
+from release_transport import ProtectionUnavailable
+
+RELEASABLE = ("feat", "fix", "perf", "refactor")
+HEADER = re.compile(r"^([a-z]+)(\([^)]*\))?(!)?:")
+BREAKING = re.compile(r"^BREAKING[ -]CHANGE:", re.M)
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+BOT = re.compile(r"^chore\(release\): ([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)")
+
+
+class ReleaseError(RuntimeError):
+    """A release step that refused: a bad worktree or candidate, red CI, a no-op release or a verification
+    failure."""
+
+
+class RestoreMismatch(RuntimeError):
+    """The protection read back after restore did not match the backup; the overall exit is 6."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Context:
+    """One release's injected collaborators: the project (its profile's repository, checks and evidence), the
+    forge, git, the clock and the attempts folder the record is written under."""
+    repo: str
+    integration_branch: str
+    release_branch: str
+    remote: str
+    attempts: str
+    required: tuple  # checks.required: the contexts required when the forge cannot protect the integration branch
+    pr_only: tuple   # checks.admission_context: left out of the protection's contexts when it lists it
+    transport: object
+    git: object
+    now: object
+
+    @classmethod
+    def from_profile(cls, loaded, transport, git, now):
+        """The context of a loaded profile: its repository, its checks and the folder of its attempts."""
+        repository, evidence, checks = loaded["repository"], loaded["evidence"], loaded["checks"]
+        return cls(repo=repository["slug"], integration_branch=repository["integration_branch"],
+                   release_branch=repository["release_branch"], remote=repository["remote"],
+                   attempts=os.path.join(evidence["root"], evidence["tree"], evidence["attempts"]),
+                   required=tuple(checks["required"]),
+                   pr_only=(checks["admission_context"],) if checks["admission_context"] else (),
+                   transport=transport, git=git, now=now)
+
+    @property
+    def integration_ref(self):
+        return "refs/remotes/%s/%s" % (self.remote, self.integration_branch)
+
+    @property
+    def release_ref(self):
+        return "refs/remotes/%s/%s" % (self.remote, self.release_branch)
+
+
+@dataclasses.dataclass(frozen=True)
+class Prepared:
+    """What prepare found: the protection backup (None when the forge cannot protect the release branch, and
+    then `unavailable` says why), the release branch's tip before the merge and the required checks."""
+    backup: object
+    unavailable: str
+    old_main: str
+    required: list
+
+
+def failing_checks(required, statuses, check_runs):
+    """The required contexts that are not a success; a missing context counts as not success."""
+    state = {s.get("context"): s.get("state") for s in statuses or []}
+    state.update({c.get("name"): c.get("conclusion") for c in check_runs or []})
+    return [name for name in required if state.get(name) != "success"]
+
+
+def ci_green(required, statuses, check_runs):
+    """True iff there is at least one required context and none of them is failing or missing."""
+    return bool(required) and not failing_checks(required, statuses, check_runs)
+
+
+def release_contexts(protection, pr_only):
+    """``protection`` minus the exact ``pr_only`` names; a name the protection does not list leaves nothing out."""
+    return [name for name in protection if name not in pr_only]
+
+
+def _releasable(message):
+    """True iff a full commit message is a releasable type on its first line, or declares a breaking change."""
+    head = message.splitlines()[0] if message else ""
+    match = HEADER.match(head)
+    typed = bool(match) and (bool(match.group(3)) or match.group(1) in RELEASABLE)
+    return typed or bool(BREAKING.search(message))
+
+
+def has_releasable(messages):
+    """True iff any commit message is a releasable conventional type or declares a breaking change."""
+    return any(_releasable(message) for message in messages)
+
+
+def _messages(ctx, old_main, candidate):
+    """The full commit messages in ``old_main..candidate``, null-separated so bodies and footers are kept."""
+    out = ctx.git(["rev-list", "--format=%B%x00", "--no-commit-header", old_main + ".." + candidate])
+    return [message.strip() for message in out.stdout.split("\0") if message.strip()]
+
+
+def required_contexts(ctx, staging):
+    """The contexts the candidate must be green on: the integration branch's live protection minus the admission
+    context; the profile's checks.required when the forge cannot protect the branch. Either way, logged."""
+    try:
+        protection = ctx.transport.get_protection(ctx.repo, ctx.integration_branch)
+    except ProtectionUnavailable as error:
+        required = list(ctx.required)
+        rec.log(staging, "required checks are the profile's [%s]: protection unavailable (%s)"
+                % (", ".join(required) or "none", error), ctx.now())
+        return required
+    contexts = list((protection.get("required_status_checks") or {}).get("contexts") or [])
+    required = release_contexts(contexts, ctx.pr_only)
+    rec.log(staging, "required checks from the protection of %s: [%s]"
+            % (ctx.integration_branch, ", ".join(required) or "none"), ctx.now())
+    return required
+
+
+def protection(ctx, staging):
+    """The release branch's protection (the GET shape) and ''; or None and the reason when the forge cannot
+    protect the branch, which the record then says (protection-unavailable.json)."""
+    try:
+        backup = ctx.transport.get_protection(ctx.repo, ctx.release_branch)
+    except ProtectionUnavailable as error:
+        rec.write_json(staging, rec.UNAVAILABLE, {"branch": ctx.release_branch, "reason": str(error)})
+        rec.log(staging, "protection unavailable (%s): nothing is lifted or restored" % error, ctx.now())
+        return None, str(error)
+    prot.require_restorable(backup)
+    rec.write_json(staging, rec.BACKUP, backup)
+    return backup, ""
+
+
+def prepare(ctx, candidate, staging):
+    """Validate the worktree and the candidate (integration tip, green CI, something releasable) and read the
+    protection backup; no lift."""
+    rgit.require_worktree(ctx.git, ctx.remote, ctx.integration_branch, ctx.release_branch)
+    decision = release_verify.check_candidate(ctx.repo, ctx.integration_branch, candidate, ctx.transport)
+    if not decision.allowed:
+        raise ReleaseError("candidate is not the integration tip: " + decision.reason)
+    rgit.require_candidate(candidate, ctx.git, ctx.integration_ref, ctx.release_ref)
+    required = required_contexts(ctx, staging)
+    statuses = ctx.transport.combined_status(ctx.repo, candidate).get("statuses") or []
+    checks = ctx.transport.check_runs(ctx.repo, candidate)
+    if not ci_green(required, statuses, checks):
+        bad = ", ".join(failing_checks(required, statuses, checks)) or "no required checks configured"
+        raise ReleaseError("candidate not green on required checks [" + bad + "]: " + candidate)
+    old_main = ctx.transport.api(ctx.repo, ctx.release_branch)[1]
+    if not has_releasable(_messages(ctx, old_main, candidate)):
+        raise ReleaseError("nothing releasable in %s..candidate; refusing a no-op release" % ctx.release_branch)
+    backup, unavailable = protection(ctx, staging)
+    rec.log(staging, "prepared candidate " + candidate, ctx.now())
+    return Prepared(backup, unavailable, old_main, required)
+
+
+def lift(ctx, staging, backup, branch=None):
+    """Lift the release branch's protection for the release push; nothing when the forge could not protect it."""
+    branch = branch or ctx.release_branch
+    if backup is None:
+        return
+    ctx.transport.put_protection(ctx.repo, branch, prot.lift_payload(backup))
+    rec.log(staging, "lifted protection on " + branch, ctx.now())
+
+
+def restore(ctx, staging, backup, branch=None):
+    """Restore the backup, read the protection back, compare it and raise ``RestoreMismatch`` on any difference;
+    for a branch the forge could not protect, log that the check is vacuous."""
+    branch = branch or ctx.release_branch
+    if backup is None:
+        rec.log(staging, "nothing restored: protection was unavailable; the read-back equal check is vacuous "
+                "(match=True)", ctx.now())
+        return
+    ctx.transport.put_protection(ctx.repo, branch, prot.restore_payload(backup))
+    after = ctx.transport.get_protection(ctx.repo, branch)
+    rec.write_json(staging, rec.RESTORE, prot.restore_payload(backup))
+    rec.write_json(staging, rec.AFTER, after)
+    matched, field = prot.restored_matches(backup, after)
+    rec.log(staging, "restored protection; match=%s%s" % (matched, "" if matched else " diff=" + field), ctx.now())
+    if not matched:
+        raise RestoreMismatch("protection not restored; first differing field: " + field)
+
+
+def publish(ctx, candidate, staging):
+    """Merge the candidate with ``--no-ff``, check the history and push; returns the merge SHA."""
+    old_main = ctx.transport.api(ctx.repo, ctx.release_branch)[1]
+    merge_sha = rgit.merge(candidate, ctx.git, rgit.merge_message(ctx.integration_branch, ctx.release_branch))
+    rgit.require_two_parents(merge_sha, ctx.git)
+    rgit.require_originals(old_main, candidate, ctx.git)
+    rgit.push(merge_sha, ctx.remote, ctx.release_branch, ctx.git)
+    rec.log(staging, "published merge " + merge_sha, ctx.now())
+    return merge_sha
+
+
+def _git_ok(result, what):
+    if result.returncode != 0:
+        raise ReleaseError(what + " failed: " + (result.stderr or result.stdout))
+    return result.stdout
+
+
+def verify(ctx, expected_assets, staging):
+    """Observe the ``chore(release)`` bot commit and tag; run the post checks. Raises on a partial release."""
+    _git_ok(ctx.git(["fetch", ctx.remote, ctx.release_branch]), "fetch " + ctx.release_branch)
+    match = BOT.match(_git_ok(ctx.git(["log", "-1", "--format=%s", ctx.release_ref]), "log " + ctx.release_ref))
+    if not match:
+        raise ReleaseError("merge pushed but no chore(release) commit on %s: partial release; "
+                           "re-run the Release workflow, then restore, before retrying" % ctx.release_branch)
+    version, tag = match.group(1), "v" + match.group(1)
+    if ctx.transport.tag_sha(ctx.repo, tag) != _git_ok(ctx.git(["rev-parse", ctx.release_ref]),
+                                                       "rev-parse " + ctx.release_ref):
+        raise ReleaseError("tag %s does not point at the release commit" % tag)
+    decision = release_verify.verify_after(ctx.repo, tag, version, expected_assets, ctx.transport)
+    if not decision.allowed:
+        raise ReleaseError("post-release verification failed: " + decision.reason)
+    rec.log(staging, "verified " + tag, ctx.now())
+    return version, tag
+
+
+def _finish(ctx, staging, prepared, candidate, outcome, version):
+    """Always restore (what there is to restore), seal and finalize the record; return (final path, restore error
+    or None). The seal's observed facts say what became of the protection."""
+    restore_error = None
+    state = "not reached"  # prepare refused: nothing was lifted
+    if prepared is not None:
+        try:
+            restore(ctx, staging, prepared.backup)
+            state = "unavailable" if prepared.backup is None else "restored"
+        except RestoreMismatch as error:
+            restore_error, state = error, "mismatch"
+        except Exception as error:  # noqa: BLE001 - still seal and finalize; surface as a mismatch (exit 6)
+            rec.log(staging, "restore FAILED: " + str(error), ctx.now())
+            restore_error, state = RestoreMismatch("restore failed: " + str(error)), "mismatch"
+    rec.seal(staging, {"candidate": candidate, "outcome": outcome, "protection": state}, outcome)
+    final = rec.finalize(staging, "v" + version if version else None, outcome, ctx.now())
+    return final, restore_error
+
+
+def cut(ctx, candidate, expected_assets, wait):
+    """Run the full release and always restore, seal and finalize. Raises on refusal or a restore mismatch."""
+    staging = rec.start(ctx.attempts, candidate[:12], ctx.now())
+    prepared, outcome, version = None, "failed", None
+    try:
+        prepared = prepare(ctx, candidate, staging)
+        lift(ctx, staging, prepared.backup)
+        merge_sha = publish(ctx, candidate, staging)
+        wait(merge_sha)
+        version = verify(ctx, expected_assets, staging)[0]
+        outcome = "released"
+    finally:
+        # Runs on success, on any failure and on an interrupt (BaseException), so protection is always
+        # restored and the record sealed. Re-raising a restore mismatch here deliberately replaces any
+        # in-flight failure, so exit 6 dominates.
+        final, restore_error = _finish(ctx, staging, prepared, candidate, outcome, version)
+        if restore_error is not None:
+            raise restore_error
+    return final

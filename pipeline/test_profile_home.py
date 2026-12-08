@@ -8,6 +8,10 @@ profile and one more file committed, and the home beside them as `install.sh --p
 .gitignore holding `*`, a source.toml naming the commit (pinned, so nothing is fetched). `Project.load()` is the
 loader's own read, with the home given, so FACTORY_HOME in the environment cannot send it elsewhere.
 
+A helper's own main() gives the loader no home, so `HelperTestCase`, the base of those specs, unsets FACTORY_HOME for
+each test's run and restores the caller's value afterwards: the project is read from the home installed beside it,
+never from one exported in the environment.
+
 Nothing here reaches GitHub, the network, a real home or this repository's files.
 """
 import hashlib
@@ -19,6 +23,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import profile
 
@@ -154,6 +159,23 @@ def sha256_of(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+class HelperTestCase(unittest.TestCase):
+    """The base of a spec that runs a helper's main() in this process: the helper's own profile.load(WORKTREE) takes no
+    home, so FACTORY_HOME is unset for each test's run; addCleanup restores the caller's value, so the loader takes the
+    default home (<checkout root>/.factory) of the temporary project and never one exported in the environment (git_env
+    does the same for subprocesses)."""
+
+    def setUp(self):
+        saved = os.environ.pop('FACTORY_HOME', None)
+
+        def restore():
+            if saved is None:
+                os.environ.pop('FACTORY_HOME', None)
+            else:
+                os.environ['FACTORY_HOME'] = saved
+        self.addCleanup(restore)
+
+
 class ProjectTest(unittest.TestCase):
     """The fixture itself: what the helpers' specs rely on."""
 
@@ -194,6 +216,25 @@ class ProjectTest(unittest.TestCase):
             project.load()
         self.assertIn('has no %s at %s' % (PROFILE, project.head), str(raised.exception))
         self.assertIn('add one through the project\'s own review', str(raised.exception))
+
+
+class HelperBaseTest(unittest.TestCase):
+    """The base itself, on which the helpers' specs rely: an exported FACTORY_HOME is unset for the test and restored
+    after it, and none exported stays none."""
+
+    def test_an_exported_home_is_unset_for_the_test_and_restored_after_it(self):
+        class Probe(HelperTestCase):
+            def test_probe(self):
+                self.assertIsNone(os.environ.get('FACTORY_HOME'))  # not assertNotIn: its message prints the environment
+        for exported in ('/nowhere/.factory', None):
+            with self.subTest(exported=exported), mock.patch.dict(os.environ):
+                os.environ.pop('FACTORY_HOME', None)
+                if exported:
+                    os.environ['FACTORY_HOME'] = exported
+                result = unittest.TestResult()
+                Probe('test_probe').run(result)
+                self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+                self.assertEqual(os.environ.get('FACTORY_HOME'), exported)
 
 
 if __name__ == '__main__':
