@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.1.0](https://github.com/baphled/software-factory/compare/v1.0.0...v1.1.0) (2026-12-08)
+
+### Features
+
+* **pipeline:** release tool in the factory, driven by the profile ([#2](https://github.com/baphled/software-factory/issues/2)) ([3861898](https://github.com/baphled/software-factory/commit/3861898f38fe2b8e48eb659d54a8b358f3f44d76))
+
 ## 1.0.0 (2026-12-08)
 
 ### Features
