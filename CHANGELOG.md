@@ -1,0 +1,20 @@
+# Software Factory Changelog
+
+## 1.0.0 (2026-12-08)
+
+### Features
+
+* **pipeline:** add FlowState's profile fixture and pin it to the scripts ([8da7739](https://github.com/baphled/software-factory/commit/8da77391edb7e4b022821f3124ade6101fd38595))
+* **pipeline:** add the project profile loader and its blank fixture ([0d1d585](https://github.com/baphled/software-factory/commit/0d1d585bea97ca282d168ebf9a4c6b6d83854f90))
+* **pipeline:** stop on open review conversations and on a red next ([0e3eca7](https://github.com/baphled/software-factory/commit/0e3eca7c030fac70ab6502eb092ef08b68af19e4))
+* **pipeline:** tell reviewers never to read the runtime home ([b676798](https://github.com/baphled/software-factory/commit/b676798f8b24a53c5010e9a59d3c00c98410ca56))
+* **pipeline:** version the delivery pipeline scripts with tests and an installer ([6609333](https://github.com/baphled/software-factory/commit/660933346e99ed33824050150eefd90729a9d96f))
+* **signers:** add the plan-approval signer and its dedicated key ([b024141](https://github.com/baphled/software-factory/commit/b024141a22c6ad1561a963e9919fa088f279ea56)), references [#515](https://github.com/baphled/software-factory/issues/515)
+* **signers:** read keys, config and trusted source from the project home ([2f72c16](https://github.com/baphled/software-factory/commit/2f72c1650cefa0e434d01ba2dd782470d256a80d))
+* **signers:** sign against the latest origin/next, fetched every time ([c77eb9a](https://github.com/baphled/software-factory/commit/c77eb9a37688c73a6b73f3e09a82177d74cb3e41))
+
+### Bug Fixes
+
+* **pipeline:** keep the FlowState fixture equal to the merged factory.toml ([d9923bd](https://github.com/baphled/software-factory/commit/d9923bd5a0cb3936bd611b391b95c409b31da746)), references [#620](https://github.com/baphled/software-factory/issues/620)
+* **signers:** refuse to sign non-ACCEPT verdicts or unresolved P0-P2 findings; point FLOWSTATE_SRC at a current worktree ([9468dc7](https://github.com/baphled/software-factory/commit/9468dc798b6570af6b688f27b8500f5d7e962d33))
+* **signers:** run the home checks on the signing path and harden install --project ([35b034c](https://github.com/baphled/software-factory/commit/35b034c8b2f92a21b7f0ab90b8b32655828a21df))
