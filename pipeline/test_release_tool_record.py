@@ -1,6 +1,7 @@
 """Behavioural specs for release_record: the staging directory, append-only log, atomic JSON, seal and rename
 (ported from the first project's release tool; the attempts folder is the profile's now, so nothing here reads a
-private configuration, and read_json is new: --restore reads a record back).
+private configuration, and read_json is new: --restore reads a record back; so is pending, the records a
+release refuses over).
 
 Each test works in its own temporary attempts directory with a fixed clock, so the names and timestamps are
 deterministic. The record primitives are what the release tool uses to leave an auditable trail of every
@@ -16,10 +17,16 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
-from release_record import (FAILED, LOG, SEAL, RecordError, finalize, log, read_json, seal, start, write_json)
+from release_record import (FAILED, LOG, SEAL, RecordError, finalize, log, pending, read_json, seal, start,
+                             write_json)
 
 CLOCK = datetime(2026, 11, 30, 14, 5, 9, tzinfo=timezone.utc)
 SHA12 = "9f327ee0ae01"
+# How this workstation's attempts folder named its records on 2026-12-08, none of them pending: a dry run's, a
+# refused dry run's, a refused release's, one renamed by hand, a release's, the gate's log and a delivery's.
+RENAMED = ("2026-12-08-release-dryrun-3861898f38fe", "2026-12-08-release-dryrun-failed-2fa0f8eae571",
+           "2026-12-08-release-failed-22cb290ea1ad", "2026-12-08-release-unsealed-3861898f38fe",
+           "2026-12-08-release-v1.1.1", "2026-12-08-release-gate", "2026-12-08-a-delivery")
 
 
 def _new_attempts(case):
@@ -74,6 +81,41 @@ class StartSpec(unittest.TestCase):
                     start(self.attempts, name, CLOCK)
         self.assertEqual(os.listdir(self.attempts), [])
         self.assertEqual(os.listdir(os.path.dirname(self.attempts)), [os.path.basename(self.attempts)])
+
+
+class PendingSpec(unittest.TestCase):
+    """The records a release refuses over: anything named as ``start`` names a staging directory, which a release
+    that did not end holds (its lift may still be in place). Every name a record ends with, and a delivery's or the
+    gate's folder beside them, is not one."""
+
+    def setUp(self):
+        self.tmp, self.attempts = _new_attempts(self)
+
+    def _record(self, name):
+        path = os.path.join(self.attempts, name)
+        os.makedirs(path)
+        write_json(path, SEAL, {"outcome": "released"})
+        return path
+
+    def test_only_what_start_named_pending_is_pending(self):
+        for name in RENAMED:
+            self._record(name)
+        self.assertEqual(pending(self.attempts), [])
+        staging = start(self.attempts, SHA12, CLOCK)
+        self.assertEqual(pending(self.attempts), [staging])
+
+    def test_the_caller_s_own_staging_directory_is_left_out_and_the_others_are_listed_sorted(self):
+        mine = self._record("2026-11-30-release-pending-" + SHA12)
+        earlier = self._record("2026-11-29-release-pending-000000000000")
+        later = self._record("2026-12-01-release-pending-ffffffffffff")
+        self.assertEqual(pending(self.attempts), [earlier, mine, later])
+        self.assertEqual(pending(self.attempts, exclude=mine), [earlier, later])
+
+    def test_an_entry_of_that_name_counts_whether_a_folder_or_a_file(self):
+        path = os.path.join(self.attempts, "2026-11-29-release-pending-000000000000")
+        with open(path, "w") as handle:
+            handle.write("not a record")
+        self.assertEqual(pending(self.attempts), [path])
 
 
 class LogSpec(unittest.TestCase):

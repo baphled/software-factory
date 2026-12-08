@@ -4,23 +4,30 @@ lift and restore payloads, and compare a restored protection against its backup.
 GitHub's branch-protection GET body and PUT body differ in shape. The GET body wraps flags as
 ``{"enabled": bool}``, carries ``url`` fields, and lists required contexts under both ``contexts`` and a
 ``checks`` array; the PUT body takes plain booleans, a single ``contexts`` list, and an explicit
-``restrictions`` key. ``get_to_put`` converts one to the other. ``lift_payload`` relaxes only the two
-fields the release lift changes (``enforce_admins`` off, ``required_pull_request_reviews`` null);
-``restore_payload`` reproduces the backup unchanged. ``restored_matches`` reduces both bodies to the
-compared fields and names the first that differs. ``require_restorable`` refuses, before any protection is
-lifted, a backup that could not be safely restored. A body in a shape the tool cannot read (a
-``required_status_checks`` or ``required_pull_request_reviews`` that is not an object, a ``contexts`` that is
-not a list of names, a ``checks`` that is not a list of objects) is a ``ProtectionError`` naming the field from
+``restrictions`` key. ``get_to_put`` converts one to the other, with no rule carried as the PUT's null (a
+``required_status_checks`` the GET body omits is a rule that is off; an empty object would turn it on with no
+check). ``lift_payload`` relaxes only the two fields the release lift changes (``enforce_admins`` off,
+``required_pull_request_reviews`` null); ``restore_payload`` reproduces the backup unchanged. ``restored_matches``
+reduces both bodies to the compared fields and names the first that differs. ``require_restorable`` refuses, before
+any protection is lifted, a backup that could not be safely restored; a backup with no review rule and admins not
+enforced (a branch protected against force pushes and deletion only) has ``nothing_to_lift``: the release puts
+nothing for it and reads it back after the release. A body in a shape the tool cannot read (a
+``required_status_checks`` or ``required_pull_request_reviews`` that is not an object or null, a ``contexts`` that
+is not a list of names, a ``checks`` that is not a list of objects) is a ``ProtectionError`` naming the field from
 every reader: the release is refused, naming the branch (release_cut), never a traceback.
 
 The comparison fields are the eight of ``protection_compare.py`` (the standalone comparator) with
-``required_linear_history`` appended, so a change to linear history between lift and restore is detected.
+``required_linear_history`` appended, and the four newer flags GitHub's GET body carries and no PUT of the tool
+sends (``required_signatures``, ``block_creations``, ``lock_branch``, ``allow_fork_syncing``): compared whenever
+either body carries them, a body that omits one reading it as off, as for the other flags. So a release that
+loses one of them (a locked branch the lift unlocked and the restore did not lock again) is a mismatch, not a
+silent exit 0.
 """
 
-# The nine fields the restore check compares, in a fixed order so "first differing field" is well defined.
+# The thirteen fields the restore check compares, in a fixed order so "first differing field" is well defined.
 FIELDS = ("enforce_admins", "required_approving_review_count", "dismiss_stale_reviews", "strict",
           "required_contexts", "allow_force_pushes", "allow_deletions", "required_conversation_resolution",
-          "required_linear_history")
+          "required_linear_history", "required_signatures", "block_creations", "lock_branch", "allow_fork_syncing")
 
 # The exact keys a branch-protection PUT body carries, in order.
 PUT_KEYS = ("required_status_checks", "enforce_admins", "required_pull_request_reviews", "restrictions",
@@ -31,7 +38,9 @@ PUT_KEYS = ("required_status_checks", "enforce_admins", "required_pull_request_r
 REVIEW_KEYS = ("dismiss_stale_reviews", "require_code_owner_reviews", "require_last_push_approval",
                "required_approving_review_count")
 
-REQUIRED_BACKUP_FIELDS = ("required_status_checks", "enforce_admins", "required_pull_request_reviews")
+# The one field a backup must carry: the lift decision reads it, and the forge's GET body always has it for a
+# protected branch. A required_status_checks or a review rule the body omits is a rule that is off.
+REQUIRED_BACKUP_FIELDS = ("enforce_admins",)
 
 
 class ProtectionError(ValueError):
@@ -88,6 +97,15 @@ def required_contexts(body):
     return _contexts(_checks(body))
 
 
+def _checks_put(body):
+    """The PUT ``required_status_checks`` object, or None when the body has no such rule: the PUT's null keeps it
+    off, where an empty object would turn it on with no check."""
+    checks = _checks(body)
+    if body.get("required_status_checks") is None:
+        return None
+    return {"strict": _flag(checks.get("strict")), "contexts": _contexts(checks)}
+
+
 def _reviews_put(body):
     """The PUT ``required_pull_request_reviews`` object, or None; booleans are unwrapped, the count kept."""
     if body.get("required_pull_request_reviews") is None:
@@ -102,9 +120,8 @@ def _reviews_put(body):
 
 def get_to_put(backup):
     """Build a branch-protection PUT body from a GET backup: plain booleans, explicit restrictions, no urls."""
-    checks = _checks(backup)
     return {
-        "required_status_checks": {"strict": _flag(checks.get("strict")), "contexts": _contexts(checks)},
+        "required_status_checks": _checks_put(backup),
         "enforce_admins": _flag(backup.get("enforce_admins")),
         "required_pull_request_reviews": _reviews_put(backup),
         "restrictions": None,
@@ -128,8 +145,18 @@ def restore_payload(backup):
     return get_to_put(backup)
 
 
+def nothing_to_lift(backup):
+    """True iff the backup holds nothing the lift would relax: no pull-request review rule and admins not enforced
+    (a branch protected against force pushes and deletion only). The release puts nothing for it, and reads it
+    back after the release and compares it with the backup, as it does after a restore. A review rule, even one
+    that asks for no approval, or enforced admins keeps the strict model."""
+    if not isinstance(backup, dict):
+        raise ProtectionError("the protection is not an object")
+    return not _reviews(backup) and not _flag(backup.get("enforce_admins"))
+
+
 def _reduce(body):
-    """Reduce either protection shape to the compared fields."""
+    """Reduce either protection shape to the compared fields; the four newer flags are read as the others are."""
     checks, reviews = _checks(body), _reviews(body)
     return {
         "enforce_admins": _flag(body.get("enforce_admins")),
@@ -141,6 +168,10 @@ def _reduce(body):
         "allow_deletions": _flag(body.get("allow_deletions")),
         "required_conversation_resolution": _flag(body.get("required_conversation_resolution")),
         "required_linear_history": _flag(body.get("required_linear_history")),
+        "required_signatures": _flag(body.get("required_signatures")),
+        "block_creations": _flag(body.get("block_creations")),
+        "lock_branch": _flag(body.get("lock_branch")),
+        "allow_fork_syncing": _flag(body.get("allow_fork_syncing")),
     }
 
 
@@ -161,7 +192,9 @@ def restored_matches(backup, after):
 
 
 def require_restorable(backup):
-    """Refuse, before any protection is lifted, a backup that could not be safely restored; else its payload."""
+    """Refuse, before any protection is lifted, a backup that could not be safely restored; else its payload. A
+    required_status_checks or a review rule the backup omits is no rule, not a missing field; a backup with
+    neither a review rule nor enforced admins has nothing to lift (``nothing_to_lift``) and is accepted the same."""
     if not isinstance(backup, dict):
         raise ProtectionError("backup is not an object")
     if not backup:
@@ -169,8 +202,6 @@ def require_restorable(backup):
     for field in REQUIRED_BACKUP_FIELDS:
         if field not in backup:
             raise ProtectionError("backup is missing " + field)
-    if not _flag(backup.get("enforce_admins")):
-        raise ProtectionError("backup is already lifted (enforce_admins off)")
     if backup.get("restrictions") is not None:
         raise ProtectionError("backup carries non-null restrictions")
     return restore_payload(backup)

@@ -1,20 +1,28 @@
 """Release cut orchestration: prepare, publish and verify a release, and always put the release branch's
 protection back, leaving a sealed evidence record.
 
-The flow is fixed. ``require_worktree`` (release_git) first: the worktree is on the release branch, clean and at
-its remote tip. Prepare then refuses a candidate that is not the live integration tip (the forge's own answer,
-in the profile's repository), whose required checks are not all green, or whose range holds nothing releasable,
-then reads and keeps the release branch's protection backup: it does not lift yet. The required checks are the
-integration branch's live protection minus the profile's admission context (a pull request head carries it, the
-integration tip does not); a forge that cannot protect the branch answers 403 or 404, and the profile's
-``checks.required`` are the required checks instead, which the record says. Likewise a release branch the forge
-cannot protect is released without a lift or a restore, and the record says so. A protection the forge answers in
-a shape the tool cannot read is refused, naming the branch. ``cut`` lifts, publishes
-(``--no-ff`` merge, history checks, push), waits for the Release workflow (injected, so the polling lives in the
-CLI), and verifies by observing the ``chore(release)`` bot commit and its tag: the version is read, never
-chosen; a pushed merge with no bot commit is a partial-release failure. Restore, seal and finalize always run
-after the main steps, on success and on any caught failure, so protection is restored and the record sealed on
-every path, including an exception after the lift (for an unprotected release branch the restore's read-back
+The flow is fixed. Prepare refuses first while a pending record of a release that did not end is under the
+attempts folder: a crash after its lift leaves the release branch lifted, and that lifted protection is all this
+release could read as its backup, so nothing is read, lifted or pushed until that record's backup is put back
+(``release_cli.py --restore``). ``require_worktree`` (release_git) then checks that the worktree is on the
+release branch, clean and at its remote tip, and prepare refuses a candidate that is not the live integration tip
+(the forge's own answer, in the profile's repository), whose required checks are not all green, or whose range
+holds nothing releasable, before it reads and keeps the release branch's protection backup: it does not lift yet.
+The required checks are the integration branch's live protection minus the profile's admission context (a pull
+request head carries it, the integration tip does not); a forge that cannot protect the branch answers 403 or
+404, or its protection names no required check, and the profile's ``checks.required`` are the required checks
+instead, which the record says. The second case is intended, and new: before, a protection that named no
+required check refused the release ("no required checks configured"); the profile's list errs toward requiring
+checks. Likewise a release branch the forge cannot protect is released without a lift or a restore, and the
+record says so; one whose protection holds nothing to lift (no review rule, admins not enforced:
+``nothing_to_lift``) is released without a put as well, but its protection is read back after the release and
+compared with the backup.
+A protection the forge answers in a shape the tool cannot read is refused, naming the branch. ``cut`` lifts,
+publishes (``--no-ff`` merge, history checks, push), waits for the Release workflow (injected, so the polling
+lives in the CLI), and verifies by observing the ``chore(release)`` bot commit and its tag: the version is read,
+never chosen; a pushed merge with no bot commit is a partial-release failure. Restore, seal and finalize always
+run after the main steps, on success and on any caught failure, so protection is restored and the record sealed
+on every path, including an exception after the lift (for an unprotected release branch the restore's read-back
 equal check is vacuous, and the record logs exactly that). Restore reads the protection back and compares it,
 and a mismatch raises ``RestoreMismatch`` (exit 6), which takes priority over any other failure, even when the
 release itself succeeded.
@@ -86,7 +94,8 @@ class Context:
 @dataclasses.dataclass(frozen=True)
 class Prepared:
     """What prepare found: the protection backup (None when the forge cannot protect the release branch, and
-    then `unavailable` says why), the release branch's tip before the merge and the required checks."""
+    then `unavailable` says why; otherwise whatever it holds, a rule to lift or nothing to lift), the release
+    branch's tip before the merge and the required checks."""
     backup: object
     unavailable: str
     old_main: str
@@ -129,21 +138,29 @@ def _messages(ctx, old_main, candidate):
     return [message.strip() for message in out.stdout.split("\0") if message.strip()]
 
 
+def _profile_contexts(ctx, staging, why):
+    """The profile's checks.required as the required checks, logged with why the live protection's are not them."""
+    required = list(ctx.required)
+    rec.log(staging, "required checks are the profile's [%s]: %s" % (", ".join(required) or "none", why), ctx.now())
+    return required
+
+
 def required_contexts(ctx, staging):
     """The contexts the candidate must be green on: the integration branch's live protection minus the admission
-    context; the profile's checks.required when the forge cannot protect the branch. Either way, logged. A
-    protection in a shape the tool cannot read is refused, naming the branch."""
+    context; the profile's checks.required when the forge cannot protect the branch, or when its protection names
+    no required check at all (a rule the forge does not have is the profile's to state; intended, and new: it was
+    a refusal, "no required checks configured"). Either way, logged. A protection in a shape the tool cannot read
+    is refused, naming the branch."""
     try:
         protection = ctx.transport.get_protection(ctx.repo, ctx.integration_branch)
     except ProtectionUnavailable as error:
-        required = list(ctx.required)
-        rec.log(staging, "required checks are the profile's [%s]: protection unavailable (%s)"
-                % (", ".join(required) or "none", error), ctx.now())
-        return required
+        return _profile_contexts(ctx, staging, "protection unavailable (%s)" % error)
     try:
         contexts = prot.required_contexts(protection)
     except prot.ProtectionError as error:
         raise ReleaseError("protection of %s: %s" % (ctx.integration_branch, error)) from None
+    if not contexts:
+        return _profile_contexts(ctx, staging, "the protection of %s names no required check" % ctx.integration_branch)
     required = release_contexts(contexts, ctx.pr_only)
     rec.log(staging, "required checks from the protection of %s: [%s]"
             % (ctx.integration_branch, ", ".join(required) or "none"), ctx.now())
@@ -153,7 +170,8 @@ def required_contexts(ctx, staging):
 def protection(ctx, staging):
     """The release branch's protection (the GET shape) and ''; or None and the reason when the forge cannot
     protect the branch, which the record then says (protection-unavailable.json). A backup that could not be
-    safely restored is refused, naming the branch, before anything is lifted."""
+    safely restored is refused, naming the branch, before anything is lifted; one with nothing to lift is kept
+    and named in the log: nothing is put for it, and it is read back after the release."""
     try:
         backup = ctx.transport.get_protection(ctx.repo, ctx.release_branch)
     except ProtectionUnavailable as error:
@@ -165,12 +183,31 @@ def protection(ctx, staging):
     except prot.ProtectionError as error:
         raise ReleaseError("protection of %s: %s" % (ctx.release_branch, error)) from None
     rec.write_json(staging, rec.BACKUP, backup)
+    if prot.nothing_to_lift(backup):
+        rec.log(staging, "protection present, nothing to lift (%s: no review rule, admins not enforced): nothing is "
+                "put; it is read back after the release" % ctx.release_branch, ctx.now())
     return backup, ""
 
 
+def _require_no_pending(ctx, staging):
+    """Refuse while a pending record of another release is under the attempts folder, before anything is read: a
+    release that did not end (a crash after its lift, which no ``finally`` covers) may have left the release branch
+    lifted, and the lifted protection is all this release could read as its own backup. That record holds the true
+    one: ``--restore`` puts it back. The record then stays, and goes on refusing until it is renamed off the
+    pending name."""
+    found = rec.pending(ctx.attempts, exclude=staging)
+    if found:
+        raise ReleaseError("unfinished release: a release that did not end may have left %s lifted; put its "
+                           "protection back first: %s. A record so restored then stays, and refuses every release "
+                           "until it is renamed off the pending name"
+                           % (ctx.release_branch, "; ".join("make release-restore RECORD=" + path for path in found)))
+
+
 def prepare(ctx, candidate, staging):
-    """Validate the worktree and the candidate (integration tip, green CI, something releasable) and read the
-    protection backup; no lift."""
+    """Refuse while a pending record of a release that did not end is under the attempts folder; validate the
+    worktree and the candidate (integration tip, green CI, something releasable) and read the protection backup;
+    no lift."""
+    _require_no_pending(ctx, staging)
     rgit.require_worktree(ctx.git, ctx.remote, ctx.integration_branch, ctx.release_branch)
     decision = release_verify.check_candidate(ctx.repo, ctx.integration_branch, candidate, ctx.transport)
     if not decision.allowed:
@@ -191,30 +228,37 @@ def prepare(ctx, candidate, staging):
 
 
 def lift(ctx, staging, backup, branch=None):
-    """Lift the release branch's protection for the release push; nothing when the forge could not protect it."""
+    """Lift the release branch's protection for the release push; nothing when the forge could not protect it, or
+    when the protection holds nothing to lift."""
     branch = branch or ctx.release_branch
-    if backup is None:
+    if backup is None or prot.nothing_to_lift(backup):
         return
     ctx.transport.put_protection(ctx.repo, branch, prot.lift_payload(backup))
     rec.log(staging, "lifted protection on " + branch, ctx.now())
 
 
 def restore(ctx, staging, backup, branch=None):
-    """Restore the backup, read the protection back, compare it and raise ``RestoreMismatch`` on any difference;
-    for a branch the forge could not protect, log that the check is vacuous."""
+    """Put the backup back (nothing when it held nothing to lift), read the protection back, compare it and raise
+    ``RestoreMismatch`` on any difference; for a branch the forge could not protect, log that the check is
+    vacuous. Returns the record's word for what became of the protection."""
     branch = branch or ctx.release_branch
     if backup is None:
         rec.log(staging, "nothing restored: protection was unavailable; the read-back equal check is vacuous "
                 "(match=True)", ctx.now())
-        return
-    ctx.transport.put_protection(ctx.repo, branch, prot.restore_payload(backup))
+        return "unavailable"
+    if prot.nothing_to_lift(backup):
+        state, line = "nothing to lift", "nothing to lift; protection read back after the release"
+    else:
+        ctx.transport.put_protection(ctx.repo, branch, prot.restore_payload(backup))
+        rec.write_json(staging, rec.RESTORE, prot.restore_payload(backup))
+        state, line = "restored", "restored protection"
     after = ctx.transport.get_protection(ctx.repo, branch)
-    rec.write_json(staging, rec.RESTORE, prot.restore_payload(backup))
     rec.write_json(staging, rec.AFTER, after)
     matched, field = prot.restored_matches(backup, after)
-    rec.log(staging, "restored protection; match=%s%s" % (matched, "" if matched else " diff=" + field), ctx.now())
+    rec.log(staging, "%s; match=%s%s" % (line, matched, "" if matched else " diff=" + field), ctx.now())
     if not matched:
         raise RestoreMismatch("protection not restored; first differing field: " + field)
+    return state
 
 
 def publish(ctx, candidate, staging):
@@ -259,8 +303,7 @@ def _finish(ctx, staging, prepared, candidate, outcome, version):
     state = "not reached"  # prepare refused: nothing was lifted
     if prepared is not None:
         try:
-            restore(ctx, staging, prepared.backup)
-            state = "unavailable" if prepared.backup is None else "restored"
+            state = restore(ctx, staging, prepared.backup)
         except RestoreMismatch as error:
             restore_error, state = error, "mismatch"
         except Exception as error:  # noqa: BLE001 - still seal and finalize; surface as a mismatch (exit 6)
