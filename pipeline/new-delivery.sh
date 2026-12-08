@@ -18,7 +18,9 @@ for name in "${names[@]}"; do
 done
 mkdir -p "$W"
 for name in "${names[@]}"; do
-  cp -n -- "$templates/$name" "$W/$slug-$name"
+  # noclobber, not cp -n: cp -n warns on newer coreutils, and a file made since the check above is never replaced.
+  ( set -o noclobber; cat -- "$templates/$name" > "$W/$slug-$name" ) 2>/dev/null \
+    || { echo "new-delivery: $W/$slug-$name appeared meanwhile; not replaced" >&2; exit 1; }
   echo "made $W/$slug-$name"
 done
 echo "next: fill them in, then ship.sh; delivery_status.py says where $slug stands"
