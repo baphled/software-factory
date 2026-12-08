@@ -67,7 +67,13 @@ python3 -B -m unittest discover -s signers -p 'test_*.py'
 python3 -B -m unittest discover -s pipeline -p 'test_*.py'
 ```
 
+Run them as written: `python3 -m unittest pipeline.<module>` from the repository root resolves `profile` to the standard
+library's module rather than `pipeline/profile.py` and finds no `test_support`, so the specs that import the tool's
+modules by name error; `discover -s pipeline` puts the directory first on the path, where both are found.
+
 The pipeline specs need git, bash, Python 3.14 and PyYAML for the system `python3` (two specs run `pi-review.sh`),
-and nothing else: `gh`, `make`, `go`, `npm`, `systemctl` and the linter are stubs. The signer specs that pin record
-bytes import a project's real signature module: without `SOFTWARE_FACTORY_TRUSTED_SRC` (or a `trusted-src/` beside
-the tool) four modules skip, naming the variable.
+and nothing else: `gh`, `make`, `go`, `npm`, `systemctl` and the linter are stubs. `pipeline/test_blank_profile.py`
+seals every run of a script with the kernel's Landlock (the syscall numbers are those of x86_64, aarch64 and riscv):
+a kernel without it fails the test closed, nothing is skipped, and the CI runner has it. The signer specs that pin
+record bytes import a project's real signature module: without `SOFTWARE_FACTORY_TRUSTED_SRC` (or a `trusted-src/`
+beside the tool) four modules skip, naming the variable.
