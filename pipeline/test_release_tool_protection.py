@@ -7,7 +7,7 @@ so the conversion to a PUT body is exercised against the real shape the release 
 """
 import unittest
 
-from release_protection import (FIELDS, PUT_KEYS, ProtectionError, get_to_put, lift_payload,
+from release_protection import (FIELDS, PUT_KEYS, ProtectionError, get_to_put, lift_payload, required_contexts,
                                         require_restorable, restore_payload, restored_matches)
 
 
@@ -155,6 +155,72 @@ class RequireRestorableSpec(unittest.TestCase):
     def test_the_compared_fields_are_fixed_and_ordered(self):
         self.assertEqual(FIELDS[4], "required_contexts")
         self.assertEqual(FIELDS[-1], "required_linear_history")
+
+
+class MalformedSpec(unittest.TestCase):
+    """A protection body in a shape the tool cannot read (a required_status_checks or a reviews rule that is not
+    an object, a contexts list that is a string, a checks list of strings): every reader refuses it as a
+    ProtectionError naming the field, never an AttributeError; a read-back in such a shape differs in that field."""
+
+    def _malformed(self, where="required_status_checks"):
+        bodies = []
+        for value in ("Build", ["Build"], 1, True):
+            body = _get_body()
+            body[where] = value
+            bodies.append(body)
+        if where == "required_status_checks":
+            for value in ("Build", "Build,Lint & Format"):  # one string where a list of names is due
+                body = _get_body()
+                body[where]["contexts"] = value
+                bodies.append(body)
+            for value in (["Build"], "Build"):  # not a list of objects
+                body = _get_body()
+                body[where]["checks"] = value
+                bodies.append(body)
+        return bodies
+
+    def test_a_status_checks_that_is_not_an_object_is_refused_by_every_builder(self):
+        for body in self._malformed():
+            for build in (get_to_put, lift_payload, restore_payload, require_restorable):
+                with self.subTest(build=build.__name__, checks=body["required_status_checks"]), \
+                        self.assertRaises(ProtectionError) as caught:
+                    build(body)
+                self.assertIn("required_status_checks", str(caught.exception))
+
+    def test_a_reviews_rule_that_is_not_an_object_is_refused_never_dropped(self):
+        """A restore built from such a backup would drop the reviews: it is refused before any lift instead."""
+        for body in self._malformed("required_pull_request_reviews"):
+            for build in (restore_payload, require_restorable):
+                with self.subTest(build=build.__name__, reviews=body["required_pull_request_reviews"]), \
+                        self.assertRaises(ProtectionError) as caught:
+                    build(body)
+                self.assertIn("required_pull_request_reviews", str(caught.exception))
+
+    def test_a_read_back_in_such_a_shape_differs_in_that_field(self):
+        for body in self._malformed() + self._malformed("required_pull_request_reviews"):
+            matched, field = restored_matches(_get_body(), body)
+            self.assertFalse(matched)
+            self.assertIn(field.split(" is ")[0], ("required_status_checks", "required_pull_request_reviews",
+                                                   "required_status_checks.contexts", "required_status_checks.checks"))
+
+    def test_a_none_checks_or_reviews_rule_is_no_rule_not_a_malformed_one(self):
+        body = _get_body()
+        body["required_status_checks"], body["required_pull_request_reviews"] = None, None
+        self.assertEqual(get_to_put(body)["required_status_checks"], {"strict": False, "contexts": []})
+        self.assertIsNone(get_to_put(body)["required_pull_request_reviews"])
+
+    def test_the_contexts_of_a_protection_are_read_for_the_integration_branch(self):
+        self.assertEqual(required_contexts(_get_body()), ["Build", "Lint & Format"])
+        self.assertEqual(required_contexts({"required_status_checks": None}), [])
+        with self.assertRaises(ProtectionError):
+            required_contexts({"required_status_checks": "Build"})
+
+    def test_a_body_that_is_not_an_object_is_refused_the_same_way(self):
+        """The transport answers objects only; a fake or a later transport may not, and no reader may traceback."""
+        for body in ([], None, "protection"):
+            with self.subTest(body=body), self.assertRaises(ProtectionError) as caught:
+                required_contexts(body)
+            self.assertIn("not an object", str(caught.exception))
 
 
 if __name__ == "__main__":

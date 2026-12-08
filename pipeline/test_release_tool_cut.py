@@ -402,6 +402,33 @@ class CutRefusalSpec(_Staged):
         self.assertEqual(transport.puts, [])
         self.assertEqual(os.listdir(self.attempts), [os.path.basename(self._failed())])
 
+    def _answers(self, branch, malformed):
+        """A transport whose answer for `branch` is `malformed`; the other branch's answer is the fixture's."""
+        transport = FakeTransport()
+        answers = {"next": {"required_status_checks": {"contexts": ["Build"]}}, "main": _backup()}
+        answers[branch] = malformed
+        transport.get_protection = lambda repo, asked: dict(answers[asked])
+        return transport
+
+    def test_a_protection_the_forge_answers_in_a_shape_the_tool_cannot_read_is_refused_naming_the_branch(self):
+        """A required_status_checks that is not an object (or whose lists are not lists) on either branch, or a
+        reviews rule on the release branch that is not one: a refusal naming the branch, before any lift (a
+        restore built from it would have dropped the reviews), never an AttributeError."""
+        not_an_object = ({"required_status_checks": "Build"}, {"required_status_checks": ["Build"]},
+                         {"required_status_checks": {"contexts": "Build"}},
+                         {"required_status_checks": {"checks": ["Build"]}})
+        for branch in ("next", "main"):
+            for malformed in not_an_object + (({"required_pull_request_reviews": ["none"]},) if branch == "main" else ()):
+                with self.subTest(branch=branch, malformed=malformed):
+                    transport = self._answers(branch, malformed)
+                    with self.assertRaises(ReleaseError) as caught:
+                        cut(self._ctx(transport, FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+                    self.assertIn("protection of " + branch + ": ", str(caught.exception))
+                    self.assertEqual(transport.puts, [])
+                    names = os.listdir(self.attempts)  # each refusal is a failed record of its own; none replaced
+                    self.assertTrue(names and all(name.startswith(os.path.basename(self._failed()))
+                                                  for name in names), names)
+
 
 class CutAfterLiftSpec(_Staged):
     """Refusals after the lift must still restore and record failed."""

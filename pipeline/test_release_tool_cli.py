@@ -213,6 +213,14 @@ class RestoreFromRecordSpec(unittest.TestCase):
             cli.restore_from_record(ctx, self.tmp)
         self.assertEqual(transport.puts, [])
 
+    def test_a_backup_in_a_shape_the_tool_cannot_read_is_refused_before_any_put(self):
+        write_json(os.path.join(self.tmp, BACKUP), dict(_backup(), required_status_checks="Build"))
+        ctx, transport = self._ctx(_backup())
+        with self.assertRaises(cli.prot.ProtectionError) as caught:
+            cli.restore_from_record(ctx, self.tmp)
+        self.assertIn("protection of main: required_status_checks is not an object", str(caught.exception))
+        self.assertEqual(transport.puts, [])
+
     def test_a_read_back_that_is_not_a_protection_body_is_a_mismatch(self):
         ctx, transport = self._ctx([])
         transport.get_protection = lambda repo, branch: []
@@ -362,6 +370,35 @@ class MainExitSpec(unittest.TestCase):
         self.assertIn("release refused: " + os.path.join(self.tmp, ".releaserc.json")
                       + " cannot be read as a release configuration: ", err.getvalue())
         cut.assert_not_called()
+
+    def test_a_protection_the_forge_answers_in_a_shape_the_tool_cannot_read_exits_2_naming_the_branch(self):
+        """Not a traceback (exit 1), and never a lift: the refusal names the branch and the record is sealed failed."""
+        not_an_object = {"required_status_checks": "Build"}
+        for branch, malformed in (("next", not_an_object), ("main", not_an_object),
+                                  ("main", {"required_pull_request_reviews": ["none"]})):
+            with self.subTest(branch=branch, malformed=malformed):
+                answers = {"next": {"required_status_checks": {"contexts": ["Build"]}}, "main": _backup()}
+                answers[branch] = malformed
+                transport = FakeTransport()
+                transport.get_protection = lambda repo, asked: dict(answers[asked])
+                code, _, _, err = self._main([], self._fake(transport=transport), real=True)
+                self.assertEqual(code, 2, err)
+                self.assertIn("release refused: protection of %s: " % branch, err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(self.transport.puts, [])
+                names = os.listdir(self.attempts)  # each refusal is a failed record of its own; none replaced
+                self.assertTrue(names and all(name.startswith("2026-11-30-release-failed-" + CANDIDATE[:12])
+                                              for name in names), names)
+
+    def test_restore_of_a_backup_in_a_shape_the_tool_cannot_read_exits_2_not_a_traceback(self):
+        write_json(os.path.join(self.tmp, "protection-backup.json"), dict(_backup(), required_status_checks="Build"))
+        with mock.patch.object(cli, "build_context", return_value=self._fake()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = cli.main(["--restore", self.tmp])
+        self.assertEqual(code, 2)
+        self.assertIn("release-restore failed: protection of main: required_status_checks is not an object",
+                      err.getvalue())
+        self.assertEqual(self.transport.puts, [])
 
 
 class BuildContextSpec(unittest.TestCase):

@@ -9,8 +9,9 @@ refused release of the same candidate already left one that day: no record is ev
 the staging directory and refuses one that exists (an unfinished or running release of the same candidate holds
 it), ``log`` appends a UTC-stamped line to ``release.out``, ``write_json`` writes an owner-only JSON file
 atomically (temp file then rename), ``seal`` writes ``seal.json`` with the sha256 of every other file plus the
-observed facts and the outcome, and ``finalize`` renames the directory. The file names of the protection bodies
-are the record's contract with ``release_cli.py --restore``, which reads the backup back.
+observed facts and the outcome, and ``finalize`` renames the directory. Every file of a record is 0600 and its
+folder 0700, whatever the umask: the record is the owner's alone. The file names of the protection bodies are the
+record's contract with ``release_cli.py --restore``, which reads the backup back.
 """
 import hashlib
 import json
@@ -48,10 +49,23 @@ def start(attempts, sha12, now):
     return path
 
 
+def _create_private(path, flags):
+    """Open (making when missing) a file only its owner may read or write: made 0600, and made 0600 again whatever
+    the umask or an earlier hand gave, so every file of a record is 0600. Returns the descriptor."""
+    descriptor = os.open(path, flags | os.O_CREAT, 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+    except BaseException:  # nothing is left open behind the failure
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
 def log(staging, message, now):
-    """Append one UTC ISO-8601 timestamped line to the record's append-only log."""
+    """Append one UTC ISO-8601 timestamped line to the record's append-only log (0600, see ``_create_private``)."""
     line = now.strftime("%Y-%m-%dT%H:%M:%SZ") + " " + message + "\n"
-    with open(os.path.join(staging, LOG), "a", encoding="utf-8") as handle:
+    with os.fdopen(_create_private(os.path.join(staging, LOG), os.O_WRONLY | os.O_APPEND), "a", encoding="utf-8") \
+            as handle:
         handle.write(line)
 
 
@@ -60,8 +74,7 @@ def write_json(staging, name, obj):
     path = os.path.join(staging, name)
     tmp = path + ".tmp"
     data = json.dumps(obj, indent=2, sort_keys=True).encode("utf-8")
-    descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "wb") as handle:
+    with os.fdopen(_create_private(tmp, os.O_WRONLY | os.O_TRUNC), "wb") as handle:
         handle.write(data)
     os.replace(tmp, path)
 

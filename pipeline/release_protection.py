@@ -8,7 +8,10 @@ GitHub's branch-protection GET body and PUT body differ in shape. The GET body w
 fields the release lift changes (``enforce_admins`` off, ``required_pull_request_reviews`` null);
 ``restore_payload`` reproduces the backup unchanged. ``restored_matches`` reduces both bodies to the
 compared fields and names the first that differs. ``require_restorable`` refuses, before any protection is
-lifted, a backup that could not be safely restored.
+lifted, a backup that could not be safely restored. A body in a shape the tool cannot read (a
+``required_status_checks`` or ``required_pull_request_reviews`` that is not an object, a ``contexts`` that is
+not a list of names, a ``checks`` that is not a list of objects) is a ``ProtectionError`` naming the field from
+every reader: the release is refused, naming the branch (release_cut), never a traceback.
 
 The comparison fields are the eight of ``protection_compare.py`` (the standalone comparator) with
 ``required_linear_history`` appended, so a change to linear history between lift and restore is detected.
@@ -42,31 +45,68 @@ def _flag(value):
     return bool(value)
 
 
-def _contexts(checks):
-    """The sorted union of the ``contexts`` list and the contexts named in the ``checks`` array."""
-    contexts = set(checks.get("contexts") or [])
-    contexts |= {c.get("context") for c in checks.get("checks") or [] if isinstance(c, dict) and c.get("context")}
-    return sorted(contexts)
+def _checks(body):
+    """The ``required_status_checks`` object of a protection body, or {} when there is none. Anything but null or
+    an object is a ProtectionError naming the field: a body the tool cannot read is refused, never guessed at."""
+    checks = body.get("required_status_checks")
+    if checks is None:
+        return {}
+    if not isinstance(checks, dict):
+        raise ProtectionError("required_status_checks is not an object")
+    return checks
 
 
-def _reviews_put(reviews):
-    """The PUT ``required_pull_request_reviews`` object, or None; booleans are unwrapped, the count kept."""
+def _reviews(body):
+    """The ``required_pull_request_reviews`` object of a protection body, or {} when there is none; anything but
+    null or an object is a ProtectionError (a restore built without the reviews would drop them)."""
+    reviews = body.get("required_pull_request_reviews")
+    if reviews is None:
+        return {}
     if not isinstance(reviews, dict):
+        raise ProtectionError("required_pull_request_reviews is not an object")
+    return reviews
+
+
+def _contexts(checks):
+    """The sorted union of the ``contexts`` list and the contexts named in the ``checks`` array; a ``contexts``
+    that is not a list of names, or a ``checks`` that is not a list of objects, is a ProtectionError."""
+    contexts, listed = checks.get("contexts"), checks.get("checks")
+    if contexts is not None and not (isinstance(contexts, list) and all(isinstance(c, str) for c in contexts)):
+        raise ProtectionError("required_status_checks.contexts is not a list of context names")
+    if listed is not None and not (isinstance(listed, list) and all(isinstance(c, dict) for c in listed)):
+        raise ProtectionError("required_status_checks.checks is not a list of checks")
+    names = set(contexts or [])
+    names |= {c["context"] for c in listed or [] if c.get("context")}
+    return sorted(names)
+
+
+def required_contexts(body):
+    """The contexts a protection's ``required_status_checks`` names: what the integration branch requires. A body
+    in a shape the tool cannot read, or not an object at all, is a ProtectionError."""
+    if not isinstance(body, dict):
+        raise ProtectionError("the protection is not an object")
+    return _contexts(_checks(body))
+
+
+def _reviews_put(body):
+    """The PUT ``required_pull_request_reviews`` object, or None; booleans are unwrapped, the count kept."""
+    if body.get("required_pull_request_reviews") is None:
         return None
-    body = {key: reviews[key] for key in REVIEW_KEYS if key in reviews}
+    reviews = _reviews(body)
+    out = {key: reviews[key] for key in REVIEW_KEYS if key in reviews}
     for key in ("dismiss_stale_reviews", "require_code_owner_reviews", "require_last_push_approval"):
-        if key in body:
-            body[key] = _flag(body[key])
-    return body
+        if key in out:
+            out[key] = _flag(out[key])
+    return out
 
 
 def get_to_put(backup):
     """Build a branch-protection PUT body from a GET backup: plain booleans, explicit restrictions, no urls."""
-    checks = backup.get("required_status_checks") or {}
+    checks = _checks(backup)
     return {
         "required_status_checks": {"strict": _flag(checks.get("strict")), "contexts": _contexts(checks)},
         "enforce_admins": _flag(backup.get("enforce_admins")),
-        "required_pull_request_reviews": _reviews_put(backup.get("required_pull_request_reviews")),
+        "required_pull_request_reviews": _reviews_put(backup),
         "restrictions": None,
         "allow_force_pushes": _flag(backup.get("allow_force_pushes")),
         "allow_deletions": _flag(backup.get("allow_deletions")),
@@ -90,8 +130,7 @@ def restore_payload(backup):
 
 def _reduce(body):
     """Reduce either protection shape to the compared fields."""
-    checks = body.get("required_status_checks") or {}
-    reviews = body.get("required_pull_request_reviews") or {}
+    checks, reviews = _checks(body), _reviews(body)
     return {
         "enforce_admins": _flag(body.get("enforce_admins")),
         "required_approving_review_count": reviews.get("required_approving_review_count"),
@@ -107,10 +146,14 @@ def _reduce(body):
 
 def restored_matches(backup, after):
     """Compare the restored protection with its backup; return (True, '') or (False, first differing field). A body
-    that is not a protection object differs in every field: 'body' is named."""
+    that is not a protection object differs in every field: 'body' is named; one in a shape the tool cannot read
+    differs in the field it cannot read."""
     if not isinstance(backup, dict) or not isinstance(after, dict):
         return (False, "body")
-    want, got = _reduce(backup), _reduce(after)
+    try:
+        want, got = _reduce(backup), _reduce(after)
+    except ProtectionError as error:
+        return (False, str(error))
     for field in FIELDS:
         if want[field] != got[field]:
             return (False, field)
