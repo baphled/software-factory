@@ -6,7 +6,8 @@
 # copy of it (no backups). Per-PR state and one-off wrappers in that directory are never touched.
 # One-time move: the scripts used to be linked into a folder named for the first project. When that folder exists,
 # the default one does not and PIPELINE_DIR names nothing else, it is moved to the default folder and a link is left
-# at the old path, so a path that still names it keeps working. Two folders are never merged.
+# at the old path, so a path that still names it keeps working (a link that cannot be made puts the folder back).
+# Two folders are never merged.
 # install.sh --project DIR --profile-ref REF [--profile-path PATH] : make the project's runtime home instead of
 # linking anything: <project>/.factory (mode 0700) with a .gitignore holding * and a source.toml naming REF (and
 # PATH, else factory.toml). DIR is a repository, a checkout or a worktree of it; profile.py home says where the home
@@ -107,8 +108,14 @@ if [[ -z $named || $named == "$default" ]]; then
   old=$HOME/.cache/"flowstate"-pipeline
   if [[ -d $old && ! -L $old && ! -e $DEST ]]; then
     mv -- "$old" "$DEST" || refuse "cannot move $old to $DEST"
-    # A link that cannot be made puts the folder back where it was: nothing is left half-moved.
-    ln -s -- "$DEST" "$old" || { mv -- "$DEST" "$old"; refuse "cannot leave a link at $old; the folder was put back"; }
+    # A link that cannot be made puts the folder back where it was: nothing is left half-moved. Should the put-back
+    # fail too (a full disk), the refusal says where the folder is: a failed mv inside the group would otherwise
+    # end the script with no word of its own (errexit).
+    ln -s -- "$DEST" "$old" || {
+      mv -- "$DEST" "$old" || \
+        refuse "cannot leave a link at $old, nor put the folder back: nothing is lost, the folder is at $DEST"
+      refuse "cannot leave a link at $old; the folder was put back"
+    }
     echo "moved     $old -> $DEST; a link is left at the old path"
   fi
 fi

@@ -27,7 +27,7 @@ import subprocess
 import sys
 import unittest
 
-from test_support import HERE, HarnessTest, Run, record, write_executable
+from test_support import HERE, HarnessTest, Run, record, tool, write_executable
 
 FILES = {"one.sh": "#!/bin/bash\necho one\n", "two.py": "print('two')\n", "test_skip.py": "# a test\n",
          "notes.txt": "not a script\n"}
@@ -36,6 +36,19 @@ DEFAULT = os.path.join(".cache", "software-factory")
 # two parts, as install.sh writes it, so that neither this file nor the record below holds the name.
 OLD = os.path.join(".cache", "flow" + "state-pipeline")
 MOVED = "moved     ~/moved/%s -> ~/moved/%s; a link is left at the old path" % (OLD, DEFAULT)
+# The link at the old path refused (a stub ln), and the folder put back; with the put-back refused too (a stub mv).
+PUT_BACK = ("exit 1\n--- stdout\n--- stderr\n"
+            "ln: stub: cannot make a link at the old path ~/moved/%s\n"
+            "install: cannot leave a link at ~/moved/%s; the folder was put back\n"
+            "--- trace\nbash ~/tmp/src/install.sh\n"
+            "git -C ~/tmp/src rev-parse --path-format=absolute --git-common-dir --git-dir\n")
+NOT_PUT_BACK = ("exit 1\n--- stdout\n--- stderr\n"
+                "ln: stub: cannot make a link at the old path ~/moved/%s\n"
+                "mv: stub: cannot put the folder back ~/moved/%s\n"
+                "install: cannot leave a link at ~/moved/%s, nor put the folder back: nothing is lost, the folder is "
+                "at ~/moved/%s\n"
+                "--- trace\nbash ~/tmp/src/install.sh\n"
+                "git -C ~/tmp/src rev-parse --path-format=absolute --git-common-dir --git-dir\n")
 COPIES = ("install.sh", "profile.py", "profile.sh")  # what a copy of the script needs beside it
 REFUSAL = ("REFUSED   %s: ~/tmp/dest/%s exists and is neither the expected symlink nor identical to the repo copy "
            "(use --force)\ninstall: some targets were refused; nothing was overwritten for them")
@@ -639,6 +652,55 @@ git -C ~/tmp/src rev-parse --path-format=absolute --git-common-dir --git-dir
         self.assertEqual((run.code, run.stdout), (0, "linked    one.sh\nlinked    profile.sh\nlinked    two.py\n"))
         self.assertEqual((self.listing(self.old), self.listing(elsewhere), os.path.lexists(self.new)),
                          (["notes.txt"], ["one.sh", "profile.sh", "two.py"], False))
+
+    def stub(self, name, refusing, condition):
+        """A stub `name` first on PATH that refuses the call whose arguments match the shell test `condition`, with the
+        tool's own error on stderr naming the last argument (`$path`); every other call runs the real one. Removed
+        with the test."""
+        path = os.path.join(self.h.home, "bin", name)
+        write_executable(path, "\n".join([
+            "#!/bin/bash",
+            "# Stub %s: cannot %s; anything else runs the real one." % (name, refusing),
+            "path=${*: -1}",
+            'if [[ %s ]]; then echo "%s: stub: cannot %s $path" >&2; exit 1; fi' % (condition, name, refusing),
+            'exec %s "$@"' % tool(name)]) + "\n")
+        self.addCleanup(lambda: os.path.lexists(path) and os.remove(path))
+        return path
+
+    def test_a_link_at_the_old_path_that_cannot_be_made_puts_the_folder_back_nothing_lost(self):
+        """The move happened, then the link at the old path is refused: the folder is moved back to the old path as it
+        was (its state came along), nothing is linked, the script exits 1 and says so. With the link working again the
+        next run makes the move and the link, and the state is still there."""
+        self.stub("ln", "make a link at the old path", "$1 == -s && $3 == */.cache/software-factory")  # its target
+        run = self.install()
+        self.assertEqual(run.pin(), PUT_BACK % (OLD, OLD))
+        self.assertEqual((os.path.isdir(self.old), os.path.islink(self.old), self.listing(self.old)),
+                         (True, False, ["notes.txt"]))
+        self.assertEqual(os.path.lexists(self.new), False)
+        with open(os.path.join(self.old, "notes.txt")) as handle:
+            self.assertEqual(handle.read(), "per-delivery state\n")
+        os.remove(os.path.join(self.h.home, "bin", "ln"))
+        self.assertEqual(self.install().pin(), self.MOVED)  # the move and the link: nothing of the folder was lost
+        self.assertEqual((os.path.islink(self.old), os.readlink(self.old), self.listing(self.new)),
+                         (True, self.new, ["notes.txt", "one.sh", "profile.sh", "two.py"]))
+
+    def test_when_the_folder_cannot_be_put_back_either_the_refusal_says_where_it_is_nothing_lost(self):
+        """The link is refused and the put-back fails too (a full disk): the script used to exit on the failed mv
+        with no word of its own. It exits 1 naming the folder where it is; nothing is linked. With both working again
+        the next run links into that folder, and the state is still there."""
+        self.stub("ln", "make a link at the old path", "$1 == -s && $3 == */.cache/software-factory")  # its target
+        self.stub("mv", "put the folder back", "$1 == -- && $2 == */.cache/software-factory")  # its source
+        run = self.install()
+        self.assertEqual(run.pin(), NOT_PUT_BACK % (OLD, OLD, OLD, DEFAULT))
+        self.assertEqual((os.path.lexists(self.old), self.listing(self.new)), (False, ["notes.txt"]))
+        with open(os.path.join(self.new, "notes.txt")) as handle:
+            self.assertEqual(handle.read(), "per-delivery state\n")
+        os.remove(os.path.join(self.h.home, "bin", "ln"))
+        os.remove(os.path.join(self.h.home, "bin", "mv"))
+        again = self.install()  # the old path is gone: nothing to move; the links go into the folder as it is
+        self.assertEqual((again.code, again.stdout), (0, "linked    one.sh\nlinked    profile.sh\nlinked    two.py\n"))
+        self.assertEqual((os.path.lexists(self.old), self.listing(self.new)),
+                         (False, ["notes.txt", "one.sh", "profile.sh", "two.py"]))
 
 
 if __name__ == "__main__":

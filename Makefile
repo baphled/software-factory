@@ -21,10 +21,11 @@ check:
 # record says so either way), merges, pushes with --no-verify, waits for the Release workflow, verifies the
 # chore(release) commit and its tag, and restores the protection with a read-back; the tool's exit 6 is a restore
 # that did not read back equal (make reports every failed recipe with its own exit 2 and the tool's exit in its
-# error line). A pending record of a release that did not end (a crash after its lift) under the attempts folder
-# refuses the release, and the dry run, naming the record and the command that puts that release's protection
-# back; the record then stays, refusing every release, until `make release-restore RECORD=<dir>` puts that
-# protection back and closes the record as restored.
+# error line). A candidate already on main, or a range with nothing releasable, is no refusal: the tool says
+# `nothing to release`, exits 0 and keeps no record, in a dry run as in a release. A pending record of a release
+# that did not end (a crash after its lift) under the attempts folder refuses the release, and the dry run, naming
+# the record and the command that puts that release's protection back; the record then stays, refusing every
+# release, until `make release-restore RECORD=<dir>` puts that protection back and closes the record as restored.
 # release.yml, on that push, runs the tests and then semantic-release: it computes the version from the
 # conventional commits (.releaserc.json), tags, publishes the GitHub release and commits CHANGELOG.md and
 # VERSION. The record of a release is under the profile's evidence root: <date>-release-* under its attempts.

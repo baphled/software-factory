@@ -24,6 +24,21 @@ ALLOWED = {b'pipeline/install.sh': 1, b'signers/session_observation.py': 12,
 GENERATED = (b'CHANGELOG.md',)
 TOOL = b'software-factory'
 WORKSPACE = b'Dropbox/software-factory'
+# The account that hosts this repository on the forge: the profile's (its slug's owner), read from factory.toml so
+# that this file holds no account either.
+SLUG_OWNER = re.compile(rb'^slug\s*=\s*"([^"/\s]+)/', re.M)
+# An actor id in test data, as the observation writes it (user:<account>:<agent>) and as a record holds it
+# (user.<account>.<agent>).
+ACTOR = re.compile(rb'\buser[.:]([A-Za-z0-9_-]+)[.:]')
+
+
+def account():
+    """The forge account of this repository's own profile: the owner in its slug."""
+    with open(os.path.join(ROOT, 'factory.toml'), 'rb') as handle:
+        found = SLUG_OWNER.search(handle.read())
+    if not found:
+        raise AssertionError('factory.toml names no slug owner')
+    return found.group(1)
 
 
 def git(*args):
@@ -65,6 +80,15 @@ class LayoutTest(unittest.TestCase):
         self.assertTrue(entry.startswith(b'# Software factory'))
         self.assertIn(WORKSPACE, entry)
         self.assertIn(b'Any project can use it', entry)
+
+    def test_no_spec_puts_the_profile_s_account_in_its_test_data(self):
+        """An actor id in a spec's test data names a made-up account, never the one that hosts this repository: that
+        account is the profile's alone, and the specs are any project's."""
+        owner = account()
+        named = sorted({(name.decode(), match.group(1).decode()) for name, blob in self.files()
+                        if os.path.basename(name).startswith(b'test_')
+                        for match in ACTOR.finditer(blob) if match.group(1) == owner})
+        self.assertEqual(named, [])
 
     def test_the_earlier_runner_is_retired(self):
         """The admission runner and its watchdog are gone, and the README names neither: runner/ holds the signer's

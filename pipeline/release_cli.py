@@ -21,8 +21,15 @@ name once the read-back equals the backup: what was put and read back is kept in
 ``restored`` and renamed ``<day>-release-restored-<sha12>``, so it refuses no longer; a read-back that differs
 leaves it pending (exit 6). A record that ended is restored and left as it is. The token is gh's own (its login,
 or GH_TOKEN in the environment); nothing here reads it.
+A candidate already on the release branch, or a range with nothing releasable, is not a refusal: the tool prints
+"release: nothing to release: <why>" and exits 0, and keeps no record, in a release as in a dry run (nothing was
+read, lifted, merged or pushed, so a record would hold nothing, and one per such run would pile up). The close of
+a pending record is all or nothing: what it adds is written into a copy of the record under a temporary name, and
+the copy takes the record's place only once it is complete, so an OSError part-way leaves the record pending and
+as it was.
 
-Exit codes: 0 success, 2 a refused release, 4 no profile, 6 a protection restore mismatch.
+Exit codes: 0 a release, a dry run or nothing to release, 2 a refused release, 4 no profile, 6 a protection
+restore mismatch.
 """
 import argparse
 import json
@@ -144,6 +151,8 @@ def dry_run(ctx, candidate):
         else:
             print("protection on %s would be lifted (%s) and restored with a read-back" % (ctx.release_branch, DRY_PUT))
         rec.log(staging, "dry-run: candidate validated; no lift, merge or push", ctx.now())
+    except rc.NOTHING_TO_RELEASE:  # prepare removed the empty record: there is nothing to seal
+        raise
     except Exception:
         _finalize_dry(ctx, staging, candidate, failed=True)
         raise
@@ -220,19 +229,27 @@ def _prepared_candidate(record_dir):
 
 
 def _close(ctx, record_dir, state, kept):
-    """Close a pending record whose protection was just put back and read back equal: keep in it what was put and
-    what was read back (``kept``: nothing, when there was no protection to restore), log the restore, seal it with
-    the outcome ``restored`` (the seal of any record; its observed facts name the pending record and the state of
-    the protection) and rename it off the pending name (``release_record.finalize``). Returns the final path."""
-    for name, body in kept.items():
-        rec.write_json(record_dir, name, body)
-    rec.log(record_dir, CLOSED_LOG[state], ctx.now())
-    observed = {"outcome": rec.RESTORED, "protection": state, "record": os.path.basename(record_dir)}
-    candidate = _prepared_candidate(record_dir)
-    if candidate:
-        observed["candidate"] = candidate
-    rec.seal(record_dir, observed, rec.RESTORED)
-    return rec.finalize(record_dir, None, rec.RESTORED, ctx.now())
+    """Close a pending record whose protection was just put back and read back equal, all or nothing: what was put
+    and what was read back (``kept``: nothing, when there was no protection to restore), the restore's log line and
+    the seal (outcome ``restored``: the seal of any record; its observed facts name the pending record and the state
+    of the protection) are written into a copy of the record under a temporary name beside it
+    (``release_record.copy``), and only once all of that is written does the copy take the record's place
+    (``release_record.close``). An OSError part-way leaves the record pending and as the crash left it, and removes
+    the copy; the protection is back either way. Returns the final path."""
+    working = rec.copy(record_dir)
+    try:
+        for name, body in kept.items():
+            rec.write_json(working, name, body)
+        rec.log(working, CLOSED_LOG[state], ctx.now())
+        observed = {"outcome": rec.RESTORED, "protection": state, "record": os.path.basename(record_dir)}
+        candidate = _prepared_candidate(working)
+        if candidate:
+            observed["candidate"] = candidate
+        rec.seal(working, observed, rec.RESTORED)
+    except BaseException:  # nothing is closed, and no copy is left behind
+        shutil.rmtree(working, ignore_errors=True)
+        raise
+    return rec.close(record_dir, working, ctx.now())
 
 
 def _parser():
@@ -275,6 +292,9 @@ def main(argv=None):
             path = dry_run(ctx, candidate)
         else:
             path = rc.cut(ctx, candidate, assets, lambda sha: wait_for_release(ctx, sha, time.sleep))
+    except rc.NOTHING_TO_RELEASE as error:  # nothing was lifted, merged or pushed, and no record was kept
+        print("release: nothing to release: %s" % error)
+        return 0
     except rc.RestoreMismatch as error:
         print("RESTORE MISMATCH (exit 6):", error, file=sys.stderr)
         return 6

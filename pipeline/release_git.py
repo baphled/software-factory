@@ -6,7 +6,8 @@ A release is a ``git merge --no-ff`` of the candidate into the release branch wi
 release branch keeps every original commit by its original SHA. ``require_worktree`` is the gate before
 anything else: it fetches both branches and refuses a worktree that is not on the release branch, is dirty,
 or is not at the release branch's remote tip. ``require_candidate`` refuses a candidate that is not on the
-integration branch or is already on the release branch. ``merge`` performs the no-ff merge and returns the
+integration branch, and answers one that is already on the release branch with ``NothingToMerge``: the range holds
+no commit, so there is nothing to release. ``merge`` performs the no-ff merge and returns the
 merge SHA; a merge that fails is aborted first, so the worktree is as it was. ``require_two_parents`` refuses
 anything but a two-parent merge, which is how a squash or a fast-forward is rejected.
 ``require_originals`` checks every commit in ``old_release..candidate`` is reachable from the merge.
@@ -30,6 +31,11 @@ def merge_message(integration, release):
 
 class ReleaseGitError(RuntimeError):
     """A release git operation that failed or would break history."""
+
+
+class NothingToMerge(ReleaseGitError):
+    """The candidate is already on the release branch: the range holds no commit, so there is nothing to release
+    (release_cli says so and exits 0; every other git refusal is exit 2)."""
 
 
 def git_runner(cwd):
@@ -70,12 +76,12 @@ def require_worktree(run, remote, integration, release):
 
 
 def require_candidate(candidate, run, integration, release):
-    """Refuse a candidate that is not on the integration branch or is already on the release branch (both
-    named as full refs)."""
+    """Refuse a candidate that is not on the integration branch; one already on the release branch is
+    ``NothingToMerge`` (both refs named in full)."""
     if not _is_ancestor(candidate, integration, run):
         raise ReleaseGitError("candidate is not on %s: %s" % (integration, candidate))
     if _is_ancestor(candidate, release, run):
-        raise ReleaseGitError("candidate is already on %s: %s" % (release, candidate))
+        raise NothingToMerge("candidate is already on %s: %s" % (release, candidate))
 
 
 def merge(candidate, run, message):
