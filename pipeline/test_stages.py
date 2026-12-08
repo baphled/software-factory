@@ -26,6 +26,7 @@ PIPELINE = os.path.join(ROOT, "pipeline")
 STAGES = os.path.join(ROOT, "stages")
 ENTRY = os.path.join(ROOT, "AGENTS.md")
 # The page (its file stem) and the step scripts it is the contract of; the first is the page's own.
+CONTRACT = "00-project-contract"  # what a project supplies: no step script (test_project_contract.py)
 PAGES = {
     "01-precheck": ("precheck.sh",),
     "02-ship": ("ship.sh", "new-delivery.sh"),
@@ -115,7 +116,7 @@ def section(text, heading):
 
 class StagesTest(unittest.TestCase):
     def test_the_pages_are_the_numbered_steps_in_order(self):
-        found = pages()
+        found = [stem for stem in pages() if stem != CONTRACT]
         self.assertEqual(found, sorted(PAGES), "stages/ holds a page PAGES does not name, or lacks one")
         self.assertEqual([stem[:2] for stem in found], ["%02d" % number for number in range(1, len(found) + 1)])
 
@@ -135,6 +136,8 @@ class StagesTest(unittest.TestCase):
                 if named.startswith(PROJECT_OWN):
                     continue
                 target = os.path.join(ROOT, named) if "/" in named else os.path.join(PIPELINE, named)
+                if not os.path.isfile(target):  # a bare name may be one of the root files (app_manifest_flow.py)
+                    target = os.path.join(ROOT, named)
                 self.assertTrue(os.path.isfile(target), "%s names %s, which is not a file" % (
                     os.path.relpath(path, ROOT), named))
 
