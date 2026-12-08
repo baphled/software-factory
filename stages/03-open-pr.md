@@ -1,0 +1,37 @@
+# 03_open-pr - open the pull request for the pushed branch and start its review
+
+One job: the pull request exists for the branch and a review session runs on its exact head, with everything the
+reviewer needs in one prompt file. Command: `pipeline/open-pr.sh KEY WORKTREE TITLE BUDGET_MINUTES [AGENT]`.
+
+## Inputs
+- Arguments: KEY, the prefix of this pull request's files in `paths.work` (`W`); the worktree, clean and pushed
+  at its HEAD (after stage 02); the title; the budget in minutes; AGENT, a definition under
+  `~/.pi/agent/agents/` (default `QA-Engineer`, the script's literal).
+- Files in `W`: `$W/$K-body.md`, the pull request's body, written by hand (stage 05 appends its trailer);
+  `$W/$K-task.txt`, what the reviewer is to check.
+- Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`,
+  `FACTORY_PATHS_{LINKS,WORK}`, `FACTORY_NAME`, `FACTORY_REVIEW_{INTRO,RULES,BAR,HUNT,BOT_INTRO,REPORT}`,
+  `FACTORY_REVIEW_AGENT_MODEL` (the session's model when the agent file names none).
+- Environment: `COPILOT_WAIT` (120 s here; Copilot not reviewing in time is no failure), `REVIEW_MODEL` (above
+  both models). `REVIEW_TIMEOUT` is not an input: `open-pr.sh` sets it to 1500 s itself (it is `pi-review.sh`'s
+  variable).
+
+Do NOT load: the profile's prompt texts and the agent definition's body (the script assembles the prompt), other
+pull requests' files, `.factory`.
+
+## Process
+1. Loads the profile; refuses unless the branch is pushed at `HEAD` and the tree is clean (exit 1, no review).
+2. `gh pr create --base next --body-file $W/$K-body.md` when there is no pull request yet; `N` is its number.
+3. The diff `$W/$K.patch`; Copilot's comments `$W/$K-copilot.txt` (`copilot_comments.sh`).
+4. Builds the prompt `$W/$K-review.txt`: the profile's texts, a scope line, the task file, the bot's comments.
+5. A new session id `$W/$K.sid`, the number `$W/$K.num`; `pi-review.sh AGENT WORKTREE $W/$K-review.txt SID`
+   starts in the background, its output in `$W/$K-review.out`. Prints `PR #N AGENT review started HH:MM:SS at HEAD`.
+
+## Outputs
+- The pull request; in `W`: `$K.patch`, `$K-copilot.txt`, `$K-review.txt`, `$K.sid`, `$K.num`, `$K-review.out`.
+
+## Check
+`$K-review.out` holds the reply: `APPROVE` or `REJECT` first, then findings with file:line and evidence. A REJECT
+or a finding to fix: change it, stage 02 in `amend` mode, then this again. `review-status.sh KEY` says whether a
+slow review is working, `STALLED?` (no activity for 5 minutes) or finished; `pi-review.sh` exits 124 when the
+review timed out (`REVIEW TIMED OUT ... See review-status.sh`). Exit 4: no profile.

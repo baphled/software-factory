@@ -1,0 +1,38 @@
+# 06_wait-merge - wait for the required checks and the merge admission, then merge
+
+One job: the pull request is merged once its checks are green, its review conversations are resolved and the
+admission status is `success`. Command: `pipeline/wait-merge.sh WORKTREE PR`. Stage 05 runs it; run it alone
+after a stop.
+
+## Inputs
+- Arguments: the worktree, its HEAD the head the checks and the status are read for; the pull request number.
+- Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_LINKS`,
+  `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about), `FACTORY_CHECKS_ADMISSION_{CONTEXT,RESULT}`.
+- The script's literals, not the profile's: the check names `Lint & Format`, `Test (ubuntu-latest)` and `Build`;
+  the failure and infrastructure log patterns; the merge command, the project's own `scripts/merge_pr.sh`, run
+  as `--pr PR --base next`.
+- Environment: `WAIT_MERGE_POLL` (15 s), `WAIT_MERGE_ITERS` (90): about 22 minutes.
+
+Do NOT load: the CI logs by hand (the script prints the failing lines), `.factory`.
+
+## Process
+1. Loads the profile; a named publisher unit not active: one restart, 8 s, then exit 3 when still down.
+2. Each poll: `gh pr checks PR` (the failed checks other than the admission ones); the admission status of HEAD
+   (its state and its description).
+3. A failed check: the failed runs' logs are read at once. A real failure in them, no infrastructure line, or a
+   second failure: exit 2 with the failing lines; infrastructure trouble alone earns one rerun.
+4. Checks green: `review_threads.sh PR` (an open conversation: exit 6); the publisher alive (else exit 3).
+5. Admission `failure` for 20 polls with the checks green: exit 5. `success`: the merge command runs, and
+   `MERGED` ends the wait.
+6. Prints `admission=<state> <description>`, then `<state> <merge commit>`.
+
+## Outputs
+- The merge, by the project's merge script. Nothing is written.
+
+## Check
+Exit 0 and the last line `MERGED <merge commit>`: stage 05 goes on to the delivery note. Exit 2: a real check
+failure: fix it (stage 02 in `amend` mode, then stage 03 again). Exit 3: the admission publisher is down
+(`systemctl --user status <unit>`, then run again). Exit 4, two meanings: the script's own, not merged in
+time (run again); or no profile, said before any poll (a worktree with no profile: the loader's refusal).
+Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review conversations open: fix or reply,
+resolve them, run again.
