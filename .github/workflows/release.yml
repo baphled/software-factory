@@ -1,0 +1,59 @@
+# A push to main is a release. The owner merges next into main with `make release` and pushes it; on that push
+# both test commands of README.md run, then semantic-release reads .releaserc.json: it computes the version from
+# the conventional commits, tags, publishes the GitHub release and commits CHANGELOG.md and VERSION. It needs the
+# whole history (fetch-depth 0) and the token kept in the checkout (persist-credentials) to push that commit.
+# Only the release job writes; the two test jobs read.
+name: release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  signers:
+    name: Test (signers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python3 -B -m unittest discover -s signers -p 'test_*.py'
+  pipeline:
+    name: Test (pipeline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python3 -B -m unittest discover -s pipeline -p 'test_*.py'
+  release:
+    name: Release
+    needs: [signers, pipeline]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      # semantic-release 26 needs Node 26.13 or later; every package at an exact version.
+      - run: npm install --no-audit --no-fund semantic-release@26.0.2 @semantic-release/changelog@7.0.0
+          @semantic-release/exec@7.1.0 @semantic-release/git@11.0.1
+          conventional-changelog-conventionalcommits@10.4.1
+      - run: npx semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -18,6 +18,8 @@ runtime home.
 | `signers/test_session_observation.py` | Specs for the observation; run with the virtualenv Python. |
 | `runner/` | Earlier runner helpers (`admit`, `common`, `watchdog`); each reads the project's profile from its home. |
 | `app_manifest_flow.py` | One-off flow that registers the GitHub App. |
+| `.releaserc.json`, `.github/workflows/`, `Makefile`, `VERSION`, `CHANGELOG.md` | The factory's own release: `ci.yml` (pull requests to `next`), `ci-next.yml` (pushes to `next`) and `release.yml` (pushes to `main`, where semantic-release computes the version from conventional commits and writes `VERSION` and `CHANGELOG.md`). `make check` runs both test commands; `make release` merges `next` into `main` with `--no-ff` and names the push (`DRY_RUN=1` only prints). |
+| `factory.toml` | This repository's own profile. |
 
 ## The profile
 

@@ -4,6 +4,12 @@
 !.gitignore
 !AGENTS.md
 !README.md
+!Makefile
+!factory.toml
+!.releaserc.json
+# The release bot (release.yml) commits VERSION and CHANGELOG.md: allow them, so its commit is never ignored.
+!VERSION
+!CHANGELOG.md
 !signers/
 !signers/*.py
 !runner/
@@ -14,5 +20,8 @@
 !pipeline/*.py
 !pipeline/testdata/
 !pipeline/testdata/*.toml
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
 __pycache__/
 *.pyc

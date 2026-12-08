@@ -1,0 +1,127 @@
+# factory.toml: the software factory's own project profile (schema factory-profile-v1). The tool delivers itself
+# the way it delivers a project: this is the blank starting file (`profile.py template` prints it) filled for the
+# repository that holds the tool. The scripts read it from the reviewed commit of origin/next
+# (pipeline/install.sh --project), never from a worktree.
+# A path starting with ~ is expanded when the file is loaded; every other path is absolute. Texts are printed, or
+# given to an agent, as they are, with the values they name in braces filled in by the script.
+# The evidence tables name this project's own records (no project's reference tree): a delivery's folder under
+# attempts, the delivery records the pipeline writes, and the release sets. The plans and the sealed pack are the
+# names the schema asks for; this project has none, so nothing is a required read.
+
+schema = "factory-profile-v1"
+name = "software-factory"               # the project's short name, for messages
+gates = []                              # no gate: the commands below run alone
+
+[repository]
+slug = "baphled/software-factory"       # owner/name on the forge
+integration_branch = "next"             # pull requests target it; the profile is read from its remote copy
+release_branch = "main"                 # releases are cut from it: main holds what is released, nothing else
+release_worktree = "~/Projects/software-factory"  # the checkout `make release` merges next into main in
+remote = "origin"                       # the remote the integration branch is fetched from
+
+[evidence]
+root = "~/.local/share/software-factory"  # the local folder that holds the project's records
+tree = "evidence"                       # the project's folder under root
+attempts = "Metadata/attempts"          # under tree: one folder per delivery
+ref_prefix = "local:/software-factory"  # a reference is ref_prefix + "/" + a path under tree
+ref_pattern = 'local:/software-factory/.*\.json$'  # the references the admission runner accepts (a regex)
+plans = "Knowledge/Plans"               # under tree
+plan_validator = "validate_plan.py"     # under plans: the plan validator the signer runs (pinned by the index)
+plan_index = "PLAN-INDEX.md"            # under plans: the table that pins the validator's digest
+packets_heading = "## 9. "              # the plan heading whose section lists the packets
+release_sets = "RELEASE-SETS.json"      # under plans: which packets ship together
+pack = "Dev"                            # under tree: the sealed governance pack
+pack_manifest = "SHA256SUMS.txt"        # inside pack: its seal
+pack_exempt = []                        # file name suffixes the manifest does not list
+active = "Metadata/ACTIVE.json"         # under tree: names the sealed pack's digest
+required_reads = []                     # paths under root (leading slash) read before every record: none
+repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
+read_source = "local-folder"            # the record's label for where the reads came from
+
+[records]
+project_metadata_type = "software-factory-project-metadata-v1"
+agent_review_type = "software-factory-agent-review-v1"
+review_execution_type = "software-factory-review-execution-v1"
+plan_approval_type = "software-factory-plan-approval-v1"
+activation_type = "software-factory-activation-v1"
+delivery_type = "software-factory-packet-delivery-v1"
+admission_file = "admission.json"       # under a delivery's folder in attempts
+packet_file = "packet.json"
+plan_approval_file = "plan-approval.json"
+delivery_file = "delivery.json"
+agent_review_file = "agent-review-{head}.json"        # {head}: the reviewed commit
+review_execution_file = "review-execution-{head}.json"
+review_trailer = "Agent-Review"         # the pull request body's trailer for the review record
+
+[checks]
+required = ["Test (signers)", "Test (pipeline)"]  # the check names that gate a merge: ci.yml's jobs
+admission_context = "software-factory/merge-admission"  # the status the admission publisher writes
+admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
+workflow = ".github/workflows/ci-next.yml"     # the integration branch's push workflow
+red_job_prefix = "Test ("                      # its jobs whose failure stop new deliveries
+real_failure = '^(FAIL|ERROR): |^FAILED \('    # log lines that mean a real failure (unittest's; a Python regex)
+infrastructure = 'runner has received a shutdown signal|lost communication'  # log lines that earn one rerun
+repair_env = "SOFTWARE_FACTORY_REPAIR_NEXT"    # the variable that lets a repair delivery start on a red branch
+repair_note = "next-red-repair.txt"            # under the delivery's folder: the red run it records
+
+[services]
+publisher = ""                          # the admission publisher's user unit; empty means none
+
+[paths]
+links = "~/.cache/software-factory"     # where the scripts are linked (the README's default when none is named)
+work = "~/.cache/software-factory"      # per-delivery state and logs
+scratch = "~/.cache/software-factory-scratch"  # temporary files
+tools = "~/.cache/software-factory"     # the linter and scanner binaries (bin/ under it)
+keys = ""                               # empty means <home>/keys; else an absolute folder outside every worktree
+
+[commands]                              # empty means the built-in; argv runs without a shell
+commit = {}
+merge = {}
+push = {}                               # the built-in: git push -u origin <branch>
+free_disk = {}
+records_env = "SOFTWARE_FACTORY_ADMISSION_RECORDS"  # the variable that names the records file during a push
+push_env = {}                           # variables the project's git hooks expect during a push
+
+[commands.release]                      # run in the release worktree; release_gate.sh runs it once the release
+argv = ["make", "release"]              # tool is its own (job release-tool-extraction); until then it is run by hand
+log = "release.log"
+output = "tail:8"
+
+[commands.release_dry_run]              # the dry run first: what would be merged and pushed, nothing done
+argv = ["make", "release", "DRY_RUN=1"]
+log = "dry-run.log"
+output = "tail:12"
+
+[review]
+default_agent = "QA-Engineer"
+plan_reviewers = ["plan-reviewer", "QA-Engineer"]
+review_model = "router/review"         # the review session's model: reviews stay independent of the implementer
+agent_model = "router/smart"            # a session's model when its agent file names none
+thinking = "high"                       # the thinking level a session runs with
+review_timeout = 1500                   # seconds before a review is stopped
+rebase_timeout = 900                    # seconds before a rebase confirmation is stopped
+rebase_agent = "QA-Engineer"
+intro = 'Review of {name} PR #{pr} "{title}".'
+bot_reviewer = ""                       # the bot reviewer's login, matched without case; empty means none
+bot_intro = ""                          # the line printed before the bot's comments; empty means none
+rules = "READ-ONLY: change nothing in the worktree, and commit, push or stash nothing. Make your own scratch folder with `export TMPDIR=$(mktemp -d ~/.cache/software-factory-scratch/review.XXXXXX)` and use only $TMPDIR. Run every command in the foreground under `timeout 600`."
+bar = "P0-P2 block the merge; P2 is a false claim, a broken gate or a broken stated contract; wording is P3. One pull request at a time."
+hunt = "Defect hunt: read every changed function line by line and name file:line for each hit: (1) a value used after a lookup that failed; (2) an error branch reached after partial output; (3) state that is set and never cleared; (4) a path that leaves its root. Confirm a defect with a command that fails without it."
+report = "Report: verdict APPROVE or REJECT first; findings with severity, file:line, evidence and a fix. Separate what you ran from what you inferred. End by restating the PR number and the head SHA."
+rebase = "Confirm the rebased head {head} on base {base}."
+
+[source]
+modules = []                            # the project modules the signer imports: none (the tool's own signer)
+worktree = "~/Projects/software-factory"  # read by nothing: the signer imports from the home's trusted-src
+
+[docs]
+columns = 120                           # the longest documentation line
+citation = '([\w./-]+\.(?:py|sh|md|toml)):(\d+)(?:-(\d+))?'  # a file:line(-end) citation: file, line, end line
+pr_number = '(?:Merged in|in) #([0-9]+)'  # how pull requests are numbered in prose
+base_name = "origin/next"               # how the base is named in messages
+
+[app]
+name = "Software Factory Merge Admission"  # the GitHub App that signs statuses
+url = "https://github.com/baphled/software-factory"
+record_type = "software-factory-issuer-app-v1"
+install_text = "Install the App on baphled/software-factory."
