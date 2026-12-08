@@ -139,6 +139,20 @@ class RepoTestCase(unittest.TestCase):
     def clear_calls(self):
         open(self.calls, 'w').close()
 
+    def unset_factory_home(self):
+        """FACTORY_HOME unset for this test's own run; addCleanup restores the caller's value, so an in-process
+        profile.load takes the default home and never one exported in the environment (git_env does the same for
+        subprocesses)."""
+        saved = os.environ.get('FACTORY_HOME')
+        os.environ.pop('FACTORY_HOME', None)
+
+        def restore():
+            if saved is None:
+                os.environ.pop('FACTORY_HOME', None)
+            else:
+                os.environ['FACTORY_HOME'] = saved
+        self.addCleanup(restore)
+
     def loader(self, *args, home=None, worktree=None):
         """Run profile.py the way a script does; home sets FACTORY_HOME, worktree passes --worktree."""
         env = dict(self.env)
@@ -592,6 +606,7 @@ class HomeTest(RepoTestCase):
         self.assertRefused(self.loader('check', worktree=self.blank), 'source.toml', 'refs/remotes/<remote>/<branch>')
 
     def test_a_plain_checkout_home_is_ignored_and_untracked(self):
+        self.unset_factory_home()
         home = os.path.join(self.blank, '.factory')
         self.make_home(home)
         self.assertEqual(self.git(self.blank, 'status', '--porcelain'), '')
@@ -600,6 +615,7 @@ class HomeTest(RepoTestCase):
         self.assertEqual(self.loader('check', worktree=self.blank).returncode, 0)
 
     def test_a_bare_repository_home_is_inside_no_worktree_and_holds_a_star(self):
+        self.unset_factory_home()
         home = os.path.join(self.bare, '.factory')
         self.make_home(home)
         self.assertEqual(profile.load(self.wt).commit, self.tip)
@@ -612,6 +628,7 @@ class HomeTest(RepoTestCase):
             profile.load(self.wt, inside)
 
     def test_an_unignored_home_is_refused_in_a_plain_checkout(self):
+        self.unset_factory_home()
         home = os.path.join(self.blank, '.factory')
         self.make_home(home, gitignore=False)
         with self.assertRaisesRegex(profile.Refusal, 'not ignored'):
@@ -621,6 +638,7 @@ class HomeTest(RepoTestCase):
         self.assertEqual(profile.load(self.blank).commit, self.tip)
 
     def test_a_tracked_home_is_refused(self):
+        self.unset_factory_home()
         home = os.path.join(self.blank, '.factory')
         self.make_home(home)
         self.git(self.blank, 'add', '-f', '.factory/source.toml')
