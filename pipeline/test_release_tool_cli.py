@@ -1,7 +1,9 @@
 """Behavioural specs for release_cli: the release assets, the Release-workflow wait, the dry run, the restore
 from a record and the exit codes (ported from the first project's release tool; the profile replaces the
 project's own configuration, the dry run prints what would be merged and pushed, and a forge that cannot protect
-a branch is new here).
+a branch is new here; so is a protection that holds nothing to lift, this repository's own main's shape, which the
+dry run names and the release reads back without a put; and so is a pending record of a release that did not end,
+which refuses a release and a dry run alike).
 
 The wait is driven with an injected sleep and clock and a fake transport that returns pending then completed
 runs, so the polling, the failure conclusion and the timeout are all exercised without real time or signals.
@@ -22,14 +24,18 @@ import profile
 import release_cli as cli
 import release_cut as rc
 import release_git as rgit
+import release_protection as prot
 import release_record as rec
-from release_record import BACKUP, SEAL, UNAVAILABLE, read_json
+from release_record import AFTER, BACKUP, SEAL, UNAVAILABLE, read_json
 from release_transport import ProtectionUnavailable, TransportError
 from test_profile_home import Project
 from test_release_tool_cut import CANDIDATE, UPGRADE, FakeGit, FakeTransport, _backup, context
+from test_release_tool_forge import LIGHT
 
 TIP = "a" * 40
 MESSAGE = "Merge branch 'next' into main for release"
+NOTHING_TO_LIFT = ("protection on main holds nothing to lift (no review rule, admins not enforced): "
+                   "nothing would be put; it would be read back after the release")
 
 
 class ResolveSpec(unittest.TestCase):
@@ -160,6 +166,15 @@ class DryRunSpec(unittest.TestCase):
         self.assertEqual(lines[-1], "protection on main is unavailable (main: %s): nothing would be lifted or "
                                     "restored" % UPGRADE)
 
+    def test_a_release_branch_with_nothing_to_lift_has_the_backup_written_no_lift_payload_and_is_named(self):
+        """This repository's own main: nothing would be put, and the dry run says so instead of naming a payload."""
+        ctx = self._ctx(FakeTransport(backup=LIGHT, read_back=LIGHT))
+        final, lines = self._dry(ctx)
+        self.assertEqual(sorted(os.listdir(final)), sorted([BACKUP, SEAL, "release.out"]))  # no dry-run-put.json
+        self.assertEqual(read_json(final, BACKUP), LIGHT)
+        self.assertEqual(lines[-2:], ["$ git push --no-verify origin <merge>:refs/heads/main", NOTHING_TO_LIFT])
+        self.assertEqual(ctx.transport.puts, [])
+
     def test_a_refused_dry_run_leaves_a_failed_dry_run_record(self):
         with self.assertRaises((rc.ReleaseError, rgit.ReleaseGitError)):
             self._dry(self._ctx(git=FakeGit(status=" M README.md")))
@@ -199,6 +214,14 @@ class RestoreFromRecordSpec(unittest.TestCase):
                          "nothing to restore from %s: protection was unavailable (main: %s)" % (self.tmp, UPGRADE))
         self.assertEqual(transport.puts, [])
 
+    def test_restore_of_a_record_whose_protection_held_nothing_to_lift_puts_it_back_as_it_was(self):
+        """The backup is put back as the record holds it: no required-check rule (the PUT's null), no review rule."""
+        write_json(os.path.join(self.tmp, BACKUP), LIGHT)
+        ctx, transport = self._ctx(LIGHT)
+        self.assertEqual(cli.restore_from_record(ctx, self.tmp), "protection restored from " + self.tmp)
+        self.assertEqual([body for _, body in transport.puts], [prot.restore_payload(LIGHT)])
+        self.assertIsNone(transport.puts[0][1]["required_status_checks"])
+
     def test_a_read_back_that_the_forge_cannot_protect_is_a_mismatch(self):
         ctx, _ = self._ctx(_backup())
         ctx.transport.get_protection = mock.Mock(side_effect=ProtectionUnavailable("main: the forge answers 404: x"))
@@ -211,6 +234,14 @@ class RestoreFromRecordSpec(unittest.TestCase):
         ctx, transport = self._ctx(_backup())
         with self.assertRaises(cli.prot.ProtectionError):
             cli.restore_from_record(ctx, self.tmp)
+        self.assertEqual(transport.puts, [])
+
+    def test_a_backup_in_a_shape_the_tool_cannot_read_is_refused_before_any_put(self):
+        write_json(os.path.join(self.tmp, BACKUP), dict(_backup(), required_status_checks="Build"))
+        ctx, transport = self._ctx(_backup())
+        with self.assertRaises(cli.prot.ProtectionError) as caught:
+            cli.restore_from_record(ctx, self.tmp)
+        self.assertIn("protection of main: required_status_checks is not an object", str(caught.exception))
         self.assertEqual(transport.puts, [])
 
     def test_a_read_back_that_is_not_a_protection_body_is_a_mismatch(self):
@@ -317,6 +348,60 @@ class MainExitSpec(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.attempts)),
                          sorted(["2026-11-30-release-dryrun-" + CANDIDATE[:12], "2026-11-30-release-v1.16.0"]))
 
+    def test_a_release_of_a_branch_with_nothing_to_lift_exits_0_and_puts_nothing(self):
+        code, _, out, err = self._main([], self._fake(FakeTransport(backup=LIGHT, read_back=LIGHT)), real=True)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.transport.puts, [])
+        self.assertEqual(out, "release record: %s\n" % os.path.join(self.attempts, "2026-11-30-release-v1.16.0"))
+        final = os.path.join(self.attempts, "2026-11-30-release-v1.16.0")
+        self.assertEqual(sorted(os.listdir(final)), sorted([AFTER, BACKUP, SEAL, "release.out"]))
+        self.assertEqual(read_json(final, SEAL)["observed"]["protection"], "nothing to lift")
+        self.assertEqual((read_json(final, BACKUP), read_json(final, AFTER)), (LIGHT, LIGHT))
+
+    def test_a_pending_record_refuses_the_release_and_the_dry_run_with_exit_2_naming_the_restore_command(self):
+        """A release that did not end (a crash after its lift) leaves its pending record: nothing is read, lifted or
+        pushed over it, in a release or in a dry run, and each refusal is a failed record of its own."""
+        pending = os.path.join(self.attempts, "2026-11-29-release-pending-" + TIP[:12])
+        os.makedirs(pending)
+        write_json(os.path.join(pending, BACKUP), _backup())
+        for argv, refused in (([], "2026-11-30-release-failed-" + CANDIDATE[:12]),
+                              (["--dry-run"], "2026-11-30-release-dryrun-failed-" + CANDIDATE[:12])):
+            with self.subTest(argv=argv):
+                code, _, _, err = self._main(argv, self._fake(), real=True)
+                self.assertEqual((code, "Traceback" in err), (2, False))
+                self.assertIn("release refused: unfinished release: a release that did not end may have left main "
+                              "lifted; ", err)
+                self.assertIn("make release-restore RECORD=" + pending, err)
+                self.assertEqual(self.transport.puts, [])
+        self.assertEqual(sorted(os.listdir(self.attempts)),
+                         sorted([os.path.basename(pending), "2026-11-30-release-failed-" + CANDIDATE[:12],
+                                 "2026-11-30-release-dryrun-failed-" + CANDIDATE[:12]]))
+        self.assertEqual(os.listdir(pending), [BACKUP])  # left as it was
+
+    def test_a_drift_in_one_of_the_four_newer_flags_of_a_branch_with_nothing_to_lift_exits_6(self):
+        """required_signatures, block_creations, lock_branch and allow_fork_syncing are compared like the other
+        flags: for a branch with nothing to lift the read-back is the release's only protection check."""
+        for number, field in enumerate(("required_signatures", "block_creations", "lock_branch",
+                                        "allow_fork_syncing")):
+            with self.subTest(field=field):
+                self.attempts = os.path.join(self.tmp, "attempts%d" % number)  # a version is released once
+                os.makedirs(self.attempts)
+                drift = dict(LIGHT, **{field: {"enabled": True}})
+                code, _, _, err = self._main([], self._fake(FakeTransport(backup=LIGHT, read_back=drift)), real=True)
+                self.assertEqual(code, 6)
+                self.assertIn("RESTORE MISMATCH (exit 6): protection not restored; first differing field: " + field,
+                              err)
+                self.assertEqual(self.transport.puts, [])
+
+    def test_a_drift_read_back_of_a_branch_with_nothing_to_lift_exits_6(self):
+        drift = dict(LIGHT, allow_deletions={"url": "https://api.github.com/...", "enabled": True})
+        code, _, out, err = self._main([], self._fake(FakeTransport(backup=LIGHT, read_back=drift)), real=True)
+        self.assertEqual(code, 6)
+        self.assertIn("RESTORE MISMATCH (exit 6): protection not restored; first differing field: allow_deletions", err)
+        self.assertEqual(self.transport.puts, [])  # nothing was put, so nothing was put back either
+        self.assertEqual(read_json(os.path.join(self.attempts, "2026-11-30-release-v1.16.0"), SEAL)["observed"],
+                         {"candidate": CANDIDATE, "outcome": "released", "protection": "mismatch"})
+
     def test_restore_does_not_read_the_candidate(self):
         ctx = mock.Mock()
         with mock.patch.object(cli, "build_context", return_value=ctx), \
@@ -362,6 +447,35 @@ class MainExitSpec(unittest.TestCase):
         self.assertIn("release refused: " + os.path.join(self.tmp, ".releaserc.json")
                       + " cannot be read as a release configuration: ", err.getvalue())
         cut.assert_not_called()
+
+    def test_a_protection_the_forge_answers_in_a_shape_the_tool_cannot_read_exits_2_naming_the_branch(self):
+        """Not a traceback (exit 1), and never a lift: the refusal names the branch and the record is sealed failed."""
+        not_an_object = {"required_status_checks": "Build"}
+        for branch, malformed in (("next", not_an_object), ("main", not_an_object),
+                                  ("main", {"required_pull_request_reviews": ["none"]})):
+            with self.subTest(branch=branch, malformed=malformed):
+                answers = {"next": {"required_status_checks": {"contexts": ["Build"]}}, "main": _backup()}
+                answers[branch] = malformed
+                transport = FakeTransport()
+                transport.get_protection = lambda repo, asked: dict(answers[asked])
+                code, _, _, err = self._main([], self._fake(transport=transport), real=True)
+                self.assertEqual(code, 2, err)
+                self.assertIn("release refused: protection of %s: " % branch, err)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(self.transport.puts, [])
+                names = os.listdir(self.attempts)  # each refusal is a failed record of its own; none replaced
+                self.assertTrue(names and all(name.startswith("2026-11-30-release-failed-" + CANDIDATE[:12])
+                                              for name in names), names)
+
+    def test_restore_of_a_backup_in_a_shape_the_tool_cannot_read_exits_2_not_a_traceback(self):
+        write_json(os.path.join(self.tmp, "protection-backup.json"), dict(_backup(), required_status_checks="Build"))
+        with mock.patch.object(cli, "build_context", return_value=self._fake()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = cli.main(["--restore", self.tmp])
+        self.assertEqual(code, 2)
+        self.assertIn("release-restore failed: protection of main: required_status_checks is not an object",
+                      err.getvalue())
+        self.assertEqual(self.transport.puts, [])
 
 
 class BuildContextSpec(unittest.TestCase):

@@ -5,10 +5,11 @@ fixture under the temporary HOME, and "running" is a decoy process whose command
 for (the real pgrep, unlogged; no real review matches the fixture's session id). The script has no failure exit:
 every record ends in 0, the two without output included.
 
-What the fixture gives it: `fx.sid` naming reviewer-session-0002, and (unless a test says otherwise) one session
-file for it, `~/.pi/agent/sessions/2026-12-07/abc_reviewer-session-0002.jsonl`: a session record at 19:00:00, two
-tool calls, the last at 19:01:00. The seconds since the file changed are the wall clock's, so the records hold NS
-for them. `ls`, `pgrep`, `basename` and `sed` are the real ones and leave no trace line.
+What the fixture gives it: `fx.sid` naming this run's session id (`reviewer-session-` and six characters of a uuid:
+another run of the suite at the same time has another, so the real pgrep finds this run's decoy alone), and (unless
+a test says otherwise) one session file for it, `~/.pi/agent/sessions/2026-12-07/abc_<that id>.jsonl`: a session
+record at 19:00:00, two tool calls, the last at 19:01:00. The seconds since the file changed are the wall clock's,
+so the records hold NS for them. `ls`, `pgrep`, `basename` and `sed` are the real ones and leave no trace line.
 
 The project in code (job project-agnostic): the script takes no worktree, so it reads the profile when FACTORY_HOME
 names a home (the six lines after its own in every record: `profile.py env`, then the loader's git calls) and looks
@@ -20,13 +21,21 @@ one the harness made for it.
 import os
 import re
 import subprocess
+import sys
 import time
 import unittest
+import uuid
 
 from test_support import HarnessTest, record
 
-SID = "reviewer-session-0002"
-SESSION = "~/.pi/agent/sessions/2026-12-07/abc_reviewer-session-0002.jsonl"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# This run's session id: unique on the machine, so the real pgrep of review-status.sh finds this run's decoy and no
+# other run's (with a constant one, two suites at once each showed the other's decoy as a running review). Its own
+# part is six characters of a uuid: the harness's normaliser reads a run of seven or more hex characters as the name
+# of a git object, which this is not.
+SID = "reviewer-session-" + uuid.uuid4().hex[:6]
+SESSION = "~/.pi/agent/sessions/2026-12-07/abc_%s.jsonl" % SID
 LAST = "   last command (19:01:00): cd ~/Projects/example.git/wt-ship && git diff --stat origin/next HEAD"
 STATUS = "fx: %s; started 19:00:00 UTC; 2 tool calls; no session activity for NS"
 DECOY = 'exec -a "pi-review.sh QA-Engineer /x %s" sleep 60' % SID  # what pgrep -f "pi-review.sh .* <sid>" finds
@@ -46,7 +55,7 @@ def record_with_lookup(text, **long_lines):
     at = next(i for i, line in enumerate(lines) if line.startswith("review-status.sh")) + 1
     return record("\n".join(lines[:at] + LOOKUP + lines[at:]), **long_lines)
 LINES = [
-    '{"type":"session","timestamp":"2026-12-07T19:00:00.000Z","id":"reviewer-session-0002"}',
+    '{"type":"session","timestamp":"2026-12-07T19:00:00.000Z","id":"%s"}' % SID,
     '{"timestamp":"2026-12-07T19:00:05.000Z","message":{"role":"user","content":[{"type":"text","text":"review"}]}}',
     '{"timestamp":"2026-12-07T19:00:10.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1",'
     '"name":"read","arguments":{"path":"README.md"}}]}}',
@@ -201,6 +210,15 @@ class ReviewStatusTest(HarnessTest):
         self.running()
         self.h.forget_trace()
         self.assertEqual(self.status(), EVERY_SID)
+
+    def test_the_session_id_is_this_run_s_own(self):
+        """Two suites running at once share nothing the real pgrep finds: the id is shaped for the script and the
+        harness (six hex characters after its prefix: a run of seven or more would be read as a git object's name),
+        and another process importing this module gets another one."""
+        self.assertRegex(SID, r"^reviewer-session-[0-9a-f]{6}$")
+        other = subprocess.run([sys.executable, "-c", "import test_review_status_sh as module; print(module.SID)"],
+                               capture_output=True, text=True, check=True, timeout=60, cwd=HERE)
+        self.assertNotEqual(other.stdout.strip(), SID)
 
     def test_with_no_sid_at_all_nothing_is_shown_and_basename_complains(self):
         os.remove(os.path.join(self.p, "fx.sid"))

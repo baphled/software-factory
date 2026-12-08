@@ -1,6 +1,7 @@
 """Behavioural specs for release_record: the staging directory, append-only log, atomic JSON, seal and rename
 (ported from the first project's release tool; the attempts folder is the profile's now, so nothing here reads a
-private configuration, and read_json is new: --restore reads a record back).
+private configuration, and read_json is new: --restore reads a record back; so is pending, the records a
+release refuses over).
 
 Each test works in its own temporary attempts directory with a fixed clock, so the names and timestamps are
 deterministic. The record primitives are what the release tool uses to leave an auditable trail of every
@@ -14,11 +15,18 @@ import stat
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
-from release_record import (FAILED, LOG, SEAL, RecordError, finalize, log, read_json, seal, start, write_json)
+from release_record import (FAILED, LOG, SEAL, RecordError, finalize, log, pending, read_json, seal, start,
+                             write_json)
 
 CLOCK = datetime(2026, 11, 30, 14, 5, 9, tzinfo=timezone.utc)
 SHA12 = "9f327ee0ae01"
+# How this workstation's attempts folder named its records on 2026-12-08, none of them pending: a dry run's, a
+# refused dry run's, a refused release's, one renamed by hand, a release's, the gate's log and a delivery's.
+RENAMED = ("2026-12-08-release-dryrun-3861898f38fe", "2026-12-08-release-dryrun-failed-2fa0f8eae571",
+           "2026-12-08-release-failed-22cb290ea1ad", "2026-12-08-release-unsealed-3861898f38fe",
+           "2026-12-08-release-v1.1.1", "2026-12-08-release-gate", "2026-12-08-a-delivery")
 
 
 def _new_attempts(case):
@@ -75,6 +83,41 @@ class StartSpec(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.dirname(self.attempts)), [os.path.basename(self.attempts)])
 
 
+class PendingSpec(unittest.TestCase):
+    """The records a release refuses over: anything named as ``start`` names a staging directory, which a release
+    that did not end holds (its lift may still be in place). Every name a record ends with, and a delivery's or the
+    gate's folder beside them, is not one."""
+
+    def setUp(self):
+        self.tmp, self.attempts = _new_attempts(self)
+
+    def _record(self, name):
+        path = os.path.join(self.attempts, name)
+        os.makedirs(path)
+        write_json(path, SEAL, {"outcome": "released"})
+        return path
+
+    def test_only_what_start_named_pending_is_pending(self):
+        for name in RENAMED:
+            self._record(name)
+        self.assertEqual(pending(self.attempts), [])
+        staging = start(self.attempts, SHA12, CLOCK)
+        self.assertEqual(pending(self.attempts), [staging])
+
+    def test_the_caller_s_own_staging_directory_is_left_out_and_the_others_are_listed_sorted(self):
+        mine = self._record("2026-11-30-release-pending-" + SHA12)
+        earlier = self._record("2026-11-29-release-pending-000000000000")
+        later = self._record("2026-12-01-release-pending-ffffffffffff")
+        self.assertEqual(pending(self.attempts), [earlier, mine, later])
+        self.assertEqual(pending(self.attempts, exclude=mine), [earlier, later])
+
+    def test_an_entry_of_that_name_counts_whether_a_folder_or_a_file(self):
+        path = os.path.join(self.attempts, "2026-11-29-release-pending-000000000000")
+        with open(path, "w") as handle:
+            handle.write("not a record")
+        self.assertEqual(pending(self.attempts), [path])
+
+
 class LogSpec(unittest.TestCase):
     def setUp(self):
         self.tmp, self.attempts = _new_attempts(self)
@@ -86,6 +129,47 @@ class LogSpec(unittest.TestCase):
         lines = open(os.path.join(path, LOG), encoding="utf-8").read().splitlines()
         self.assertEqual(lines, ["2026-11-30T14:05:09Z lifting protection",
                                  "2026-11-30T14:05:09Z pushing to main"])
+
+
+class PrivateFilesSpec(unittest.TestCase):
+    """Every file of a record is the owner's alone (0600), whatever the umask gave or an earlier write left: the
+    log appended to, each JSON file replaced and the seal; the folder is 0700."""
+
+    def setUp(self):
+        self.tmp, self.attempts = _new_attempts(self)
+        self.addCleanup(os.umask, os.umask(0))  # a permissive umask: a plain open() would make 0666
+
+    def modes(self, path):
+        return {name: stat.S_IMODE(os.stat(os.path.join(path, name)).st_mode) for name in sorted(os.listdir(path))}
+
+    def test_the_log_the_json_files_and_the_seal_are_owner_only_whatever_the_umask(self):
+        path = start(self.attempts, SHA12, CLOCK)
+        log(path, "lifting protection", CLOCK)
+        log(path, "pushing to main", CLOCK)  # appended: not re-made, still the owner's alone
+        write_json(path, "restore-put.json", {"a": 1})
+        write_json(path, "restore-put.json", {"a": 2})  # replaced: the new file is 0600 too
+        seal(path, {}, "released")
+        self.assertEqual(self.modes(path), {LOG: 0o600, "restore-put.json": 0o600, SEAL: 0o600})
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o700)
+
+    def test_a_log_file_made_by_another_hand_is_made_private_when_the_log_is_appended_to(self):
+        path = start(self.attempts, SHA12, CLOCK)
+        with open(os.path.join(path, LOG), "w") as handle:
+            handle.write("an earlier line\n")
+        os.chmod(os.path.join(path, LOG), 0o644)
+        log(path, "lifting protection", CLOCK)
+        self.assertEqual(self.modes(path), {LOG: 0o600})
+        with open(os.path.join(path, LOG), encoding="utf-8") as handle:
+            self.assertEqual(handle.read().splitlines(), ["an earlier line", "2026-11-30T14:05:09Z lifting protection"])
+
+    def test_a_file_whose_mode_cannot_be_set_is_closed_and_the_error_is_raised(self):
+        """Nothing is left open behind a failure: the descriptor of a file whose mode could not be made 0600 is
+        closed before the error propagates."""
+        path = start(self.attempts, SHA12, CLOCK)
+        opened = len(os.listdir("/proc/self/fd"))  # Linux: this process's open descriptors
+        with mock.patch.object(os, "fchmod", side_effect=OSError("no mode")), self.assertRaises(OSError):
+            log(path, "lifting protection", CLOCK)
+        self.assertEqual(len(os.listdir("/proc/self/fd")), opened)
 
 
 class WriteJsonSpec(unittest.TestCase):

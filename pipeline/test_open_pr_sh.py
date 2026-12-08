@@ -240,7 +240,7 @@ class OpenPrTest(HarnessTest):
         self.h.git(self.h.wt, "checkout", "--", ".")
         self.h.forget_trace()
         self.assertEqual(self.open_pr(GH_PR_NUMBER="").pin(), NO_PR)
-        self.assertEqual([name for name in os.listdir(self.p) if name.startswith("fx-")],
+        self.assertEqual(sorted(name for name in os.listdir(self.p) if name.startswith("fx-")),
                          ["fx-body.md", "fx-task.txt"])
 
 

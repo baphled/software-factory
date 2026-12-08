@@ -10,7 +10,7 @@ The stub gh (`GH`), first on PATH:
 |---|---|
 | `api repos/<slug>` | the repository's full name, for any slug asked |
 | `api repos/<slug>/branches/<b>` | the commit the local repository's `refs/heads/<b>` points at |
-| `api repos/<slug>/branches/<b>/protection` (GET) | the body kept for the branch under `$STUB_STATE/forge/protection/`; `403` or `404` in that file is answered as GitHub answers a free private plan or an unprotected branch (gh's own error text on stderr, exit 1); no file is a 404 |
+| `api repos/<slug>/branches/<b>/protection` (GET) | the body kept for the branch under `$STUB_STATE/forge/protection/` (a spec's `PROTECTED`, the strict shape, or `LIGHT`, this repository's own: nothing to lift); `403` or `404` in that file is answered as GitHub answers a free private plan or an unprotected branch (gh's own error text on stderr, exit 1); no file is a 404 |
 | `api --method PUT repos/<slug>/branches/<b>/protection --input -` | keeps the body for the branch (so the next GET reads it back) and prints it; `GH_FORGE_DROP_PUT=1` keeps nothing, a forge whose read back drifts |
 | `api repos/<slug>/commits/<sha>/status` | `GH_STATUS`, else a success with no statuses |
 | `api repos/<slug>/commits/<sha>/check-runs` | `GH_PENDING` (0) with `--jq`, `GH_CHECK_RUNS` else an empty list |
@@ -109,6 +109,19 @@ PROTECTED = {"url": "https://api.github.com/repos/x/y/branches/main/protection",
              "enforce_admins": {"enabled": True}, "required_linear_history": {"enabled": False},
              "allow_force_pushes": {"enabled": False}, "allow_deletions": {"enabled": False},
              "required_conversation_resolution": {"enabled": True}}
+# The shape this repository's own main answered on 2026-12-08: no force push and no deletion only. No
+# required_status_checks (the rule is off, so the key is absent), no review rule, no restrictions, admins not
+# enforced: a release has nothing to lift on it.
+LIGHT = {"url": "https://api.github.com/repos/x/y/branches/main/protection",
+         "required_signatures": {"url": "https://api.github.com/...", "enabled": False},
+         "enforce_admins": {"url": "https://api.github.com/...", "enabled": False},
+         "required_linear_history": {"enabled": False}, "allow_force_pushes": {"enabled": False},
+         "allow_deletions": {"enabled": False}, "block_creations": {"enabled": False},
+         "required_conversation_resolution": {"enabled": False}, "lock_branch": {"enabled": False},
+         "allow_fork_syncing": {"enabled": False}}
+# The review rule this repository's own next answered the same day: a pull request is required, no approval is.
+PR_REQUIRED = {"url": "https://api.github.com/...", "dismiss_stale_reviews": False, "require_code_owner_reviews": False,
+               "require_last_push_approval": False, "required_approving_review_count": 0}
 RUN_DONE = json.dumps({"workflow_runs": [{"name": "Release", "status": "completed", "conclusion": "success"}]})
 
 

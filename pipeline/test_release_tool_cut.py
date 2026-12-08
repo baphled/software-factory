@@ -8,7 +8,12 @@ directory. Each guard (integration tip, not already on the release branch, resto
 something releasable, two-parent merge, push, tag matches the release commit, published assets) has a spec that
 refuses when it is violated, and the protection-affecting refusals assert that nothing was lifted or that the
 lift was restored. A branch the forge cannot protect (403, 404) is released without a lift or a restore, and the
-record says so. The version is read from the fake ``chore(release)`` commit, never set.
+record says so. A release branch whose protection holds nothing to lift (no review rule, admins not enforced: this
+repository's own main) is released without a put, read back after the release, and the record names it; an
+integration branch whose protection names no required check leaves the checks to the profile, as a forge that
+cannot protect it does. A pending record of a release that did not end refuses prepare before anything is read or
+kept, naming the record and the restore command. The version is read from the fake ``chore(release)`` commit,
+never set.
 """
 import json
 import os
@@ -18,11 +23,13 @@ import unittest
 from datetime import datetime, timezone
 
 import release_cut as rc
+import release_protection as prot
 from release_cut import (Context, ReleaseError, RestoreMismatch, ci_green, cut, has_releasable, release_contexts,
                          restore)
 from release_git import Result
 from release_record import (AFTER, BACKUP, LOG, RESTORE, SEAL, UNAVAILABLE, log, read_json, seal, start)
 from release_transport import ProtectionUnavailable
+from test_release_tool_forge import LIGHT, PR_REQUIRED
 
 CLOCK = datetime(2026, 11, 30, 18, 0, 0, tzinfo=timezone.utc)
 CANDIDATE = "a1b2c3d4" * 5  # 40 hex, the integration tip
@@ -48,7 +55,8 @@ def context(transport, git, attempts, required=("Build",), pr_only=(), clock=lam
 
 class FakeTransport:
     """Answers the integration branch with `contexts` and the release branch with the backup, then the read
-    back; a branch named in `unavailable` is one the forge cannot protect. `assets` is what the release
+    back; a branch named in `unavailable` is one the forge cannot protect; `contexts=None` answers the
+    integration branch with LIGHT, a protection that names no required check. `assets` is what the release
     publishes; `put_fails` makes the n-th protection PUT raise; the Release workflow run on a pushed merge is
     completed, with `run_conclusion`."""
 
@@ -73,7 +81,8 @@ class FakeTransport:
         if branch in self.unavailable:
             raise ProtectionUnavailable("%s: %s" % (branch, UPGRADE))
         if branch == "next":
-            return {"required_status_checks": {"contexts": list(self.contexts)}}
+            return dict(LIGHT) if self.contexts is None else {
+                "required_status_checks": {"contexts": list(self.contexts)}}
         self.calls += 1
         return self.first if self.calls == 1 else self.read_back
 
@@ -330,6 +339,175 @@ class CutUnavailableSpec(_Staged):
         self.assertIn("no required checks configured", str(caught.exception))
 
 
+class CutNothingToLiftSpec(_Staged):
+    """A release branch whose protection holds nothing to lift (this repository's own main: no review rule, admins
+    not enforced, no required checks): nothing is put, the protection is read back after the release and compared
+    with the backup, and the record names it. A review rule, even one that asks for no approval, keeps the strict
+    model. An integration branch whose protection names no required check leaves the checks to the profile."""
+
+    LIFTED = ("2026-11-30T18:00:00Z protection present, nothing to lift (main: no review rule, admins not enforced): "
+              "nothing is put; it is read back after the release")
+    READ_BACK = "2026-11-30T18:00:00Z nothing to lift; protection read back after the release; match="
+
+    def _light(self, **kwargs):
+        return FakeTransport(backup=LIGHT, read_back=LIGHT, **kwargs)
+
+    def _observed(self, record):
+        with open(os.path.join(record, SEAL), encoding="utf-8") as handle:
+            return json.load(handle)["observed"]
+
+    def test_nothing_is_put_and_the_protection_is_read_back_after_the_release(self):
+        transport, git = self._light(), FakeGit()
+        final = cut(self._ctx(transport, git), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-v1.16.0")
+        self.assertEqual(transport.puts, [])
+        self.assertEqual((read_json(final, BACKUP), read_json(final, AFTER)), (LIGHT, LIGHT))
+        self.assertEqual(sorted(os.listdir(final)), sorted([AFTER, BACKUP, LOG, SEAL]))  # no restore payload: none sent
+        self.assertEqual(self._observed(final),
+                         {"candidate": CANDIDATE, "outcome": "released", "protection": "nothing to lift"})
+        self.assertTrue(any(call[0] == "push" for call in git.calls))
+        self.assertEqual(self._lines(final), [
+            "2026-11-30T18:00:00Z required checks from the protection of next: [Build]",
+            self.LIFTED, "2026-11-30T18:00:00Z prepared candidate " + CANDIDATE,
+            "2026-11-30T18:00:00Z published merge " + MERGE, "2026-11-30T18:00:00Z verified v1.16.0",
+            self.READ_BACK + "True"])
+
+    def test_a_drift_read_back_after_the_release_is_a_restore_mismatch_and_nothing_was_put(self):
+        drift = dict(LIGHT, allow_deletions={"url": "https://api.github.com/...", "enabled": True})
+        with self.assertRaises(RestoreMismatch) as caught:
+            cut(self._ctx(FakeTransport(backup=LIGHT, read_back=drift), FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("first differing field: allow_deletions", str(caught.exception))
+        released = self._released()  # the release itself succeeded; the record says the read back drifted
+        self.assertEqual(self._observed(released),
+                         {"candidate": CANDIDATE, "outcome": "released", "protection": "mismatch"})
+        self.assertEqual(read_json(released, AFTER), drift)
+        self.assertEqual(self._lines(released)[-1], self.READ_BACK + "False diff=allow_deletions")
+
+    def test_a_protection_that_vanishes_after_the_release_is_a_mismatch(self):
+        transport = self._light()
+        read = transport.get_protection
+
+        def get(repo, branch):  # the backup was read; the next read of main finds no protection at all
+            if branch == "main" and transport.calls:
+                raise ProtectionUnavailable("main: the forge answers 404: the branch is not protected")
+            return read(repo, branch)
+
+        transport.get_protection = get
+        with self.assertRaises(RestoreMismatch) as caught:
+            cut(self._ctx(transport, FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("restore failed: main: the forge answers 404", str(caught.exception))
+        self.assertEqual(self._observed(self._released())["protection"], "mismatch")
+
+    def test_a_failure_after_the_push_still_reads_it_back_and_records_nothing_to_lift(self):
+        transport, git = self._light(tag_ok=False), FakeGit()
+        with self.assertRaises(ReleaseError):
+            cut(self._ctx(transport, git), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual(transport.puts, [])
+        failed = self._failed()
+        self.assertEqual(self._observed(failed),
+                         {"candidate": CANDIDATE, "outcome": "failed", "protection": "nothing to lift"})
+        self.assertIn(AFTER, os.listdir(failed))
+
+    def test_reviews_with_admins_not_enforced_are_still_lifted_and_restored(self):
+        mixed = dict(LIGHT, required_pull_request_reviews=PR_REQUIRED)
+        transport = FakeTransport(backup=mixed, read_back=mixed)
+        final = cut(self._ctx(transport, FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual([branch for branch, _ in transport.puts], ["main", "main"])
+        lift, restore = [body for _, body in transport.puts]
+        self.assertIsNone(lift["required_pull_request_reviews"])
+        self.assertIs(lift["enforce_admins"], False)
+        self.assertEqual((restore, read_json(final, AFTER)), (prot.restore_payload(mixed), mixed))
+        self.assertEqual(self._observed(final)["protection"], "restored")
+        self.assertIn("2026-11-30T18:00:00Z lifted protection on main", self._lines(final))
+
+    def test_an_integration_branch_whose_protection_names_no_check_leaves_the_checks_to_the_profile(self):
+        transport = FakeTransport(contexts=None)
+        final = cut(self._ctx(transport, FakeGit(), required=("Build",)), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual(self._lines(final)[0],
+                         "2026-11-30T18:00:00Z required checks are the profile's [Build]: the protection of next "
+                         "names no required check")
+        self.assertEqual(len(transport.puts), 2)  # the release branch's own protection is strict: lifted and restored
+
+    def test_and_a_red_one_of_the_profile_s_checks_still_refuses_before_any_put(self):
+        transport = FakeTransport(contexts=None)
+        transport.combined_status = lambda repo, sha: {"statuses": [{"context": "Build", "state": "failure"}]}
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, FakeGit(), required=("Build",)), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("candidate not green on required checks [Build]", str(caught.exception))
+        self.assertEqual(transport.puts, [])
+
+    def test_and_no_check_in_the_profile_refuses_the_candidate_as_unchecked(self):
+        transport = FakeTransport(contexts=None)
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, FakeGit(), required=()), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("no required checks configured", str(caught.exception))
+        self.assertEqual(transport.puts, [])
+
+
+class CutPendingRecordSpec(_Staged):
+    """A pending record of a release that did not end (a crash after its lift, which no ``finally`` covers) refuses
+    prepare first: that release may have left the release branch lifted, and the next release would read the lifted
+    protection as its own backup. The refusal names the record and the command that puts its protection back, and
+    leaves the record as it was. ``start`` refuses the same candidate the same day itself."""
+
+    OTHER_DAY = "2026-11-29-release-pending-" + OTHER[:12]
+    SAME_DAY = "2026-11-30-release-pending-" + OTHER[:12]
+
+    def _pending(self, name):
+        """A pending record as a crash after the lift leaves it: the backup and a log that ends at the lift."""
+        path = self._record(name)
+        os.makedirs(path)
+        with open(os.path.join(path, BACKUP), "w", encoding="utf-8") as handle:
+            json.dump(_backup(), handle)
+        with open(os.path.join(path, LOG), "w", encoding="utf-8") as handle:
+            handle.write("2026-11-29T18:00:01Z lifted protection on main\n")
+        return path, sorted(os.listdir(path))
+
+    def _refuses(self, *names):
+        kept = [self._pending(name) for name in names]
+        transport, git = FakeTransport(), FakeGit()
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, git), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual((transport.puts, transport.calls, git.calls), ([], 0, []))  # refused before anything ran
+        for path, files in kept:  # named, with the command that puts its protection back, and left as it was
+            self.assertIn("make release-restore RECORD=" + path, str(caught.exception))
+            self.assertEqual(sorted(os.listdir(path)), files)
+        names_left = sorted(os.listdir(self.attempts))
+        self.assertEqual(names_left, sorted(list(names) + [os.path.basename(self._failed())]))  # a failed record
+        self.assertNotIn(BACKUP, os.listdir(self._failed()))  # the lifted protection was not kept as a backup
+        return str(caught.exception)
+
+    def _fresh(self):
+        shutil.rmtree(self.attempts, ignore_errors=True)
+        os.makedirs(self.attempts)
+
+    def test_a_pending_record_of_another_day_or_another_candidate_refuses_first_naming_the_restore_command(self):
+        for name in (self.OTHER_DAY, self.SAME_DAY):
+            with self.subTest(name=name):
+                self._fresh()
+                message = self._refuses(name)
+                self.assertIn("unfinished release: a release that did not end may have left main lifted", message)
+                self.assertIn("then stays, and refuses every release until it is renamed off the pending name",
+                              message)
+
+    def test_every_pending_record_is_named(self):
+        message = self._refuses(self.SAME_DAY, self.OTHER_DAY)
+        first = message.index("make release-restore RECORD=" + self._record(self.OTHER_DAY))
+        second = message.index("make release-restore RECORD=" + self._record(self.SAME_DAY))
+        self.assertLess(first, second)  # sorted, so the earliest comes first
+
+    def test_released_failed_unsealed_and_dry_run_records_do_not_block(self):
+        """The names a record ends with (released, failed, a second refusal's, a dry run's of this very candidate, a
+        refused dry run's) and one renamed by hand as unsealed, as this workstation's attempts folder holds them."""
+        for name in ("2026-11-29-release-v1.15.0", "2026-11-29-release-failed-" + OTHER[:12],
+                     "2026-11-29-release-failed-" + OTHER[:12] + "-2", "2026-11-29-release-unsealed-" + OTHER[:12],
+                     "2026-11-30-release-dryrun-" + CANDIDATE[:12],
+                     "2026-11-30-release-dryrun-failed-" + CANDIDATE[:12]):
+            os.makedirs(self._record(name))
+        final = cut(self._ctx(FakeTransport(), FakeGit()), CANDIDATE, ASSETS, lambda s: None)  # its own pending
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-v1.16.0")  # staging directory is not one
+
+
 class CutRefusalSpec(_Staged):
     def _refuses(self, transport, git, assets=ASSETS, error=Exception, **kwargs):
         with self.assertRaises(error):
@@ -358,11 +536,16 @@ class CutRefusalSpec(_Staged):
         self._refuses_a_worktree(FakeGit(status=" M README.md"))
 
     def test_an_unrestorable_backup_is_refused_before_lift(self):
-        broken = _backup()
-        del broken["required_pull_request_reviews"]
-        transport = FakeTransport(backup=broken)
-        self._refuses(transport, FakeGit())
-        self.assertEqual(transport.puts, [])
+        """One a restore could not reproduce: restrictions the PUT would drop, or no enforce_admins to read the lift
+        decision from. A backup with no review rule is restorable (nothing to null), so it is not refused."""
+        restricted = dict(_backup(), restrictions={"users": ["someone"]})
+        unreadable = dict(_backup())
+        del unreadable["enforce_admins"]
+        for broken in (restricted, unreadable):
+            with self.subTest(broken=sorted(broken)):
+                transport = FakeTransport(backup=broken)
+                self._refuses(transport, FakeGit())
+                self.assertEqual(transport.puts, [])
 
     def test_red_ci_is_refused_before_lift_and_names_the_context(self):
         transport = FakeTransport()
@@ -401,6 +584,33 @@ class CutRefusalSpec(_Staged):
         self._refuses(transport, FakeGit(messages="docs: only\x00chore: nope\x00"), error=ReleaseError)
         self.assertEqual(transport.puts, [])
         self.assertEqual(os.listdir(self.attempts), [os.path.basename(self._failed())])
+
+    def _answers(self, branch, malformed):
+        """A transport whose answer for `branch` is `malformed`; the other branch's answer is the fixture's."""
+        transport = FakeTransport()
+        answers = {"next": {"required_status_checks": {"contexts": ["Build"]}}, "main": _backup()}
+        answers[branch] = malformed
+        transport.get_protection = lambda repo, asked: dict(answers[asked])
+        return transport
+
+    def test_a_protection_the_forge_answers_in_a_shape_the_tool_cannot_read_is_refused_naming_the_branch(self):
+        """A required_status_checks that is not an object (or whose lists are not lists) on either branch, or a
+        reviews rule on the release branch that is not one: a refusal naming the branch, before any lift (a
+        restore built from it would have dropped the reviews), never an AttributeError."""
+        not_an_object = ({"required_status_checks": "Build"}, {"required_status_checks": ["Build"]},
+                         {"required_status_checks": {"contexts": "Build"}},
+                         {"required_status_checks": {"checks": ["Build"]}})
+        for branch in ("next", "main"):
+            for malformed in not_an_object + (({"required_pull_request_reviews": ["none"]},) if branch == "main" else ()):
+                with self.subTest(branch=branch, malformed=malformed):
+                    transport = self._answers(branch, malformed)
+                    with self.assertRaises(ReleaseError) as caught:
+                        cut(self._ctx(transport, FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+                    self.assertIn("protection of " + branch + ": ", str(caught.exception))
+                    self.assertEqual(transport.puts, [])
+                    names = os.listdir(self.attempts)  # each refusal is a failed record of its own; none replaced
+                    self.assertTrue(names and all(name.startswith(os.path.basename(self._failed()))
+                                                  for name in names), names)
 
 
 class CutAfterLiftSpec(_Staged):

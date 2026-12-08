@@ -19,7 +19,9 @@ branch. It takes the worktree of the delivery (attest.sh passes it) and reads th
 its own: `profile.py env`, then the loader's git calls) for the repository, both branches and their remote, the
 evidence folder with its plans and attempts, the release sets file, the release worktree and the scratch folder;
 FACTORY_HOME names the home when no worktree is given. release_gate.py reads the profile itself and compares
-against its branches. The tool then does what the first project's release did: reads the same profile from the
+against its branches. A due set on an integration branch that holds no pipeline/release_cli.py is refused at the
+gate's own check of the ref, before any check run is waited for and before the release worktree is touched.
+The tool then does what the first project's release did: reads the same profile from the
 release worktree, fetches, checks the worktree, resolves the candidate, the required checks and the protection
 (403 on next: the profile's checks), merges --no-ff, pushes --no-verify, waits for the Release run, verifies the
 bot commit and its tag, and restores the protection with a read-back. A failed release never prints the
@@ -63,13 +65,15 @@ GATE_CHECK = [
     RELEASE_GATE_PY,
     "git -C ~/Projects/example.git merge-base --is-ancestor PREV refs/remotes/origin/next",
     "git -C ~/Projects/example.git merge-base --is-ancestor PREV refs/remotes/origin/main",
+    # A due set with no tool on the integration branch stops here: before any check is waited for and before the
+    # release worktree is touched.
+    "git -C ~/Projects/example.git cat-file -e refs/remotes/origin/next:pipeline/release_cli.py",
     "date -u +%Y-%m-%d",
     "git -C ~/Projects/example.git rev-parse refs/remotes/origin/next",
     "gh api repos/%s/commits/NEXT/check-runs --jq [.check_runs[]|select(.status!=\"completed\")]|length" % SLUG,
     "git status --porcelain --untracked-files=no",
     "git switch -q main",
     "git merge -q --ff-only refs/remotes/origin/main",
-    "git -C ~/Projects/example.git cat-file -e refs/remotes/origin/next:pipeline/release_cli.py",
     "git -C ~/Projects/example.git archive refs/remotes/origin/next pipeline",
 ]
 # What the tool does before anything is lifted, in a dry run and in a release alike.
@@ -334,7 +338,9 @@ class ReleaseGateTest(HarnessTest):
     def test_nothing_due_exits_zero_after_the_fetch_and_the_check(self):
         self.assertEqual(self.gate(self.h.wt).pin(), NOTHING_DUE)
 
-    def test_an_integration_branch_without_the_tool_is_refused_before_the_release_worktree_is_touched(self):
+    def test_an_integration_branch_without_the_tool_is_refused_before_any_wait_or_the_release_worktree(self):
+        """The gate stops at its own check of the integration ref: no check run is polled, the release worktree is
+        neither switched nor fast-forwarded, no log folder is made and no export either."""
         self.deliver()
         clone = os.path.join(self.h.home, "next-mover")
         self.h.git(clone, "rm", "-q", "-r", "pipeline")
@@ -347,7 +353,11 @@ class ReleaseGateTest(HarnessTest):
                          "pipeline/release_cli.py: nothing to release with\n"))
         self.assertEqual(run.trace[-1:], ["git -C ~/Projects/example.git cat-file -e "
                                           "refs/remotes/origin/next:pipeline/release_cli.py"])
-        self.assertEqual(self.h.git(self.h.main_wt, "branch", "--show-current"), "main")
+        for not_run in ("check-runs", "--untracked-files=no", "git switch -q main", "--ff-only", "archive"):
+            self.assertFalse(any(not_run in line for line in run.trace), not_run)
+        self.assertNotIn("2026-12-07-release-gate", self.records())  # refused before the log folder is made
+        self.assertEqual((self.h.git(self.h.main_wt, "branch", "--show-current"), self.h.git(self.h.main_wt, "rev-parse",
+                         "HEAD")), ("main", self.h.main_sha))
         self.assertEqual(os.listdir(os.path.join(self.h.scratch)), [])  # no export was made
 
     def test_with_no_worktree_and_no_home_named_nothing_is_run(self):

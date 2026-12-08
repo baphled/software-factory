@@ -18,8 +18,11 @@ Every change here is one job in that workspace, made and checked by the stages i
 | Installing the scripts, giving a project its profile | `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py`, its docstring |
 | Changing a script | its test beside it (`pipeline/test_*.py`); the test first |
 | The signer | `signers/attest.py`, its docstring |
+| Releasing | `make release`, run by hand from the release worktree: the `release` comment in `Makefile`, then `pipeline/release_cli.py`, its docstring; the rules below |
 | Model lanes and rate limits | the `provider-lanes` skill |
 
-## The one rule
+## The rules
 
-Nothing lands here while a delivery is running, and nothing lands without a passing check recorded in the job folder.
+- Nothing lands here while a delivery is running, and nothing lands without a passing check recorded in the job folder.
+- Changes reach `next` by pull request only; a release is `make release` alone, which merges `next` into `main`.
+- Never edit `CHANGELOG.md` or `VERSION` (the release bot writes them), never tag by hand, never merge `main` into `next`.

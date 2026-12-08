@@ -2,8 +2,8 @@
 # install.sh [--force] : link every versioned pipeline script into FACTORY_DEFAULT, the folder profile.sh names
 # (~/.cache/software-factory), or into PIPELINE_DIR.
 # Idempotent. A target that is the expected symlink is left alone; a byte-identical regular file is replaced by
-# the symlink; anything else makes the script refuse unless --force, which first backs the target up under
-# $PIPELINE_DIR/backup-install-<UTC timestamp>/. Per-PR state and one-off wrappers in that directory are never touched.
+# the symlink; anything else makes the script refuse unless --force, which replaces it with the link and keeps no
+# copy of it (no backups). Per-PR state and one-off wrappers in that directory are never touched.
 # One-time move: the scripts used to be linked into a folder named for the first project. When that folder exists,
 # the default one does not and PIPELINE_DIR names nothing else, it is moved to the default folder and a link is left
 # at the old path, so a path that still names it keeps working. Two folders are never merged.
@@ -113,7 +113,6 @@ if [[ -z $named || $named == "$default" ]]; then
   fi
 fi
 mkdir -p "$DEST"
-backup=""
 refused=0
 for src in "$SRC"/*.sh "$SRC"/*.py; do
   name=$(basename "$src")
@@ -124,9 +123,7 @@ for src in "$SRC"/*.sh "$SRC"/*.py; do
     if [[ -f $target && ! -L $target ]] && cmp -s "$src" "$target"; then
       :
     elif [[ $force == 1 ]]; then
-      [[ -n $backup ]] || { backup=$DEST/backup-install-$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$backup"; }
-      cp -a -- "$target" "$backup/$name"
-      echo "backed up $name -> $backup/"
+      :  # --force: the link below replaces it; no copy is kept
     else
       echo "REFUSED   $name: $target exists and is neither the expected symlink nor identical to the repo copy (use --force)" >&2
       refused=1; continue

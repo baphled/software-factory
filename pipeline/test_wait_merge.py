@@ -5,12 +5,14 @@ of the worktree's project, so here `gh` is asked about example/blank for the sta
 publisher is not asked about at all (the blank profile has none). The project is a bare clone with one worktree, its
 trunk holding the blank profile and its home naming that commit; review_threads.sh is linked where the profile says
 the scripts are, as install.sh links them. Nothing here reaches GitHub or a user unit."""
+import gc
 import os
 import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
+import warnings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, 'wait-merge.sh')
@@ -41,6 +43,25 @@ def write_executable(path, body):
     with open(path, 'w') as handle:
         handle.write(body)
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+
+
+def profile_text():
+    """The blank profile as it is."""
+    with open(PROFILE) as handle:
+        return handle.read()
+
+
+class ProfileTextTest(unittest.TestCase):
+    """The profile is read at import (EscapedContextTest.PROFILE_TEXT): no file is left for the finalizer to close,
+    which under -W error is an exception raised at import."""
+
+    def test_the_blank_profile_is_read_closed(self):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter('always')
+            profile_text()
+            gc.collect()
+        self.assertEqual([str(warning.message) for warning in seen if issubclass(warning.category, ResourceWarning)],
+                         [])
 
 
 class WaitMergeTest(unittest.TestCase):
@@ -149,8 +170,8 @@ class WaitMergeTest(unittest.TestCase):
 class EscapedContextTest(WaitMergeTest):
     """The same project with one value changed: an admission context holding a quote and a backslash."""
 
-    PROFILE_TEXT = open(PROFILE).read().replace('admission_context = "blank/admission"',
-                                                'admission_context = "we\\"ird/\\\\ctx"')
+    PROFILE_TEXT = profile_text().replace('admission_context = "blank/admission"',
+                                          'admission_context = "we\\"ird/\\\\ctx"')
     CONTEXT = 'we\\\"ird/\\\\ctx'  # the context as the jq string literal needs it
 
     def test_a_context_with_a_quote_and_a_backslash_reaches_jq_escaped(self):
