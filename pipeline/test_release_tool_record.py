@@ -7,7 +7,11 @@ Each test works in its own temporary attempts directory with a fixed clock, so t
 deterministic. The record primitives are what the release tool uses to leave an auditable trail of every
 protection change and the published release. A pending record whose protection ``--restore`` put back is finalized
 as ``restored``: renamed with its own day and sha12, whatever day the restore runs, and never over an earlier one.
+A release with nothing to release keeps no record (``discard``), and a close is all or nothing (``copy`` then
+``close``): what the close adds is written into a private copy of the record under a temporary name beside it, and
+the copy takes the record's place only once it is complete.
 """
+import errno
 import hashlib
 import json
 import os
@@ -18,8 +22,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from release_record import (FAILED, LOG, RESTORED, SEAL, RecordError, finalize, is_pending, log, pending, read_json,
-                             seal, start, write_json)
+import release_record as rec
+from release_record import (FAILED, LOG, RESTORED, SEAL, RecordError, close, copy, discard, finalize, is_pending,
+                             log, pending, read_json, seal, start, write_json)
 
 CLOCK = datetime(2026, 11, 30, 14, 5, 9, tzinfo=timezone.utc)
 SHA12 = "9f327ee0ae01"
@@ -132,6 +137,131 @@ class PendingSpec(unittest.TestCase):
         finalize(staging, None, RESTORED, CLOCK)
         self.assertFalse(is_pending(os.path.join(self.attempts, "2026-11-30-release-restored-" + SHA12)))
         self.assertEqual(pending(self.attempts), [file])  # and it refuses no longer
+
+
+class DiscardSpec(unittest.TestCase):
+    """A release with nothing to release keeps no record: its staging directory is removed, and nothing else ever is."""
+
+    def setUp(self):
+        self.tmp, self.attempts = _new_attempts(self)
+
+    def test_discard_removes_a_staging_directory_on_the_pending_name(self):
+        path = start(self.attempts, SHA12, CLOCK)
+        log(path, "required checks from the protection of next: [Build]", CLOCK)
+        discard(path)
+        self.assertEqual(os.listdir(self.attempts), [])
+
+    def test_a_record_holding_a_protection_backup_is_never_discarded(self):
+        """The backup is what --restore puts back: a record holding one is evidence. Nothing to release comes before
+        the backup is read, so no such record arises; the guard holds even if the order of prepare's checks changes."""
+        path = start(self.attempts, SHA12, CLOCK)
+        write_json(path, "protection-backup.json", {"a": 1})
+        with self.assertRaises(RecordError) as caught:
+            discard(path)
+        self.assertEqual(str(caught.exception), "not discarding a record that holds protection-backup.json: " + path)
+        self.assertEqual(sorted(os.listdir(path)), ["protection-backup.json"])
+
+    def test_anything_else_is_refused_by_name_and_nothing_is_deleted(self):
+        names = ["2026-11-30-release-failed-" + SHA12, "2026-11-30-release-v1.16.0",
+                 "2026-11-30-release-restored-" + SHA12, "a-delivery"]
+        for name in names:
+            os.makedirs(os.path.join(self.attempts, name))
+            with self.subTest(name=name), self.assertRaises(RecordError) as caught:
+                discard(os.path.join(self.attempts, name))
+            self.assertEqual(str(caught.exception), "only a staging directory on the pending name is discarded: "
+                                                 + os.path.join(self.attempts, name))
+        self.assertEqual(sorted(os.listdir(self.attempts)), sorted(names))
+
+
+class CopyAndCloseSpec(unittest.TestCase):
+    """The all-or-nothing close of a pending record: ``copy`` makes a private copy of it under a temporary name beside
+    it (never a name a release refuses over), where the close writes what it adds; ``close`` then swaps the copy in
+    under the name ``finalize`` gives a restored record and removes the former files. An OSError before the swap
+    leaves the record as it was."""
+
+    def setUp(self):
+        self.tmp, self.attempts = _new_attempts(self)
+        self.addCleanup(os.umask, os.umask(0))  # a permissive umask: a plain open() would make 0666
+
+    def modes(self, path):
+        return {name: stat.S_IMODE(os.stat(os.path.join(path, name)).st_mode) for name in sorted(os.listdir(path))}
+
+    def test_copy_is_a_private_copy_of_the_record_s_files_under_a_temporary_name(self):
+        record = start(self.attempts, SHA12, CLOCK)
+        log(record, "the crash's line", CLOCK)
+        write_json(record, "protection-backup.json", {"a": 1})
+        working = copy(record)
+        self.assertEqual((os.path.dirname(working), os.path.basename(working)[:len(rec.WORKING)]),
+                         (self.attempts, rec.WORKING))
+        self.assertEqual(sorted(os.listdir(working)), sorted([LOG, "protection-backup.json"]))
+        self.assertEqual(self.modes(working), {LOG: 0o600, "protection-backup.json": 0o600})
+        self.assertEqual(stat.S_IMODE(os.stat(working).st_mode), 0o700)
+        for name in (LOG, "protection-backup.json"):
+            with open(os.path.join(record, name), "rb") as source, open(os.path.join(working, name), "rb") as target:
+                self.assertEqual(target.read(), source.read())
+        self.assertEqual(pending(self.attempts), [record])  # the copy is on no pending name: nothing refuses over it
+        # A second copy is another name: two never share one.
+        self.assertNotEqual(copy(record), working)
+
+    def test_close_swaps_the_copy_in_under_the_restored_name_and_nothing_of_the_former_record_is_left(self):
+        record = start(self.attempts, SHA12, CLOCK)
+        log(record, "the crash's line", CLOCK)
+        working = copy(record)
+        write_json(working, "protection-after.json", {"b": 2})
+        seal(working, {"outcome": "restored"}, RESTORED)
+        final = close(record, working, CLOCK)
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-restored-" + SHA12)
+        self.assertEqual((os.path.exists(record), os.path.exists(working)), (False, False))
+        self.assertEqual(os.listdir(self.attempts), [os.path.basename(final)])  # no former copy left beside it
+        self.assertEqual(sorted(os.listdir(final)), sorted([LOG, "protection-after.json", SEAL]))
+        self.assertEqual(stat.S_IMODE(os.stat(final).st_mode), 0o700)
+        with open(os.path.join(final, LOG), encoding="utf-8") as handle:
+            self.assertEqual(handle.read().splitlines(), ["2026-11-30T14:05:09Z the crash's line"])
+
+    def test_a_clash_takes_the_next_free_name_as_finalize_does(self):
+        earlier = os.path.join(self.attempts, "2026-11-30-release-restored-" + SHA12)
+        os.makedirs(earlier)
+        record = start(self.attempts, SHA12, CLOCK)
+        final = close(record, copy(record), CLOCK)
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-restored-" + SHA12 + "-2")
+        self.assertEqual((sorted(os.listdir(self.attempts)), os.listdir(earlier)),
+                         (sorted([os.path.basename(earlier), os.path.basename(final)]), []))
+
+    def test_when_the_copy_cannot_take_the_name_the_record_is_put_back_as_it_was_and_the_copy_removed(self):
+        record = start(self.attempts, SHA12, CLOCK)
+        log(record, "the crash's line", CLOCK)
+        working = copy(record)
+        write_json(working, SEAL, {"outcome": "restored"})
+        real = os.rename
+
+        def failing(source, target):
+            if source == working:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(source, target)
+
+        with mock.patch.object(os, "rename", failing), self.assertRaises(OSError) as caught:
+            close(record, working, CLOCK)
+        self.assertEqual(caught.exception.errno, errno.EIO)
+        self.assertEqual((os.listdir(self.attempts), sorted(os.listdir(record))), ([os.path.basename(record)], [LOG]))
+        self.assertEqual(pending(self.attempts), [record])  # on its pending name still: it refuses releases as before
+        with open(os.path.join(record, LOG), encoding="utf-8") as handle:
+            self.assertEqual(handle.read().splitlines(), ["2026-11-30T14:05:09Z the crash's line"])
+
+    def test_a_former_copy_that_cannot_be_removed_after_the_swap_is_a_record_error_naming_both(self):
+        """The record is closed by then; what is left is a copy of its former files, which the owner's rule forbids
+        keeping: the error says where it is."""
+        record = start(self.attempts, SHA12, CLOCK)
+        working = copy(record)
+        final = os.path.join(self.attempts, "2026-11-30-release-restored-" + SHA12)
+        aside = os.path.join(self.attempts, os.path.basename(working) + rec.ASIDE)
+        with mock.patch.object(shutil, "rmtree", side_effect=OSError(errno.EACCES, "Permission denied")), \
+                self.assertRaises(RecordError) as caught:
+            close(record, working, CLOCK)
+        self.assertEqual(str(caught.exception), "record closed as %s, but its former files could not be removed "
+                                                "from %s: [Errno 13] Permission denied; delete them by hand"
+                         % (final, aside))
+        self.assertEqual((os.path.isdir(record), os.path.isdir(final), sorted(os.listdir(self.attempts))),
+                         (False, True, sorted([os.path.basename(final), os.path.basename(aside)])))
 
 
 class LogSpec(unittest.TestCase):

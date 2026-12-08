@@ -479,14 +479,38 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotIn('command not found', run.stderr)
         self.assertFalse(os.path.exists(marker), 'the shell ran what RECORD held')
 
-    def test_nothing_is_released_when_next_is_already_on_main(self):
-        self.git(self.origin, 'update-ref', 'refs/heads/next', self.main)
-        run = self.release()
-        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn('release refused: candidate is already on refs/remotes/origin/main', run.stderr)
-        self.assertEqual(self.records(), ['%s-release-failed-%s' % (self.today(), self.main[:12])])  # and recorded
-        self.assertEqual((self.git(self.clone, 'rev-parse', 'HEAD'), self.git(self.clone, 'status', '--porcelain')),
-                         (self.main, ''))
+    def docs_only_next(self):
+        """next moved to main's tip plus one docs commit: a range main..next with nothing releasable. Returns the
+        candidate, next's tip."""
+        other = os.path.join(self.tmp, 'other')
+        self.git(None, 'clone', '-q', '--branch', 'next', self.origin, other)
+        self.git(other, 'reset', '-q', '--hard', self.main)
+        self.write(other, 'README.md', '# Fixture\n\nA line on main.\n\nA line on next, docs only.\n')
+        self.git(other, 'commit', '-q', '-am', 'docs: only a line on next')
+        self.git(other, 'push', '-q', '--force', 'origin', 'next')
+        return self.git(self.origin, 'rev-parse', 'refs/heads/next')
+
+    def test_nothing_to_release_exits_0_says_so_and_keeps_no_record(self):
+        """A candidate already on main (next moved back to main's tip), or a range holding no commit of a releasable
+        type: neither is a refusal. `make release` says so and exits 0, nothing is merged or pushed, and no record is
+        kept (none named failed); the dry run likewise. Before, both exited 2 and left a `-release-failed-` record."""
+        candidate = self.docs_only_next()
+        cases = ((lambda: self.git(self.origin, 'update-ref', 'refs/heads/next', self.main),
+                  'candidate is already on refs/remotes/origin/main: ' + self.main),
+                 (lambda: self.git(self.origin, 'update-ref', 'refs/heads/next', candidate),
+                  'nothing releasable in main..' + candidate))
+        for move, reason in cases:
+            with self.subTest(reason=reason.split(':')[0]):
+                move()
+                for variables in ((), ('DRY_RUN=1',)):
+                    with self.subTest(variables=variables):
+                        run = self.release(*variables)
+                        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+                        self.assertEqual(run.stdout, 'release: nothing to release: %s\n' % reason)
+                        self.assertEqual((self.records(), self.git(self.origin, 'tag', '-l')), ([], ''))
+                        self.assertEqual((self.git(self.origin, 'rev-parse', 'refs/heads/main'),
+                                          self.git(self.clone, 'rev-parse', 'HEAD'),
+                                          self.git(self.clone, 'status', '--porcelain')), (self.main, self.main, ''))
 
     def test_a_merge_that_conflicts_is_aborted_and_main_is_left_as_it_was(self):
         other = os.path.join(self.tmp, 'other')

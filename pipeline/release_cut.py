@@ -6,8 +6,10 @@ attempts folder: a crash after its lift leaves the release branch lifted, and th
 release could read as its backup, so nothing is read, lifted or pushed until that record's backup is put back
 (``release_cli.py --restore``). ``require_worktree`` (release_git) then checks that the worktree is on the
 release branch, clean and at its remote tip, and prepare refuses a candidate that is not the live integration tip
-(the forge's own answer, in the profile's repository), whose required checks are not all green, or whose range
-holds nothing releasable, before it reads and keeps the release branch's protection backup: it does not lift yet.
+(the forge's own answer, in the profile's repository) or whose required checks are not all green, before it reads
+and keeps the release branch's protection backup: it does not lift yet. A candidate already on the release branch,
+or a range with nothing releasable, is not a refusal but ``NOTHING_TO_RELEASE``: nothing was read, lifted or
+pushed, the staging record is removed, and ``release_cli`` says "nothing to release" and exits 0.
 The required checks are the integration branch's live protection minus the profile's admission context (a pull
 request head carries it, the integration tip does not); a forge that cannot protect the branch answers 403 or
 404, or its protection names no required check, and the profile's ``checks.required`` are the required checks
@@ -48,8 +50,17 @@ BOT = re.compile(r"^chore\(release\): ([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)
 
 
 class ReleaseError(RuntimeError):
-    """A release step that refused: a bad worktree or candidate, red CI, a no-op release or a verification
-    failure."""
+    """A release step that refused: a bad worktree or candidate, red CI or a verification failure."""
+
+
+class NothingToRelease(ReleaseError):
+    """The range from the release branch to the candidate holds no commit of a releasable type: there is nothing to
+    release, no record is kept and the exit is 0."""
+
+
+# What a caller treats as "nothing to release" (release_cli prints it and exits 0): this module's own error, and
+# release_git's for a candidate already on the release branch.
+NOTHING_TO_RELEASE = (NothingToRelease, rgit.NothingToMerge)
 
 
 class RestoreMismatch(RuntimeError):
@@ -203,16 +214,33 @@ def _require_no_pending(ctx, staging):
                            % (ctx.release_branch, "; ".join("make release-restore RECORD=" + path for path in found)))
 
 
+def _nothing_to_record(staging, error):
+    """A release with nothing to release: its staging record is removed (``release_record.discard``: nothing was
+    read, lifted or pushed, so there is nothing to record) and ``error``, a ``NOTHING_TO_RELEASE``, is raised. A
+    staging directory that cannot be removed is a ReleaseError instead, which the caller's own failure path records
+    failed, as any refusal: it then refuses no release."""
+    try:
+        rec.discard(staging)
+    except OSError as failure:
+        raise ReleaseError("nothing to release (%s), but the empty record it started could not be removed: %s: %s"
+                           % (error, staging, failure)) from None
+    raise error
+
+
 def prepare(ctx, candidate, staging):
     """Refuse while a pending record of a release that did not end is under the attempts folder; validate the
-    worktree and the candidate (integration tip, green CI, something releasable) and read the protection backup;
-    no lift."""
+    worktree and the candidate (integration tip, green CI) and read the protection backup; no lift. A candidate
+    already on the release branch, or a range with nothing releasable, is ``NOTHING_TO_RELEASE`` and removes the
+    staging record (``_nothing_to_record``)."""
     _require_no_pending(ctx, staging)
     rgit.require_worktree(ctx.git, ctx.remote, ctx.integration_branch, ctx.release_branch)
     decision = release_verify.check_candidate(ctx.repo, ctx.integration_branch, candidate, ctx.transport)
     if not decision.allowed:
         raise ReleaseError("candidate is not the integration tip: " + decision.reason)
-    rgit.require_candidate(candidate, ctx.git, ctx.integration_ref, ctx.release_ref)
+    try:
+        rgit.require_candidate(candidate, ctx.git, ctx.integration_ref, ctx.release_ref)
+    except rgit.NothingToMerge as error:
+        _nothing_to_record(staging, error)
     required = required_contexts(ctx, staging)
     statuses = ctx.transport.combined_status(ctx.repo, candidate).get("statuses") or []
     checks = ctx.transport.check_runs(ctx.repo, candidate)
@@ -221,7 +249,7 @@ def prepare(ctx, candidate, staging):
         raise ReleaseError("candidate not green on required checks [" + bad + "]: " + candidate)
     old_main = ctx.transport.api(ctx.repo, ctx.release_branch)[1]
     if not has_releasable(_messages(ctx, old_main, candidate)):
-        raise ReleaseError("nothing releasable in %s..candidate; refusing a no-op release" % ctx.release_branch)
+        _nothing_to_record(staging, NothingToRelease("nothing releasable in %s..%s" % (ctx.release_branch, candidate)))
     backup, unavailable = protection(ctx, staging)
     rec.log(staging, "prepared candidate " + candidate, ctx.now())
     return Prepared(backup, unavailable, old_main, required)
@@ -315,11 +343,17 @@ def _finish(ctx, staging, prepared, candidate, outcome, version):
 
 
 def cut(ctx, candidate, expected_assets, wait):
-    """Run the full release and always restore, seal and finalize. Raises on refusal or a restore mismatch."""
+    """Run the full release and always restore, seal and finalize. Raises on refusal or a restore mismatch. A release
+    with nothing to release raises ``NOTHING_TO_RELEASE`` with no record left: prepare removed the staging one."""
     staging = rec.start(ctx.attempts, candidate[:12], ctx.now())
     prepared, outcome, version = None, "failed", None
+    kept = True  # the staging record is there to seal and rename; a release with nothing to release removes it
     try:
-        prepared = prepare(ctx, candidate, staging)
+        try:
+            prepared = prepare(ctx, candidate, staging)
+        except NOTHING_TO_RELEASE:
+            kept = False  # prepare removed it (nothing was read, lifted or pushed): nothing is left to seal
+            raise
         lift(ctx, staging, prepared.backup)
         merge_sha = publish(ctx, candidate, staging)
         wait(merge_sha)
@@ -329,7 +363,8 @@ def cut(ctx, candidate, expected_assets, wait):
         # Runs on success, on any failure and on an interrupt (BaseException), so protection is always
         # restored and the record sealed. Re-raising a restore mismatch here deliberately replaces any
         # in-flight failure, so exit 6 dominates.
-        final, restore_error = _finish(ctx, staging, prepared, candidate, outcome, version)
-        if restore_error is not None:
-            raise restore_error
+        if kept:
+            final, restore_error = _finish(ctx, staging, prepared, candidate, outcome, version)
+            if restore_error is not None:
+                raise restore_error
     return final
