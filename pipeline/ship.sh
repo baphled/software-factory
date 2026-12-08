@@ -79,7 +79,7 @@ push_log=$(mktemp "$TMPDIR/push.XXXXXX")
 # Keep the connection alive for the hook's duration, keeping any command the caller set.
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ServerAliveInterval=30 -o ServerAliveCountMax=40"
 export "$FACTORY_COMMANDS_RECORDS_ENV=$W/$slug-records.json"  # the profile's variable names the records file for the push
-push_rc=0; PATH=$VENV/bin:$PATH git push -f -u origin "$branch" > "$push_log" 2>&1 || push_rc=$?
+push_rc=0; PATH="$VENV/bin:$PATH" git push -f -u origin "$branch" > "$push_log" 2>&1 || push_rc=$?
 grep -avE "^PASS|^OK|^ok" "$push_log" | grep -a "qualified\|rejected\|rror\|->\|FAIL" | tail -6 || true
 [[ $push_rc -eq 0 ]] || { echo "push failed (exit $push_rc); full output in $push_log" >&2; exit 1; }
 [[ $(git ls-remote origin "refs/heads/$branch" | cut -f1) == "$HEAD" ]] || { echo "push reported success but the remote branch is not at $HEAD" >&2; exit 1; }

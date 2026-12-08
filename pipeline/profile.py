@@ -13,7 +13,10 @@ How a profile is found:
   home      FACTORY_HOME or --home when set; else `<checkout root>/.factory` in a plain checkout or
             `<bare repository>/.factory` for a bare one, from `git rev-parse --git-common-dir` of the worktree.
             The worktree finds the common dir and nothing else: no file in it is opened, so a worktree copy of
-            factory.toml is never read and a differing one changes nothing.
+            factory.toml is never read and a differing one changes nothing. A home's path holds neither whitespace
+            nor ':' (the scripts pass it as one word and put its venv on PATH), and a home given with a worktree is
+            that worktree's repository's own when its parent folder is a repository at all: another repository's
+            home is refused, naming both.
   source    `<home>/source.toml`, two keys: `ref` (a 40-hex commit id, or `refs/remotes/<remote>/<branch>`) and
             `path` (the profile's path in the repository, `factory.toml` by default).
   fetch     for a branch ref, `git -C <common dir> fetch -q <remote> <branch>` before every read; a failed fetch
@@ -22,9 +25,10 @@ How a profile is found:
 
 Refusals, each naming the fix: (a) no home: run install.sh --project; (b) no source.toml, a failed fetch or a ref
 that does not resolve: names the ref and the remote; (c) no file at path in the commit: add one through the
-project's own review (`template` prints a starting file). Then the schema: an unknown or missing key, a wrong type,
-an unsafe slug or branch, a path leaving its root; a tracked or unignored home; a keys folder whose mode is not
-0700. Nothing is defaulted: no profile, no values.
+project's own review (`template` prints a starting file); (d) a home path holding whitespace or ':', or a home
+that is another repository's; then the schema: an unknown or missing key, a wrong type, an unsafe slug or branch, a
+path leaving its root; a tracked or unignored home; a keys folder whose mode is not 0700. Nothing is defaulted:
+no profile, no values.
 
 `load(worktree=None, home=None)` returns a frozen Profile for signers/ and runner/: `values` holds tables as
 read-only mappings and lists as tuples, and `profile['repository.slug']` reads one. A program with no worktree
@@ -60,6 +64,7 @@ OWNER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?')
 REMOTE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*')
 VARIABLE = re.compile(r'[A-Z_][A-Z0-9_]*')
 BAD_IN_BRANCH = re.compile(r'[\x00-\x20\x7f~^:?*[\\]')
+BAD_IN_HOME = re.compile(r'[\s:]')  # the scripts pass the home as one word and put its venv on PATH
 OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')
 PHASES = ('pre-commit', 'pre-push', 'precheck')
 GIT_REDIRECTS = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR',
@@ -68,6 +73,11 @@ GIT_REDIRECTS = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIREC
 
 class Refusal(Exception):
     """The profile cannot be read or is not valid: the message names what is wrong and the fix."""
+
+
+class WrongProject(Refusal):
+    """A home named for a working folder belongs to another repository: two projects, and one's keys must not sign
+    for the other. The signer prints it as it is (runner/common.py), not as a home that is missing."""
 
 
 @dataclass(frozen=True)
@@ -346,25 +356,60 @@ NO_HOME = ('no home: neither a worktree nor FACTORY_HOME names a project; run in
 
 
 def home_path(worktree=None, home=None):
-    """The home's path: FACTORY_HOME or --home, else <project root>/.factory of the worktree's repository."""
-    home = home or os.environ.get('FACTORY_HOME') or ''
-    if home:
-        return os.path.realpath(_expand(home))
-    if not worktree:
+    """The home's path: FACTORY_HOME or --home, else <project root>/.factory of the worktree's repository; a path
+    holding whitespace or ':' is refused, and so is a home given with a worktree when it is another repository's
+    (placed_home)."""
+    return placed_home(worktree, home)[0]
+
+
+def checked_home(home):
+    """The home's path as the scripts need it: neither whitespace nor ':' in it, as they pass it as one word and
+    put its venv on PATH, where a colon separates entries."""
+    bad = sorted(set(BAD_IN_HOME.findall(home)))
+    if bad:
+        raise Refusal("home %s holds %s: a home path holds neither whitespace nor ':' (the scripts pass it as one "
+                      "word and put its venv on PATH); move the project, or set FACTORY_HOME to a path without either"
+                      % (home, ' '.join(repr(character) for character in bad)))
+    return home
+
+
+def home_of_another_repository(home, common):
+    """Refuse a home that is another repository's. The working folder's own default home is not looked at again
+    (every helper a script runs is told that home by FACTORY_HOME); any other home's repository is the one its
+    parent folder is (a bare repository, or a plain checkout's root). A home beside no repository is anyone's, as it
+    always was: its project cannot be known."""
+    root = project_root(common)[0]
+    if home == os.path.join(root, HOME_NAME):
+        return
+    try:
+        own = common_dir(os.path.dirname(home))
+    except Refusal:
+        return
+    if own != common:
+        raise WrongProject("home %s belongs to the repository %s, not to the working folder's (%s): unset "
+                           "FACTORY_HOME, or point it at %s" % (home, project_root(own)[0], root,
+                                                                os.path.join(root, HOME_NAME)))
+
+
+def placed_home(worktree, home):
+    """(home, common dir): the home FACTORY_HOME or --home names, else <project root>/.factory of the worktree's
+    repository, and the worktree's common dir when one is given (None for a service)."""
+    given = home or os.environ.get('FACTORY_HOME') or ''
+    common = common_dir(worktree) if worktree else None
+    if given:
+        home = checked_home(os.path.realpath(_expand(given)))
+        if common:
+            home_of_another_repository(home, common)
+    elif common:
+        home = checked_home(os.path.join(project_root(common)[0], HOME_NAME))
+    else:
         raise Refusal(NO_HOME)
-    return os.path.join(project_root(common_dir(worktree))[0], HOME_NAME)
+    return home, common
 
 
 def locate(worktree=None, home=None):
     """Where the home is and the repository it belongs to: (home, common dir, project root, layout)."""
-    given = home or os.environ.get('FACTORY_HOME') or ''
-    common = common_dir(worktree) if worktree else None
-    if not given and not common:
-        raise Refusal(NO_HOME)
-    if given:
-        home = os.path.realpath(_expand(given))
-    else:
-        home = os.path.join(project_root(common)[0], HOME_NAME)
+    home, common = placed_home(worktree, home)
     if not common:  # a service: the home sits beside its repository's common dir
         try:
             common = common_dir(os.path.dirname(home))

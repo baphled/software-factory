@@ -20,10 +20,11 @@ from the reviewed commit of the repository the signer runs in: the record types,
 repository, the attempts tree and every evidence path come from it, and nothing names a
 project here.
 
-Keys, config.json, trusted-src/ and state/ are read from the project's home
-(FACTORY_HOME, else <project>/.factory of the repository the signer runs in;
-install.sh --project makes it) and from nowhere else: without a home the
-signer stops before anything is read, naming the home and the fix. The trusted
+The keys are read from the folder the profile's paths.keys names (else the home's keys/), and config.json,
+trusted-src/ and state/ from the project's home (FACTORY_HOME, else <project>/.factory of the repository the
+signer runs in; install.sh --project makes it) and from nowhere else: without a home the
+signer stops before anything is read, naming the home and the fix. A FACTORY_HOME that is another
+repository's home is refused the same way, naming both repositories. The trusted
 source (the home's trusted-src) is the project's latest integration-branch tip,
 fetched every time the signer runs (runner/common.py, which names the commit as
 SOURCE_COMMIT); nothing is signed against a stale or changed checkout.

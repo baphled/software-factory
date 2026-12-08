@@ -29,7 +29,13 @@ reviewed commit of its repository, and its runtime home, `.factory` beside the r
 itself), whose `source.toml` names the commit or the `refs/remotes/<remote>/<branch>` the profile is read from.
 The profile holds the repository slug and branches, the evidence folder and its references, the record types and
 file names, the checks, the review texts, and where the scripts, the delivery's state, the scratch files and the
-tools live. Nothing is defaulted.
+tools live. Nothing is defaulted. `paths.keys` moves the keys out of the home to a folder of mode 0700 outside
+every worktree; the signer and the services read them there.
+
+The home's path holds neither whitespace nor `:` (the scripts pass it as one word and put its venv on `PATH`),
+and `FACTORY_HOME` names another place for it only when that place is the working folder's own default home or
+sits beside no repository: another project's home is refused, naming both repositories, so one project's keys
+never sign for another.
 
 To give a project its profile: copy `pipeline/testdata/blank-profile.toml` to the project's root as `factory.toml`
 (the example beside it shows every table filled), merge it through the project's own review, then run
