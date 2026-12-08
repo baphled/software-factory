@@ -52,7 +52,7 @@ Check `git status` shows nothing else before every commit.
 
 ```sh
 pipeline/install.sh          # idempotent; refuses to overwrite a file that differs from the repo copy
-pipeline/install.sh --force  # backs the differing file up under the destination folder first
+pipeline/install.sh --force  # replaces a differing file with the link; no copy is kept
 ```
 
 The scripts are linked into the folder the project's profile names (`paths.links`), or `~/.cache/software-factory`
