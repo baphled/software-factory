@@ -487,8 +487,9 @@ class CutPendingRecordSpec(_Staged):
                 self._fresh()
                 message = self._refuses(name)
                 self.assertIn("unfinished release: a release that did not end may have left main lifted", message)
-                self.assertIn("then stays, and refuses every release until it is renamed off the pending name",
-                              message)
+                self.assertIn("That command closes the record as restored when the read-back equals the backup, "
+                              "and the release goes on; until then it refuses every release", message)
+                self.assertNotIn("renamed", message)  # nobody renames a record by hand: the restore closes it
 
     def test_every_pending_record_is_named(self):
         message = self._refuses(self.SAME_DAY, self.OTHER_DAY)

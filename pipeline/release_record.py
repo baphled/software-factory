@@ -5,13 +5,17 @@ The release tool records every protection change and the published release under
 project's attempts folder (the profile's evidence root, tree and attempts). While the version is still
 unknown the directory is named ``YYYY-MM-DD-release-pending-<sha12>``; on success it is renamed to
 ``YYYY-MM-DD-release-vX.Y.Z`` and on failure to ``YYYY-MM-DD-release-failed-<sha12>`` (``-2``, ``-3``... when a
-refused release of the same candidate already left one that day: no record is ever replaced). ``start`` creates
-the staging directory and refuses one that exists (an unfinished or running release of the same candidate holds
+refused release of the same candidate already left one that day: no record is ever replaced). A pending record
+whose protection ``release_cli.py --restore`` put back and read back equal is closed as ``restored``:
+``YYYY-MM-DD-release-restored-<sha12>``, the day and the sha12 of the name it held (those of the release it was
+started for, whatever day the restore runs), with ``-2``, ``-3``... on a clash as well. ``start`` creates the
+staging directory and refuses one that exists (an unfinished or running release of the same candidate holds
 it), ``log`` appends a UTC-stamped line to ``release.out``, ``write_json`` writes an owner-only JSON file
 atomically (temp file then rename), ``seal`` writes ``seal.json`` with the sha256 of every other file plus the
 observed facts and the outcome, and ``finalize`` renames the directory. ``pending`` lists the records still on
 the pending name, which a release refuses over (release_cut.prepare): a release that did not end may have left
-the release branch lifted, and only its record's backup puts it back. Every file of a record is 0600 and its folder
+the release branch lifted, and only its record's backup puts it back. ``is_pending`` says of one directory
+whether it is on that name: what ``--restore`` closes. Every file of a record is 0600 and its folder
 0700, whatever the umask: the record is the owner's alone. The file names of the protection bodies are the
 record's contract with ``release_cli.py --restore``, which reads the backup back.
 """
@@ -21,8 +25,9 @@ import json
 import os
 import re
 
-PENDING, FAILED = "pending", "failed"
+PENDING, FAILED, RESTORED = "pending", "failed", "restored"
 PENDING_GLOB = "*-release-pending-*"  # what start() names a staging directory, until finalize() renames it
+PENDING_PART = "-release-" + PENDING + "-"  # what separates the day from the sha12 in a pending name
 SEAL = "seal.json"
 LOG = "release.out"
 BACKUP = "protection-backup.json"      # the release branch's protection before the lift (the GET shape)
@@ -60,6 +65,13 @@ def pending(attempts, exclude=None):
     mine = os.path.basename(exclude) if exclude else None
     return sorted(os.path.join(attempts, name) for name in os.listdir(attempts)
                   if fnmatch.fnmatch(name, PENDING_GLOB) and name != mine)
+
+
+def is_pending(path):
+    """True iff ``path`` is a directory named as ``start`` names a staging directory: a record a release that did
+    not end holds (one of ``pending``'s, which count a file of that name too), which ``--restore`` closes once its
+    protection is back."""
+    return os.path.isdir(path) and fnmatch.fnmatch(os.path.basename(path), PENDING_GLOB)
 
 
 def _create_private(path, flags):
@@ -117,23 +129,35 @@ def seal(staging, observed, outcome):
     write_json(staging, SEAL, {"files": files, "observed": observed, "outcome": outcome})
 
 
+def _free(folder, base):
+    """``folder/base``, or ``base-2``, ``base-3``... while an earlier record of that name is there: no record is
+    replaced."""
+    name, count = base, 1
+    while os.path.exists(os.path.join(folder, name)):
+        count += 1
+        name = "%s-%d" % (base, count)
+    return os.path.join(folder, name)
+
+
 def finalize(staging, version, outcome, now):
-    """Rename the staging directory: ``-vX.Y.Z`` on a released outcome (a version is released once: an existing
-    target is refused); otherwise ``-failed-<sha12>``, or ``-failed-<sha12>-2``, ``-3``... when an earlier
-    refusal of the same candidate left one that day, so no record is replaced."""
+    """Rename the staging directory off the pending name: ``-vX.Y.Z`` on a released outcome (a version is released
+    once: an existing target is refused); ``-failed-<sha12>`` otherwise, or ``-failed-<sha12>-2``, ``-3``... when an
+    earlier refusal of the same candidate left one that day; ``-restored-<sha12>`` on a pending record whose
+    protection ``--restore`` put back, with the day of the pending name (the refusal is named for the day it was
+    refused, which is ``now``; the restore may run days later, and the record stays that of its own release).
+    No record is replaced."""
     folder = os.path.dirname(staging)
     if outcome == "released" and version:
         name = "%s-release-%s" % (_day(now), version)
         target = os.path.join(folder, name)
         if os.path.exists(target):
             raise RecordError("record target already exists: " + target)
+    elif outcome == RESTORED:
+        if PENDING_PART not in os.path.basename(staging):  # what --restore closes is on the pending name
+            raise RecordError("only a pending record is closed as restored: " + staging)
+        target = _free(folder, os.path.basename(staging).replace(PENDING_PART, "-release-%s-" % RESTORED, 1))
     else:
         token = os.path.basename(staging).rsplit("-", 1)[-1]
-        base = "%s-release-%s-%s" % (_day(now), FAILED, token)
-        name, count = base, 1
-        while os.path.exists(os.path.join(folder, name)):
-            count += 1
-            name = "%s-%d" % (base, count)
-        target = os.path.join(folder, name)
+        target = _free(folder, "%s-release-%s-%s" % (_day(now), FAILED, token))
     os.rename(staging, target)
     return target

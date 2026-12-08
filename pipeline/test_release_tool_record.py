@@ -5,7 +5,8 @@ release refuses over).
 
 Each test works in its own temporary attempts directory with a fixed clock, so the names and timestamps are
 deterministic. The record primitives are what the release tool uses to leave an auditable trail of every
-protection change and the published release.
+protection change and the published release. A pending record whose protection ``--restore`` put back is finalized
+as ``restored``: renamed with its own day and sha12, whatever day the restore runs, and never over an earlier one.
 """
 import hashlib
 import json
@@ -14,11 +15,11 @@ import shutil
 import stat
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from release_record import (FAILED, LOG, SEAL, RecordError, finalize, log, pending, read_json, seal, start,
-                             write_json)
+from release_record import (FAILED, LOG, RESTORED, SEAL, RecordError, finalize, is_pending, log, pending, read_json,
+                             seal, start, write_json)
 
 CLOCK = datetime(2026, 11, 30, 14, 5, 9, tzinfo=timezone.utc)
 SHA12 = "9f327ee0ae01"
@@ -116,6 +117,21 @@ class PendingSpec(unittest.TestCase):
         with open(path, "w") as handle:
             handle.write("not a record")
         self.assertEqual(pending(self.attempts), [path])
+
+    def test_is_pending_is_true_of_a_directory_start_named_only(self):
+        """What --restore closes: a record directory on the pending name. An entry of that name that is a file (it
+        refuses a release all the same) is not one, nor is a record once finalize renamed it."""
+        staging = start(self.attempts, SHA12, CLOCK)
+        self.assertTrue(is_pending(staging))
+        for ended in RENAMED + ("2026-11-29-release-restored-" + SHA12,):
+            self.assertFalse(is_pending(self._record(ended)), ended)
+        file = os.path.join(self.attempts, "2026-11-29-release-pending-000000000000")
+        with open(file, "w") as handle:
+            handle.write("not a record")
+        self.assertFalse(is_pending(file))
+        finalize(staging, None, RESTORED, CLOCK)
+        self.assertFalse(is_pending(os.path.join(self.attempts, "2026-11-30-release-restored-" + SHA12)))
+        self.assertEqual(pending(self.attempts), [file])  # and it refuses no longer
 
 
 class LogSpec(unittest.TestCase):
@@ -248,6 +264,39 @@ class FinalizeSpec(unittest.TestCase):
         self.assertEqual(names, ["2026-11-30-release-failed-" + SHA12, "2026-11-30-release-failed-" + SHA12 + "-2",
                                  "2026-11-30-release-failed-" + SHA12 + "-3"])
         self.assertEqual(sorted(os.listdir(self.attempts)), sorted(names))
+
+    def test_a_restored_pending_record_keeps_its_own_day_and_sha_and_a_clash_takes_2_3(self):
+        """A pending record whose protection --restore put back is closed as `restored`: the day and the sha12 of the
+        name it held (the release it was started for, whatever day the restore runs), and `-2`, `-3`... when an earlier
+        close of that record left one, as for a failed record: none is replaced."""
+        later = CLOCK + timedelta(days=2, hours=3)
+        final = finalize(start(self.attempts, SHA12, CLOCK), None, RESTORED, later)
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-restored-" + SHA12)
+        names = []
+        for _ in range(2):
+            names.append(os.path.basename(finalize(start(self.attempts, SHA12, CLOCK), None, RESTORED, later)))
+        self.assertEqual(names, ["2026-11-30-release-restored-" + SHA12 + "-2",
+                                 "2026-11-30-release-restored-" + SHA12 + "-3"])
+        self.assertEqual(sorted(os.listdir(self.attempts)), sorted([os.path.basename(final)] + names))
+        for name in names:  # the pending name is free again, as after a failed record
+            self.assertNotIn("pending", name)
+
+    def test_a_failed_record_keeps_the_day_of_its_refusal_as_before(self):
+        """Only the restored outcome reads the day from the pending name: a refusal is named for its own day."""
+        later = CLOCK + timedelta(days=2)
+        final = finalize(start(self.attempts, SHA12, CLOCK), None, FAILED, later)
+        self.assertEqual(os.path.basename(final), "2026-12-02-release-failed-" + SHA12)
+
+    def test_only_a_pending_record_is_closed_as_restored(self):
+        """A record that is not on the pending name is refused, named, and renamed nothing."""
+        for name in ("2026-11-30-release-failed-" + SHA12, "2026-11-30-release-v1.16.0", "a-delivery"):
+            path = os.path.join(self.attempts, name)
+            os.makedirs(path)
+            with self.assertRaises(RecordError) as caught:
+                finalize(path, None, RESTORED, CLOCK)
+            self.assertEqual(str(caught.exception), "only a pending record is closed as restored: " + path)
+        self.assertEqual(sorted(os.listdir(self.attempts)),
+                         sorted(["2026-11-30-release-failed-" + SHA12, "2026-11-30-release-v1.16.0", "a-delivery"]))
 
 
 if __name__ == "__main__":

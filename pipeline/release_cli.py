@@ -16,8 +16,11 @@ writes the record with the lift payload it would apply, without lifting, merging
 holds nothing to lift, no review rule and admins not enforced, is named instead: nothing would be put, and it
 would be read back after the release). A pending record of a release that did not end under the attempts folder
 refuses a release and a dry run alike (exit 2), naming the record and the command that puts its protection back.
-``--restore`` puts a record's protection backup back and reads it back. The token is gh's own (its login, or
-GH_TOKEN in the environment); nothing here reads it.
+``--restore`` puts a record's protection backup back and reads it back, and closes a record still on the pending
+name once the read-back equals the backup: what was put and read back is kept in it, it is sealed with the outcome
+``restored`` and renamed ``<day>-release-restored-<sha12>``, so it refuses no longer; a read-back that differs
+leaves it pending (exit 6). A record that ended is restored and left as it is. The token is gh's own (its login,
+or GH_TOKEN in the environment); nothing here reads it.
 
 Exit codes: 0 success, 2 a refused release, 4 no profile, 6 a protection restore mismatch.
 """
@@ -146,28 +149,73 @@ def dry_run(ctx, candidate):
     return _finalize_dry(ctx, staging, candidate, failed=False)
 
 
-def restore_from_record(ctx, record_dir):
-    """Restore the release branch's protection from a record's backup, read it back and compare; a record whose
-    release had no protection to lift has nothing to restore, and says so. Returns the line to print."""
+def _unavailable(record_dir):
+    """Why a record says the forge could not protect its release branch, as the record notes it."""
+    note = rec.read_json(record_dir, rec.UNAVAILABLE)
+    reason = note.get("reason") if isinstance(note, dict) else None
+    return reason or "no reason recorded"
+
+
+def _backup_of(ctx, record_dir):
+    """The protection body a record holds for the restore, or None when the record says its release had none
+    (nothing was lifted, so nothing is put back). A backup that could not be safely put back is refused before
+    any PUT, naming the branch."""
     marker, backup = os.path.join(record_dir, rec.UNAVAILABLE), os.path.join(record_dir, rec.BACKUP)
     if os.path.isfile(marker) and not os.path.isfile(backup):
-        note = rec.read_json(record_dir, rec.UNAVAILABLE)
-        reason = note.get("reason") if isinstance(note, dict) else None
-        return "nothing to restore from %s: protection was unavailable (%s)" % (record_dir, reason or "no reason recorded")
+        return None
     body = rec.read_json(record_dir, rec.BACKUP)
     try:  # a record's backup that is not a protection body the tool can read is refused, not sent
         prot.require_restorable(body)
     except prot.ProtectionError as error:
         raise prot.ProtectionError("protection of %s: %s" % (ctx.release_branch, error)) from None
-    ctx.transport.put_protection(ctx.repo, ctx.release_branch, prot.restore_payload(body))
-    try:
-        after = ctx.transport.get_protection(ctx.repo, ctx.release_branch)
-    except ProtectionUnavailable as error:  # the PUT was taken but the branch does not read back protected
-        raise rc.RestoreMismatch("restore did not read back: %s" % error) from None
-    matched, field = prot.restored_matches(body, after)
-    if not matched:
-        raise rc.RestoreMismatch("restore did not match; first differing field: " + field)
-    return "protection restored from " + record_dir
+    return body
+
+
+def restore_from_record(ctx, record_dir):
+    """Restore the release branch's protection from a record's backup, read it back and compare; a record whose
+    release had no protection to lift has nothing to restore, and says so. A record still on the pending name (a
+    release that did not end) is closed when the read-back equals the backup (``_close``); a read-back that
+    differs is a RestoreMismatch and leaves it as it was. A record that ended is left as it is. Returns the line
+    to print."""
+    record_dir = os.path.normpath(record_dir)  # a trailing slash (a shell's completion) still names the record
+    body = _backup_of(ctx, record_dir)
+    if body is None:
+        line = "nothing to restore from %s: protection was unavailable (%s)" % (record_dir, _unavailable(record_dir))
+        state, kept = "unavailable", {}
+    else:
+        payload = prot.restore_payload(body)
+        ctx.transport.put_protection(ctx.repo, ctx.release_branch, payload)
+        try:
+            after = ctx.transport.get_protection(ctx.repo, ctx.release_branch)
+        except ProtectionUnavailable as error:  # the PUT was taken but the branch does not read back protected
+            raise rc.RestoreMismatch("restore did not read back: %s" % error) from None
+        matched, field = prot.restored_matches(body, after)
+        if not matched:
+            raise rc.RestoreMismatch("restore did not match; first differing field: " + field)
+        line = "protection restored from " + record_dir
+        state, kept = "restored", {rec.RESTORE: payload, rec.AFTER: after}
+    if rec.is_pending(record_dir):
+        line += "; record closed as " + _close(ctx, record_dir, state, kept)
+    return line
+
+
+# What the log of a closed record says of its restore: the words a release's own restore logs (release_cut.restore).
+CLOSED_LOG = {"restored": "restored protection; match=True",
+              "unavailable": "nothing restored: protection was unavailable; the read-back equal check is vacuous "
+                             "(match=True)"}
+
+
+def _close(ctx, record_dir, state, kept):
+    """Close a pending record whose protection was just put back and read back equal: keep in it what was put and
+    what was read back (``kept``: nothing, when there was no protection to restore), log the restore, seal it with
+    the outcome ``restored`` (the seal of any record; its observed facts name the pending record and the state of
+    the protection) and rename it off the pending name (``release_record.finalize``). Returns the final path."""
+    for name, body in kept.items():
+        rec.write_json(record_dir, name, body)
+    rec.log(record_dir, CLOSED_LOG[state], ctx.now())
+    rec.seal(record_dir, {"outcome": rec.RESTORED, "protection": state, "record": os.path.basename(record_dir)},
+             rec.RESTORED)
+    return rec.finalize(record_dir, None, rec.RESTORED, ctx.now())
 
 
 def _parser():
@@ -177,7 +225,8 @@ def _parser():
     parser.add_argument("--boundary", help="an explicit candidate SHA on the integration tip (default: the tip)")
     parser.add_argument("--dry-run", action="store_true", help="run the prepare checks only; no lift/merge/push")
     parser.add_argument("--restore", metavar="RECORD",
-                        help="restore the release branch's protection from a release record dir")
+                        help="restore the release branch's protection from a release record dir; a pending record "
+                             "so restored is closed")
     return parser
 
 
