@@ -8,7 +8,14 @@ optional is so in the schema. A table row may name several keys that share a rea
 top-level `schema`, `name` and `gates` are bare, and a gate's fields are `gates[].field` (a command table's fields
 are those of a gate's output, described in the page's prose, so only its name is a key). The page has the
 contract headings, the entry file and the README's profile section link it, and each file:line it cites for a
-known gap exists.
+known gap exists and carries the literal the page quotes in backticks after it, so a moved or edited line fails.
+
+The "Read by" cell of a row names scripts (`file.sh`, `file.py`, under pipeline/, signers/, runner/ or the root;
+`profile.py`, the parser, is not a reader). Rule, best effort and by text only: each named script must contain, for
+every key of the row, its exported variable `FACTORY_<SECTION>_<KEY>`, or its dotted name or its bare name in quotes
+(`PROFILE["records.x"]`, `RECORDS["x"]`), or the attribute `.key` not preceded by its section name. It cannot prove a
+script uses the value; a script that only mentions the quoted word passes, but a script that never names the key's
+variable or accessor fails, which catches an over-claimed reader.
 """
 
 import os
@@ -25,6 +32,8 @@ HEADINGS = ('## Inputs', '## Process', '## Outputs', '## Check', '## Known gaps'
 TABLE = '### Profile keys'
 KEY = re.compile(r'`([a-z_]+(?:\[\])?(?:\.[a-z_]+)*)`')
 CITED = re.compile(r'`([A-Za-z0-9_./-]+\.(?:sh|py)):([0-9]+)(?:-([0-9]+))?`')
+QUOTED = re.compile(r'\s*\(`([^`]+)`\)')
+SCRIPT = re.compile(r'`((?:signers/|runner/)?[A-Za-z0-9_-]+\.(?:sh|py))`')
 
 
 def read(path):
@@ -74,6 +83,37 @@ def table_rows():
     return rows
 
 
+def table_readers():
+    """(keys, scripts named in the "Read by" cell) for each row of the profile-key table."""
+    text = page()
+    body = text[text.index(TABLE) + len(TABLE):]
+    end = re.search(r'\n#', body)
+    found = []
+    for line in (body[:end.start()] if end else body).splitlines():
+        cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+        if line.startswith('|') and len(cells) > 3 and KEY.search(cells[0]):
+            found.append((KEY.findall(cells[0]), [n for n in SCRIPT.findall(cells[3]) if n != 'profile.py']))
+    return found
+
+
+def script_path(name):
+    for folder in (HERE, os.path.join(ROOT, 'signers'), os.path.join(ROOT, 'runner'), ROOT):
+        path = os.path.join(folder, os.path.basename(name))
+        if os.path.isfile(path) and (os.path.dirname(name) in ('', os.path.basename(folder))):
+            return path
+    raise AssertionError('%s is named as a reader and is not a script of this repository' % name)
+
+
+def names_key(text, key):
+    """Whether the script's text names the key's exported variable or accessor (the rule in the module docstring)."""
+    section_name, _, name = key.rpartition('.')
+    section_name = section_name.split('[')[0]
+    variable = 'FACTORY_%s_%s' % (section_name.upper(), name.upper()) if section_name else 'FACTORY_%s' % name.upper()
+    patterns = [r'\b%s\b' % variable, r'["\']%s["\']' % re.escape(key), r'["\']%s["\']' % re.escape(name)]
+    patterns.append(r'(?<!%s)\.%s\b' % (section_name, name) if section_name else r'(?<![.\w])\.%s\b' % name)
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
 def section(text, heading):
     if heading not in text:
         raise AssertionError('no %s heading' % heading)
@@ -111,6 +151,26 @@ class ProjectContractTest(unittest.TestCase):
         link = 'stages/%s.md' % STEM
         self.assertIn('](%s)' % link, read(os.path.join(ROOT, 'AGENTS.md')))
         self.assertIn('](%s)' % link, section(read(os.path.join(ROOT, 'README.md')), '## The profile'))
+
+    def test_each_read_by_cell_names_scripts_that_name_the_key(self):
+        rows = table_readers()
+        self.assertTrue(any(scripts for _, scripts in rows), 'no row names a reader script')
+        missing = []
+        for keys, scripts in rows:
+            for name in scripts:
+                text = read(script_path(name))
+                missing += ['%s is not named in %s' % (key, name) for key in keys if not names_key(text, key)]
+        self.assertEqual(missing, [], 'a "Read by" cell names a script that never names the key')
+
+    def test_each_cited_line_holds_the_literal_the_page_quotes_after_it(self):
+        text = page()
+        for match in CITED.finditer(text):
+            name, first, last = match.group(1), int(match.group(2)), int(match.group(3) or match.group(2))
+            quoted = QUOTED.match(text, match.end())
+            self.assertIsNotNone(quoted, '%s:%d cites no quoted literal in backticks after it' % (name, first))
+            path = os.path.join(ROOT, name) if '/' in name else os.path.join(HERE, name)
+            held = '\n'.join(read(path).splitlines()[first - 1:last])
+            self.assertIn(quoted.group(1), held, '%s:%d-%d no longer holds %r' % (name, first, last, quoted.group(1)))
 
     def test_each_file_and_line_the_page_cites_exists(self):
         cited = CITED.findall(page())
