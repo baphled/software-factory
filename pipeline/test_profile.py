@@ -27,7 +27,11 @@ NEW_FILES = ('pipeline/profile.py', 'pipeline/profile.sh', 'pipeline/test_profil
              'pipeline/testdata/blank-profile.toml')
 # What no profile of this repository may name: the first project, the account that runs the tests (when the
 # environment names one; an empty name is in every text), a home path, an evidence root another tool syncs.
-NO_PROJECT = tuple(name for name in (FIRST_PROJECT, os.environ.get('USER', '').lower(), '/home/', 'dropbox') if name)
+# The account name is forbidden as a path part (/name/), not as a bare word: a CI account named `runner` would
+# otherwise match the profile's own "runner has received a shutdown signal".
+USER_NAME = os.environ.get('USER', '').lower()
+NO_PROJECT = tuple(name for name in (FIRST_PROJECT, '/' + USER_NAME + '/' if USER_NAME else '',
+                                     '/home/', 'dropbox') if name)
 GIT = r'''#!/bin/bash
 printf 'git %s\n' "$*" >> "$GIT_CALLS"
 exec "$REAL_GIT" "$@"
