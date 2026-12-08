@@ -27,6 +27,7 @@ Exit codes: 0 success, 2 a refused release, 4 no profile, 6 a protection restore
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -205,6 +206,19 @@ CLOSED_LOG = {"restored": "restored protection; match=True",
                              "(match=True)"}
 
 
+PREPARED = re.compile(r" prepared candidate ([0-9a-f]{40})\s*$")
+
+
+def _prepared_candidate(record_dir):
+    """The candidate a pending record's log says was prepared, or None (a record that crashed before prepare)."""
+    try:
+        with open(os.path.join(record_dir, rec.LOG), encoding="utf-8", errors="replace") as handle:
+            found = [m.group(1) for m in map(PREPARED.search, handle.read().splitlines()) if m]
+    except FileNotFoundError:
+        return None
+    return found[-1] if found else None
+
+
 def _close(ctx, record_dir, state, kept):
     """Close a pending record whose protection was just put back and read back equal: keep in it what was put and
     what was read back (``kept``: nothing, when there was no protection to restore), log the restore, seal it with
@@ -213,8 +227,11 @@ def _close(ctx, record_dir, state, kept):
     for name, body in kept.items():
         rec.write_json(record_dir, name, body)
     rec.log(record_dir, CLOSED_LOG[state], ctx.now())
-    rec.seal(record_dir, {"outcome": rec.RESTORED, "protection": state, "record": os.path.basename(record_dir)},
-             rec.RESTORED)
+    observed = {"outcome": rec.RESTORED, "protection": state, "record": os.path.basename(record_dir)}
+    candidate = _prepared_candidate(record_dir)
+    if candidate:
+        observed["candidate"] = candidate
+    rec.seal(record_dir, observed, rec.RESTORED)
     return rec.finalize(record_dir, None, rec.RESTORED, ctx.now())
 
 

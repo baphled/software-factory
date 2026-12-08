@@ -327,6 +327,15 @@ class RestorePendingRecordSpec(unittest.TestCase):
         with open(os.path.join(record, LOG), encoding="utf-8") as handle:
             return handle.read().splitlines()
 
+    def test_the_seal_of_a_closed_record_names_the_candidate_its_log_prepared(self):
+        """Like every other seal, the restored one names the candidate, read from the pending record's own log."""
+        pending = self._pending()
+        with open(os.path.join(pending, LOG), "w", encoding="utf-8") as handle:
+            handle.write("2026-11-29T10:00:00Z prepared candidate " + TIP + "\n")
+        ctx, _ = self._ctx(_backup())
+        cli.restore_from_record(ctx, pending)
+        self.assertEqual(read_json(self._closed(), SEAL)["observed"].get("candidate"), TIP)
+
     def test_a_pending_record_is_closed_by_a_restore_that_reads_back_equal(self):
         """The record of a release that did not end: its backup is put back and read back equal, and the record is
         closed: what was put and what was read back are kept in it, the restore is logged, it is sealed with the
