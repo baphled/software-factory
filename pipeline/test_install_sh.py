@@ -73,14 +73,12 @@ bash ~/tmp/src/install.sh
 FORCED = record("""\
 exit 0
 --- stdout
-backed up one.sh -> ~/tmp/dest/backup-install-2026-12-07/
 linked    one.sh
 ok        profile.sh
 ok        two.py
 --- stderr
 --- trace
 bash ~/tmp/src/install.sh --force
-date -u +%Y%m%dT%H%M%SZ
 """)
 IDENTICAL_COPY = record("""\
 exit 0
@@ -164,16 +162,13 @@ class InstallTest(HarnessTest):
         with open(os.path.join(self.dest, "one.sh")) as handle:
             self.assertEqual(handle.read(), "#!/bin/bash\necho something else\n")
 
-    def test_force_backs_the_differing_file_up_under_the_destination_and_links_over_it(self):
+    def test_force_links_over_the_differing_file_and_keeps_no_copy_of_it(self):
         self.install()
         self.put("one.sh", "#!/bin/bash\necho something else\n")
         self.assertEqual(self.install("--force").pin(), FORCED)
-        backup = os.path.join(self.dest, "backup-install-2026-12-07")
-        self.assertEqual((self.targets(), sorted(os.listdir(backup))),
+        self.assertEqual((self.targets(), sorted(os.listdir(self.dest))),
                          ({"one.sh": "~/tmp/src/one.sh", "profile.sh": "~/tmp/src/profile.sh",
-                           "two.py": "~/tmp/src/two.py"}, ["one.sh"]))
-        with open(os.path.join(backup, "one.sh")) as handle:
-            self.assertEqual(handle.read(), "#!/bin/bash\necho something else\n")
+                           "two.py": "~/tmp/src/two.py"}, ["one.sh", "profile.sh", "two.py"]))
 
     def test_an_identical_copy_is_replaced_by_the_link_silently_and_a_foreign_link_is_refused(self):
         self.install()
