@@ -538,6 +538,88 @@ class ReleaseTest(unittest.TestCase):
     def restore(self, record):
         return self.release('RECORD=%s' % os.path.join(self.attempts(), record), target='release-restore')
 
+    def light(self, integration):
+        """main as this repository's own main is protected (LIGHT: nothing to lift); next as given: '403', or LIGHT,
+        a protection that names no required check."""
+        forge.write_protection(self.forge, 'main', forge.LIGHT)
+        forge.write_protection(self.forge, 'next', integration)
+
+    def test_a_main_with_nothing_to_lift_is_dried_and_released_without_a_put_and_read_back(self):
+        """This repository's own shape on main, and a next whose protection names no check: the profile's checks are
+        the required ones, the dry run and the release proceed, nothing is put (the stub's trace holds no write),
+        and the protection read back after the release is the backup; the record names it."""
+        self.light(forge.LIGHT)
+        before, day = self.state(), self.today()
+        run = self.release('DRY_RUN=1')
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        lines = run.stdout.splitlines()
+        self.assertIn('protection on main holds nothing to lift (no review rule, admins not enforced): nothing would '
+                      'be put; it would be read back after the release', lines)
+        dry = lines[-1].rsplit('/', 1)[-1]
+        self.assertEqual((sorted(os.listdir(os.path.join(self.attempts(), dry))), self.seal(dry)['outcome']),
+                         (sorted(['protection-backup.json', 'release.out', 'seal.json']), 'dry-run'))
+        self.assertEqual(self.state(), before)
+        run = self.release()
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        record = '%s-release-v0.1.0' % day
+        self.assertEqual(run.stdout, 'release record: %s/%s\n' % (self.attempts(), record))
+        self.assertEqual(self.seal(record)['observed'], {'candidate': self.next, 'outcome': 'released',
+                                                         'protection': 'nothing to lift'})
+        folder = os.path.join(self.attempts(), record)
+        self.assertEqual(sorted(os.listdir(folder)),
+                         sorted(['protection-after.json', 'protection-backup.json', 'release.out', 'seal.json']))
+        for name in ('protection-backup.json', 'protection-after.json'):  # read back after the release: the backup
+            with open(os.path.join(folder, name)) as handle:
+                self.assertEqual(json.load(handle), forge.LIGHT)
+        with open(os.path.join(folder, 'release.out')) as handle:
+            log = [line.split(' ', 1)[-1] for line in handle.read().splitlines()]  # without the timestamp
+        self.assertEqual(log, [
+            "required checks are the profile's [Build]: the protection of next names no required check",
+            'protection present, nothing to lift (main: no review rule, admins not enforced): nothing is put; '
+            'it is read back after the release',
+            'prepared candidate ' + self.next,
+            'published merge ' + self.git(self.clone, 'rev-parse', 'HEAD'), 'verified v0.1.0',
+            'nothing to lift; protection read back after the release; match=True'])
+        with open(self.env['STUB_LOG']) as handle:  # neither the dry run nor the release wrote to the protection
+            self.assertEqual([line for line in handle.read().splitlines() if '--method' in line], [])
+        run = self.restore(record)  # and --restore puts the backup back: no required-check rule, no review rule
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        self.assertEqual(run.stdout, 'protection restored from %s/%s\n' % (self.attempts(), record))
+        self.assertEqual((forge.read_protection(self.forge, 'main')['required_status_checks'],
+                          forge.read_protection(self.forge, 'main')['required_pull_request_reviews']), (None, None))
+
+    def test_a_pending_record_of_an_unfinished_release_refuses_the_release_and_the_dry_run(self):
+        """A release that crashed after its lift leaves a pending record and main lifted. The next release, and its
+        dry run, refuse (make's exit 2) naming the record and the restore command, and nothing moves; `make
+        release-restore RECORD=` puts the protection back, and once the record is renamed off the pending name, as
+        the refusal says, the release goes on."""
+        self.protect()
+        pending = os.path.join(self.attempts(), '2026-12-07-release-pending-%s' % self.next[:12])
+        os.makedirs(pending)
+        self.write(pending, 'protection-backup.json', json.dumps(forge.PROTECTED))
+        self.write(pending, 'release.out', '2026-12-07T00:00:01Z lifted protection on main\n')
+        forge.write_protection(self.forge, 'main', prot.lift_payload(forge.PROTECTED))  # as the crash left it
+        before, day = self.state(), self.today()
+        for variables in ((), ('DRY_RUN=1',)):
+            with self.subTest(variables=variables):
+                run = self.release(*variables)
+                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                self.assertIn('release refused: unfinished release: a release that did not end may have left main '
+                             'lifted; ', run.stderr)
+                self.assertIn('make release-restore RECORD=' + pending, run.stderr)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(forge.read_protection(self.forge, 'main'), prot.lift_payload(forge.PROTECTED))  # untouched
+        self.assertEqual(self.records(), sorted([
+            os.path.basename(pending), '%s-release-failed-%s' % (day, self.next[:12]),
+            '%s-release-dryrun-failed-%s' % (day, self.next[:12])]))  # each refusal is a record of its own
+        run = self.restore(pending)
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        self.assertEqual(forge.read_protection(self.forge, 'main'), prot.restore_payload(forge.PROTECTED))
+        os.rename(pending, pending.replace('-release-pending-', '-release-failed-'))
+        run = self.release()
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        self.assertEqual(self.seal(run.stdout.strip().rsplit('/', 1)[-1])['observed']['protection'], 'restored')
+
     def test_release_restore_puts_a_record_s_protection_back_and_reads_it(self):
         self.protect()
         record = self.release().stdout.strip().rsplit('/', 1)[-1]

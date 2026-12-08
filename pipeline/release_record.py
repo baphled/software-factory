@@ -9,16 +9,20 @@ refused release of the same candidate already left one that day: no record is ev
 the staging directory and refuses one that exists (an unfinished or running release of the same candidate holds
 it), ``log`` appends a UTC-stamped line to ``release.out``, ``write_json`` writes an owner-only JSON file
 atomically (temp file then rename), ``seal`` writes ``seal.json`` with the sha256 of every other file plus the
-observed facts and the outcome, and ``finalize`` renames the directory. Every file of a record is 0600 and its
-folder 0700, whatever the umask: the record is the owner's alone. The file names of the protection bodies are the
+observed facts and the outcome, and ``finalize`` renames the directory. ``pending`` lists the records still on
+the pending name, which a release refuses over (release_cut.prepare): a release that did not end may have left
+the release branch lifted, and only its record's backup puts it back. Every file of a record is 0600 and its folder
+0700, whatever the umask: the record is the owner's alone. The file names of the protection bodies are the
 record's contract with ``release_cli.py --restore``, which reads the backup back.
 """
+import fnmatch
 import hashlib
 import json
 import os
 import re
 
 PENDING, FAILED = "pending", "failed"
+PENDING_GLOB = "*-release-pending-*"  # what start() names a staging directory, until finalize() renames it
 SEAL = "seal.json"
 LOG = "release.out"
 BACKUP = "protection-backup.json"      # the release branch's protection before the lift (the GET shape)
@@ -47,6 +51,15 @@ def start(attempts, sha12, now):
     os.makedirs(path, 0o700)
     os.chmod(path, 0o700)  # whatever the umask gave: the record is the owner's alone
     return path
+
+
+def pending(attempts, exclude=None):
+    """The entries under ``attempts`` still on the pending name, sorted, less ``exclude`` (the caller's own staging
+    directory): anything named as ``start`` names one, and no name a record ends with (released, failed, a dry
+    run's) is shaped like it."""
+    mine = os.path.basename(exclude) if exclude else None
+    return sorted(os.path.join(attempts, name) for name in os.listdir(attempts)
+                  if fnmatch.fnmatch(name, PENDING_GLOB) and name != mine)
 
 
 def _create_private(path, flags):

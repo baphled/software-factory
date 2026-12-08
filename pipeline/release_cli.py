@@ -12,9 +12,12 @@ assets (from ``.releaserc.json``), then runs ``release_cut.cut`` with a wait for
 polls the workflow runs for the pushed merge and is interrupt-safe: the first SIGINT or SIGTERM is logged and the
 wait continues, so restoring protection does not block the bot's release push; a second signal aborts the wait and
 the cut's ``finally`` restores. ``--dry-run`` runs every prepare check, prints what would be merged and pushed and
-writes the record with the lift payload it would apply, without lifting, merging or pushing. ``--restore`` puts a
-record's protection backup back and reads it back. The token is gh's own (its login, or GH_TOKEN in the
-environment); nothing here reads it.
+writes the record with the lift payload it would apply, without lifting, merging or pushing (a protection that
+holds nothing to lift, no review rule and admins not enforced, is named instead: nothing would be put, and it
+would be read back after the release). A pending record of a release that did not end under the attempts folder
+refuses a release and a dry run alike (exit 2), naming the record and the command that puts its protection back.
+``--restore`` puts a record's protection backup back and reads it back. The token is gh's own (its login, or
+GH_TOKEN in the environment); nothing here reads it.
 
 Exit codes: 0 success, 2 a refused release, 4 no profile, 6 a protection restore mismatch.
 """
@@ -111,11 +114,12 @@ def _finalize_dry(ctx, staging, candidate, failed):
 
 def dry_run(ctx, candidate):
     """Run every prepare check, print what would be merged and pushed, and write the record with the lift
-    payload that would be applied; no lift, merge or push."""
+    payload that would be applied (none for a protection with nothing to lift); no lift, merge or push."""
     staging = rec.start(ctx.attempts, candidate[:12], ctx.now())
     try:
         plan = rc.prepare(ctx, candidate, staging)
-        if plan.backup is not None:
+        lifted = plan.backup is not None and not prot.nothing_to_lift(plan.backup)
+        if lifted:
             rec.write_json(staging, DRY_PUT, prot.lift_payload(plan.backup))
         print("release: dry run of %s into %s: nothing is lifted, merged or pushed"
               % (ctx.integration_branch, ctx.release_branch))
@@ -130,6 +134,9 @@ def dry_run(ctx, candidate):
         if plan.backup is None:
             print("protection on %s is unavailable (%s): nothing would be lifted or restored"
                   % (ctx.release_branch, plan.unavailable))
+        elif not lifted:
+            print("protection on %s holds nothing to lift (no review rule, admins not enforced): nothing would be "
+                  "put; it would be read back after the release" % ctx.release_branch)
         else:
             print("protection on %s would be lifted (%s) and restored with a read-back" % (ctx.release_branch, DRY_PUT))
         rec.log(staging, "dry-run: candidate validated; no lift, merge or push", ctx.now())
