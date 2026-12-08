@@ -2,9 +2,12 @@
 three workflows (a pull request to next and a push to next run the tests; a push to main cuts the release), the
 Makefile's check and release targets, and the project profile the loader accepts. Every action is pinned to a
 commit id with the release it is at in a comment; no workflow reads a secret or writes anything beyond what the
-release job needs. The release target is run for real on a temporary clone whose origin is a local bare repository,
-so nothing reaches GitHub. PyYAML parses the workflows: a python without it is given the system python's copy, as
-pi-review.sh is (test_support.yaml_path)."""
+release job needs. The release target is the release tool (pipeline/release_cli.py), run for real by `make` in a
+temporary clone whose origin is a local bare repository and whose forge is the stub gh of
+test_release_tool_forge.py, so nothing reaches GitHub: the clone holds the tool and a profile, its home names the
+commit that holds the profile, and a post-receive hook on the origin stands in for the Release workflow.
+PyYAML parses the workflows: a python without it is given the system python's copy, as pi-review.sh is
+(test_support.yaml_path)."""
 import json
 import os
 import re
@@ -14,6 +17,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -31,7 +35,12 @@ RELEASE_PACKAGES = {'semantic-release', '@semantic-release/changelog', '@semanti
 # A step that uses an action: the action, the commit it is pinned to and, in a comment, the release that is.
 PINNED = re.compile(r'\s*(?:- )?uses:\s*[\w.-]+/[\w.-]+@(?P<sha>[0-9a-f]{40})\s+#\s*(?P<release>v\d+\.\d+\.\d+)\s*$')
 PACKAGE = re.compile(r'(?<![\w@])((?:@[\w-]+/)?[\w.-]+)@(\d[\w.]*)')
-MERGE_MESSAGE = 'Merge branch next into main for release'
+MERGE_MESSAGE = "Merge branch 'next' into main for release"
+TOOL = ('release_cli.py', 'release_cut.py', 'release_git.py', 'release_protection.py', 'release_record.py',
+        'release_transport.py', 'release_verify.py', 'profile.py')  # what `make release` needs in the checkout
+UPGRADE = 'the forge answers 403: upgrade to GitHub Pro or make the repository public'
+GREEN = json.dumps({'total_count': 1, 'check_runs': [  # the candidate's Build check run, green
+    {'name': 'Build', 'status': 'completed', 'conclusion': 'success'}]})
 
 try:
     import yaml
@@ -39,6 +48,10 @@ except ImportError:  # a python without PyYAML: the system python's copy
     from test_support import yaml_path
     sys.path.append(yaml_path())
     import yaml
+
+import release_protection as prot
+import test_release_tool_forge as forge
+from test_profile_home import blank_text, set_key
 
 
 def read(path):
@@ -89,13 +102,13 @@ def unflagged():
 
 
 def hermetic(home):
-    """A hermetic git and make: no global or system config, no hooks, no signing, a fixed identity, a temporary HOME,
-    and none of this process's make, release or factory variables."""
+    """A hermetic git and make: no global or system config, no signing, a fixed identity, a temporary HOME, and
+    none of this process's make, release or factory variables. The origin's hooks stay on: the forge's Release
+    hook is one."""
     os.mkdir(home)
     env = {key: value for key, value in unflagged().items() if not key.startswith('GIT_') and key != 'FACTORY_HOME'}
-    env.update(HOME=home, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_COUNT='2',
+    env.update(HOME=home, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_COUNT='1',
                GIT_CONFIG_KEY_0='commit.gpgsign', GIT_CONFIG_VALUE_0='false',
-               GIT_CONFIG_KEY_1='core.hooksPath', GIT_CONFIG_VALUE_1='/dev/null',
                GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
     return env
 
@@ -201,19 +214,29 @@ class MakefileTest(unittest.TestCase):
 
 
 class ReleaseTest(unittest.TestCase):
-    """make release in a clone of a local bare origin: main and next have each moved since their base, next by the
-    commit a release merges."""
+    """make release in a clone of a local bare origin on the forge: main and next have each moved since their
+    base (which holds the tool and the profile), next by the commit a release merges. The forge cannot protect
+    either branch, as the repository's own answers 403, unless a spec protects them."""
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix='release-test.', dir='/tmp'))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.env = hermetic(os.path.join(self.tmp, 'home'))
+        self.homedir = os.path.join(self.tmp, 'home')
+        self.env = hermetic(self.homedir)
         self.origin = os.path.join(self.tmp, 'origin.git')
         self.clone = os.path.join(self.tmp, 'clone')
         seed = os.path.join(self.tmp, 'seed')
+        self.forge = os.path.join(self.tmp, 'forge-state')
+        self.bin = os.path.join(self.tmp, 'bin')
+        os.makedirs(self.forge)
+        forge.install(self.bin, self.forge, {'main': '403', 'next': '403'})
         self.git(None, 'init', '-q', '--bare', '-b', 'main', self.origin)
         self.git(None, 'init', '-q', '-b', 'main', seed)
         self.write(seed, 'README.md', '# Fixture\n')
+        os.makedirs(os.path.join(seed, 'pipeline'))
+        for name in TOOL:  # the checkout holds the tool, as main does after a release that carries it
+            shutil.copy2(os.path.join(HERE, name), os.path.join(seed, 'pipeline', name))
+        self.write(seed, 'factory.toml', self.profile())
         self.git(seed, 'add', '-A')
         self.git(seed, 'commit', '-q', '-m', 'chore: base')
         self.git(seed, 'push', '-q', self.origin, 'main')
@@ -229,13 +252,37 @@ class ReleaseTest(unittest.TestCase):
         self.git(seed, 'push', '-q', self.origin, 'HEAD:refs/heads/next')
         shutil.rmtree(seed)
         self.next = self.git(self.origin, 'rev-parse', 'refs/heads/next')
+        forge.install_hook(self.origin)  # from here on a push of main gets the release bot's commit and tag
+        self.home()  # the project's home, beside nothing: FACTORY_HOME names it
         self.fresh_clone()
+
+    def profile(self):
+        """The blank profile filled for the fixture: the branches, the clone as the release worktree, the
+        evidence under the temporary folder, and Build as the check the profile requires."""
+        text = set_key(blank_text(), 'evidence', 'root', os.path.join(self.tmp, 'evidence'))
+        for key, value in (('slug', 'o/r'), ('integration_branch', 'next'), ('release_branch', 'main'),
+                           ('release_worktree', self.clone), ('remote', 'origin')):
+            text = set_key(text, 'repository', key, value)
+        text = set_key(text, 'checks', 'required', ['Build'])
+        return set_key(text, 'checks', 'admission_context', '')
+
+    def home(self):
+        """What install.sh --project leaves: mode 0700, a .gitignore holding *, a source.toml naming the commit
+        that holds the profile (pinned: nothing is fetched for it)."""
+        home = os.path.join(self.tmp, 'factory-home')
+        os.mkdir(home, 0o700)
+        self.write(home, '.gitignore', '*\n')
+        self.write(home, 'source.toml', 'ref = "%s"\n' % self.base)
+        self.env.update(FACTORY_HOME=home, PATH=self.bin + os.pathsep + self.env['PATH'],
+                        STUB_LOG=os.path.join(self.tmp, 'trace'), STUB_STATE=self.forge, GH_FORGE_ORIGIN=self.origin,
+                        GH_FORGE_GIT='git', GH_RUNS=forge.RUN_DONE, GH_CHECK_RUNS=GREEN)
 
     def git(self, cwd, *args):
         command = ['git'] + (['-C', cwd] if cwd else []) + list(args)
         return subprocess.run(command, env=self.env, capture_output=True, text=True, check=True).stdout.strip()
 
     def write(self, folder, name, text):
+        os.makedirs(os.path.dirname(os.path.join(folder, name)), exist_ok=True)
         with open(os.path.join(folder, name), 'w') as handle:
             handle.write(text)
 
@@ -243,43 +290,81 @@ class ReleaseTest(unittest.TestCase):
         shutil.rmtree(self.clone, ignore_errors=True)
         self.git(None, 'clone', '-q', self.origin, self.clone)
 
-    def release(self, *variables):
-        """`make release` in the clone, with the repository's Makefile; its exit code, stdout and stderr."""
-        return subprocess.run(['make', '--no-print-directory', '-C', self.clone, '-f', MAKEFILE, 'release',
+    def release(self, *variables, target='release'):
+        """`make release` (or another target) in the clone, with the repository's Makefile; exit code, stdout,
+        stderr."""
+        return subprocess.run(['make', '--no-print-directory', '-C', self.clone, '-f', MAKEFILE, target,
                                *variables], env=self.env, capture_output=True, text=True, timeout=120)
 
     def state(self):
-        """What a release must leave alone until it merges: the clone's status, history and refs, and the origin's."""
+        """What a dry run must leave alone: the clone's status, history and refs, and the origin's."""
         return (self.git(self.clone, 'status', '--porcelain'), self.git(self.clone, 'log', '--oneline', '--all'),
                 self.git(self.clone, 'for-each-ref'), self.git(self.origin, 'for-each-ref'))
 
+    def today(self):
+        """The UTC date of a record's name: read before and after the run, either is fine at midnight."""
+        return datetime.now(timezone.utc).strftime('%Y-%m-%d')
+
+    def attempts(self):
+        return os.path.join(self.tmp, 'evidence', 'blank', 'Metadata', 'attempts')
+
+    def records(self):
+        return sorted(os.listdir(self.attempts())) if os.path.isdir(self.attempts()) else []
+
+    def seal(self, record):
+        with open(os.path.join(self.attempts(), record, 'seal.json')) as handle:
+            return json.load(handle)
+
     def test_a_dry_run_prints_what_would_be_merged_and_pushed_and_changes_nothing(self):
-        before = self.state()
+        before, day = self.state(), self.today()
         run = self.release('DRY_RUN=1')
         self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
         lines = run.stdout.splitlines()
-        self.assertIn('$ git log origin/main..origin/next', lines)  # a prompt, never a mangled backslash
-        self.assertIn('$ git push origin main', lines)
-        self.assertIn('feat: the second commit', run.stdout)  # the log itself, not only its command
-        self.assertIn("$ git merge --no-ff origin/next -m '" + MERGE_MESSAGE + "'", lines)
+        self.assertIn('$ git log --oneline refs/remotes/origin/main..' + self.next, lines)  # a prompt, never mangled
+        self.assertIn(self.next[:7] + ' feat: the second commit', lines)  # the log itself, not only its command
+        self.assertIn("$ git merge --no-ff -m '%s' %s" % (MERGE_MESSAGE, self.next), lines)
+        self.assertIn('$ git push --no-verify origin <merge>:refs/heads/main', lines)
+        self.assertIn('protection on main is unavailable (main: %s): nothing would be lifted or restored' % UPGRADE,
+                      lines)
+        self.assertEqual(lines[-1], 'release record: %s/%s-release-dryrun-%s' % (self.attempts(), day, self.next[:12]))
         self.assertEqual(self.state(), before)
+        self.assertEqual((self.records(), self.seal(lines[-1].rsplit('/', 1)[-1])['outcome']), ([lines[-1].rsplit(
+            '/', 1)[-1]], 'dry-run'))
+        self.assertTrue(os.path.exists(os.path.join(self.attempts(), lines[-1].rsplit('/', 1)[-1],
+                                                    'protection-unavailable.json')))
 
-    def test_the_release_merges_next_into_main_and_names_the_push_it_does_not_make(self):
+    def test_the_release_merges_next_into_main_pushes_it_and_records_it(self):
+        day = self.today()
         run = self.release()
         self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        merge = self.git(self.clone, 'rev-parse', 'HEAD')
         self.assertEqual(self.git(self.clone, 'rev-parse', 'HEAD^1', 'HEAD^2').split(), [self.main, self.next])
         self.assertEqual(self.git(self.clone, 'log', '-1', '--format=%s'), MERGE_MESSAGE)
         self.assertEqual((self.git(self.clone, 'status', '--porcelain'),
                           self.git(self.clone, 'branch', '--show-current')), ('', 'main'))
-        self.assertIn('  $ git push origin main', run.stdout.splitlines())
-        self.assertEqual(self.git(self.origin, 'rev-parse', 'refs/heads/main'), self.main)  # not pushed
+        # The forge holds the merge under the chore(release) commit its Release hook made, and the tag.
+        self.assertEqual((self.git(self.origin, 'rev-parse', 'refs/heads/main^'),
+                          self.git(self.origin, 'log', '-1', '--format=%s', 'refs/heads/main'),
+                          self.git(self.origin, 'rev-parse', 'refs/tags/v0.1.0^{commit}')),
+                         (merge, 'chore(release): 0.1.0 [skip ci]', self.git(self.origin, 'rev-parse', 'refs/heads/main')))
+        record = '%s-release-v0.1.0' % day
+        self.assertEqual(run.stdout, 'release record: %s/%s\n' % (self.attempts(), record))
+        self.assertEqual(self.seal(record)['observed'], {'candidate': self.next, 'outcome': 'released',
+                                                         'protection': 'unavailable'})
+        self.assertTrue(os.path.exists(os.path.join(self.attempts(), record, 'protection-unavailable.json')))
+
+    def test_a_boundary_that_is_not_a_sha_is_refused_as_one_word(self):
+        run = self.release('BOUNDARY=not a sha')
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn('release refused: candidate is not the integration tip: candidate-malformed', run.stderr)
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'refs/heads/main'), self.main)
 
     def test_nothing_is_released_when_next_is_already_on_main(self):
         self.git(self.origin, 'update-ref', 'refs/heads/next', self.main)
         run = self.release()
-        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
-        self.assertIn('nothing to release', run.stdout)
-        self.assertNotIn('git push', run.stdout)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn('release refused: candidate is already on refs/remotes/origin/main', run.stderr)
+        self.assertEqual(self.records(), ['%s-release-failed-%s' % (self.today(), self.main[:12])])  # and recorded
         self.assertEqual((self.git(self.clone, 'rev-parse', 'HEAD'), self.git(self.clone, 'status', '--porcelain')),
                          (self.main, ''))
 
@@ -291,33 +376,102 @@ class ReleaseTest(unittest.TestCase):
         self.git(other, 'push', '-q', 'origin', 'next')
         run = self.release()
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-        self.assertIn('release: the merge of origin/next conflicted', run.stderr)
-        self.assertNotIn('git push', run.stdout)
+        self.assertIn('release refused: merge: Auto-merging README.md\nCONFLICT (content): Merge conflict in README.md',
+                      run.stderr)
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'refs/heads/main'), self.main)  # not pushed
         self.assertEqual((self.git(self.clone, 'rev-parse', 'HEAD'), self.git(self.clone, 'status', '--porcelain'),
                           os.path.exists(os.path.join(self.clone, '.git', 'MERGE_HEAD'))), (self.main, '', False))
+        self.assertEqual(self.records(), [self.records()[0]] if self.records() else [])  # a failed record, sealed
+        self.assertEqual(self.seal(self.records()[0])['outcome'], 'failed')
 
     def test_a_dirty_worktree_another_branch_or_a_main_not_at_origin_is_refused_before_any_merge(self):
         tree = self.git(self.origin, 'rev-parse', 'refs/heads/main^{tree}')
         upstream = self.git(self.origin, 'commit-tree', tree, '-p', self.main, '-m', 'upstream')
         refusals = (
-            ('dirty', lambda: self.write(self.clone, 'untracked.md', 'x\n')),
-            ('not on main', lambda: self.git(self.clone, 'switch', '-q', '-c', 'other')),
-            ('not at origin/main', lambda: self.git(self.clone, 'commit', '-q', '--allow-empty', '-m', 'local')),
-            ('not at origin/main', lambda: self.git(self.origin, 'update-ref', 'refs/heads/main', upstream)))
+            ('release worktree is dirty', lambda: self.write(self.clone, 'untracked.md', 'x\n')),
+            ('release worktree is not on main but on other', lambda: self.git(self.clone, 'switch', '-q', '-c', 'other')),
+            ('main is not at origin/main', lambda: self.git(self.clone, 'commit', '-q', '--allow-empty', '-m', 'local')),
+            ('main is not at origin/main', lambda: self.git(self.origin, 'update-ref', 'refs/heads/main', upstream)))
         for word, cause in refusals:
             with self.subTest(word):
                 self.fresh_clone()
                 cause()
-                head = self.git(self.clone, 'rev-parse', 'HEAD')
+                head, remote = (self.git(self.clone, 'rev-parse', 'HEAD'),
+                                self.git(self.origin, 'rev-parse', 'refs/heads/main'))
                 run = self.release()
                 self.assertEqual(run.returncode, 2, run.stdout + run.stderr)  # make's status for a failed recipe
-                self.assertIn('release:', run.stderr)
-                self.assertIn(word, run.stderr)
-                if word == 'not at origin/main':  # each refusal line is whole: no sha text split from its command
+                self.assertIn('release refused: ' + word, run.stderr)
+                if word == 'main is not at origin/main':  # each refusal line is whole: no sha text split from its command
                     self.assertRegex(run.stderr, r'\(([0-9a-f]{7,}) here, ([0-9a-f]{7,}) on origin\)')
                 self.assertNotIn('\\', run.stderr)
-                self.assertEqual(self.git(self.clone, 'rev-parse', 'HEAD'), head)
-                self.assertNotIn('git push', run.stdout)
+                self.assertEqual((self.git(self.clone, 'rev-parse', 'HEAD'), self.git(self.origin, 'rev-parse',
+                                 'refs/heads/main'), self.git(self.origin, 'tag', '-l')), (head, remote, ''))  # nothing moved
+
+    def protect(self):
+        """A forge that protects both branches: main as a protected branch, next requiring Build (the candidate's
+        green check run is the forge's default answer)."""
+        forge.write_protection(self.forge, 'main', forge.PROTECTED)
+        forge.write_protection(self.forge, 'next', {'required_status_checks': {'strict': True, 'contexts': ['Build']}})
+
+    def test_a_protected_release_branch_is_lifted_and_restored_with_a_read_back(self):
+        self.protect()
+        run = self.release()
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        record = run.stdout.strip().rsplit('/', 1)[-1]
+        self.assertEqual(self.seal(record)['observed']['protection'], 'restored')
+        self.assertEqual(forge.read_protection(self.forge, 'main'), prot.restore_payload(forge.PROTECTED))
+        with open(os.path.join(self.attempts(), record, 'release.out')) as handle:
+            log = [line.split(' ', 1)[-1] for line in handle.read().splitlines()]  # without the timestamp
+        self.assertEqual(log, ['required checks from the protection of next: [Build]',
+                               'prepared candidate ' + self.next, 'lifted protection on main',
+                               'published merge ' + self.git(self.clone, 'rev-parse', 'HEAD'), 'verified v0.1.0',
+                               'restored protection; match=True'])
+        with open(self.env['STUB_LOG']) as handle:
+            puts = [line for line in handle.read().splitlines() if line.startswith('gh api --method PUT')]
+        self.assertEqual(puts, 2 * ['gh api --method PUT repos/o/r/branches/main/protection --input -'])
+
+    def restore(self, record):
+        return self.release('RECORD=%s' % os.path.join(self.attempts(), record), target='release-restore')
+
+    def test_release_restore_puts_a_record_s_protection_back_and_reads_it(self):
+        self.protect()
+        record = self.release().stdout.strip().rsplit('/', 1)[-1]
+        forge.write_protection(self.forge, 'main', '404')  # the protection is lost: the record's backup restores it
+        run = self.restore(record)
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        self.assertEqual(run.stdout, 'protection restored from %s/%s\n' % (self.attempts(), record))
+        self.assertEqual(forge.read_protection(self.forge, 'main'), prot.restore_payload(forge.PROTECTED))
+
+    def test_release_restore_says_when_the_record_had_no_protection_to_restore(self):
+        record = self.release().stdout.strip().rsplit('/', 1)[-1]
+        run = self.restore(record)
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        self.assertEqual(run.stdout, 'nothing to restore from %s/%s: protection was unavailable (main: %s)\n'
+                         % (self.attempts(), record, UPGRADE))
+
+    def test_release_restore_of_a_mismatching_read_back_exits_6(self):
+        self.protect()
+        record = self.release().stdout.strip().rsplit('/', 1)[-1]
+        forge.write_protection(self.forge, 'main', dict(forge.PROTECTED, enforce_admins={'enabled': False}))
+        self.env['GH_FORGE_DROP_PUT'] = '1'  # a forge that keeps no PUT: the read back is what was stored
+        run = self.restore(record)
+        # make's own exit is 2 for any failed recipe; the tool's 6 is in its error line.
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn('RESTORE MISMATCH (exit 6): restore did not read back: main: the forge answers 404: the branch '
+                      'is not protected', run.stderr)
+        self.assertIn('Error 6', run.stderr)
+
+    def test_a_failed_release_workflow_is_recorded_failed_and_the_protection_restored(self):
+        self.protect()
+        self.env['GH_RUNS'] = json.dumps({'workflow_runs': [
+            {'name': 'Release', 'status': 'completed', 'conclusion': 'failure'}]})
+        run = self.release()
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn('release refused: Release workflow concluded failure', run.stderr)
+        record = self.records()[0]
+        self.assertEqual((record, self.seal(record)['observed']['protection']), (
+            '%s-release-failed-%s' % (self.today(), self.next[:12]), 'restored'))
+        self.assertEqual(forge.read_protection(self.forge, 'main')['enforce_admins'], True)
 
 
 class ProfileTest(unittest.TestCase):

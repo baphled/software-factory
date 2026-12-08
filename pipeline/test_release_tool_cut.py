@@ -1,0 +1,478 @@
+"""Behavioural specs for release_cut: the pure guards, the always-run restore/seal/finalize and the full
+orchestration, including a regression test for every guard that protects the release branch (ported from the
+first project's release tool; the profile's contexts, the worktree gate and a forge that cannot protect a branch
+are the additions).
+
+The orchestration specs drive ``cut`` with a fake transport and a fake git runner over a real temporary record
+directory. Each guard (integration tip, not already on the release branch, restorable backup, green CI,
+something releasable, two-parent merge, push, tag matches the release commit, published assets) has a spec that
+refuses when it is violated, and the protection-affecting refusals assert that nothing was lifted or that the
+lift was restored. A branch the forge cannot protect (403, 404) is released without a lift or a restore, and the
+record says so. The version is read from the fake ``chore(release)`` commit, never set.
+"""
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from datetime import datetime, timezone
+
+import release_cut as rc
+from release_cut import (Context, ReleaseError, RestoreMismatch, ci_green, cut, has_releasable, release_contexts,
+                         restore)
+from release_git import Result
+from release_record import (AFTER, BACKUP, LOG, RESTORE, SEAL, UNAVAILABLE, log, read_json, seal, start)
+from release_transport import ProtectionUnavailable
+
+CLOCK = datetime(2026, 11, 30, 18, 0, 0, tzinfo=timezone.utc)
+CANDIDATE = "a1b2c3d4" * 5  # 40 hex, the integration tip
+OTHER = "b" * 40
+OLD_MAIN, MERGE, BOT = "f" * 40, "e" * 40, "d" * 40
+ASSETS = ["tool-linux-amd64"]
+ADMISSION = "example/merge-admission"
+UPGRADE = "the forge answers 403: upgrade to GitHub Pro or make the repository public"
+
+
+def _backup():
+    return {"required_status_checks": {"strict": True, "contexts": ["Build"]},
+            "required_pull_request_reviews": {"required_approving_review_count": 1},
+            "enforce_admins": {"enabled": True}, "restrictions": None,
+            "allow_force_pushes": {"enabled": False}, "allow_deletions": {"enabled": False},
+            "required_conversation_resolution": {"enabled": True}, "required_linear_history": {"enabled": False}}
+
+
+def context(transport, git, attempts, required=("Build",), pr_only=(), clock=lambda: CLOCK):
+    return Context(repo="o/r", integration_branch="next", release_branch="main", remote="origin", attempts=attempts,
+                   required=required, pr_only=pr_only, transport=transport, git=git, now=clock)
+
+
+class FakeTransport:
+    """Answers the integration branch with `contexts` and the release branch with the backup, then the read
+    back; a branch named in `unavailable` is one the forge cannot protect. `assets` is what the release
+    publishes; `put_fails` makes the n-th protection PUT raise; the Release workflow run on a pushed merge is
+    completed, with `run_conclusion`."""
+
+    def __init__(self, read_back=None, tag_ok=True, next_tip=CANDIDATE, backup=None, contexts=("Build",),
+                 unavailable=(), assets=ASSETS, put_fails=None, run_conclusion="success"):
+        self.read_back = read_back if read_back is not None else _backup()
+        self.first = backup if backup is not None else _backup()
+        self.calls = 0
+        self.puts = []
+        self.tag_ok = tag_ok
+        self.next_tip = next_tip
+        self.contexts = contexts
+        self.unavailable = unavailable
+        self.assets = assets
+        self.put_fails = put_fails
+        self.run_conclusion = run_conclusion
+
+    def release_runs(self, repo, head_sha):
+        return [{"name": "Release", "status": "completed", "conclusion": self.run_conclusion}]
+
+    def get_protection(self, repo, branch):
+        if branch in self.unavailable:
+            raise ProtectionUnavailable("%s: %s" % (branch, UPGRADE))
+        if branch == "next":
+            return {"required_status_checks": {"contexts": list(self.contexts)}}
+        self.calls += 1
+        return self.first if self.calls == 1 else self.read_back
+
+    def put_protection(self, repo, branch, body):
+        self.puts.append((branch, body))
+        if self.put_fails == len(self.puts):
+            raise RuntimeError("gh: HTTP 500")
+
+    def combined_status(self, repo, sha):
+        return {"statuses": [{"context": "Build", "state": "success"}]}
+
+    def check_runs(self, repo, sha):
+        return []
+
+    def api(self, repo, branch):
+        return ("o/r", self.next_tip if branch == "next" else OLD_MAIN)
+
+    def tag_sha(self, repo, tag):
+        return BOT if self.tag_ok else "wrongsha"
+
+    def release_assets(self, repo, tag):
+        return list(self.assets)
+
+
+class FakeGit:
+    """A release worktree on main at OLD_MAIN: a merge makes HEAD MERGE, a push makes the remote's main BOT
+    with the `bot` subject on top. `merge_rc`, `push_rc`, `on_main`, `branch` and `status` are the failures."""
+
+    def __init__(self, messages="feat: a thing\x00fix: another\x00", bot="chore(release): 1.16.0",
+                 merge_rc=0, parents="m o c", push_rc=0, on_main=False, branch="main", status=""):
+        self.messages, self.bot, self.merge_rc = messages, bot, merge_rc
+        self.parents, self.push_rc, self.on_main = parents, push_rc, on_main
+        self.branch, self.status = branch, status
+        self.merged = self.pushed = False
+        self.calls = []
+
+    def __call__(self, args):
+        self.calls.append(args)
+        head, remote_main = (MERGE if self.merged else OLD_MAIN), (BOT if self.pushed else OLD_MAIN)
+        if args[0] == "merge-base":
+            commit, ref = args[2], args[3]
+            if ref == "refs/remotes/origin/main" and commit == CANDIDATE:
+                return Result(0 if self.on_main else 1, "", "")
+            return Result(0, "", "")
+        if args[0] == "merge":
+            if args[1] == "--abort":
+                return Result(0, "", "")
+            if self.merge_rc:
+                return Result(self.merge_rc, "", "conflict")
+            self.merged = True
+            return Result(0, "", "")
+        if args[0] == "push":
+            if self.push_rc:
+                return Result(self.push_rc, "", "rejected")
+            self.pushed = True
+            return Result(0, "", "")
+        if args[0] == "rev-parse":
+            return Result(0, remote_main if args[1] == "refs/remotes/origin/main" else head, "")
+        if args[0] == "rev-list":
+            if args[1] == "--parents":
+                return Result(0, self.parents, "")
+            if args[1].startswith("--format"):
+                return Result(0, self.messages, "")
+            return Result(0, CANDIDATE, "")
+        if args[0] == "log":
+            return Result(0, self.bot if self.pushed else "Merge branch 'next' into main for release", "")
+        if args[0] == "branch":
+            return Result(0, self.branch, "")
+        if args[0] == "status":
+            return Result(0, self.status, "")
+        return Result(0, "", "")
+
+
+class GuardSpec(unittest.TestCase):
+    def test_ci_green_requires_every_required_context_success(self):
+        self.assertTrue(ci_green(["Build"], [{"context": "Build", "state": "success"}], []))
+        self.assertFalse(ci_green(["Build", "Test"], [{"context": "Build", "state": "success"}], []))
+
+    def test_ci_green_reads_check_runs_and_needs_at_least_one_required(self):
+        self.assertTrue(ci_green(["Build"], [], [{"name": "Build", "conclusion": "success"}]))
+        self.assertFalse(ci_green([], [], []))
+
+    def test_releasable_detects_feat_fix_breaking_bang_and_footer(self):
+        self.assertTrue(has_releasable(["feat: x"]))
+        self.assertTrue(has_releasable(["fix(scope): y"]))
+        self.assertTrue(has_releasable(["refactor!: z"]))
+        self.assertTrue(has_releasable(["docs!: drop thing"]))
+        self.assertTrue(has_releasable(["chore: bump\n\nBREAKING CHANGE: drops the old api"]))
+
+    def test_non_releasable_only_is_false(self):
+        self.assertFalse(has_releasable(["docs: d", "chore: c", "test: t"]))
+
+    def test_a_mere_mention_of_breaking_change_is_not_releasable(self):
+        self.assertFalse(has_releasable(["docs: explain the BREAKING CHANGE policy"]))
+
+
+LIVE = ["Test (ubuntu-latest)", "Build", ADMISSION]
+
+
+class ReleaseContextsSpec(unittest.TestCase):
+    def test_only_the_exact_name_is_removed(self):
+        self.assertEqual(release_contexts(["Build", "Build (macos-latest)", "build"], ("Build",)),
+                         ["Build (macos-latest)", "build"])
+
+    def test_the_admission_context_is_removed_by_exact_name(self):
+        self.assertEqual(release_contexts(LIVE, (ADMISSION,)), ["Test (ubuntu-latest)", "Build"])
+
+    def test_no_admission_context_leaves_the_protection_unchanged(self):
+        self.assertEqual(release_contexts(LIVE, ()), LIVE)
+
+    def test_an_admission_context_the_protection_does_not_require_leaves_every_context(self):
+        self.assertEqual(release_contexts(["Build"], (ADMISSION,)), ["Build"])
+
+    def test_a_prefix_case_variant_or_glob_never_excludes(self):
+        for name in ("example/", "Example/merge-admission", "example/*"):
+            with self.subTest(name=name):
+                self.assertEqual(release_contexts(LIVE, (name,)), LIVE)
+
+
+class _Staged(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.attempts = os.path.join(self.tmp, "attempts")
+        os.makedirs(self.attempts)
+
+    def _ctx(self, transport, git, **kwargs):
+        return context(transport, git, self.attempts, **kwargs)
+
+    def _record(self, name):
+        return os.path.join(self.attempts, name)
+
+    def _failed(self):
+        return self._record("2026-11-30-release-failed-" + CANDIDATE[:12])
+
+    def _released(self):
+        return self._record("2026-11-30-release-v1.16.0")
+
+    def _lines(self, record):
+        with open(os.path.join(record, LOG), encoding="utf-8") as handle:
+            return handle.read().splitlines()
+
+
+class _ReadBack:
+    def __init__(self, body):
+        self.body = body
+
+    def put_protection(self, repo, branch, body):
+        pass
+
+    def get_protection(self, repo, branch):
+        return self.body
+
+
+class RestoreSpec(_Staged):
+    def test_a_matching_read_back_records_and_does_not_raise(self):
+        staging = start(self.attempts, "abc", CLOCK)
+        restore(self._ctx(_ReadBack(_backup()), FakeGit()), staging, _backup())
+        self.assertTrue(os.path.exists(os.path.join(staging, AFTER)))
+
+    def test_a_differing_read_back_raises_restore_mismatch(self):
+        staging = start(self.attempts, "abc", CLOCK)
+        drift = _backup()
+        drift["enforce_admins"] = {"enabled": False}
+        with self.assertRaises(RestoreMismatch):
+            restore(self._ctx(_ReadBack(drift), FakeGit()), staging, _backup())
+
+    def test_nothing_is_put_for_a_branch_the_forge_could_not_protect_and_the_vacuous_check_is_logged(self):
+        staging = start(self.attempts, "abc", CLOCK)
+        transport = FakeTransport()
+        restore(self._ctx(transport, FakeGit()), staging, None)
+        self.assertEqual(transport.puts, [])
+        self.assertEqual(self._lines(staging), ["2026-11-30T18:00:00Z nothing restored: protection was "
+                                                "unavailable; the read-back equal check is vacuous (match=True)"])
+
+
+class CutHappySpec(_Staged):
+    def test_happy_path_releases_restores_pushes_and_names_the_version(self):
+        transport, git = FakeTransport(), FakeGit()
+        final = cut(self._ctx(transport, git), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-v1.16.0")
+        self.assertEqual([branch for branch, _ in transport.puts], ["main", "main"])  # lift then restore
+        self.assertIs(transport.puts[0][1]["enforce_admins"], False)
+        self.assertIs(transport.puts[1][1]["enforce_admins"], True)
+        self.assertTrue(any(call[0] == "push" for call in git.calls))
+        with open(os.path.join(final, SEAL), encoding="utf-8") as handle:
+            seal_json = json.load(handle)
+        self.assertEqual((seal_json["observed"], seal_json["outcome"]),
+                         ({"candidate": CANDIDATE, "outcome": "released", "protection": "restored"}, "released"))
+        self.assertEqual(sorted(os.listdir(final)), sorted([AFTER, LOG, BACKUP, RESTORE, SEAL]))
+
+    def test_a_candidate_without_merge_admission_is_green_once_excluded(self):
+        transport, git = FakeTransport(contexts=["Build", ADMISSION]), FakeGit()
+        final = cut(self._ctx(transport, git, pr_only=(ADMISSION,)), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual(len(transport.puts), 2)
+        self.assertTrue(any(line.endswith("required checks from the protection of next: [Build]")
+                            for line in self._lines(final)))
+
+    def test_a_project_that_declares_no_asset_is_released_on_its_bot_commit_and_tag_alone(self):
+        transport = FakeTransport(assets=())
+        final = cut(self._ctx(transport, FakeGit()), CANDIDATE, [], lambda s: None)
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-v1.16.0")
+
+
+class CutUnavailableSpec(_Staged):
+    """A forge that cannot protect a branch (a free private plan answers 403, an unprotected branch 404)."""
+
+    def test_a_release_branch_the_forge_cannot_protect_is_released_without_a_lift_or_a_restore(self):
+        transport, git = FakeTransport(unavailable=("main",)), FakeGit()
+        final = cut(self._ctx(transport, git), CANDIDATE, ASSETS, lambda s: None)
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-v1.16.0")
+        self.assertEqual(transport.puts, [])
+        self.assertTrue(any(call[0] == "push" for call in git.calls))
+        self.assertEqual(read_json(final, UNAVAILABLE), {"branch": "main", "reason": "main: " + UPGRADE})
+        with open(os.path.join(final, SEAL), encoding="utf-8") as handle:
+            observed = json.load(handle)["observed"]
+        self.assertEqual(observed["protection"], "unavailable")
+        self.assertNotIn(BACKUP, os.listdir(final))
+        self.assertEqual(self._lines(final)[1:3], [
+            "2026-11-30T18:00:00Z protection unavailable (main: %s): nothing is lifted or restored" % UPGRADE,
+            "2026-11-30T18:00:00Z prepared candidate " + CANDIDATE])
+
+    def test_a_failure_after_the_push_of_such_a_release_is_recorded_failed_with_the_protection_unavailable(self):
+        transport, git = FakeTransport(unavailable=("main",), tag_ok=False), FakeGit()
+        with self.assertRaises(ReleaseError):
+            cut(self._ctx(transport, git), CANDIDATE, ASSETS, lambda s: None)
+        failed = self._failed()
+        with open(os.path.join(failed, SEAL), encoding="utf-8") as handle:
+            observed = json.load(handle)["observed"]
+        self.assertEqual((observed["outcome"], observed["protection"]), ("failed", "unavailable"))
+
+    def test_when_the_integration_branch_cannot_be_protected_the_profile_s_checks_are_the_required_ones(self):
+        transport, git = FakeTransport(unavailable=("main", "next")), FakeGit()
+        transport.combined_status = lambda repo, sha: {"statuses": [{"context": "Build", "state": "success"},
+                                                                     {"context": "Test (pipeline)", "state": "success"}]}
+        final = cut(self._ctx(transport, git, required=("Build", "Test (pipeline)")), CANDIDATE, ASSETS, lambda s: None)
+        self.assertTrue(any(line.endswith("required checks are the profile's [Build, Test (pipeline)]: protection "
+                                          "unavailable (next: %s)" % UPGRADE) for line in self._lines(final)))
+        self.assertTrue(os.path.basename(final).endswith("-release-v1.16.0"))
+
+    def test_and_a_red_one_of_them_still_refuses_before_any_lift(self):
+        transport, git = FakeTransport(unavailable=("next",)), FakeGit()
+        transport.combined_status = lambda repo, sha: {"statuses": [{"context": "Build", "state": "failure"}]}
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, git), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("[Build]", str(caught.exception))
+        self.assertEqual(transport.puts, [])
+        self.assertEqual(os.listdir(self.attempts), [os.path.basename(self._failed())])
+
+    def test_with_no_check_in_the_profile_the_candidate_is_refused_as_unchecked(self):
+        transport, git = FakeTransport(unavailable=("next",)), FakeGit()
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, git, required=()), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("no required checks configured", str(caught.exception))
+
+
+class CutRefusalSpec(_Staged):
+    def _refuses(self, transport, git, assets=ASSETS, error=Exception, **kwargs):
+        with self.assertRaises(error):
+            cut(self._ctx(transport, git, **kwargs), CANDIDATE, assets, lambda s: None)
+
+    def test_a_candidate_that_is_not_the_integration_tip_is_refused_before_lift(self):
+        transport = FakeTransport(next_tip=OTHER)
+        self._refuses(transport, FakeGit(), error=ReleaseError)
+        self.assertEqual(transport.puts, [])
+
+    def test_a_candidate_already_on_the_release_branch_is_refused_before_lift(self):
+        transport = FakeTransport()
+        self._refuses(transport, FakeGit(on_main=True))  # ReleaseGitError from require_candidate
+        self.assertEqual(transport.puts, [])
+
+    def _refuses_a_worktree(self, git):
+        transport = FakeTransport()
+        self._refuses(transport, git)
+        self.assertEqual(transport.puts, [])
+        self.assertEqual(os.listdir(self.attempts), [os.path.basename(self._failed())])
+
+    def test_a_worktree_on_another_branch_is_refused_before_lift_and_recorded_failed(self):
+        self._refuses_a_worktree(FakeGit(branch="feature/x"))
+
+    def test_a_dirty_worktree_is_refused_before_lift_and_recorded_failed(self):
+        self._refuses_a_worktree(FakeGit(status=" M README.md"))
+
+    def test_an_unrestorable_backup_is_refused_before_lift(self):
+        broken = _backup()
+        del broken["required_pull_request_reviews"]
+        transport = FakeTransport(backup=broken)
+        self._refuses(transport, FakeGit())
+        self.assertEqual(transport.puts, [])
+
+    def test_red_ci_is_refused_before_lift_and_names_the_context(self):
+        transport = FakeTransport()
+        transport.combined_status = lambda repo, sha: {"statuses": [{"context": "Build", "state": "failure"}]}
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("Build", str(caught.exception))
+        self.assertEqual(transport.puts, [])
+
+    def test_a_forge_that_lists_no_statuses_refuses_as_unchecked_not_a_traceback(self):
+        transport = FakeTransport()
+        transport.combined_status = lambda repo, sha: {"statuses": None}
+        transport.check_runs = lambda repo, sha: None
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("candidate not green on required checks [Build]", str(caught.exception))
+        self.assertEqual(transport.puts, [])
+
+    def test_excluding_every_context_is_refused_before_lift(self):
+        transport = FakeTransport(contexts=[ADMISSION])
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, FakeGit(), pr_only=(ADMISSION,)), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("no required checks configured", str(caught.exception))
+        self.assertEqual(transport.puts, [])
+
+    def test_a_red_build_is_still_refused_after_exclusion(self):
+        transport = FakeTransport(contexts=["Build", ADMISSION])
+        transport.combined_status = lambda repo, sha: {"statuses": [{"context": "Build", "state": "failure"}]}
+        with self.assertRaises(ReleaseError) as caught:
+            cut(self._ctx(transport, FakeGit(), pr_only=(ADMISSION,)), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("Build", str(caught.exception))
+        self.assertEqual(transport.puts, [])
+
+    def test_a_no_op_release_is_refused_before_lift_and_recorded_failed(self):
+        transport = FakeTransport()
+        self._refuses(transport, FakeGit(messages="docs: only\x00chore: nope\x00"), error=ReleaseError)
+        self.assertEqual(transport.puts, [])
+        self.assertEqual(os.listdir(self.attempts), [os.path.basename(self._failed())])
+
+
+class CutAfterLiftSpec(_Staged):
+    """Refusals after the lift must still restore and record failed."""
+
+    def _restores_after_lift(self, transport, git, assets=ASSETS):
+        with self.assertRaises(Exception):
+            cut(self._ctx(transport, git), CANDIDATE, assets, lambda s: None)
+        self.assertEqual([branch for branch, _ in transport.puts], ["main", "main"])  # lifted then restored
+        self.assertEqual(os.listdir(self.attempts), [os.path.basename(self._failed())])
+
+    def test_a_one_parent_merge_is_refused_and_restored(self):
+        self._restores_after_lift(FakeTransport(), FakeGit(parents="m o"))
+
+    def test_a_merge_conflict_is_refused_and_restored(self):
+        self._restores_after_lift(FakeTransport(), FakeGit(merge_rc=1))
+
+    def test_a_push_failure_is_refused_and_restored(self):
+        self._restores_after_lift(FakeTransport(), FakeGit(push_rc=1))
+
+    def test_a_tag_at_the_wrong_commit_is_refused_and_restored(self):
+        self._restores_after_lift(FakeTransport(tag_ok=False), FakeGit())
+
+    def test_a_declared_asset_missing_from_the_release_is_refused_and_restored(self):
+        self._restores_after_lift(FakeTransport(assets=("tool-linux-amd64",)), FakeGit(),
+                                  assets=["tool-linux-amd64", "tool-windows-amd64.exe"])
+
+    def test_a_pushed_merge_with_no_bot_commit_is_a_partial_release_failure(self):
+        self._restores_after_lift(FakeTransport(), FakeGit(bot="Merge branch 'next' into main for release"))
+
+    def test_a_restore_mismatch_after_a_good_release_still_fails(self):
+        drift = _backup()
+        drift["required_conversation_resolution"] = {"enabled": False}
+        with self.assertRaises(RestoreMismatch):
+            cut(self._ctx(FakeTransport(read_back=drift), FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+
+    def test_a_restore_that_fails_is_a_mismatch_and_the_record_says_so(self):
+        with self.assertRaises(RestoreMismatch) as caught:
+            cut(self._ctx(FakeTransport(put_fails=2), FakeGit()), CANDIDATE, ASSETS, lambda s: None)
+        self.assertIn("restore failed", str(caught.exception))
+        with open(os.path.join(self._released(), SEAL), encoding="utf-8") as handle:  # the release itself succeeded
+            self.assertEqual(json.load(handle)["observed"], {"candidate": CANDIDATE, "outcome": "released",
+                                                             "protection": "mismatch"})
+
+
+class FromProfileSpec(unittest.TestCase):
+    def test_the_context_is_the_profile_s_repository_checks_and_attempts_folder(self):
+        loaded = {"repository": {"slug": "o/r", "integration_branch": "next", "release_branch": "main",
+                                 "remote": "origin"},
+                  "evidence": {"root": "/evidence", "tree": "project", "attempts": "Metadata/attempts"},
+                  "checks": {"required": ("Test (pipeline)", "Test (signers)"), "admission_context": "o/admission"}}
+        ctx = Context.from_profile(loaded, "transport", "git", "clock")
+        self.assertEqual((ctx.repo, ctx.integration_branch, ctx.release_branch, ctx.remote),
+                         ("o/r", "next", "main", "origin"))
+        self.assertEqual((ctx.attempts, ctx.required, ctx.pr_only),
+                         ("/evidence/project/Metadata/attempts", ("Test (pipeline)", "Test (signers)"), ("o/admission",)))
+        self.assertEqual((ctx.integration_ref, ctx.release_ref),
+                         ("refs/remotes/origin/next", "refs/remotes/origin/main"))
+        loaded["checks"]["admission_context"] = ""
+        self.assertEqual(Context.from_profile(loaded, None, None, None).pr_only, ())
+
+
+class SealSpec(_Staged):
+    def test_seal_digests_every_file_but_itself_and_names_the_observed_facts(self):
+        path = start(self.attempts, "abc", CLOCK)
+        log(path, "started", CLOCK)
+        seal(path, {"candidate": "c" * 40, "protection": "restored"}, "released")
+        with open(os.path.join(path, SEAL), encoding="utf-8") as handle:
+            record = json.load(handle)
+        self.assertEqual(list(record["files"]), [LOG])
+        self.assertEqual((record["observed"]["protection"], record["outcome"]), ("restored", "released"))
+
+
+if __name__ == "__main__":
+    unittest.main()
