@@ -131,7 +131,7 @@ Report APPROVE or REJECT as the first word. End by restating PR number {pr} and 
 
 [source]
 modules = ["scripts/reconcile_records.py", "scripts/review_signature.py"]  # the project modules the signer imports
-worktree = "/home/baphled/Projects/FlowState.git/.factory/trusted-src"  # the default checkout: the home's trusted-src, at origin/next
+worktree = "/home/baphled/Projects/FlowState.git/wt-recon-gate"  # the default checkout they are imported from
 
 [docs]
 columns = 120                         # the longest documentation line
