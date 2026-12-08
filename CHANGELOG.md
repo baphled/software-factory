@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.1.4](https://github.com/baphled/software-factory/compare/v1.1.3...v1.1.4) (2026-12-08)
+
+### Bug Fixes
+
+* **pipeline:** name the candidate in the seal of a record closed by a restore ([#13](https://github.com/baphled/software-factory/issues/13)) ([f884e95](https://github.com/baphled/software-factory/commit/f884e952e887cc819cc49d5cbd683d18bc4f15b0))
+
 ## [1.1.3](https://github.com/baphled/software-factory/compare/v1.1.2...v1.1.3) (2026-12-08)
 
 ### Bug Fixes
