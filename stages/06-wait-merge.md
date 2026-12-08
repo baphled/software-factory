@@ -34,5 +34,5 @@ Exit 0 and the last line `MERGED <merge commit>`: stage 05 goes on to the delive
 failure: fix it (stage 02 in `amend` mode, then stage 03 again). Exit 3: the admission publisher is down
 (`systemctl --user status <unit>`, then run again). Exit 4, two meanings: the script's own, not merged in
 time (run again); or no profile, said before any poll (a worktree with no profile: the loader's refusal).
-Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review conversations open: fix or reply,
-resolve them, run again.
+Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review
+conversations open: fix or reply, resolve them, run again.
