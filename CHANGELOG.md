@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.2.0](https://github.com/baphled/software-factory/compare/v1.1.4...v1.2.0) (2026-12-08)
+
+### Features
+
+* **pipeline:** copy a delivery's glue files from templates and read its stage from disk ([#16](https://github.com/baphled/software-factory/issues/16)) ([4be7844](https://github.com/baphled/software-factory/commit/4be7844c6181dad52d014be39a81cfbaf22d2994))
+* **pipeline:** run any role's turn from the change's worktree and save what it wrote ([#17](https://github.com/baphled/software-factory/issues/17)) ([8c53660](https://github.com/baphled/software-factory/commit/8c53660159415df3509af4dd5b9f96f1058cb05f))
+
+### Bug Fixes
+
+* **pipeline:** close the open check findings of 8 December ([#14](https://github.com/baphled/software-factory/issues/14)) ([0ec3a05](https://github.com/baphled/software-factory/commit/0ec3a0503af283307a053a0ca735f05d1dedf274))
+
 ## [1.1.4](https://github.com/baphled/software-factory/compare/v1.1.3...v1.1.4) (2026-12-08)
 
 ### Bug Fixes
