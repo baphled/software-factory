@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.1.3](https://github.com/baphled/software-factory/compare/v1.1.2...v1.1.3) (2026-12-08)
+
+### Bug Fixes
+
+* **pipeline:** push releases with RELEASE_TOKEN and close a record on restore ([#12](https://github.com/baphled/software-factory/issues/12)) ([6075e74](https://github.com/baphled/software-factory/commit/6075e74af0afe7fd461c3320845107c3fd78f23c))
+
 ## [1.1.2](https://github.com/baphled/software-factory/compare/v1.1.1...v1.1.2) (2026-12-08)
 
 ### Bug Fixes
