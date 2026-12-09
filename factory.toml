@@ -16,7 +16,7 @@ gates = []                              # no gate: the commands below run alone
 slug = "baphled/software-factory"       # owner/name on the forge
 integration_branch = "next"             # pull requests target it; the profile is read from its remote copy
 release_branch = "main"                 # releases are cut from it: main holds what is released, nothing else
-release_worktree = "~/Projects/software-factory.git/wt-release"  # the checkout `make release` merges next into main in
+release_worktree = "~/Projects/software-factory-release"  # the checkout `make release` merges next into main in
 remote = "origin"                       # the remote the integration branch is fetched from
 
 [evidence]
