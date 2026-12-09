@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.5.2](https://github.com/baphled/software-factory/compare/v1.5.1...v1.5.2) (2026-12-09)
+
+### Bug Fixes
+
+* **pipeline:** let install.sh replace its own link to a removed script ([#26](https://github.com/baphled/software-factory/issues/26)) ([aa2c843](https://github.com/baphled/software-factory/commit/aa2c8433af1aff4dc009ed390313d452d654c361))
+
 ## [1.5.1](https://github.com/baphled/software-factory/compare/v1.5.0...v1.5.1) (2026-12-09)
 
 ## [1.5.0](https://github.com/baphled/software-factory/compare/v1.4.0...v1.5.0) (2026-12-09)
