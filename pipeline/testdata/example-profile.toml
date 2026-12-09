@@ -37,6 +37,7 @@ required_reads = ["/example/Dev/00-START-HERE.md", "/example/Dev/AGENTS.md",
                   "/example/Dev/governance/CHANGE-LEDGER.md", "/example/Metadata/ACTIVE.json"]
 repair_hint = "repair the pack under /example/Dev/governance/CHANGE-LEDGER.md (change it through the ledger, reseal, update ACTIVE)"
 read_source = "local-folder"           # the record's label for where the reads came from
+read_roots = ["/example/Dev", "/example/Metadata"]  # folders under root the admission reader may read
 
 [records]
 project_metadata_type = "example-project-metadata-v1"
@@ -52,6 +53,9 @@ delivery_file = "delivery.json"
 agent_review_file = "agent-review-{head}.json"        # {head}: the reviewed commit
 review_execution_file = "review-execution-{head}.json"
 review_trailer = "Agent-Review"        # the pull request body's trailer for the review record
+signature_domain = "EXAMPLE-REVIEW-V1" # the domain text a review signature covers
+packet_type = "example-packet-v1"      # the work packet's record type
+metadata_trailer = "Project-Metadata"  # the commit trailer that names the project metadata
 
 [checks]
 required = ["Lint & Format", "Test (ubuntu-latest)", "Build"]  # the check names that gate a merge
@@ -68,6 +72,13 @@ branch_pattern = '^(feature|fix|chore|docs)/[a-z0-9]+(-[a-z0-9]+)*(-[0-9]{8})?$'
 budgets = ".env.ci"                            # optional: EXAMPLE_PR_MAX_LINES[_KIND] and EXAMPLE_PR_MAX_FILES[_KIND]
 budget_prefix = "EXAMPLE_PR_MAX"               # optional: the common prefix of those keys
 change_kinds = "feat=feature fix=fix chore=chore docs=docs"  # optional: title type and the branch prefix it needs
+size_budget = 600                              # optional: added plus deleted lines a pull request may change
+size_moved_tests = ["tests/moved/test_*.py"]   # optional: moved test files, which the budget does not count
+admission_bot_logins = ["example-admission[bot]"]  # optional: logins whose status counts as the publisher's
+
+[admission]                                    # optional table: left out by a project with no admission publisher
+policy = "admission-policy.json"               # a policy file in the repository
+gate_cache = "~/.cache/example/gate"           # an absolute folder for the gate's cache
 
 [services]
 publisher = "example-admission.service"  # the admission publisher's user unit

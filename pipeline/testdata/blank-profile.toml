@@ -34,6 +34,7 @@ active = "Metadata/ACTIVE.json"       # under tree: names the sealed pack's dige
 required_reads = []                   # paths under root (leading slash) read before every record, as the record carries them
 repair_hint = "repair the pack under local:/blank/Dev/CHANGE-LEDGER.md"  # printed when the pack is not sealed
 read_source = "local-folder"          # the record's label for where the reads came from
+read_roots = []                       # optional: folders under root (leading slash) the admission reader may read; none
 
 [records]
 project_metadata_type = "blank-project-metadata-v1"
@@ -49,6 +50,9 @@ delivery_file = "delivery.json"
 agent_review_file = "agent-review-{head}.json"        # {head}: the reviewed commit
 review_execution_file = "review-execution-{head}.json"
 review_trailer = "Agent-Review"       # the pull request body's trailer for the review record
+signature_domain = ""                 # optional: the domain text a review signature covers; empty when none is signed
+packet_type = ""                      # optional: the work packet's record type; empty when the project has none
+metadata_trailer = ""                 # optional: the commit trailer that names the project metadata; empty when none
 
 [checks]
 required = ["unit"]                   # the check names that gate a merge
@@ -65,6 +69,13 @@ branch_pattern = ""                   # optional: a Python regex the whole branc
 budgets = ""                          # optional: a KEY=VALUE file of review budgets (pipeline/checks/budget.py)
 budget_prefix = ""                    # optional: the budgets' common key prefix, e.g. PR_MAX for PR_MAX_LINES and PR_MAX_FILES
 change_kinds = ""                     # optional: `type=branchprefix` words, e.g. "feat=feature fix=fix"
+size_budget = 0                       # optional: the most lines (added plus deleted) a pull request may change; 0 is none
+size_moved_tests = []                 # optional: path patterns of moved test files, which size_budget does not count
+# admission_bot_logins = ["blank-admission[bot]"]  # optional: logins whose status counts as the publisher's; set means non-empty
+
+[admission]                           # optional table: a project without an admission publisher leaves it out
+policy = ""                           # a policy file in the repository (relative path); empty means none
+gate_cache = ""                       # an absolute folder for the gate's cache; empty means the factory's per-project default
 
 [services]
 publisher = ""                        # the admission publisher's user unit; empty means none
