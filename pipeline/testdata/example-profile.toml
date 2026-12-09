@@ -134,6 +134,9 @@ Report APPROVE or REJECT as the first word. End by restating PR number {pr} and 
 [source]
 modules = []                           # the project modules the signer imports
 worktree = "~/src/example"             # read by nothing: the signer imports from the home's trusted-src (runner/common.py)
+packet_ids = []                       # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
+load_packet = []                      # optional argv: loads and checks one packet record
+check_approval = []                   # optional argv: loads one signed approval and verifies its signature
 
 [docs]
 columns = 120                          # the longest documentation line

@@ -537,6 +537,55 @@ class SchemaTest(RepoTestCase):
         self.refused(fixture_text().replace('review_timeout = 1500', 'review_timeout = true'), 'review.review_timeout')
         self.refused(fixture_text().replace('links = "~/.cache/factory"', 'links = 1'), 'paths.links')
 
+    def source_text(self, **keys):
+        """The fixture with the three optional work-model command keys set as given (a TOML list each)."""
+        text = fixture_text()
+        for key in ('packet_ids', 'load_packet', 'check_approval'):
+            text = drop_line(text, key + ' = ')
+        extra = ''.join('%s = %s\n' % (key, value) for key, value in keys.items())
+        return text.replace('[source]\n', '[source]\n' + extra)
+
+    def test_the_work_model_commands_are_optional_and_default_to_empty(self):
+        result = self.check_file(self.source_text())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        import tomllib
+        values = profile.validate(tomllib.loads(self.source_text()), profile.SCHEMA)['source']
+        self.assertEqual([values['packet_ids'], values['load_packet'], values['check_approval']], [(), (), ()])
+
+    def test_the_three_work_model_commands_load_as_argv_tuples(self):
+        import tomllib
+        text = self.source_text(packet_ids='["scripts/w.py", "ids", "## 9."]', load_packet='["scripts/w.py", "load"]',
+                                check_approval='["scripts/w.py", "check"]')
+        self.assertEqual(self.check_file(text).returncode, 0)
+        values = profile.validate(tomllib.loads(text), profile.SCHEMA)['source']
+        self.assertEqual(values['packet_ids'], ('scripts/w.py', 'ids', '## 9.'))
+
+    def test_a_work_model_command_whose_first_item_is_not_a_relative_python_file_is_refused(self):
+        for bad in ('"scripts/w.py"', '[]', '[1]', '["/abs/w.py"]', '["../w.py"]', '["scripts/../w.py"]',
+                    '["scripts/w.sh"]', '["./w.py"]', '[""]', '["scripts/w.py", 1]'):
+            with self.subTest(value=bad):
+                text = self.source_text(packet_ids=bad, load_packet='["w.py"]', check_approval='["w.py"]')
+                result = self.refused(text, 'source.packet_ids')
+                self.assertNotIn('unknown key', result.stderr)
+
+    def test_a_work_model_argument_holding_a_nul_is_refused(self):
+        text = self.source_text(packet_ids='["scripts/w.py", "a\\u0000b"]', load_packet='["w.py"]',
+                                check_approval='["w.py"]')
+        self.refused(text, 'source.packet_ids[1]', 'NUL')
+
+    def test_a_profile_that_sets_some_work_model_commands_and_not_all_is_refused(self):
+        text = self.source_text(packet_ids='["scripts/w.py"]')
+        self.refused(text, 'source.packet_ids, source.load_packet and source.check_approval', 'all three or none')
+
+    def test_the_work_model_commands_reach_the_shell_as_arrays(self):
+        import tomllib
+        values = profile.validate(tomllib.loads(self.source_text(
+            packet_ids='["a.py", "x y"]', load_packet='["a.py"]', check_approval='["a.py"]')), profile.SCHEMA)
+        lines = profile.assignments(profile.Profile(
+            home='h', common='c', root='r', layout='l', ref='r', remote='o', branch='b', path='p', commit='x',
+            sha256='y', keys='k', values=profile.freeze(values)))
+        self.assertIn("FACTORY_SOURCE_PACKET_IDS=(a.py 'x y')", lines)
+
     def test_a_wrong_schema_is_refused(self):
         self.refused(fixture_text().replace('schema = "factory-profile-v1"', 'schema = "factory-profile-v2"'), 'schema')
 

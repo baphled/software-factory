@@ -113,6 +113,9 @@ rebase = "Confirm the rebased head {head} on base {base}."
 [source]
 modules = []                            # the project modules the signer imports: none (the tool's own signer)
 worktree = "~/Projects/software-factory"  # read by nothing: the signer imports from the home's trusted-src
+packet_ids = []                       # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
+load_packet = []                      # optional argv: loads and checks one packet record
+check_approval = []                   # optional argv: loads one signed approval and verifies its signature
 
 [docs]
 columns = 120                           # the longest documentation line
