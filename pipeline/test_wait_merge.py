@@ -1,8 +1,10 @@
 """wait-merge.sh on the blank profile (pipeline/testdata/blank-profile.toml), on a throwaway project: exit 0 only
 when merged, 4 when never merged, 5 on a persistent failed admission status, 6 on an open review conversation (named).
-The script names no project: the repository, the admission status it polls and the publisher come from the profile
-of the worktree's project, so here `gh` is asked about example/blank for the status `blank/admission`, and the
-publisher is not asked about at all (the blank profile has none). The project is a bare clone with one worktree, its
+The script names no project: the repository, the admission status it polls, the publisher, the checks that gate the
+merge (checks.required), the log patterns of a failed check (checks.real_failure, checks.infrastructure) and the
+merge command (commands.merge; the blank profile's is empty, the built-in `gh pr merge PR --merge`) come from the
+profile of the worktree's project, so here `gh` is asked about example/blank for the status `blank/admission`, and
+the publisher is not asked about at all (the blank profile has none). The project is a bare clone with one worktree, its
 trunk holding the blank profile and its home naming that commit; review_threads.sh is linked where the profile says
 the scripts are, as install.sh links them. Nothing here reaches GitHub or a user unit."""
 import gc
@@ -23,7 +25,11 @@ GH = r'''#!/bin/bash
 echo "gh $*" >> "$STUB_DIR/calls.log"
 case "$1 $2" in
   "api graphql") printf '%s' "$THREADS";;
-  "pr checks") printf 'Lint & Format\tpass\nTest (ubuntu-latest)\tpass\nBuild\tpass\n';;
+  "pr checks") printf '%b' "${CHECKS-Lint & Format\tpass\nTest (ubuntu-latest)\tpass\nBuild\tpass\n}";;
+  "pr merge") touch "$STUB_DIR/merged"; echo "gh merged $*";;
+  "run list") echo 11;;
+  "run view") printf '%s\n' "$RUN_LOG";;
+  "run rerun") ;;
   "pr view")
     if [[ "$*" == *"--json state --jq .state"* ]]; then [[ -e $STUB_DIR/merged ]] && echo MERGED || echo OPEN
     else [[ -e $STUB_DIR/merged ]] && echo "MERGED $HEAD" || echo "OPEN "; fi;;
@@ -36,7 +42,7 @@ case "$1 $2" in
 esac
 exit 0
 '''
-MERGE_PR = '#!/bin/bash\ntouch "$STUB_DIR/merged"\necho merged\n'
+LAND = '#!/bin/bash\necho "land $*" >> "$STUB_DIR/land.log"\ntouch "$STUB_DIR/merged"\necho "landed $*"\n'
 
 
 def write_executable(path, body):
@@ -77,6 +83,7 @@ class WaitMergeTest(unittest.TestCase):
         for folder in (self.home, self.bindir, self.links):
             os.makedirs(folder)
         write_executable(os.path.join(self.bindir, 'gh'), GH)
+        write_executable(os.path.join(self.bindir, 'sleep'), '#!/bin/bash\nexit 0\n')
         write_executable(os.path.join(self.links, 'review_threads.sh'),
                          '#!/bin/bash\n# A link, as install.sh makes it: the real script beside wait-merge.sh.\n'
                          'exec %s "$@"\n' % os.path.join(HERE, 'review_threads.sh'))
@@ -103,8 +110,8 @@ class WaitMergeTest(unittest.TestCase):
         self.git('-C', root, 'fetch', '-q', 'origin')
         self.git('-C', root, 'worktree', 'add', '-q', wt, 'trunk')
         self.head = self.git('-C', wt, 'rev-parse', 'HEAD')
-        os.makedirs(os.path.join(wt, 'scripts'))
-        write_executable(os.path.join(wt, 'scripts', 'merge_pr.sh'), MERGE_PR)
+        os.makedirs(os.path.join(wt, 'tools'))
+        write_executable(os.path.join(wt, 'tools', 'land.sh'), LAND)
         home = os.path.join(root, '.factory')
         os.mkdir(home, 0o700)
         with open(os.path.join(home, '.gitignore'), 'w') as handle:
@@ -119,10 +126,10 @@ class WaitMergeTest(unittest.TestCase):
         env.update(extra)
         return env
 
-    def run_script(self, state='success', description='admitted', iters=40, threads=''):
+    def run_script(self, state='success', description='admitted', iters=40, threads='', **extra):
         return subprocess.run(['bash', SCRIPT, self.wt, '7'], capture_output=True, text=True, timeout=60,
                               env=self.env(ADMISSION_STATE=state, ADMISSION_DESCRIPTION=description,
-                                           WAIT_MERGE_ITERS=str(iters), THREADS=threads))
+                                           WAIT_MERGE_ITERS=str(iters), THREADS=threads, **extra))
 
     def calls(self):
         with open(os.path.join(self.tmp, 'calls.log')) as handle:
@@ -165,6 +172,65 @@ class WaitMergeTest(unittest.TestCase):
     def test_a_short_admission_failure_does_not_stop_the_wait(self):
         result = self.run_script('failure', 'rescanning', iters=19)
         self.assertEqual(result.returncode, 4)
+
+
+class ProfileCommandsTest(WaitMergeTest):
+    """Another project's values: its own gating checks, its own merge command, its own log patterns (job
+    scripts-run-profile). The blank profile with `required`, the merge command and the two patterns changed."""
+
+    PROFILE_TEXT = (profile_text()
+                    .replace('required = ["unit"]', 'required = ["ci/unit", "ci/lint & format"]')
+                    .replace('merge = {}', 'merge = { argv = ["bash", "tools/land.sh", "$FACTORY_PR", "--into", '
+                             '"trunk", "$FACTORY_HEAD_SHA"], output = "tail:1" }')
+                    .replace("real_failure = '\\[FAIL\\]|^--- FAIL|^FAIL\\b|panic:'", "real_failure = 'BOOM [0-9]+'")
+                    .replace("infrastructure = 'runner has received a shutdown signal|lost communication'",
+                             "infrastructure = '(?i)flaky network'"))
+
+    def test_the_profile_s_merge_command_runs_with_the_pr_and_the_head(self):
+        result = self.run_script()
+        with open(os.path.join(self.tmp, 'land.log')) as handle:
+            self.assertEqual((result.returncode, handle.read()), (0, 'land 7 --into trunk %s\n' % self.head))
+
+    def test_a_required_check_that_is_not_passing_holds_the_merge_back(self):
+        result = self.run_script(iters=3, CHECKS='ci/unit\tpending\nci/lint & format\tpass\n')
+        self.assertEqual((result.returncode, os.path.exists(os.path.join(self.tmp, 'land.log'))), (4, False))
+
+    def test_the_first_project_s_check_names_gate_nothing_here(self):
+        result = self.run_script(iters=3, CHECKS='Lint & Format\tpending\nci/unit\tpass\nci/lint & format\tpass\n')
+        self.assertEqual(result.returncode, 0)
+
+    def test_every_required_check_passing_merges(self):
+        self.assertEqual(self.run_script(CHECKS='ci/unit\tpass\nci/lint & format\tpass\nother\tpending\n')
+                         .returncode, 0)
+
+    def test_a_failing_log_line_of_the_profile_s_pattern_stops_the_wait_with_two_and_is_named(self):
+        result = self.run_script(CHECKS='ci/unit\tfail\n', RUN_LOG='noise\nBOOM 42\npanic: not this project\n')
+        self.assertEqual((result.returncode, result.stdout),
+                         (2, 'CI FAILED FAST (ci/unit): not rerunning. Failing lines:\nBOOM 42\n'))
+
+    def test_a_log_with_no_line_of_the_pattern_and_the_profile_s_infrastructure_text_is_rerun_once(self):
+        result = self.run_script(CHECKS='ci/unit\tfail\n', RUN_LOG='the FLAKY Network again')
+        reruns = [call for call in self.calls() if call.startswith('gh run rerun')]
+        self.assertEqual((result.returncode, len(reruns), 'one rerun' in result.stderr), (2, 1, True))
+
+    def test_the_first_project_s_patterns_are_not_this_project_s(self):
+        result = self.run_script(CHECKS='ci/unit\tfail\n', RUN_LOG='panic: x\nlost communication with the runner')
+        self.assertEqual((result.returncode, 'one rerun' in result.stderr), (2, False))
+        self.assertEqual([call for call in self.calls() if call.startswith('gh run rerun')], [])
+
+
+class EmptyPatternsTest(WaitMergeTest):
+    """A profile whose log patterns are empty: no log line is a real failure and none earns a rerun."""
+
+    PROFILE_TEXT = (profile_text().replace("real_failure = '\\[FAIL\\]|^--- FAIL|^FAIL\\b|panic:'", "real_failure = ''")
+                    .replace("infrastructure = 'runner has received a shutdown signal|lost communication'",
+                             "infrastructure = ''"))
+
+    def test_a_failed_check_with_empty_patterns_stops_at_once_naming_no_line(self):
+        result = self.run_script(CHECKS='unit\tfail\n', RUN_LOG='panic: x\nlost communication')
+        self.assertEqual((result.returncode, result.stdout.splitlines()[-1],
+                          [call for call in self.calls() if call.startswith('gh run rerun')]),
+                         (2, 'no failing spec found in the log; see gh run view --log-failed', []))
 
 
 class EscapedContextTest(WaitMergeTest):

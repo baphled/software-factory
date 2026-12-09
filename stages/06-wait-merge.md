@@ -7,18 +7,19 @@ after a stop.
 ## Inputs
 - Arguments: the worktree, its HEAD the head the checks and the status are read for; the pull request number.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_LINKS`,
-  `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about), `FACTORY_CHECKS_ADMISSION_{CONTEXT,RESULT}`.
-- The script's literals, not the profile's: the check names `Lint & Format`, `Test (ubuntu-latest)` and `Build`;
-  the failure and infrastructure log patterns; the merge command, the project's own `scripts/merge_pr.sh`, run
-  as `--pr PR --base next`.
+  `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about), `FACTORY_CHECKS_ADMISSION_{CONTEXT,RESULT}`,
+  `FACTORY_CHECKS_{REQUIRED,REAL_FAILURE,INFRASTRUCTURE}`: the check names that gate the merge, and the two log
+  patterns (Perl-compatible, as `grep -P` reads them; a leading `(?i)` means any case).
+- The profile's merge command, `commands.merge`, run by `gates.py` with `$FACTORY_PR` and `$FACTORY_HEAD_SHA`; when
+  empty, the built-in `gh pr merge PR --merge`.
 - Environment: `WAIT_MERGE_POLL` (15 s), `WAIT_MERGE_ITERS` (90): about 22 minutes.
 
 Do NOT load: the CI logs by hand (the script prints the failing lines), `.factory`.
 
 ## Process
 1. Loads the profile; a named publisher unit not active: one restart, 8 s, then exit 3 when still down.
-2. Each poll: `gh pr checks PR` (the failed checks other than the admission ones); the admission status of HEAD
-   (its state and its description).
+2. Each poll: `gh pr checks PR` (only the checks in `checks.required` gate the merge; any failed check other than
+   the admission ones is read at once); the admission status of HEAD (its state and its description).
 3. A failed check: the failed runs' logs are read at once. A real failure in them, no infrastructure line, or a
    second failure: exit 2 with the failing lines; infrastructure trouble alone earns one rerun.
 4. Checks green: `review_threads.sh PR` (an open conversation: exit 6); the publisher alive (else exit 3).
@@ -27,7 +28,7 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
 6. Prints `admission=<state> <description>`, then `<state> <merge commit>`.
 
 ## Outputs
-- The merge, by the project's merge script. Nothing is written.
+- The merge, by the profile's merge command. Nothing is written.
 
 ## Check
 Exit 0 and the last line `MERGED <merge commit>`: stage 05 goes on to the delivery note. Exit 2: a real check

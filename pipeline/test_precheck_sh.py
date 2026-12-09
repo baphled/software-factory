@@ -6,11 +6,12 @@ What the fixture gives it: `wt-ship`, a worktree with one edited file and one ne
 and the base it is measured from, the fixture's `next`. The gates are stubs: `make` answers, the linter prints
 `0 issues.`, the project's own scripts under `scripts/` are stand-ins that log through the `python3` wrapper.
 
-The project in code (job project-agnostic): precheck.sh reads where the tools and the scratch folder are from the
-worktree's profile (the six lines after its own in each record: `profile.py env`, then the loader's git calls). The
-fixture project is the example of `testdata/example-profile.toml`, which the harness installs as its profile
-(test_support.py): so both folders are the profile's. The gates it runs are still the script's own (job
-gate-extraction).
+The project in code (jobs project-agnostic and scripts-run-profile): precheck.sh reads the scratch folder and the
+gates from the worktree's profile (the six lines after its own in each record: `profile.py env`, then the loader's
+git calls); gates.py runs the profile's `precheck` gates. The fixture project is the example of
+`testdata/example-profile.toml`, which the harness installs as its profile (test_support.py), and its gates are the
+first project's. Against the records of 7 December two things differ, both the runner's: the security header no
+longer names the report's folder, and the linter, a `bash -c` gate, logs the bash wrapper's line before its own.
 """
 import unittest
 
@@ -21,10 +22,14 @@ LINT_CONTRACT = ('bash -c c=$(mktemp -d) && python3 -B scripts/base_checkers.py 
                  '&& GOTOOLCHAIN=go$(sed -n "s/^go //p" go.mod) "$1" run --config "$c/g.yml" --new-from-rev="$0" '
                  '--whole-files; r=$?; rm -rf "$c"; exit $r NEXT ~/.cache/example-pipeline/bin/golangci-lint')
 
+# The linter gate is a `bash -c` script of the profile, so the bash wrapper logs its own line before the linter's.
+LINT = ('bash -c GOTOOLCHAIN=go$(sed -n \'s/^go //p\' go.mod) "$0" run ./... '
+        '~/.cache/example-pipeline/bin/golangci-lint')
+
 NORMAL = record("""\
 exit 0
 --- stdout
-== security (reported, not required; see ~/.cache/example-scratch/precheck.XXXXXX/sec)
+== security (reported, not required)
 New findings: 0
 == code-contract
 check-code-contract: ok
@@ -48,17 +53,18 @@ timeout 480 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/ex
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/precheck.XXXXXX/sec
 make -s check-code-contract BASE_SHA=NEXT
 make -s check-test-contract BASE_SHA=NEXT
+@LINT@
 golangci-lint run ./... (GOTOOLCHAIN=go1.23.0)
 @LINT_CONTRACT@
 python3 -B scripts/base_checkers.py config --base NEXT --dest ~/tmp/tmp.XXXXXX/g.yml
 golangci-lint run --config ~/tmp/tmp.XXXXXX/g.yml --new-from-rev=NEXT --whole-files (GOTOOLCHAIN=go1.23.0)
 git -C ~/Projects/example.git/wt-ship worktree remove --force ~/.cache/example-scratch/precheck.XXXXXX/wt
-""", LOOKUP="\n".join(LOOKUP), LINT_CONTRACT=LINT_CONTRACT)
+""", LOOKUP="\n".join(LOOKUP), LINT_CONTRACT=LINT_CONTRACT, LINT=LINT)
 
 GATE_FAILS = record("""\
 exit 1
 --- stdout
-== security (reported, not required; see ~/.cache/example-scratch/precheck.XXXXXX/sec)
+== security (reported, not required)
 New findings: 0
 == code-contract
 check-code-contract: ok
@@ -83,12 +89,13 @@ timeout 480 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/ex
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/precheck.XXXXXX/sec
 make -s check-code-contract BASE_SHA=NEXT
 make -s check-test-contract BASE_SHA=NEXT
+@LINT@
 golangci-lint run ./... (GOTOOLCHAIN=go1.23.0)
 @LINT_CONTRACT@
 python3 -B scripts/base_checkers.py config --base NEXT --dest ~/tmp/tmp.XXXXXX/g.yml
 golangci-lint run --config ~/tmp/tmp.XXXXXX/g.yml --new-from-rev=NEXT --whole-files (GOTOOLCHAIN=go1.23.0)
 git -C ~/Projects/example.git/wt-ship worktree remove --force ~/.cache/example-scratch/precheck.XXXXXX/wt
-""", LOOKUP="\n".join(LOOKUP), LINT_CONTRACT=LINT_CONTRACT)
+""", LOOKUP="\n".join(LOOKUP), LINT_CONTRACT=LINT_CONTRACT, LINT=LINT)
 
 
 class PrecheckTest(HarnessTest):

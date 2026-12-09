@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -376,6 +377,33 @@ env = { FACTORY_X = "1" }
         self.assertIn('FACTORY_CHECKS_REQUIRED=(unit)\n', result.stdout)
         self.assertIn('FACTORY_DOCS_COLUMNS=120\n', result.stdout)
         self.assertFalse([line for line in result.stdout.splitlines() if line.startswith('FACTORY_GATES')])
+
+    def test_the_gates_and_commands_reach_gates_py_as_one_json_variable_and_the_interpreter_as_another(self):
+        """gates.py reads the lists of tables from FACTORY_RUN_JSON (a shell array cannot be exported) and is run
+        by FACTORY_PYTHON, the interpreter that read the profile."""
+        gate = 'gates = [{ name = "u", argv = ["make", "$FACTORY_X"], phase = "precheck", blocking = false, ' \
+               'env = { A = "b" } }]'
+        command = 'merge = { argv = ["gh", "pr", "merge"], output = "tail:1" }'
+        self.push(fixture_text().replace('gates = []', gate).replace('merge = {}', command))
+        script = 'eval "$(python3 -I "$1" env --worktree "$2")" && printf "%s\\n%s" "$FACTORY_PYTHON" "$FACTORY_RUN_JSON"'
+        result = self.shell(script, LOADER, self.blank, home=self.home)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        python, _, text = result.stdout.partition('\n')
+        found = json.loads(text)
+        self.assertEqual((os.path.isabs(python), found['gates'][0]['argv'], found['gates'][0]['env'],
+                          found['gates'][0]['phase'], found['commands']['merge']['output'],
+                          found['commands']['commit']),
+                         (True, ['make', '$FACTORY_X'], {'A': 'b'}, 'precheck', 'tail:1', {}))
+
+    def test_the_interpreter_is_the_one_that_ran_the_loader(self):
+        result = self.loader('env', worktree=self.blank, home=self.home)
+        self.assertIn('FACTORY_PYTHON=%s\n' % shlex.quote(sys.executable), result.stdout)
+
+    def test_gates_and_commands_too_large_for_one_environment_variable_are_refused(self):
+        words = ', '.join('"%s"' % ('x' * 1000) for _ in range(130))
+        gate = 'gates = [{ name = "u", argv = [%s], phase = "precheck", blocking = false }]' % words
+        self.push(fixture_text().replace('gates = []', gate))
+        self.assertRefused(self.loader('env', worktree=self.blank, home=self.home), 'FACTORY_RUN_JSON')
 
     def test_the_keys_a_full_profile_sets_beyond_the_blanks_reach_the_shell(self):
         self.push(fixture_text().replace('push = {}', 'push = { argv = ["git", "push", "$FACTORY_BRANCH"], output = "quiet" }'))

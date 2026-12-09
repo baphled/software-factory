@@ -58,7 +58,7 @@ required = ["Lint & Format", "Test (ubuntu-latest)", "Build"]  # the check names
 admission_context = "example/merge-admission"  # the status the admission publisher writes
 admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
 workflow = ".github/workflows/ci-next.yml"     # the integration branch's push workflow
-red_job_prefix = "Test ("                      # its jobs whose failure stop new deliveries
+red_job_prefix = "Test ("                      # its jobs whose failure stop new deliveries (empty: every job)
 real_failure = '\[FAIL\]|^--- FAIL|^FAIL\b|panic:'  # log lines that mean a real failure (a Python regex)
 infrastructure = 'runner has received a shutdown signal|lost communication'  # log lines that earn one rerun
 repair_env = "EXAMPLE_REPAIR_NEXT"             # the variable that lets a repair delivery start on a red branch
@@ -151,11 +151,11 @@ record_type = "example-issuer-app-v1"
 install_text = "Install the App on example/project."
 
 # The gates, as ship.sh (pre-commit, then pre-push) and precheck.sh (precheck) run them: a Go project with a
-# documentation site. Until the scripts read them from here (job gate-extraction) they are held as literals there,
-# and this records what they are. A gate that needs a value the worktree computes names bash -c with a fixed
-# script; $0, $1... are its arguments, as precheck.sh passes them. {exit} is the exit status. The confirmation
-# text names the project as a literal: rebase-confirm.sh fills the commits, the bases, the patch ids, the test
-# command and the PR, not the project's name (open-pr.sh fills the intro's {name}).
+# documentation site. gates.py runs them; the stage pages 01 and 02 say how. A gate that needs a value the worktree
+# computes names bash -c with a fixed script, which is never expanded; $0, $1... are its arguments, as precheck.sh
+# passes them. {exit} is the exit status. The confirmation text names the project as a literal: rebase-confirm.sh
+# fills the commits, the bases, the patch ids, the test command and the PR, not the project's name (open-pr.sh fills
+# the intro's {name}).
 [[gates]]
 name = "test-contract"
 argv = ["python3", "-B", "scripts/check_test_contract.py", "--base", "$FACTORY_BASE_SHA", "--worktree"]
@@ -233,6 +233,7 @@ filter = '^New findings|^NEW '
 output = "head:5"
 on_timeout = "== security: scan timed out after 8 minutes (advisory)"
 on_error = "== security: scan error exit {exit} (advisory)"
+error_output = "tail:3"                # the scan's reason, as the old script showed (a failed scan has no findings lines)
 
 [[gates]]
 name = "code-contract"

@@ -10,6 +10,8 @@
 # reads the profile from the reviewed commit (never from this worktree) and prints nothing when it refuses.
 # Also here, for the scripts that read a project:
 #   factory_fill TEXT [NAME=VALUE...]   TEXT with every {NAME} replaced by its value: the profile's texts
+#   factory_gates ARGS...               gates.py run ARGS: the gates of one phase (--phase P --worktree W --var N=V)
+#   factory_command NAME ARGS...        gates.py command NAME ARGS: one of the profile's commands (commit, push...)
 #   FACTORY_DEFAULT                     the folder install.sh links the scripts into when no profile names one
 #   FACTORY_NEVER_READ                  the sentence every prompt built for an agent session ends with
 # FACTORY_HOME in the environment names a home elsewhere; see profile.py.
@@ -23,6 +25,8 @@ factory_load() {
     eval "$out"
     export "${!FACTORY_@}"
 }
+factory_gates() { "$FACTORY_PYTHON" -I "$FACTORY_LIB/gates.py" run "$@"; }
+factory_command() { "$FACTORY_PYTHON" -I "$FACTORY_LIB/gates.py" command "$@"; }
 factory_fill() {
     # One pass, prefix by prefix: a value is taken as it is, whatever it holds (an ampersand, a backslash, a quote).
     local text=$1 pair name out rest

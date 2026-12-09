@@ -24,6 +24,10 @@ REPO = 'example/blank'
 URL = 'https://github.com/example/blank/actions/runs/7'
 RUN = {'id': 7, 'path': '.github/workflows/ci-next.yml', 'created_at': '2026-12-01T19:00:00Z', 'html_url': URL}
 USAGE = 'usage: next_red.sh SHA REPO [REPAIR_ENV]'
+# What the profile says (ship.sh's factory_load exports it): the workflow whose push runs count, the prefix of the
+# jobs whose failure stops new work, and the integration branch the messages name.
+PROFILE = {'FACTORY_CHECKS_WORKFLOW': '.github/workflows/ci-next.yml', 'FACTORY_CHECKS_RED_JOB_PREFIX': 'Test (',
+           'FACTORY_REPOSITORY_INTEGRATION_BRANCH': 'next'}
 
 
 def runs(*items):
@@ -43,9 +47,10 @@ class NextRedTest(unittest.TestCase):
             handle.write(GH)
         os.chmod(gh, os.stat(gh).st_mode | stat.S_IXUSR)
 
-    def check(self, *args, runs_json='{"workflow_runs": []}', jobs_json='{"jobs":[]}', fail=False):
-        """Run next_red.sh for the head abc123 with args after it."""
-        env = dict(os.environ, PATH=self.tmp + ':' + os.environ['PATH'], STUB_DIR=self.tmp,
+    def check(self, *args, runs_json='{"workflow_runs": []}', jobs_json='{"jobs":[]}', fail=False, profile=PROFILE):
+        """Run next_red.sh for the head abc123 with args after it, under the profile's values (profile)."""
+        env = {key: value for key, value in os.environ.items() if not key.startswith('FACTORY_')}
+        env.update(profile, PATH=self.tmp + ':' + os.environ['PATH'], STUB_DIR=self.tmp,
                    RUNS=runs_json, JOBS=jobs_json, GH_FAIL='1' if fail else '')
         return subprocess.run(['bash', os.path.join(HERE, 'next_red.sh'), 'abc123', *args], env=env,
                               capture_output=True, text=True, timeout=30)
@@ -86,6 +91,40 @@ class NextRedTest(unittest.TestCase):
         other = dict(RUN, path='.github/workflows/security.yml')
         self.assertEqual(self.check(REPO, runs_json=runs(other), jobs_json=jobs(('Test (x)', 'failure'))).returncode, 0)
 
+    def test_the_workflow_the_job_prefix_and_the_branch_are_the_profiles(self):
+        """Another project: its workflow, its job names and its branch (job scripts-run-profile)."""
+        other = {'FACTORY_CHECKS_WORKFLOW': '.github/workflows/trunk.yml', 'FACTORY_CHECKS_RED_JOB_PREFIX': 'Unit (',
+                 'FACTORY_REPOSITORY_INTEGRATION_BRANCH': 'trunk'}
+        run = dict(RUN, path='.github/workflows/trunk.yml')
+        result = self.check(REPO, 'BLANK_REPAIR', runs_json=runs(run), jobs_json=jobs(('Unit (linux)', 'failure')),
+                            profile=other)
+        self.assertEqual((result.returncode, result.stderr),
+                         (1, 'TRUNK IS RED at abc123 (%s):\n  Unit (linux): failure\n'
+                             'Repair trunk in its own PR first; ship that PR with BLANK_REPAIR=%s.\n' % (URL, URL)))
+
+    def test_the_first_project_s_workflow_and_job_names_are_nothing_to_another_project(self):
+        other = dict(PROFILE, FACTORY_CHECKS_WORKFLOW='.github/workflows/trunk.yml',
+                     FACTORY_CHECKS_RED_JOB_PREFIX='Unit (')
+        self.assertEqual(self.check(REPO, runs_json=runs(RUN), jobs_json=jobs(('Test (x)', 'failure')),
+                                    profile=other).returncode, 0)
+
+    def test_a_profile_without_the_values_is_unreadable_not_red(self):
+        for name in PROFILE:
+            with self.subTest(name=name):
+                result = self.check(REPO, runs_json=runs(RUN), jobs_json=jobs(('Test (x)', 'failure')),
+                                    profile={key: value for key, value in PROFILE.items() if key != name})
+                self.assertEqual((result.returncode, name in result.stderr), (2, True))
+
+    def test_an_empty_job_prefix_means_every_job_of_the_workflow(self):
+        result = self.check(REPO, runs_json=runs(RUN), jobs_json=jobs(('Build', 'failure')),
+                            profile=dict(PROFILE, FACTORY_CHECKS_RED_JOB_PREFIX=''))
+        self.assertEqual((result.returncode, result.stderr.splitlines()[1:2]), (1, ['  Build: failure']))
+
+    def test_an_empty_job_prefix_with_no_failed_job_is_not_red(self):
+        result = self.check(REPO, runs_json=runs(RUN), jobs_json=jobs(('Build', 'success')),
+                            profile=dict(PROFILE, FACTORY_CHECKS_RED_JOB_PREFIX=''))
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+
     def test_an_unreadable_api_exits_two(self):
         self.assertEqual(self.check(REPO, runs_json=runs(RUN), fail=True).returncode, 2)
 
@@ -110,7 +149,7 @@ class ShipUsesNextRedTest(unittest.TestCase):
             self.text = handle.read()
 
     def test_new_mode_calls_the_check_before_committing(self):
-        self.assertLess(self.text.index('next_red.sh'), self.text.index('make ai-commit'))
+        self.assertLess(self.text.index('next_red.sh'), self.text.index('factory_command commit'))
 
     def test_amend_mode_skips_the_check(self):
         self.assertIn('if [[ $mode != amend ]]', self.text[self.text.index('next_red.sh') - 400:

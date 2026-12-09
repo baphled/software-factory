@@ -1,0 +1,211 @@
+# factory.toml: a second example project's profile for the software factory (schema factory-profile-v1).
+# It differs from example-profile.toml where the scripts used to hold the first project's literals: the remote and
+# the branches, the check names and the log patterns, the commit, push and merge commands and every gate. The
+# stub harness of pipeline/test_support.py installs it for pipeline/test_second_profile.py, which proves the scripts
+# run these values and no others; the evidence folders, record names and paths are the example's, because the harness
+# builds them. The tools its gates and commands run are stand-ins committed to that spec's fixture repository.
+
+schema = "factory-profile-v1"
+name = "Second"                       # the project as the review prompts name it
+
+[repository]
+slug = "second/service"               # owner/name on the forge
+integration_branch = "trunk"           # pull requests target it; the profile is read from its remote copy
+release_branch = "stable"              # releases are cut from it
+release_worktree = "~/Projects/example.git/stable"  # the worktree the release command runs in
+remote = "upstream"                    # the remote the integration branch is fetched from
+
+[evidence]
+root = "~/evidence"                    # the local folder that mirrors the reference tree
+tree = "example"                       # the project's folder under root
+attempts = "Metadata/attempts"         # under tree: one folder per delivery
+ref_prefix = "local:/example"          # a reference is ref_prefix + "/" + a path under tree
+ref_pattern = 'local:/example/.*\.json$'  # the references the admission runner accepts (a Python regex)
+plans = "Knowledge/Plans"              # under tree
+plan_validator = "validate_plan.py"    # under plans: the plan validator the signer runs (pinned by the index)
+plan_index = "PLAN-INDEX.md"           # under plans: the table that pins the validator's digest
+packets_heading = "## 9. "             # the plan heading whose section lists the packets
+release_sets = "RELEASE-SETS.json"     # under plans: which packets ship together
+pack = "Dev"                           # under tree: the sealed governance pack
+pack_manifest = "SHA256SUMS.txt"       # inside pack: its seal
+pack_exempt = []                       # file name suffixes the manifest does not list (none: every file is listed)
+active = "Metadata/ACTIVE.json"        # under tree: names the sealed pack's digest
+required_reads = ["/example/Dev/00-START-HERE.md", "/example/Dev/AGENTS.md",
+                  "/example/Dev/governance/CHANGE-LEDGER.md", "/example/Metadata/ACTIVE.json"]
+repair_hint = "repair the pack under /example/Dev/governance/CHANGE-LEDGER.md (change it through the ledger, reseal, update ACTIVE)"
+read_source = "local-folder"           # the record's label for where the reads came from
+
+[records]
+project_metadata_type = "example-project-metadata-v1"
+agent_review_type = "example-agent-review-v1"
+review_execution_type = "example-review-execution-v1"
+plan_approval_type = "example-plan-approval-v1"
+activation_type = "example-activation-v1"
+delivery_type = "example-packet-delivery-v1"
+admission_file = "admission.json"      # under a delivery's folder in attempts
+packet_file = "packet.json"
+plan_approval_file = "plan-approval.json"
+delivery_file = "delivery.json"
+agent_review_file = "agent-review-{head}.json"        # {head}: the reviewed commit
+review_execution_file = "review-execution-{head}.json"
+review_trailer = "Agent-Review"        # the pull request body's trailer for the review record
+
+[checks]
+required = ["ci/unit", "ci/lint & format"]  # the check names that gate a merge
+admission_context = "second/merge-admission"  # the status the admission publisher writes
+admission_result = "Admission mirror"          # the check that mirrors it (never a real failure)
+workflow = ".github/workflows/trunk.yml"      # the integration branch's push workflow
+red_job_prefix = "Unit ("                      # its jobs whose failure stop new deliveries
+real_failure = 'BOOM [0-9]+|^not ok'  # log lines that mean a real failure (a Python regex)
+infrastructure = '(?i)flaky network|worker vanished'  # log lines that earn one rerun
+repair_env = "SECOND_REPAIR_TRUNK"             # the variable that lets a repair delivery start on a red branch
+repair_note = "trunk-red-repair.txt"            # under the delivery's folder: the red run it records
+
+[services]
+publisher = "example-admission.service"  # the admission publisher's user unit
+
+[paths]
+links = "~/.cache/example-pipeline"     # where the scripts are linked
+work = "~/.cache/example-pipeline"      # per-delivery state and logs
+scratch = "~/.cache/example-scratch"    # temporary files
+tools = "~/.cache/example-pipeline"     # the linter and scanner binaries (bin/ under it)
+keys = ""                               # empty means <home>/keys; else an absolute folder outside every worktree, mode 0700
+
+[commands]                              # empty means the built-in; argv runs without a shell
+records_env = "EXAMPLE_ADMISSION_RECORDS"  # the variable that names the records file during a push
+push_env = {}                           # variables the project's git hooks expect during a push
+
+[commands.free_disk]
+argv = ["python3", "-c", "print('cache cleared')"]  # what frees a nearly full disk
+
+[commands.commit]
+argv = ["bash", "tools/commit.sh", "$FACTORY_MSG", "$FACTORY_RECORD"]
+filter = '^second-commit:'              # the commit tool's own lines
+output = "tail:2"
+
+[commands.push]
+argv = ["git", "push", "-u", "upstream", "$FACTORY_BRANCH"]
+filter = '->|rejected|rror'
+output = "tail:3"
+
+[commands.merge]
+argv = ["bash", "tools/land.sh", "$FACTORY_PR", "--into", "trunk"]
+output = "tail:1"
+
+[commands.release]
+argv = ["python3", "-B", "-m", "scripts.release_cli", "--worktree", "$FACTORY_RELEASE_WORKTREE"]
+log = "release.log"
+output = "tail:8"
+
+[commands.release_dry_run]
+argv = ["python3", "-B", "-m", "scripts.release_cli", "--worktree", "$FACTORY_RELEASE_WORKTREE", "--dry-run"]
+log = "dry-run.log"
+output = "tail:5"
+
+[review]
+default_agent = "QA-Engineer"
+plan_reviewers = ["plan-reviewer", "QA-Engineer"]
+review_model = "router/review"         # the review session's model
+agent_model = "router/smart"           # a session's model when its agent file names none
+thinking = "high"                      # the thinking level a session runs with
+review_timeout = 1500                  # seconds before a review is stopped
+rebase_timeout = 900                   # seconds before a rebase confirmation is stopped
+rebase_agent = "QA-Engineer"
+intro = 'Exact-head review of {name} PR #{pr} "{title}". TIME BUDGET: {budget} minutes; you will be stopped at 25.'
+bot_reviewer = "copilot"               # the bot reviewer's login, matched without case
+bot_intro = "The bot's review of this head follows; confirm or refute each comment against the code:"
+rules = "READ-ONLY: change nothing in the worktree, and commit, push or stash nothing. Make your own scratch folder with `export TMPDIR=$(mktemp -d ~/.cache/example-scratch/review.XXXXXX)` and use only $TMPDIR. Run every command in the foreground under `timeout 600`."
+bar = "P0-P2 block the merge; P2 is a false claim, a broken gate or a broken stated contract; wording is P3. One pull request at a time."
+hunt = "Defect hunt: read every changed function line by line and name file:line for each hit: (1) a value used after a lookup that failed; (2) an error branch reached after partial output; (3) state that is set and never cleared; (4) a path that leaves its root. Confirm a defect with a command that fails without it."
+report = "Report: verdict APPROVE or REJECT first; findings with severity, file:line, evidence and a fix. Separate what you ran from what you inferred. End by restating the PR number and the head SHA."
+rebase = '''
+Rebase confirmation for Example PR #{pr}. READ-ONLY. TIME BUDGET: 5 minutes.
+
+You approved head {old_head} on base {old_base}. The integration branch has moved (see `git log --oneline {old_base}..{base}`). The branch was rebased with no other change. New head SHA: {head} on base {base}. Worktree: {worktree}.
+
+Confirm: (1) `git diff {old_base} {old_head} | git patch-id --stable` equals `git diff {base} {head} | git patch-id --stable` (computed: {old_patch_id} and {new_patch_id}); (2) the new head's parent is {base}, the integration branch's tip; (3) in a git archive copy of the new head this passes: {test_command} ; (4) nothing merged in between touches the files this pull request changes.
+
+Report APPROVE or REJECT as the first word. End by restating PR number {pr} and the head SHA {head}.
+'''
+
+[source]
+modules = []                           # the project modules the signer imports
+worktree = "~/src/example"             # read by nothing: the signer imports from the home's trusted-src (runner/common.py)
+
+[docs]
+columns = 120                          # the longest documentation line
+citation = '([\w./-]+\.(?:go|py|md)):(\d+)(?:-(\d+))?'  # a file:line(-end) citation; the file is group 1, the line group 2
+pr_number = '(?:Merged in|in) #([0-9]+)'  # how pull requests are numbered in prose
+base_name = "upstream/trunk"          # how the base is named in messages
+
+[app]
+name = "Example Merge Admission"       # the GitHub App that signs statuses
+url = "https://github.com/example/project"
+record_type = "example-issuer-app-v1"
+install_text = "Install the App on example/project."
+
+# The gates, as ship.sh (pre-commit, then pre-push) and precheck.sh (precheck) run them: a Python service. Every
+# program is a stand-in of the spec's fixture repository (tools/), so a run shows which gate ran, in which order,
+# with which words. {exit} is the exit status.
+[[gates]]
+name = "message-check"
+argv = ["python3", "-B", "tools/check_message.py", "--base", "$FACTORY_BASE_SHA", "--message", "$FACTORY_MSG"]
+phase = "pre-commit"
+blocking = true
+output = "tail:1"
+
+[[gates]]
+name = "unit"
+argv = ["python3", "-B", "tools/run_unit.py", "--base", "$FACTORY_BASE_SHA"]
+phase = "pre-push"
+blocking = true
+output = "tail:2"
+
+[[gates]]
+name = "types"                         # reported only
+argv = ["python3", "-B", "tools/typecheck.py"]
+phase = "pre-push"
+blocking = false
+filter = '^error'
+output = "head:3"
+
+[[gates]]
+name = "audit"                         # the dependency audit: advisory, bounded, kept in a log
+argv = ["python3", "-B", "tools/audit.py", "--out", "$FACTORY_REPORT"]
+phase = "pre-push"
+blocking = false
+timeout = 90
+log = "$FACTORY_SLUG-audit.txt"
+filter = '^FINDINGS'
+output = "head:2"
+on_timeout = "audit timed out after 90 seconds (advisory)"
+on_error = "audit error (exit {exit}; advisory)"
+
+[[gates]]
+name = "lockfile"                      # only when the requirements changed
+argv = ["python3", "-B", "tools/lock_check.py"]
+phase = "pre-push"
+blocking = true
+when_paths = ["requirements.txt"]
+
+[[gates]]
+name = "unit"
+argv = ["python3", "-B", "tools/run_unit.py", "--base", "$FACTORY_BASE_SHA", "--quick"]
+phase = "precheck"
+blocking = true
+output = "tail:3"
+
+[[gates]]
+name = "types"
+argv = ["python3", "-B", "tools/typecheck.py"]
+phase = "precheck"
+blocking = false
+filter = '^error'
+output = "head:3"
+
+[[gates]]
+name = "audit-report"                  # the audit's report goes where the precheck says
+argv = ["python3", "-B", "tools/audit.py", "--out", "$FACTORY_REPORT"]
+phase = "precheck"
+blocking = false
+output = "tail:1"
