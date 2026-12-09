@@ -2,9 +2,11 @@
 """gates.py: run a project's gates and commands exactly as its profile (factory.toml) writes them.
 
   gates.py run --phase PHASE --worktree DIR [--var NAME=VALUE ...]
+  gates.py run --phase PHASE --base SHA [--job JOB] [--msgfile FILE] [--worktree DIR] [--var NAME=VALUE ...]
   gates.py command NAME --worktree DIR [--var NAME=VALUE ...] [--capture FILE]
 
-`run` runs the profile's [[gates]] of one phase (pre-commit, pre-push or precheck), in the order written, in DIR.
+`run` runs the profile's [[gates]] of one phase (pre-commit, commit-msg, pre-push, precheck or ci), in the order
+written, in DIR (the current folder with --base).
 `command` runs one of the profile's [commands] (commit, push, merge, release, release_dry_run, free_disk); an
 empty table is the built-in: commit `git commit -q -F $FACTORY_MSG`, push `git push -f -u $FACTORY_REMOTE
 $FACTORY_BRANCH`, merge `gh pr merge $FACTORY_PR --merge`; free_disk has none and does nothing.
@@ -12,10 +14,21 @@ $FACTORY_BRANCH`, merge `gh pr merge $FACTORY_PR --merge`; free_disk has none an
 Where the profile comes from: profile.sh's factory_load exports FACTORY_RUN_JSON, the loaded profile's gates and
 commands as JSON (profile.py env); nothing here reads a file of the worktree, and nothing is ever evaluated by a
 shell. A program that has not called factory_load has no FACTORY_RUN_JSON: exit 2.
+With --base SHA (a 40-hex commit id) `run` is the entry of a git hook or a CI job and needs no home, no
+FACTORY_RUN_JSON and no network: the profile is the `factory.toml` of that commit (profile.py load_at), the
+integration tip or the pull request's base, never the working tree and never the change under review; SHA is also
+$FACTORY_BASE_SHA. Giving both --base and FACTORY_RUN_JSON is exit 2. A profile that is missing, invalid or at a
+commit the repository lacks is exit 4: nothing runs and nothing passes. --job JOB (phase ci only) runs the ci gates
+whose `job` is JOB; a job no gate names is exit 2. --msgfile FILE (and only for commit-msg) is bound as
+$FACTORY_MSGFILE, made absolute. A gate with `each = "commit"` runs once per commit of SHA..HEAD, oldest first,
+with $FACTORY_COMMIT (the id) and $FACTORY_SUBJECT (the subject line) bound; no commit, nothing to run. Those
+variables, and $FACTORY_MSGFILE outside commit-msg, are unbound elsewhere: a refusal.
 
 Words: `$FACTORY_NAME` in any word of argv, in a gate's env table and in a log name is replaced by the value bound
 to NAME: the `--var`s the caller gives, and from the loaded profile TOOLS (paths.tools), WORK (paths.work), REMOTE,
-INTEGRATION_BRANCH and RELEASE_WORKTREE (repository). One pass: a value is never expanded again. A name that is not
+INTEGRATION_BRANCH and RELEASE_WORKTREE (repository), CHECKS_COMMIT_POLICY, CHECKS_BRANCH_PATTERN, CHECKS_BUDGETS,
+CHECKS_BUDGET_PREFIX and CHECKS_CHANGE_KINDS (the optional `checks` keys the generic checks read, empty when not set),
+and PIPELINE, the folder of this file (a gate runs `$FACTORY_PIPELINE/checks/subject.py` and the others). One pass: a value is never expanded again. A name that is not
 bound is a refusal, before anything runs. The words go to the program one each, as they are. In `bash -c SCRIPT ARGS...`
 SCRIPT is code and is never expanded: values reach it through ARGS ($0, $1...).
 
@@ -28,19 +41,28 @@ are printed before the output, when they apply, and after it when the output is 
 script prints its output and then its message). `when_paths`: the gate runs only when `git diff --name-only
 $FACTORY_BASE_SHA HEAD` lists one of them whole (a diff that fails runs the gate).
 
+`trusted` and `trusted_from` (base or tip) make a gate run from a private copy of those paths at one commit, not from
+the change, every copy of the phase made before its first gate runs (trusted_base.py says how, and what is refused: exit 4, never a run from the working tree). $FACTORY_CANDIDATE
+is then the worktree.
+
 Phases: precheck prints `== NAME` before each gate (`== NAME (reported, not required)` when it does not block),
 runs every gate, prints `FAILED (exit N)` after a blocking one that failed and exits 1 at the end. The other phases
 stop at the first blocking failure, naming it on stderr, and exit 1. A gate that does not block never stops
 anything. `command` exits with its program's status.
 
-Exits: 0 done; 1 a blocking gate failed; 2 usage (no run spec, a bad --var, an unknown phase or command, when_paths
-without BASE_SHA); 4 refused (an unbound variable, an empty argv, an unsafe log name, a --capture file that cannot be
-written).
+A gate is never skipped because its tool is missing: a program that cannot start is exit 127 (126 when it cannot
+be run), a failure like any other, so a blocking gate that cannot run stops the phase with exit 1.
+
+Exits: 0 done; 1 a blocking gate failed; 2 usage (no run spec, a bad --var or --base, an unknown phase, command or
+job, --msgfile where it does not belong or missing where it is needed, when_paths without BASE_SHA); 4 refused (an
+unbound variable, an empty argv, an unsafe log name, a --capture file that cannot be written, a profile that cannot
+be read at --base, a gate whose phase does not take its `job` or `each`).
 Standard library only.
 """
 import argparse
 import collections
 import contextlib
+import importlib.util
 import itertools
 import json
 import os
@@ -50,7 +72,8 @@ import subprocess
 import sys
 import tempfile
 
-PHASES = ('pre-commit', 'pre-push', 'precheck')
+PHASES = ('pre-commit', 'commit-msg', 'pre-push', 'precheck', 'ci')
+COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 COMMANDS = ('commit', 'merge', 'push', 'release', 'release_dry_run', 'free_disk')
 BUILTIN = {'commit': {'argv': ['git', 'commit', '-q', '-F', '$FACTORY_MSG'], 'output': 'full'},
            'push': {'argv': ['git', 'push', '-f', '-u', '$FACTORY_REMOTE', '$FACTORY_BRANCH'], 'output': 'full'},
@@ -58,7 +81,12 @@ BUILTIN = {'commit': {'argv': ['git', 'commit', '-q', '-F', '$FACTORY_MSG'], 'ou
 BOUND_FROM_PROFILE = {'TOOLS': 'FACTORY_PATHS_TOOLS', 'WORK': 'FACTORY_PATHS_WORK',
                       'REMOTE': 'FACTORY_REPOSITORY_REMOTE',
                       'INTEGRATION_BRANCH': 'FACTORY_REPOSITORY_INTEGRATION_BRANCH',
-                      'RELEASE_WORKTREE': 'FACTORY_REPOSITORY_RELEASE_WORKTREE'}
+                      'RELEASE_WORKTREE': 'FACTORY_REPOSITORY_RELEASE_WORKTREE',
+                      'CHECKS_COMMIT_POLICY': 'FACTORY_CHECKS_COMMIT_POLICY',
+                      'CHECKS_BRANCH_PATTERN': 'FACTORY_CHECKS_BRANCH_PATTERN',
+                      'CHECKS_BUDGETS': 'FACTORY_CHECKS_BUDGETS', 'CHECKS_BUDGET_PREFIX': 'FACTORY_CHECKS_BUDGET_PREFIX',
+                      'CHECKS_CHANGE_KINDS': 'FACTORY_CHECKS_CHANGE_KINDS'}
+CHECK_KEYS = ('commit_policy', 'branch_pattern', 'budgets', 'budget_prefix', 'change_kinds')
 VARIABLE = re.compile(r'\$(FACTORY_[A-Z0-9_]+)')
 VAR_NAME = re.compile(r'[A-Z][A-Z0-9_]*')
 OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')
@@ -146,6 +174,7 @@ class Step:
 def bind(pairs):
     """The variables a program may name: the caller's --vars and the loaded profile's own."""
     bound = {name: os.environ[source] for name, source in BOUND_FROM_PROFILE.items() if source in os.environ}
+    bound['PIPELINE'] = os.path.dirname(os.path.realpath(__file__))  # the factory's own folder: checks/ is under it
     given = set()
     for pair in pairs:
         name, equals, value = pair.partition('=')
@@ -174,12 +203,45 @@ def spec():
     return found
 
 
+def sibling(name):
+    """A module of this folder, by its path: `-I` keeps the folder off the path, and `profile` is also a library."""
+    where = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + '.py')
+    found = importlib.util.spec_from_file_location('factory_' + name, where)
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
+def profile_module():
+    return sibling('profile')
+
+
+def committed(args):
+    """The gates of the profile at --base, and the profile's own bindings put in the environment as profile.sh does."""
+    if not COMMIT_ID.fullmatch(args.base):
+        raise Stop(USAGE, '--base %r: expected a 40-hex commit id' % args.base)
+    if 'FACTORY_RUN_JSON' in os.environ:
+        raise Stop(USAGE, '--base reads the profile from that commit; FACTORY_RUN_JSON is set too: use one')
+    module = profile_module()
+    try:
+        values, _sha = module.load_at(args.worktree, args.base)
+    except module.Refusal as error:
+        raise Stop(REFUSED, 'the profile at %s: %s' % (args.base, error)) from None
+    folders, remote = values['paths'], values['repository']['remote']
+    os.environ.update(FACTORY_PATHS_TOOLS=folders['tools'], FACTORY_PATHS_WORK=folders['work'],
+                      FACTORY_REPOSITORY_REMOTE=remote,
+                      FACTORY_REPOSITORY_INTEGRATION_BRANCH=values['repository']['integration_branch'],
+                      FACTORY_REPOSITORY_RELEASE_WORKTREE=values['repository']['release_worktree'],
+                      **{'FACTORY_CHECKS_' + key.upper(): values['checks'][key] for key in CHECK_KEYS})
+    return {'gates': module.thaw(values['gates']), 'commands': module.thaw(values['commands'])}
+
+
 def private(path, flags):
     """open()'s opener for a file the output is kept in: created as a shell's redirection would, never through a link."""
     return os.open(path, flags | os.O_NOFOLLOW, 0o666)
 
 
-def execute(step, cwd):
+def execute(step, cwd, env=None):
     """(status, a file holding the program's whole output, rewound): the output is also written to the step's log.
     The output lives in a temporary file, so a program that prints a great deal costs no memory here."""
     out = tempfile.TemporaryFile()
@@ -188,7 +250,7 @@ def execute(step, cwd):
             sink = stack.enter_context(open(step.log, 'wb', opener=private)) if step.log else None
             command = (['timeout', str(step.timeout)] if step.timeout else []) + step.argv
             try:
-                done = subprocess.run(command, cwd=cwd, env=dict(os.environ, **step.env), stdin=subprocess.DEVNULL,
+                done = subprocess.run(command, cwd=cwd, env=dict(os.environ, **step.env) if env is None else env, stdin=subprocess.DEVNULL,
                                       stdout=out, stderr=subprocess.STDOUT, check=False)
                 status = done.returncode if done.returncode >= 0 else 128 - done.returncode
             except (OSError, ValueError) as error:
@@ -256,35 +318,132 @@ def listed(base, cwd):
     return set(done.stdout.decode('utf-8', 'replace').split('\n')) if done.returncode == 0 else None
 
 
+def commits_of(base, cwd):
+    """[(id, subject)] of BASE..HEAD, oldest first; a range git cannot list is a refusal, never an empty pass."""
+    done = subprocess.run(['git', 'log', '--reverse', '--format=%H %s', '%s..HEAD' % base], cwd=cwd,
+                          stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    if done.returncode:
+        raise Stop(REFUSED, 'cannot list the commits of %s..HEAD: %s' % (base, done.stderr.decode(
+            'utf-8', 'replace').strip()[:200]))
+    lines = done.stdout.decode('utf-8', 'replace').splitlines()
+    return [tuple(line.partition(' ')[::2]) for line in lines if line]
+
+
+def planned(args, found, bound, work):
+    """[(gate item, Step)] of the run, every gate expanded and checked before anything runs. A per-commit gate is
+    expanded once with stand-in values (an unbound name is a refusal now); it is expanded again for each commit."""
+    plan = []
+    for item in found['gates']:
+        if item['phase'] != args.phase or (args.job is not None and item.get('job') != args.job):
+            continue
+        each = item.get('each', '')
+        if each not in ('', 'commit') or (each and args.phase in ('pre-commit', 'commit-msg')) or (
+                item.get('job') and args.phase != 'ci'):
+            raise Stop(REFUSED, 'gate %s: a phase %s gate takes no job or each of that kind' % (
+                item['name'], args.phase))
+        stand_in = dict(bound, COMMIT='0' * 40, SUBJECT='') if each else bound
+        plan.append((item, Step('gate', item['name'], item, stand_in, work)))
+    if args.job is not None and not plan:
+        raise Stop(USAGE, 'the profile has no ci gate with job %s' % args.job)
+    return plan
+
+
+def is_trusted(item):
+    """A gate that sets `trusted` or `trusted_from` to anything is a trusted gate, whatever else it holds: half of the
+    pair, an empty list or an unknown origin is a refusal, not a run from the working tree. (A loaded profile has both
+    keys, empty, on every gate that is not one.)"""
+    return bool(item.get('trusted') or item.get('trusted_from'))
+
+
+def trusted_commit(args, item, bound):
+    """The commit a trusted gate's copy is taken from, checked before any gate of the run starts."""
+    module = sibling('trusted_base')
+    try:
+        if not (isinstance(item.get('trusted'), list) and item['trusted']):
+            raise module.Refused('trusted is not a non-empty list of paths')
+        return module.resolve(args.worktree, item.get('trusted_from'), bound)
+    except module.Refused as error:
+        raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
+
+
+def copies(args, plan, origins, stack):
+    """{id(item): folder} of the private copy of every trusted gate's paths of the run, all made now, before the first
+    gate executes (a gate that runs the change's code could otherwise rewrite the objects a later copy reads), and
+    held by `stack` until the run ends. A copy that cannot be made is a refusal, never a run from the working tree."""
+    module = sibling('trusted_base')
+    made = {}
+    for item, _step in plan:
+        if id(item) in origins and id(item) not in made:
+            try:
+                made[id(item)] = stack.enter_context(module.copy(args.worktree, origins[id(item)], item['trusted']))
+            except module.Refused as error:
+                raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
+    return made
+
+
+def executions(args, item, runs, where):
+    """(step, commit id, status, output) of each run of a gate, in order, as it goes. A trusted gate (`where` is its
+    copy, from copies()) runs in that folder with the checker's environment."""
+    module = sibling('trusted_base')
+    try:
+        for one, sha in runs:
+            env = module.environment(args.worktree, where, one.env) if where else None
+            yield (one, sha) + execute(one, where or args.worktree, env)
+    except module.Refused as error:
+        raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
+
+
 def run_phase(args, found, bound):
+    with contextlib.ExitStack() as stack:
+        return run_gates(args, found, bound, stack)
+
+
+def run_gates(args, found, bound, stack):
     work = os.environ.get('FACTORY_PATHS_WORK', '')
-    steps = [Step('gate', item['name'], item, bound, work) for item in found['gates'] if item['phase'] == args.phase]
-    if 'BASE_SHA' not in bound and any(step.when_paths for step in steps):
-        raise Stop(USAGE, 'a gate with when_paths needs --var BASE_SHA=<commit>')
+    if any(is_trusted(item) for item in found['gates'] if item['phase'] == args.phase):
+        if 'CANDIDATE' in bound:
+            raise Stop(USAGE, '--var CANDIDATE is the change\'s worktree, bound by gates.py for a trusted gate')
+        bound = dict(bound, CANDIDATE=os.path.realpath(args.worktree))
+    plan = planned(args, found, bound, work)
+    if 'BASE_SHA' not in bound and any(step.when_paths or item.get('each') for item, step in plan):
+        raise Stop(USAGE, 'a gate with when_paths or each needs --var BASE_SHA=<commit> (or --base)')
     every = args.phase == 'precheck'
-    failed, listing = False, []  # the diff is asked for once, when the first gate that needs it is reached
-    for step in steps:
+    failed, listing, range_ = False, [], []  # each asked for once, when the first gate that needs it is reached
+    origins = {id(item): trusted_commit(args, item, bound) for item, _step in plan if is_trusted(item)}
+    folders = copies(args, plan, origins, stack)
+    for item, step in plan:
         if step.when_paths:
             if not listing:
                 listing.append(listed(bound['BASE_SHA'], args.worktree))
             if listing[0] is not None and not listing[0].intersection(step.when_paths):
                 continue
-        status, output = execute(step, args.worktree)
-        with output:
-            timed_out = report(step, status, output, header=every)
-        if status == 0:
-            continue
-        what = ('timed out after %d s' % step.timeout) if timed_out else 'failed (exit %d)' % status
-        if step.blocking:
-            failed = True
-            if every:
-                say('FAILED (exit %d)\n' % status)
-            else:
-                say('gate %s %s\n' % (step.name, what), sys.stderr)
-                break
-        elif not (step.on_timeout if timed_out else step.on_error):
-            say('gate %s: %s (not blocking)\n' % (step.name, 'timed out after %d s' % step.timeout if timed_out
-                                                  else 'exit %d' % status))
+        if item.get('each'):
+            if not range_:
+                range_.append(commits_of(bound['BASE_SHA'], args.worktree))
+            runs = [(Step('gate', step.name, item, dict(bound, COMMIT=sha, SUBJECT=subject), work), sha)
+                    for sha, subject in range_[0]]
+        else:
+            runs = [(step, '')]
+        if every:
+            say('== %s%s\n' % (step.name, '' if step.blocking else ' (reported, not required)'))
+        with contextlib.closing(executions(args, item, runs, folders.get(id(item)))) as done:
+            for one, sha, status, output in done:
+                with output:
+                    timed_out = report(one, status, output)
+                if status == 0:
+                    continue
+                what = ('timed out after %d s' % step.timeout) if timed_out else 'failed (exit %d)' % status
+                what += ' on commit %s' % sha[:12] if sha else ''
+                if step.blocking:
+                    failed = True
+                    if every:
+                        say('FAILED (exit %d)\n' % status)
+                        break
+                    say('gate %s %s\n' % (step.name, what), sys.stderr)
+                    return 1
+                if not (step.on_timeout if timed_out else step.on_error):
+                    say('gate %s: %s (not blocking)\n' % (step.name, 'timed out after %d s' % step.timeout
+                                                          if timed_out else 'exit %d' % status))
     return 1 if failed else 0
 
 
@@ -323,20 +482,47 @@ def parser():
         one = sub.add_parser(mode, allow_abbrev=False)
         if mode == 'run':
             one.add_argument('--phase', required=True, choices=PHASES)
+            one.add_argument('--base', help='a 40-hex commit id: read the profile from it (hooks and CI)')
+            one.add_argument('--job', help='phase ci: run the gates of this job')
+            one.add_argument('--msgfile', help='phase commit-msg: the commit message file')
         else:
             one.add_argument('name')
             one.add_argument('--capture', help='also write the whole output to this file')
-        one.add_argument('--worktree', required=True, help='the folder the programs run in')
+        one.add_argument('--worktree', help='the folder the programs run in (with --base: the current folder)')
         one.add_argument('--var', action='append', default=[], dest='vars', metavar='NAME=VALUE')
     return top
+
+
+def check_options(args):
+    """--job, --msgfile and --base go with the phases they belong to; a misuse is a usage error."""
+    if args.job is not None and args.phase != 'ci':
+        raise Stop(USAGE, '--job is for phase ci')
+    if args.phase == 'commit-msg' and args.msgfile is None:
+        raise Stop(USAGE, 'phase commit-msg needs --msgfile')
+    if args.msgfile is not None and args.phase != 'commit-msg':
+        raise Stop(USAGE, '--msgfile is for phase commit-msg')
+    if args.msgfile is not None and not os.path.isfile(args.msgfile):
+        raise Stop(USAGE, '--msgfile %s is not a file' % args.msgfile)
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.worktree is None and getattr(args, 'base', None) is None:
+            raise Stop(USAGE, '--worktree is required')
+        args.worktree = '.' if args.worktree is None else args.worktree
         if not os.path.isdir(args.worktree):
             raise Stop(USAGE, '--worktree %s is not a folder' % args.worktree)
-        found, bound = spec(), bind(args.vars)
+        if args.mode == 'run':
+            check_options(args)
+        found = committed(args) if args.mode == 'run' and args.base is not None else spec()
+        bound = bind(args.vars)
+        if args.mode == 'run' and args.base is not None:
+            if 'BASE_SHA' in bound:
+                raise Stop(USAGE, '--var BASE_SHA is bound already by --base')
+            bound['BASE_SHA'] = args.base
+        if args.mode == 'run' and args.msgfile is not None:
+            bound['MSGFILE'] = os.path.abspath(args.msgfile)
         return (run_phase if args.mode == 'run' else run_command)(args, found, bound)
     except Stop as stop:
         say('gates: %s\n' % stop.text, sys.stderr)

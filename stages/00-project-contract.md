@@ -29,9 +29,11 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `schema` | required | the tag `factory-profile-v1` | `profile.py` only |
 | `name` | required | the project's short name | `open-pr.sh` (`{name}` of the review intro) |
 | `gates` | required | a list of tables, empty when none | `gates.py` |
-| `gates[].name`, `gates[].argv`, `gates[].phase`, `gates[].blocking` | required | name; argv list; phase `pre-commit`, `pre-push` or `precheck`; blocking flag | `gates.py` |
+| `gates[].name`, `gates[].argv`, `gates[].phase`, `gates[].blocking` | required | name; argv list; phase `pre-commit`, `commit-msg`, `pre-push`, `precheck` or `ci`; blocking flag | `gates.py` |
+| `gates[].job`, `gates[].each` | optional | a CI job name (phase `ci` only); `commit`: run once per commit of the range (pre-push, precheck, ci) | `gates.py` |
 | `gates[].timeout`, `gates[].when_paths`, `gates[].env`, `gates[].output`, `gates[].filter` | optional | seconds; paths that trigger the gate; variables; `full`, `quiet`, `tail:N` or `head:N`; a regex | `gates.py` |
 | `gates[].strip_colour`, `gates[].on_timeout`, `gates[].on_error`, `gates[].error_output` | optional | colour flag; messages; what a failure prints (`on_error`'s `{exit}`) | `gates.py` |
+| `gates[].trusted`, `gates[].trusted_from` | optional | set both or neither: plain relative paths (the checker, its config, `go.mod`: files and trees); `base` or `tip`, the commit they are copied from | `gates.py` |
 | `gates[].log` | optional | a log file name under `paths.work`; named `$FACTORY_SLUG-NAME`, it is the delivery's file in `delivery_status.py` | `gates.py`, `delivery_status.py` |
 | `repository.slug` | required | `owner/name` on the forge | `attest.sh`, `open-pr.sh`, `ship.sh`, `wait-merge.sh`, `release_gate.sh`, `release_cut.py`, `runner/common.py` |
 | `repository.integration_branch`, `repository.remote` | required | a safe branch name; a remote name | `ship.sh`, `open-pr.sh`, `rebase-confirm.sh`, `gates.py`, `release_gate.sh`, `release_gate.py`, `release_cut.py`, `runner/common.py` |
@@ -57,6 +59,9 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `checks.admission_result` | required | the check that mirrors it | `wait-merge.sh` |
 | `checks.repair_env`, `checks.repair_note` | required | a variable name; a file name | `ship.sh` (it passes the variable's name on to the next-red check) |
 | `checks.workflow`, `checks.red_job_prefix` | required | a workflow path; a job prefix | `next_red.sh` |
+| `checks.commit_policy` | optional | a commitlint-style JSON file in the repository, empty for none; bound as `$FACTORY_CHECKS_COMMIT_POLICY` | `gates.py` (the gate runs `pipeline/checks/subject.py`) |
+| `checks.branch_pattern` | optional | a Python regex the whole branch name must match, empty for none; `$FACTORY_CHECKS_BRANCH_PATTERN` | `gates.py` (the gate runs `pipeline/checks/branch.py`) |
+| `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` | optional | a `KEY=VALUE` budgets file; the keys' common prefix (`PREFIX_LINES`, `PREFIX_FILES`, each with a `_<TYPE>` override); `type=branchprefix` words | `gates.py` (the gate runs `pipeline/checks/budget.py` and `pipeline/checks/size.py`) |
 | `checks.real_failure`, `checks.infrastructure` | required | two regexes (`grep -aP`) | `wait-merge.sh` |
 | `services.publisher` | required | the publisher's user unit; empty means none | `wait-merge.sh` |
 | `paths.links` | required | absolute folder: the linked scripts | `attest.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `release_gate.sh`, `ship.sh`, `wait-merge.sh` |
@@ -108,11 +113,90 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `commands.push` (built-in `git push -f -u $FACTORY_REMOTE $FACTORY_BRANCH`) | `ship.sh` | a rejected push exits 1 |
 | `commands.free_disk` | `ship.sh` | exit unread, only when under 5 GB are free |
 | `gates` of phase `precheck` | `precheck.sh` | all run; a blocking failure fails the run |
+| `gates` of phases `pre-commit`, `commit-msg`, `pre-push` and `ci` | the project's git hooks and CI jobs, through `gates.py run --base` (below) | the first blocking failure exits 1 and stops the hook or job; a gate whose tool is missing fails (127) |
 | a pre-push hook reading the records file named by `commands.records_env` | `git push` in `ship.sh` | a rejected push exits 1 |
 | `commands.merge` (built-in `gh pr merge $FACTORY_PR --merge`) | `wait-merge.sh` | its last line is shown; its exit is not read |
 | the workflow `checks.workflow` with jobs named by `checks.red_job_prefix` | `next_red.sh` | a failed job stops new deliveries (exit 1); a missing key exits 2 |
 
 `ship.sh` runs under `set -euo pipefail` (line 9); only the `|| true` line above is unread.
+
+### The generic checks
+
+The checks every project's delivery needs are the factory's own commands, in `pipeline/checks/`: standard library and
+`git` only, no home, no network, each one small and run on its own or as a gate. They hold no project's name or rule;
+the rules are the project's data, in files and keys the profile names, bound into a gate's argv as `$FACTORY_PIPELINE`
+(the factory's `pipeline/` folder) and `$FACTORY_CHECKS_<KEY>`. A key left empty is never a pass: the subject and
+branch checks exit 2; the `budget` and `size` checks exit 1 (their data
+cannot be used). Exits: 0 pass; 1 a rule is broken (budget and size: also data that cannot be used); 2 subject and
+branch cannot run, budget cannot classify the change (no known type, or title and branch disagree: a push job may skip
+it), size was misused (an absent or bad option). A data file is read from the base commit (`--at $FACTORY_BASE_SHA`),
+so a change under review cannot loosen the rules that judge it. Each check's header says its options;
+`testdata/example-profile.toml` wires all of them as gates.
+
+| Command | Checks | Data |
+|---|---|---|
+| `pipeline/checks/subject.py` | a commit subject (`--message-file` for a commit-msg hook, `--header` per commit): type, scope, case, lengths; Merge and Revert headers pass | `checks.commit_policy` |
+| `pipeline/checks/branch.py` | the whole branch name (`--branch NAME` or `--current`) against one regex | `checks.branch_pattern` |
+| `pipeline/checks/budget.py` | selects the line or path budget (`--files`) for the title's change kind, the branch prefix agreeing | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` |
+| `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
+
+### Hooks and CI
+
+A project's git hooks and CI jobs hold no gate list: they call the factory, so the profile's `gates` are the one list.
+- Hooks: `pipeline/install_hooks.py WORKTREE --tip refs/remotes/<remote>/<branch>` writes `commit-msg`, `pre-commit`
+  and `pre-push` stubs and sets `core.hooksPath` in the repository's own config; nothing else is written. Its folder
+  is `--hooks-dir DIR` (inside the worktree) or `<git dir>/factory-hooks`. It is idempotent; it refuses, without
+  `--force`, a hook that is not its own, a link, or another `core.hooksPath`, and `--force` keeps no copy.
+- The call, from a stub or a CI step: `python3 -I <factory>/pipeline/gates.py run --phase P [--job J] [--msgfile F]
+  --base SHA`. Phases are `pre-commit`, `commit-msg` (needs `--msgfile`, bound as `$FACTORY_MSGFILE`), `pre-push`,
+  `precheck` and `ci` (`--job J` runs the ci gates whose `job` is J). A gate with `each = "commit"` runs once per
+  commit of `SHA..HEAD`, oldest first, with `$FACTORY_COMMIT` and `$FACTORY_SUBJECT`. `$FACTORY_BASE_SHA` is SHA.
+- No home, no network: `gates.py run --base` needs no `.factory`, no `FACTORY_RUN_JSON` and fetches nothing (the
+  `pre-push` stub fetches the tip itself). Standard library and `git` only. CI checks out the factory (a pinned
+  release or commit) beside the project and runs the line above; the PR's base commit must be in the checkout.
+- Which profile: the `factory.toml` committed at SHA, read by `profile.py`'s schema. SHA is the integration tip in a
+  hook (the stub resolves the `--tip` ref) and the pull request's base commit in CI; never the working tree or the
+  change under review, so a change cannot alter the gates that judge it. This is the rule deliveries follow (the
+  fetched integration tip). The stub's own trust: it runs as the owner and holds only quoted constants; the gates are
+  argv lists run without a shell, as the profile writes them.
+- Exit rule: 0 every blocking gate passed; 1 a blocking gate failed, timed out or could not start (a missing tool is
+  exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
+  profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
+
+### Trusted gates
+
+A gate that sets `trusted` and `trusted_from` runs its checker from a commit the change under review cannot touch, so
+a change cannot rewrite the gate that judges it. `trusted_base.py` (called by `gates.py`) holds the rules. The copy is
+made before any change code runs and cannot be rewritten by the change; it cannot stop code running as the same user
+at the same time from touching the copy or the repository config for the run's length (see the module's threat-model
+paragraph), so run trusted gates in a step that runs no change code where that matters.
+- `base` is `$FACTORY_BASE_SHA` (`--base`): a 40-hex commit id, never a name, an abbreviation or a tag, and an ancestor
+  of `HEAD`. `tip` is `refs/remotes/<remote>/<integration_branch>` as the profile names them, read and never fetched.
+- Before the first gate of the phase starts, every trusted gate's commit is resolved and every trusted gate's paths are
+  copied from it into a new private folder (mode 0700, from `mkdtemp`); the folders are held until the run ends. A gate
+  that runs the change's code (`make test`, say) therefore cannot rewrite a checker a later gate has yet to copy.
+- Every git object read is hash-verified: the commit, each tree from the root down and each blob are read raw with
+  `cat-file`, and the id is recomputed from `<type> <length>`, a NUL and the bytes (sha1; sha256 in a sha256
+  repository, though `--base` is still a 40-hex id in this release). git does not check a hash when it reads, so a
+  change with write access to `.git` could otherwise rewrite a loose object or add a pack that answers to the same id.
+  A mismatch is a refusal. Trees are parsed by `trusted_base.py`, not listed by `ls-tree`, so none is believed before
+  its hash is known. `git archive` is not used: it applies `.gitattributes` (`export-subst` rewrites the checker's
+  bytes, `export-ignore` drops it). Replacement refs are off for every git call and no `GIT_*` variable is inherited.
+- Refused (exit 4, nothing runs, no fallback to the working tree): a path the commit lacks, a symlink, a submodule or
+  any other non-regular entry, more than 1000 files, a file over 4 MiB or 32 MiB in all, a path with `..`, a leading
+  `/` or `-`, `.git`, a glob or pathspec magic, a base that is not an ancestor, a worktree that is not a repository.
+- The gate's argv runs in the copy. It sees `$FACTORY_CANDIDATE` (the change's worktree) and `GIT_DIR` (the change's
+  repository) with `GIT_WORK_TREE` set to the copy, so it reads the change's objects but runs the base's code. The
+  folder is removed after the gate however it ends (`SIGKILL` excepted).
+- `GIT_INDEX_FILE` is stripped, on purpose: git's temporary index (under `git commit -a` or `git commit <paths>`) would
+  make a checker's `git add` or `git diff --cached` act on an index that is not the checker's own copy, and a checker
+  must not write the change's index. The result is that a trusted `pre-commit` gate reading the index reads the
+  repository's real index, not the temporary one a partial commit builds; it should read content through
+  `$FACTORY_CANDIDATE` or `git diff HEAD`, not assume `--cached` is what will be committed.
+- `GIT_WORK_TREE` is the copy, which has no `.gitattributes`, so the change's own attributes still apply to what a
+  checker reads from the repository: a `-diff` attribute makes `git diff` print "Binary files differ". A checker that
+  reads diffs should pass `--text` (or `git -c core.attributesFile=/dev/null` and its own handling) and not trust the
+  default.
 
 ## Check
 `profile.py check --file factory.toml` exits 0, and `python3 -B -m unittest discover -s pipeline -p 'test_*.py'`

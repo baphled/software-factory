@@ -60,6 +60,11 @@ real_failure = '\[FAIL\]|^--- FAIL|^FAIL\b|panic:'  # log lines that mean a real
 infrastructure = 'runner has received a shutdown signal|lost communication'  # log lines that earn one rerun
 repair_env = "BLANK_REPAIR_TRUNK"     # the variable that lets a repair delivery start on a red branch
 repair_note = "trunk-red-repair.txt"  # under the delivery's folder: the red run it records
+commit_policy = ""                    # optional: a commitlint-style JSON file in the repository; empty means none (pipeline/checks/subject.py)
+branch_pattern = ""                   # optional: a Python regex the whole branch name must match (pipeline/checks/branch.py)
+budgets = ""                          # optional: a KEY=VALUE file of review budgets (pipeline/checks/budget.py)
+budget_prefix = ""                    # optional: the budgets' common key prefix, e.g. PR_MAX for PR_MAX_LINES and PR_MAX_FILES
+change_kinds = ""                     # optional: `type=branchprefix` words, e.g. "feat=feature fix=fix"
 
 [services]
 publisher = ""                        # the admission publisher's user unit; empty means none

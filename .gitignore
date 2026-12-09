@@ -14,6 +14,10 @@
 # the lockfile is committed; node_modules, what they install into, stays ignored.
 !package.json
 !package-lock.json
+!CLAUDE.md
+!GEMINI.md
+!_tools/
+!_tools/*.py
 !signers/
 !signers/*.py
 !runner/
@@ -22,6 +26,8 @@
 !pipeline/
 !pipeline/*.sh
 !pipeline/*.py
+!pipeline/checks/
+!pipeline/checks/*.py
 !pipeline/testdata/
 !pipeline/testdata/*.toml
 # The stage pages, one per delivery step (the contracts AGENTS.md routes to): allow the folder and its pages.

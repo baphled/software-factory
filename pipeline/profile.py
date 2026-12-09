@@ -69,7 +69,7 @@ VARIABLE = re.compile(r'[A-Z_][A-Z0-9_]*')
 BAD_IN_BRANCH = re.compile(r'[\x00-\x20\x7f~^:?*[\\]')
 BAD_IN_HOME = re.compile(r'[\s:]')  # the scripts pass the home as one word and put its venv on PATH
 OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')
-PHASES = ('pre-commit', 'pre-push', 'precheck')
+PHASES = ('pre-commit', 'commit-msg', 'pre-push', 'precheck', 'ci')
 GIT_REDIRECTS = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR',
                  'GIT_NAMESPACE', 'GIT_GRAFT_FILE', 'GIT_PREFIX')
 
@@ -110,9 +110,12 @@ class Profile:
 
 STR, INT, BOOL = 'str', 'int', 'bool'
 ABS, REL, SUB = 'abspath', 'relpath', 'subpath'
+REL_OR_EMPTY = 'relpath-or-empty'  # a relative path, or empty for "not set"
 SCALAR = 'name'
-SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE = (
-    'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file')
+SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH, TRUSTED_FROM = (
+    'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each', 'trusted_from')
+TRUSTED_ORIGINS = ('base', 'tip')
+TRUSTED_PATH = 'trusted path'  # a relative path of plain parts, none `.git`, no glob or pathspec magic
 ARGV = 'source command'  # an argv list: a relative .py file of the source checkout, then fixed arguments
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
@@ -139,7 +142,8 @@ def output_fields():
 
 
 GATE = {'name': STR, 'argv': List(STR), 'phase': PHASE, 'blocking': BOOL, 'timeout': Opt(INT, 0),
-        'when_paths': Opt(List(STR), ()), 'env': Opt(STRINGS, {}), **output_fields()}
+        'when_paths': Opt(List(STR), ()), 'env': Opt(STRINGS, {}), 'job': Opt(SCALAR, ''), 'each': Opt(EACH, ''),
+        'trusted': Opt(List(TRUSTED_PATH), ()), 'trusted_from': Opt(TRUSTED_FROM, ''), **output_fields()}
 COMMAND = MayBeEmpty({'argv': List(STR), **output_fields()})
 SCHEMA = {
     'schema': SCHEMA_TAG,
@@ -157,7 +161,9 @@ SCHEMA = {
                 'agent_review_file': STR, 'review_execution_file': STR, 'review_trailer': STR},
     'checks': {'required': List(STR), 'admission_context': STR, 'admission_result': STR, 'workflow': REL,
                'red_job_prefix': STR, 'real_failure': REGEX, 'infrastructure': REGEX,
-               'repair_env': VARIABLE_NAME, 'repair_note': REL},
+               'repair_env': VARIABLE_NAME, 'repair_note': REL,
+               'commit_policy': Opt(REL_OR_EMPTY, ''), 'branch_pattern': Opt(REGEX, ''),
+               'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, '')},
     'services': {'publisher': STR},  # empty means none
     'paths': {'links': ABS, 'work': ABS, 'scratch': ABS, 'tools': ABS, 'keys': Opt('abspath-or-empty', '')},
     'gates': List(GATE),
@@ -208,6 +214,14 @@ def safe_branch(name):
             and '@{' not in name and not BAD_IN_BRANCH.search(name))
 
 
+def safe_trusted_path(value):
+    """A path gates.py may copy from a commit: relative, plain parts, never `.git`, never a glob or pathspec
+    magic, never an option. Whatever is not listed here is refused, not escaped."""
+    return (isinstance(value, str) and _relative(value) and not value.startswith('-')
+            and not any(part.lower() == '.git' or part.startswith(':') or re.search(r'[*?\[\]\\]', part)
+                        for part in value.split('/')))
+
+
 def _check(value, kind, key):
     """Return the checked scalar (a path with ~ expanded); raise Bad naming the key."""
     def fail(expected):
@@ -232,6 +246,8 @@ def _check(value, kind, key):
         if not expanded.startswith('/') or not _relative(expanded[1:]):
             fail('an absolute path (a leading ~ is expanded)')
         return expanded
+    if kind == REL_OR_EMPTY and value and not _relative(value):
+        fail('a relative path inside its root, or empty')
     if kind == REL and not _relative(value):
         fail('a relative path inside its root')
     if kind == FILE and value and not _relative(value):
@@ -257,7 +273,13 @@ def _check(value, kind, key):
     if kind == OUTPUT_FORM and value != '' and not OUTPUT.fullmatch(value):
         fail('full, quiet, tail:N or head:N')
     if kind == PHASE and value not in PHASES:
-        fail('pre-commit, pre-push or precheck')
+        fail(', '.join(PHASES[:-1]) + ' or ' + PHASES[-1])
+    if kind == EACH and value != 'commit':
+        fail('commit')
+    if kind == TRUSTED_FROM and value not in ('',) + TRUSTED_ORIGINS:
+        fail(' or '.join(TRUSTED_ORIGINS))
+    if kind == TRUSTED_PATH and not safe_trusted_path(value):
+        fail('a relative path of plain names (no .., no .git, no glob or leading dash)')
     return value
 
 
@@ -323,6 +345,8 @@ def validate(node, spec, where=''):
                 errors.append("missing key '%s'" % ('%s.%s' % (where, key) if where else key))
     if not errors and where == '' and 'source' in out:
         errors += _all_or_none(out['source'])
+    if not errors and where == '' and 'gates' in out:
+        errors += _gate_rules(out['gates'])
     if errors:
         raise Bad(*errors)
     return out
@@ -338,6 +362,21 @@ def _all_or_none(source):
     return []
 
 
+def _gate_rules(gates):
+    """A job names a CI job, so only a ci gate has one; a per-commit gate needs commits: it runs where a range of
+    them exists (pre-push, precheck, ci), not while a message or a first commit is being made."""
+    errors = []
+    for index, item in enumerate(gates):
+        where = 'gates[%d]' % index
+        if item['job'] and item['phase'] != 'ci':
+            errors.append('%s.job: only a gate of phase ci has a job' % where)
+        if item['each'] and item['phase'] in ('pre-commit', 'commit-msg'):
+            errors.append('%s.each: a per-commit gate runs in pre-push, precheck or ci, not %s' % (where, item['phase']))
+        if bool(item['trusted']) != bool(item['trusted_from']):
+            errors.append('%s.trusted, %s.trusted_from: set both (the paths, and base or tip) or neither' % (where, where))
+    return errors
+
+
 def freeze(value):
     if isinstance(value, dict):
         return MappingProxyType({key: freeze(item) for key, item in value.items()})
@@ -350,6 +389,7 @@ def git(*args, cwd=None):
     """Run git without the caller's GIT_DIR-family redirects (they would send every call elsewhere)."""
     env = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECTS}
     env['GIT_TERMINAL_PROMPT'] = '0'
+    env['GIT_NO_REPLACE_OBJECTS'] = '1'  # a replace ref in the repository must not change what a commit holds
     return subprocess.run(['git'] + (['-C', cwd] if cwd else []) + list(args), capture_output=True, env=env)
 
 
@@ -603,6 +643,24 @@ def validate_profile(data, path, where):
         return validate(data, SCHEMA)
     except Bad as error:
         raise Refusal('%s at %s:\n  %s' % (path, where, '\n  '.join(error.lines))) from None
+
+
+def load_at(worktree, commit):
+    """(values, sha256) of the profile at the commit named by its 40-hex id, home-less: the hooks' and CI's read.
+
+    The same blob reader and schema as load(), with no home, no source.toml and no fetch: the caller names the
+    integration tip (or the pull request's base) and that commit's `factory.toml` is the profile, never a file of
+    the worktree. A commit that is not in the repository, a missing or invalid profile, is a refusal.
+    """
+    if not (isinstance(commit, str) and COMMIT_ID.fullmatch(commit)):
+        raise Refusal('%r is not a 40-hex commit id' % (commit,))
+    common = common_dir(worktree)
+    resolved = git('rev-parse', '--verify', '--quiet', commit + '^{commit}', cwd=common)
+    if resolved.returncode or resolved.stdout.decode().strip() != commit:
+        raise Refusal('commit %s is not in %s: fetch it (a shallow checkout needs the base)' % (commit, common))
+    blob = read_blob(common, commit, DEFAULT_PATH, project_name(project_root(common)[0]))
+    values = validate_profile(parse(blob, DEFAULT_PATH, commit), DEFAULT_PATH, commit)
+    return values, hashlib.sha256(blob).hexdigest()
 
 
 def load(worktree=None, home=None):

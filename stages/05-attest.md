@@ -6,12 +6,15 @@ Command: `pipeline/attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY 
 
 ## Inputs
 - Arguments: the worktree at the reviewed head; SLUG; the pull request number; REVIEWER_SESSION, the id in
-  `$W/$K.sid`; FINDINGS, the path of a JSON file (a list of `{id, severity, status}`, as the signer's help says; `[]` from
-  `templates/`); SUMMARY and ORACLE, texts (not files):
-  the review's summary and its negative-oracle evidence;
+  `$W/$K.sid`; FINDINGS, the path of a JSON file (a list of `{id, severity, status}`; `signers/attest.py` only
+  requires a list. By convention `severity` is `P0` to `P3` and `status` is `resolved` or `open`; only plan
+  approval (`signers/plan_approval.py`) checks the three strings and refuses to sign a P0 to P2 finding that is
+  not `resolved`; `[]` from `templates/`); SUMMARY and
+  ORACLE, texts (not files): the review's summary and its negative-oracle evidence;
   BODYFILE, the pull request's body file (`$W/$K-body.md`).
-- Files: `<attempts>/SLUG/packet.json` (the delivery note's packet id); both sessions' files under
-  `~/.pi/agent/sessions/`, observed by the signer before anything is signed.
+- Files: a delivery's evidence folder, `<attempts>/SLUG/`, is `FACTORY_EVIDENCE_ROOT` / `FACTORY_EVIDENCE_TREE` /
+  `FACTORY_EVIDENCE_ATTEMPTS` / SLUG; `<attempts>/SLUG/packet.json` (the delivery note's packet id); both
+  sessions' files under `~/.pi/agent/sessions/`, observed by the signer before anything is signed.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_HOME` (the signer's Python is its
   `venv`; its keys sign), `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`,
   `FACTORY_RECORDS_{AGENT_REVIEW_FILE,REVIEW_EXECUTION_FILE,REVIEW_TRAILER,DELIVERY_FILE}`, `FACTORY_REPOSITORY_SLUG`,

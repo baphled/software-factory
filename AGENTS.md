@@ -26,7 +26,7 @@ Every change here is one job in that workspace, made and checked by the stages i
 
 | Task | Read |
 |---|---|
-| A project is new to the factory, or a profile key or a command it supplies is to change | [00 project contract](stages/00-project-contract.md) first (every key, who reads it, the known gaps); then `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py`, its docstring |
+| A project is new to the factory, a profile key or a command it supplies is to change, or its hooks or CI jobs are to call the factory's gates ("Hooks and CI"; `pipeline/install_hooks.py`) | [00 project contract](stages/00-project-contract.md) first (every key, who reads it, the known gaps); then `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py`, its docstring |
 | What a pipeline step does, or changing its script | its page under `stages/`; then the script's header line and the script; for a change, its test beside it (`pipeline/test_*.py`) first |
 | The signer, or approving a plan's work item | [00 plan approval](stages/00-plan-approval.md); then `signers/attest.py`, its docstring |
 | Releasing | `make release`: [07 release](stages/07-release.md) first, then `pipeline/release_cli.py`, its docstring; the rules below |
@@ -36,4 +36,6 @@ Every change here is one job in that workspace, made and checked by the stages i
 
 - Nothing lands here while a delivery is running, and nothing lands without a passing check recorded in the job folder.
 - Changes reach `next` by pull request only; a release is `make release` alone, which merges `next` into `main`.
+- A stage's check is its exit code and the line it prints, not a `check.md`: a script has no one to write the file, and
+  an exit code cannot be edited afterwards. This breaks ICM invariant 6 on purpose.
 - Never edit `CHANGELOG.md` or `VERSION` (the release bot writes them), never tag by hand, never merge `main` into `next`.
