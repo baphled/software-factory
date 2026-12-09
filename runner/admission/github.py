@@ -4,6 +4,8 @@ import base64
 import binascii
 import json
 import re
+import time
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 from runner.admission.checks import check_runs_page
@@ -12,6 +14,35 @@ from runner.admission.transport import open_no_redirect, response_json, strict_j
 from runner.admission.trees import TreeModes
 
 RECORD_BOUND = 131072
+RESET_WAIT = 60  # seconds to wait for a rate limit that names no reset
+
+
+class RateLimited(AdmissionError):
+    """GitHub's quota is spent (403 or 429 with `x-ratelimit-remaining: 0` or `retry-after`): wait `wait` seconds."""
+    def __init__(self, wait):
+        super().__init__("GitHub rate limit reached")
+        self.wait = wait
+
+
+class PermissionDenied(AdmissionError):
+    """Any other 403: the token lacks a permission, which waiting does not cure."""
+
+
+def header_table(headers):
+    return {str(key).lower(): value for key, value in (headers.items() if headers else ())}
+
+
+def rate_limit_wait(headers, now):
+    """Seconds to wait when the response says the quota is spent, else None (never a negative number)."""
+    seen = header_table(headers)
+    try:
+        if seen.get("retry-after") is not None:
+            return max(0, int(seen["retry-after"]))
+        if seen.get("x-ratelimit-remaining") == "0":
+            return max(0, int(seen["x-ratelimit-reset"]) - int(now)) if "x-ratelimit-reset" in seen else RESET_WAIT
+    except ValueError:
+        return RESET_WAIT
+    return None
 
 
 class GitHub:
@@ -24,6 +55,17 @@ class GitHub:
         self.repository = repository
         self.token = token
         self.trees = TreeModes(lambda method, path: self.request(method, path))
+        self.remaining, self.offset = None, 0.0  # the read quota left and GitHub's clock minus ours, as last answered
+
+    def observe(self, headers):
+        """Keep the quota and GitHub's `Date` from a response, so the worker can judge expiry by GitHub's clock."""
+        seen = header_table(headers)
+        if str(seen.get("x-ratelimit-remaining", "")).isdecimal():
+            self.remaining = int(seen["x-ratelimit-remaining"])
+        try:
+            self.offset = parsedate_to_datetime(seen["date"]).timestamp() - time.time()
+        except (KeyError, TypeError, ValueError):
+            pass
 
     def request(self, method, path, body=None):
         if method != "GET" or body is not None:
@@ -33,8 +75,17 @@ class GitHub:
                                    "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"})
         try:
             with open_no_redirect(request) as response:
+                self.observe(response.headers)
                 return response_json(response)
-        except (HTTPError, URLError, ValueError, TimeoutError) as error:
+        except HTTPError as error:
+            self.observe(error.headers)
+            wait = rate_limit_wait(error.headers, time.time()) if error.code in (403, 429) else None
+            if wait is not None:
+                raise RateLimited(wait) from None
+            if error.code == 403:
+                raise PermissionDenied("GitHub API refused the read token: permission denied") from None
+            raise AdmissionError("GitHub API unavailable or rejected request") from error
+        except (URLError, ValueError, TimeoutError) as error:
             raise AdmissionError("GitHub API unavailable or rejected request") from error
 
     def pages(self, path):
