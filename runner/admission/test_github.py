@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
-from runner.admission.github import Dropbox, GitHub, record_readset
+from runner.admission.github import Dropbox, GitHub, PermissionDenied, RateLimited, record_readset
 from runner.admission.metadata import AdmissionError, AdmissionPending
 from runner.admission.test_metadata import REF
 
@@ -54,6 +54,31 @@ class GitHubReader(unittest.TestCase):
                 with self.assertRaises(AdmissionError) as caught:
                     GitHub("example/project", "secret-token").pr(1)
                 self.assertNotIn("secret-token", str(caught.exception))
+
+    def refused(self, code, headers):
+        """The error a read raises when GitHub answers `code` with `headers`."""
+        with patch("runner.admission.github.open_no_redirect", side_effect=HTTPError("u", code, "x", headers, None)):
+            with self.assertRaises(AdmissionError) as caught:
+                GitHub("example/project", "t").pr(1)
+        return caught.exception
+
+    def test_a_403_with_no_quota_left_or_a_retry_after_is_a_rate_limit_and_any_other_403_is_a_permission_error(self):
+        for code, headers, wait in ((403, {"X-RateLimit-Remaining": "0"}, 60), (403, {"Retry-After": "7"}, 7),
+                                    (429, {"retry-after": "9"}, 9)):
+            with self.subTest(code=code, headers=headers):
+                error = self.refused(code, headers)
+                self.assertEqual((type(error), error.wait), (RateLimited, wait))
+        for headers in ({"X-RateLimit-Remaining": "12"}, None):
+            with self.subTest(headers=headers):
+                self.assertIs(type(self.refused(403, headers)), PermissionDenied)
+
+    def test_the_quota_and_the_clock_offset_are_read_from_the_response_headers(self):
+        headers = {"x-ratelimit-remaining": "4210", "Date": "Wed, 09 Dec 2026 12:00:00 GMT"}
+        reader = GitHub("example/project", "t")
+        with patch("runner.admission.github.open_no_redirect", return_value=Response(b"{}", headers)):
+            reader.pr(1)
+        self.assertEqual(reader.remaining, 4210)
+        self.assertGreater(abs(reader.offset), 60)  # the date is in the past: GitHub minus the local clock is far from 0
 
 
 class DropboxDownload(unittest.TestCase):
