@@ -34,8 +34,8 @@ ACTOR = re.compile(rb'\buser[.:]([A-Za-z0-9_-]+)[.:]')
 # The folders the tool's source lives in, each with the patterns of the files it holds (the .gitignore allowlist's
 # own), and the files it ships at the root. Anything tracked beyond these is stray.
 SOURCE = {'signers': ('*.py',), 'runner': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/testdata': ('*.toml',),
-          'stages': ('*.md',), 'templates': ('*.md', '*.txt', '*.json'), '.github/workflows': ('*.yml',)}
-ROOT_FILES = ('AGENTS.md', 'README.md', 'Makefile', 'factory.toml', '.releaserc.json', 'package.json',
+          'stages': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json'), '.github/workflows': ('*.yml',)}
+ROOT_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'Makefile', 'factory.toml', '.releaserc.json', 'package.json',
               'package-lock.json', '.gitignore', 'VERSION', 'CHANGELOG.md', 'app_manifest_flow.py')
 # Generated and local files that stay ignored wherever they appear.
 GENERATED_PARTS = ('__pycache__', 'node_modules')
@@ -132,7 +132,20 @@ class LayoutTest(unittest.TestCase):
         for rule in (b'pull request', b'never edit `changelog.md` or `version`', b'never tag by hand',
                      b'never merge `main` into `next`'):
             self.assertIn(rule, lowered, rule)
-        self.assertLess(len(entry.splitlines()), 40)  # an entry file routes; it stays short
+        self.assertLess(len(entry.splitlines()), 42)  # an entry file routes; it stays short
+
+    def test_the_other_agents_entry_files_are_one_line_pointers_to_the_entry_file(self):
+        """CLAUDE.md and GEMINI.md each hold one import line of AGENTS.md and no second copy of it."""
+        for name, line in (('CLAUDE.md', b'@AGENTS.md'), ('GEMINI.md', b'@./AGENTS.md')):
+            with open(os.path.join(ROOT, name), 'rb') as handle:
+                self.assertEqual(handle.read().strip(), line, name)
+
+    def test_a_stage_s_check_is_its_exit_code_and_the_entry_file_says_why(self):
+        """The deliberate break of the ICM rule that a check writes `check.md`: stated once, in the entry file."""
+        with open(os.path.join(ROOT, 'AGENTS.md'), 'rb') as handle:
+            entry = handle.read().lower()
+        self.assertIn(b"a stage's check is its exit code and the line it prints", entry)
+        self.assertIn(b'not a `check.md`', entry)
 
     def listed(self, *args):
         """Paths `git ls-files` prints for the arguments, as text."""
