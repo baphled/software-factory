@@ -33,6 +33,7 @@ from datetime import datetime
 from unittest import mock
 
 import test_attest_plan_approval as spec  # noqa: E402  (the signer fixture; also puts trusted-src on the path)
+import test_plan_approval_commands as commands  # noqa: E402  (the stand-in project commands)
 
 import attest  # noqa: E402
 import plan_approval as pa  # noqa: E402
@@ -436,6 +437,19 @@ class PlanApprovalReceiptPinTest(PinFixture, unittest.TestCase):
         self.assertEqual(self.sign(), 0)
         assertPinned(self, "plan-approval receipt", "PLAN_APPROVAL_PIN", spec.read_bytes(self.out),
                      PLAN_APPROVAL_PIN, self.public)
+
+
+class PlanApprovalReceiptCommandPathPinTest(commands.CommandFixture, PlanApprovalReceiptPinTest):
+    """The same receipt, against the same PLAN_APPROVAL_PIN, with the project's work-model commands run instead of the
+    embedded programs: the receipt's bytes do not depend on the path."""
+
+    def setUp(self):
+        super().setUp()
+        self.use()
+
+    def test_the_command_path_ran(self):
+        self.assertEqual(self.sign(), 0)
+        self.assertRegex(self.stderr.getvalue(), r"^plan-approval: command path; ids=scripts/work_commands\.py ")
 
 
 class ActivationRecordPinTest(PinFixture, unittest.TestCase):

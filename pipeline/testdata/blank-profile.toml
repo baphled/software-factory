@@ -103,6 +103,9 @@ rebase = "Confirm the rebased head {head} on base {base}."
 [source]
 modules = []                          # the project modules the signer imports
 worktree = "~/src/blank-src"          # the default checkout they are imported from
+packet_ids = []                       # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
+load_packet = []                      # optional argv: loads and checks one packet record
+check_approval = []                   # optional argv: loads one signed approval and verifies its signature
 
 [docs]
 columns = 120                         # the longest documentation line

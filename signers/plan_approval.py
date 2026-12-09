@@ -8,19 +8,20 @@ corroborated; every refusal names its reason and writes nothing:
   - plan bytes: read live from the file the packet's `plan_ref` names under the profile's plans folder, run
     through the profile's plan validator on a temp copy (exit 0 required), where the validator's own sha256 must
     equal the pin in the profile's plan index;
-  - packet record: loaded through the project's records module (the profile's source modules),
-    imported read-only from the home's `trusted-src`, which runner/common.py fetched to
-    the project's latest integration-branch tip before this module was imported
-    (`common.SOURCE_COMMIT` names the commit); `--source-worktree` or the
-    `FACTORY_SOURCE_WORKTREE` variable names another checkout instead; bound to the
-    validated plan bytes;
+  - packet record: loaded through the project's own code, read-only from the home's `trusted-src`, which
+    runner/common.py fetched to the project's latest integration-branch tip before this module was imported
+    (`common.SOURCE_COMMIT` names the commit); `--source-worktree` or the `FACTORY_SOURCE_WORKTREE` variable names
+    another checkout instead (whatever is named is what runs); bound to the validated plan bytes. The project's
+    code is the three commands of the profile's `source.packet_ids`, `source.load_packet` and
+    `source.check_approval` (run by `run_command`, stages/00-plan-approval.md), or, while a profile names none and
+    sets `source.modules`, the embedded programs below; a profile that names neither is off and refuses;
   - reviewer: a persisted Pi session whose store entry carries one of the profile's plan reviewers as its agent
     name, whose transcript contains the plan and packet digests as literal terms and which differs from the
     packet's author session, itself a persisted Pi session;
   - key: present, readable by its owner only, and distinct from the review and execution keys.
 
-The valid packet ids are taken from the plan bytes with the pinned validator's own grammar, under the profile's
-packets heading. The signed receipt is then loaded and verified through the same records module before it is
+The valid packet ids come from the plan bytes: from the project's packet-ids command, or on the fallback with the
+pinned validator's own grammar under the profile's packets heading. The signed receipt is then loaded and verified through the same records module before it is
 written, so a receipt the gate would refuse is never emitted. The `review` and `execution` subcommands are
 unchanged.
 
@@ -60,6 +61,13 @@ ATTEMPTS_NAME = EVIDENCE["attempts"]
 # The source checkout must hold each of the profile's source modules; a checkout that lacks one is refused and
 # named, with the remedy.
 SOURCE_MODULES = tuple(PROFILE["source.modules"])
+# The project's three work-model commands (argv lists; the first item is a .py file of the source checkout). All
+# three set = the command path; all empty = the embedded programs below when SOURCE_MODULES is set, else plan
+# approval is off. COMMAND_TIMEOUT bounds each run.
+PACKET_IDS_COMMAND = tuple(PROFILE["source.packet_ids"])
+LOAD_PACKET_COMMAND = tuple(PROFILE["source.load_packet"])
+CHECK_APPROVAL_COMMAND = tuple(PROFILE["source.check_approval"])
+COMMAND_TIMEOUT = 60
 # The default source: the home's trusted-src, which runner/common.py moved to the project's latest
 # integration-branch tip before this module was imported (common.SOURCE_COMMIT names the commit).
 DEFAULT_SOURCE_WORKTREE = common.PINNED_SRC
@@ -162,12 +170,32 @@ def refuse_existing(path):
                          "signed records are never rewritten".format(path))
 
 
-def resolve_source_root(explicit):
-    """The checkout whose modules the signer imports: a flag, the environment, or the home's trusted-src. Each of
-    the profile's source modules must be in it; the first one missing is named with the remedy."""
+def command_path():
+    """Whether the profile names all three work-model commands (the command path)."""
+    return all((PACKET_IDS_COMMAND, LOAD_PACKET_COMMAND, CHECK_APPROVAL_COMMAND))
+
+
+def work_model():
+    """"command" when the profile names all three work-model commands, "embedded" when it names none and sets
+    source.modules; otherwise refuse: off (nothing named) or half set. Writes nothing and reads nothing else."""
+    if command_path():
+        return "command"
+    if any((PACKET_IDS_COMMAND, LOAD_PACKET_COMMAND, CHECK_APPROVAL_COMMAND)):
+        raise SystemExit("this project's profile sets some of source.packet_ids, source.load_packet and "
+                         "source.check_approval and not all; set all three or none")
+    if not SOURCE_MODULES:
+        raise SystemExit("this project's profile names no work-model commands (source.packet_ids, "
+                         "source.load_packet, source.check_approval): plan approval is off")
+    return "embedded"
+
+
+def resolve_source_root(explicit, check_modules=True):
+    """The checkout the signer runs the project's code from: a flag, the environment, or the home's trusted-src.
+    On the embedded path each of the profile's source modules must be in it; the first one missing is named with
+    the remedy."""
     root = os.path.abspath(os.path.expanduser(explicit or os.environ.get(SOURCE_VARIABLE)
                                               or DEFAULT_SOURCE_WORKTREE))
-    for name in SOURCE_MODULES:
+    for name in SOURCE_MODULES if check_modules else ():
         if not os.path.isfile(os.path.join(root, name)):
             raise SystemExit(
                 "source checkout {0} has no {1}; point --source-worktree or {2} at a checkout that holds the "
@@ -175,12 +203,133 @@ def resolve_source_root(explicit):
     return root
 
 
+def confined_file(root, item):
+    """The realpath of a command's first argv item: a regular file under the checkout's realpath, else refuse
+    naming it (a missing file, or a symlink or path that leaves the checkout)."""
+    real_root = os.path.realpath(root)
+    path = os.path.realpath(os.path.join(real_root, item))
+    if not path.startswith(real_root + os.sep):
+        raise SystemExit("source command file {0} resolves outside the checkout {1}".format(item, root))
+    if not os.path.isfile(path):
+        raise SystemExit("source checkout {0} has no {1}; point --source-worktree or {2} at a checkout that holds "
+                         "the profile's work-model commands ([source])".format(root, item, SOURCE_VARIABLE))
+    return path
+
+
+def _bad(item, reason):
+    return SystemExit("refused by {0}: {1}".format(item, reason))
+
+
+def run_command(root, argv, raw, *added):
+    """Run one work-model command, return its decoded stdout object; refuse as `refused by <file>: <reason>`.
+
+    `<this interpreter> -I -B <checkout>/<argv...> <added>` with the checkout as working directory, an environment
+    of PATH and LC_ALL alone, RAW on stdin and COMMAND_TIMEOUT seconds. The checkout is the only code the
+    command can import from (the script puts its own root on sys.path). Exit 0 with a JSON object is a pass; the
+    caller checks the object's shape."""
+    item = argv[0]
+    path = confined_file(root, item)
+    env = {"PATH": os.environ.get("PATH", ""), "LC_ALL": "C.UTF-8"}
+    try:
+        run = subprocess.run([sys.executable, "-I", "-B", path, *argv[1:], *added], input=raw, capture_output=True,
+                             cwd=root, env=env, timeout=COMMAND_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise _bad(item, "timed out after {0} s".format(COMMAND_TIMEOUT))
+    if run.returncode != 0:
+        raise _bad(item, _last_line(run.stderr))
+    try:
+        result = json.loads(run.stdout)
+    except (ValueError, RecursionError) as error:  # RecursionError: a deeply nested document
+        raise _bad(item, "bad stdout: not JSON: {0}".format(error))
+    if not isinstance(result, dict):
+        raise _bad(item, "bad stdout: not a JSON object")
+    return result
+
+
+def _only_key(item, result, key):
+    if set(result) != {key}:
+        raise _bad(item, "bad stdout: keys are {0}, want exactly {1}".format(sorted(result), [key]))
+    return result[key]
+
+
+def _strings(value):
+    return isinstance(value, list) and all(isinstance(entry, str) and entry for entry in value)
+
+
+def _checked_ids(item, result):
+    ids = _only_key(item, result, "packet_ids")
+    if not _strings(ids) or not ids:
+        raise _bad(item, "bad stdout: packet_ids must be a non-empty list of non-empty strings")
+    if ids != sorted(set(ids)):
+        raise _bad(item, "bad stdout: packet_ids must be sorted without duplicates")
+    plans = [entry for entry in ids if "/" not in entry]
+    if len(plans) != 1 or any(entry != plans[0] and not entry.startswith(plans[0] + "/") for entry in ids):
+        raise _bad(item, "bad stdout: packet_ids must hold the plan id and only its items (PLAN-ID/ITEM)")
+    return ids
+
+
+def _checked_packet(item, result):
+    packet = _only_key(item, result, "packet")
+    if not isinstance(packet, dict):
+        raise _bad(item, "bad stdout: packet must be an object")
+    for key in ("packet_id", "plan_ref", "plan_sha256", "author_session"):
+        if not isinstance(packet.get(key), str) or not packet[key]:
+            raise _bad(item, "bad stdout: packet.{0} must be a non-empty string".format(key))
+    paths = packet.get("protected_paths")
+    if not isinstance(paths, list) or not all(isinstance(entry, str) for entry in paths):
+        raise _bad(item, "bad stdout: packet.protected_paths must be a list of strings")
+    return packet
+
+
+def _checked_key_id(item, result):
+    if not isinstance(_only_key(item, result, "key_id"), str):
+        raise _bad(item, "bad stdout: key_id must be a string")
+    return result
+
+
+def commit_of(root):
+    """The checkout's HEAD commit, or "unknown" when it is not a git checkout's top folder."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        run = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel", "HEAD"], capture_output=True,
+                             env=env, check=False)
+    except OSError:
+        return "unknown"  # no git on PATH is not a reason to refuse
+    lines = run.stdout.decode("utf-8", "replace").split()
+    if run.returncode or len(lines) != 2 or os.path.realpath(lines[0]) != os.path.realpath(root) \
+            or not COMMIT.fullmatch(lines[1]):
+        return "unknown"
+    return lines[1]
+
+
+def announce_commands(root):
+    """Confine the three commands' files, then print the one stderr line that names them and the source commit."""
+    for argv in (PACKET_IDS_COMMAND, LOAD_PACKET_COMMAND, CHECK_APPROVAL_COMMAND):
+        confined_file(root, argv[0])
+    print("plan-approval: command path; ids={0} load={1} check={2}; source commit {3}".format(
+        PACKET_IDS_COMMAND[0], LOAD_PACKET_COMMAND[0], CHECK_APPROVAL_COMMAND[0], commit_of(root)), file=sys.stderr)
+
+
+def command_records(root, verb, raw, *args):
+    """`load-packet` or `check-approval` through the project's command; the checked result, as `records` gives it."""
+    if verb == "load-packet":
+        argv, check = LOAD_PACKET_COMMAND, _checked_packet
+    else:
+        argv, check = CHECK_APPROVAL_COMMAND, _checked_key_id
+    result = run_command(root, argv, raw, *args)
+    check(argv[0], result)
+    return result
+
+
 def records(root, verb, raw, *args):
-    """Run one records-module verb in an isolated interpreter inside the checkout; return its result.
+    """Run one records verb (`load-packet`, `check-approval`) and return its result: through the project's command
+    when the profile names it, else in an isolated interpreter running the embedded program inside the checkout.
 
     The checkout is the only import root, so the module and everything it imports come
     from one checkout and nothing is written into it.
     """
+    if command_path():
+        return command_records(root, verb, raw, *args)
     run = subprocess.run(
         [sys.executable, "-I", "-B", "-c", _RECORDS_PROGRAM, root, verb, *args],
         input=raw, capture_output=True, cwd=root, check=False)
@@ -210,8 +359,9 @@ def check_validator_pin(validator_path, index_path):
     return validator_path
 
 
-def admit_plan(plan_raw, validator_path):
-    """Run the pinned validator on a temp copy of the plan bytes; return (sha256, valid packet ids)."""
+def admit_plan(plan_raw, validator_path, root=None):
+    """Run the pinned validator on a temp copy of the plan bytes; return (sha256, valid packet ids). The ids come
+    from the project's packet-ids command run in ROOT when the profile names it, else from the embedded program."""
     digest = hashlib.sha256(plan_raw).hexdigest()
     with tempfile.TemporaryDirectory() as tmp:
         copy = os.path.join(tmp, "plan.md")
@@ -221,6 +371,9 @@ def admit_plan(plan_raw, validator_path):
                              capture_output=True, check=False)
         if run.returncode != 0:
             raise SystemExit("plan bytes fail the pinned validator: {0}".format(_last_line(run.stderr)))
+        if command_path():
+            result = run_command(root, PACKET_IDS_COMMAND, plan_raw)
+            return digest, _checked_ids(PACKET_IDS_COMMAND[0], result)
         run = subprocess.run([sys.executable, "-I", "-B", "-c", _PACKET_IDS_PROGRAM, validator_path, copy,
                               PACKETS_HEADING], capture_output=True, check=False)
         if run.returncode != 0:
@@ -426,7 +579,10 @@ def generate_key(key_path, public_path):
 def cmd_plan_approval(args):
     """Sign a plan-approval receipt beside the packet record, or refuse and write nothing."""
     import attest
-    root = resolve_source_root(args.source_worktree)
+    model = work_model()
+    root = resolve_source_root(args.source_worktree, check_modules=model == "embedded")
+    if model == "command":
+        announce_commands(root)
     key = approval_key()
     validator_path = check_validator_pin(VALIDATOR, PLAN_INDEX)
     packet_path = os.path.abspath(args.packet)
@@ -437,7 +593,7 @@ def cmd_plan_approval(args):
     plan_ref = _located_plan_ref(packet_raw)
     plan_path = os.path.join(PLANS_DIR, os.path.basename(plan_ref))
     plan_raw = _read(plan_path, "plan bytes of {0} at".format(plan_ref))
-    plan_sha, packet_ids = admit_plan(plan_raw, validator_path)
+    plan_sha, packet_ids = admit_plan(plan_raw, validator_path, root)
     packet = records(root, "load-packet", packet_raw, json.dumps(packet_ids))["packet"]
     if packet["plan_sha256"] != plan_sha:
         raise SystemExit("work-packet record binds plan sha256 {0} but the plan bytes at {1} hash to {2}".format(

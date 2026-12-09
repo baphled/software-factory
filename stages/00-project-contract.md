@@ -70,7 +70,8 @@ the key is parsed and checked by `profile.py` and no script reads it yet: the sc
 | `review.plan_reviewers` | required | agent names allowed to review a plan | `signers/plan_approval.py` |
 | `review.default_agent`, `review.rebase_agent`, `review.review_model`, `review.thinking` | required | agent names; a model; a level | none |
 | `review.review_timeout`, `review.rebase_timeout`, `review.bot_reviewer` | required | seconds; seconds; a login, empty for none | none |
-| `source.modules` | required | project modules the signer imports | `signers/plan_approval.py` |
+| `source.modules` | required | project modules the embedded fallback imports; used only while no command below is named | `signers/plan_approval.py` |
+| `source.packet_ids`, `source.load_packet`, `source.check_approval` | optional | argv lists, all three or none, empty by default: a `.py` file of the source checkout (relative, no `.` or `..`) then fixed arguments; run `-I -B`, 60 s, shapes in [00 plan approval](00-plan-approval.md) | `signers/plan_approval.py` |
 | `source.worktree` | required | an absolute checkout path, exported as `FACTORY_SOURCE_WORKTREE` | `signers/attest.py`, `signers/plan_approval.py` (the variable names the checkout the signer imports, else `trusted-src/`) |
 | `docs.columns`, `docs.citation`, `docs.pr_number`, `docs.base_name` | required | width; two regexes; the base's name | `docs_precheck.py` |
 | `app.name`, `app.url`, `app.record_type`, `app.install_text` | required | the GitHub App's name, URL, record type and text | `app_manifest_flow.py` |
@@ -83,7 +84,9 @@ the key is parsed and checked by `profile.py` and no script reads it yet: the sc
 3. Supply the commands and gates below. Each runs from the worktree; what a non-zero exit does differs by command and
    is in the Exit rule column (under `ship.sh`'s `set -euo pipefail` most abort the delivery).
 4. A project with no plans or packets sets `evidence.required_reads`, `evidence.pack_exempt` and `source.modules` to
-   `[]` and still delivers; every other key stays set, because the schema has no way to drop one.
+   `[]` and still delivers; every other key stays set, because the schema has no way to drop one. Its plan approval
+   is off: the signer refuses "this project's profile names no work-model commands" and writes nothing. A project
+   with plans names the three commands under `source` (stage [00 plan approval](00-plan-approval.md)).
 
 ## Outputs
 - A loaded profile: `FACTORY_<SECTION>_<KEY>` variables for scripts (`profile.sh`), a frozen `Profile` for Python.
@@ -127,11 +130,12 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
     (`router/review`), `pi-review.sh:100` (`--thinking high`), `rebase-confirm.sh:26` (`QA-Engineer`).
 
   Editing those profile keys changes nothing today, and a second project cannot run until the scripts read them.
-- F2, the plan approval imports the project's own modules: `signers/plan_approval.py:98` (`scripts.admission_metadata`),
-  `signers/plan_approval.py:99` (`scripts.reconcile_config`), `signers/plan_approval.py:100`
-  (`scripts.reconcile_records`) and `signers/plan_approval.py:101` (`scripts.review_signature`) import the project's
-  modules, so a project with plans must carry those module names. `source.modules` names the ones the checkout must
-  hold; the imports are literals. There is no stage page for plan approval; this signer (487 lines) is its only
-  description.
+- F2, the plan approval still has an embedded fallback that imports the project's own modules:
+  `signers/plan_approval.py:106` (`scripts.admission_metadata`), `signers/plan_approval.py:107`
+  (`scripts.reconcile_config`), `signers/plan_approval.py:108` (`scripts.reconcile_records`) and
+  `signers/plan_approval.py:109` (`scripts.review_signature`) import the project's modules, so a project that has
+  not named the three commands must carry those module names. `source.modules` names the ones the checkout must hold
+  on that path; the imports are literals. The stage page is [00 plan approval](00-plan-approval.md); the fallback goes
+  once the project names its commands.
 
 Do NOT load: the scripts to learn a key (this table says who reads it), `.factory`, another project's profile.
