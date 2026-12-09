@@ -29,7 +29,8 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `schema` | required | the tag `factory-profile-v1` | `profile.py` only |
 | `name` | required | the project's short name | `open-pr.sh` (`{name}` of the review intro) |
 | `gates` | required | a list of tables, empty when none | `gates.py` |
-| `gates[].name`, `gates[].argv`, `gates[].phase`, `gates[].blocking` | required | name; argv list; phase `pre-commit`, `pre-push` or `precheck`; blocking flag | `gates.py` |
+| `gates[].name`, `gates[].argv`, `gates[].phase`, `gates[].blocking` | required | name; argv list; phase `pre-commit`, `commit-msg`, `pre-push`, `precheck` or `ci`; blocking flag | `gates.py` |
+| `gates[].job`, `gates[].each` | optional | a CI job name (phase `ci` only); `commit`: run once per commit of the range (pre-push, precheck, ci) | `gates.py` |
 | `gates[].timeout`, `gates[].when_paths`, `gates[].env`, `gates[].output`, `gates[].filter` | optional | seconds; paths that trigger the gate; variables; `full`, `quiet`, `tail:N` or `head:N`; a regex | `gates.py` |
 | `gates[].strip_colour`, `gates[].on_timeout`, `gates[].on_error`, `gates[].error_output` | optional | colour flag; messages; what a failure prints (`on_error`'s `{exit}`) | `gates.py` |
 | `gates[].log` | optional | a log file name under `paths.work`; named `$FACTORY_SLUG-NAME`, it is the delivery's file in `delivery_status.py` | `gates.py`, `delivery_status.py` |
@@ -108,11 +109,35 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `commands.push` (built-in `git push -f -u $FACTORY_REMOTE $FACTORY_BRANCH`) | `ship.sh` | a rejected push exits 1 |
 | `commands.free_disk` | `ship.sh` | exit unread, only when under 5 GB are free |
 | `gates` of phase `precheck` | `precheck.sh` | all run; a blocking failure fails the run |
+| `gates` of phases `pre-commit`, `commit-msg`, `pre-push` and `ci` | the project's git hooks and CI jobs, through `gates.py run --base` (below) | the first blocking failure exits 1 and stops the hook or job; a gate whose tool is missing fails (127) |
 | a pre-push hook reading the records file named by `commands.records_env` | `git push` in `ship.sh` | a rejected push exits 1 |
 | `commands.merge` (built-in `gh pr merge $FACTORY_PR --merge`) | `wait-merge.sh` | its last line is shown; its exit is not read |
 | the workflow `checks.workflow` with jobs named by `checks.red_job_prefix` | `next_red.sh` | a failed job stops new deliveries (exit 1); a missing key exits 2 |
 
 `ship.sh` runs under `set -euo pipefail` (line 9); only the `|| true` line above is unread.
+
+### Hooks and CI
+
+A project's git hooks and CI jobs hold no gate list: they call the factory, so the profile's `gates` are the one list.
+- Hooks: `pipeline/install_hooks.py WORKTREE --tip refs/remotes/<remote>/<branch>` writes `commit-msg`, `pre-commit`
+  and `pre-push` stubs and sets `core.hooksPath` in the repository's own config; nothing else is written. Its folder
+  is `--hooks-dir DIR` (inside the worktree) or `<git dir>/factory-hooks`. It is idempotent; it refuses, without
+  `--force`, a hook that is not its own, a link, or another `core.hooksPath`, and `--force` keeps no copy.
+- The call, from a stub or a CI step: `python3 -I <factory>/pipeline/gates.py run --phase P [--job J] [--msgfile F]
+  --base SHA`. Phases are `pre-commit`, `commit-msg` (needs `--msgfile`, bound as `$FACTORY_MSGFILE`), `pre-push`,
+  `precheck` and `ci` (`--job J` runs the ci gates whose `job` is J). A gate with `each = "commit"` runs once per
+  commit of `SHA..HEAD`, oldest first, with `$FACTORY_COMMIT` and `$FACTORY_SUBJECT`. `$FACTORY_BASE_SHA` is SHA.
+- No home, no network: `gates.py run --base` needs no `.factory`, no `FACTORY_RUN_JSON` and fetches nothing (the
+  `pre-push` stub fetches the tip itself). Standard library and `git` only. CI checks out the factory (a pinned
+  release or commit) beside the project and runs the line above; the PR's base commit must be in the checkout.
+- Which profile: the `factory.toml` committed at SHA, read by `profile.py`'s schema. SHA is the integration tip in a
+  hook (the stub resolves the `--tip` ref) and the pull request's base commit in CI; never the working tree or the
+  change under review, so a change cannot alter the gates that judge it. This is the rule deliveries follow (the
+  fetched integration tip). The stub's own trust: it runs as the owner and holds only quoted constants; the gates are
+  argv lists run without a shell, as the profile writes them.
+- Exit rule: 0 every blocking gate passed; 1 a blocking gate failed, timed out or could not start (a missing tool is
+  exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
+  profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
 
 ## Check
 `profile.py check --file factory.toml` exits 0, and `python3 -B -m unittest discover -s pipeline -p 'test_*.py'`

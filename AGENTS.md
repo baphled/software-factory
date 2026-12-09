@@ -26,7 +26,7 @@ Every change here is one job in that workspace, made and checked by the stages i
 
 | Task | Read |
 |---|---|
-| A project is new to the factory, or a profile key or a command it supplies is to change | [00 project contract](stages/00-project-contract.md) first (every key, who reads it, the known gaps); then `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py`, its docstring |
+| A project is new to the factory, a profile key or a command it supplies is to change, or its hooks or CI jobs are to call the factory's gates ("Hooks and CI"; `pipeline/install_hooks.py`) | [00 project contract](stages/00-project-contract.md) first (every key, who reads it, the known gaps); then `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py`, its docstring |
 | What a pipeline step does, or changing its script | its page under `stages/`; then the script's header line and the script; for a change, its test beside it (`pipeline/test_*.py`) first |
 | The signer, or approving a plan's work item | [00 plan approval](stages/00-plan-approval.md); then `signers/attest.py`, its docstring |
 | Releasing | `make release`: [07 release](stages/07-release.md) first, then `pipeline/release_cli.py`, its docstring; the rules below |
