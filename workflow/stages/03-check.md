@@ -1,0 +1,21 @@
+# 03_check - a different agent checks the change against its decision
+
+One job: an agent that did not make the change confirms it does what `decide.md` says and nothing else.
+
+## Inputs
+- Working (this run): `decide.md`, `change.md`, the uncommitted change in the tool's repository
+- Reference (every run): the test commands in the tool's `README.md`
+
+Do NOT load: other jobs.
+
+## Process
+1. Read `decide.md`, then the diff. Re-run the tests yourself.
+2. Check each point of `decide.md`. For a changed script, compare today's recorded behaviour with the new one.
+3. Create `check.md` in the job folder. Its first line is `pass`, or `fail: <why>`. Then one line per point with its
+   evidence.
+
+## Outputs
+- `jobs/<date>-<name>/check.md`
+
+## Check
+The first line of `check.md`. A `fail` sends the job back to `02-change.md`. Nothing lands on a `fail`.
