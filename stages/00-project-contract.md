@@ -21,18 +21,19 @@ contract is one file, the profile, and a runtime home beside the repository. Rea
 ### Profile keys
 
 A key is `section.key`; the first three rows are top-level. A row names the keys that share a reader. "None" means
-the key is parsed and checked by `profile.py` and no script reads it yet: the script holds a literal (Known gaps).
+the key is parsed and checked by `profile.py` and no script reads it yet. `gates.py` reads `gates` and `commands`
+from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 
 | Key | Status | Must hold | Read by |
 |---|---|---|---|
 | `schema` | required | the tag `factory-profile-v1` | `profile.py` only |
 | `name` | required | the project's short name | `open-pr.sh` (`{name}` of the review intro) |
-| `gates` | required | a list of tables, empty when none | none |
-| `gates[].name`, `gates[].argv`, `gates[].phase`, `gates[].blocking` | required | name; argv list; phase `pre-commit`, `pre-push` or `precheck`; blocking flag | none |
-| `gates[].timeout`, `gates[].when_paths`, `gates[].env`, `gates[].output`, `gates[].filter` | optional | seconds; paths that trigger the gate; variables; `full`, `quiet`, `tail:N` or `head:N`; a regex | none |
-| `gates[].strip_colour`, `gates[].log`, `gates[].on_timeout`, `gates[].on_error` | optional | colour flag; a log file name under `paths.work`; messages | none |
+| `gates` | required | a list of tables, empty when none | `gates.py` |
+| `gates[].name`, `gates[].argv`, `gates[].phase`, `gates[].blocking` | required | name; argv list; phase `pre-commit`, `pre-push` or `precheck`; blocking flag | `gates.py` |
+| `gates[].timeout`, `gates[].when_paths`, `gates[].env`, `gates[].output`, `gates[].filter` | optional | seconds; paths that trigger the gate; variables; `full`, `quiet`, `tail:N` or `head:N`; a regex | `gates.py` |
+| `gates[].strip_colour`, `gates[].log`, `gates[].on_timeout`, `gates[].on_error`, `gates[].error_output` | optional | colour flag; a log file name under `paths.work`; messages; what a failure prints (`on_error`'s `{exit}`) | `gates.py` |
 | `repository.slug` | required | `owner/name` on the forge | `attest.sh`, `open-pr.sh`, `ship.sh`, `wait-merge.sh`, `release_gate.sh`, `release_cut.py`, `runner/common.py` |
-| `repository.integration_branch`, `repository.remote` | required | a safe branch name; a remote name | `release_gate.sh`, `release_gate.py`, `release_cut.py`, `runner/common.py` |
+| `repository.integration_branch`, `repository.remote` | required | a safe branch name; a remote name | `ship.sh`, `open-pr.sh`, `rebase-confirm.sh`, `gates.py`, `release_gate.sh`, `release_gate.py`, `release_cut.py`, `runner/common.py` |
 | `repository.release_branch` | required | a safe branch name | `release_gate.sh`, `release_gate.py`, `release_cut.py`, `pi-review.sh`, `runner/common.py` |
 | `repository.release_worktree` | required | an absolute path (`~` expanded) | `release_gate.sh`, `pi-review.sh` |
 | `evidence.root`, `evidence.tree`, `evidence.attempts` | required | absolute folder; its folder under root; per-delivery folder under tree | `attest.sh`, `ship.sh`, `release_gate.sh`, `release_gate.py`, `release_cut.py`, `delivery_status.py`, `runner/common.py` |
@@ -50,20 +51,21 @@ the key is parsed and checked by `profile.py` and no script reads it yet: the sc
 | `records.packet_file` | required | a file name | `build_record.py`, `record_delivery.py` |
 | `records.plan_approval_file` | required | a file name | `build_record.py`, `signers/plan_approval.py` |
 | `records.agent_review_file`, `records.review_execution_file`, `records.review_trailer` | required | names with `{head}`; the PR body's trailer | `attest.sh` |
-| `checks.required` | required | the check names that gate a merge | `release_cut.py` only (when the forge cannot protect the branch) |
+| `checks.required` | required | the check names that gate a merge | `wait-merge.sh`, `release_cut.py` |
 | `checks.admission_context` | required | the status the publisher writes | `wait-merge.sh`, `release_cut.py`, `runner/common.py` |
 | `checks.admission_result` | required | the check that mirrors it | `wait-merge.sh` |
 | `checks.repair_env`, `checks.repair_note` | required | a variable name; a file name | `ship.sh` (it passes the variable's name on to the next-red check) |
-| `checks.workflow`, `checks.red_job_prefix`, `checks.real_failure`, `checks.infrastructure` | required | a workflow path; a job prefix; two regexes | none |
+| `checks.workflow`, `checks.red_job_prefix` | required | a workflow path; a job prefix | `next_red.sh` |
+| `checks.real_failure`, `checks.infrastructure` | required | two regexes (`grep -aP`) | `wait-merge.sh` |
 | `services.publisher` | required | the publisher's user unit; empty means none | `wait-merge.sh` |
 | `paths.links` | required | absolute folder: the linked scripts | `attest.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `release_gate.sh`, `ship.sh`, `wait-merge.sh` |
 | `paths.work` | required | absolute folder: per-delivery state | `attest.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `ship.sh`, `new-delivery.sh`, `review-status.sh`, `delivery_status.py` |
 | `paths.scratch` | required | absolute folder: temporary files | `precheck.sh`, `ship.sh`, `release_gate.sh` |
-| `paths.tools` | required | absolute folder: `bin/` of the linter | `precheck.sh`, `ship.sh` |
+| `paths.tools` | required | absolute folder: `bin/` of the linter, bound as `$FACTORY_TOOLS` in gates | `gates.py` |
 | `paths.keys` | optional | empty (`<home>/keys`) or an absolute folder outside every worktree, mode 0700 | `runner/common.py` (the signers take it from there) |
 | `commands.records_env` | required | the variable naming the records file during a push | `ship.sh` |
-| `commands.commit`, `commands.merge`, `commands.push`, `commands.release`, `commands.release_dry_run`, `commands.free_disk` | required, may be empty | `argv` with `$FACTORY_*` and the output fields; empty means the built-in | none |
-| `commands.push_env` | required | variables the project's hooks expect during a push | none |
+| `commands.commit`, `commands.merge`, `commands.push`, `commands.release`, `commands.release_dry_run`, `commands.free_disk` | required, may be empty | `argv` with `$FACTORY_*` and the output fields; empty means the built-in | `gates.py` (called by the ship and wait-merge steps) |
+| `commands.push_env` | required | variables the project's hooks expect during a push | `gates.py` |
 | `review.intro`, `review.rules`, `review.bar`, `review.hunt`, `review.report`, `review.bot_intro` | required | texts printed to the reviewer | `open-pr.sh` |
 | `review.rebase` | required | the rebase confirmation text | `rebase-confirm.sh` |
 | `review.agent_model` | required | the model when an agent file names none | `pi-review.sh` |
@@ -73,7 +75,8 @@ the key is parsed and checked by `profile.py` and no script reads it yet: the sc
 | `source.modules` | required | project modules the embedded fallback imports; used only while no command below is named | `signers/plan_approval.py` |
 | `source.packet_ids`, `source.load_packet`, `source.check_approval` | optional | argv lists, all three or none, empty by default: a `.py` file of the source checkout (relative, no `.` or `..`) then fixed arguments; run `-I -B`, 60 s, shapes in [00 plan approval](00-plan-approval.md) | `signers/plan_approval.py` |
 | `source.worktree` | required | an absolute checkout path, exported as `FACTORY_SOURCE_WORKTREE` | `signers/attest.py`, `signers/plan_approval.py` (the variable names the checkout the signer imports, else `trusted-src/`) |
-| `docs.columns`, `docs.citation`, `docs.pr_number`, `docs.base_name` | required | width; two regexes; the base's name | `docs_precheck.py` |
+| `docs.columns`, `docs.citation`, `docs.pr_number` | required | width; two regexes | `docs_precheck.py` |
+| `docs.base_name` | required | the base's name | `docs_precheck.py`, `open-pr.sh` |
 | `app.name`, `app.url`, `app.record_type`, `app.install_text` | required | the GitHub App's name, URL, record type and text | `app_manifest_flow.py` |
 
 ## Process
@@ -90,25 +93,22 @@ the key is parsed and checked by `profile.py` and no script reads it yet: the sc
 
 ## Outputs
 - A loaded profile: `FACTORY_<SECTION>_<KEY>` variables for scripts (`profile.sh`), a frozen `Profile` for Python.
-- The commands and gates a project supplies, today, are the ones the scripts run as literals:
+- The commands and gates a project supplies are the profile's `commands` and `gates`, run by `gates.py`
+  (`gates.py run --phase P`, `gates.py command NAME`); the built-ins apply when a command is empty. What the profile
+  writes is not listed here; what it must honour is:
 
 | Supplied by the project | Run by | Exit rule |
 |---|---|---|
-| `make ai-commit FILE= RECORD=` | `ship.sh` | exit unread (`\|\| true`); HEAD still at base exits 1 |
-| `scripts/check_test_contract.py` (`\| tail -1`), `make check-code-contract BASE_SHA=` (`\| tail -9`) | `ship.sh` | a non-zero exit aborts `ship.sh` (pipefail) |
-| `npm ci`, when `node_modules` is absent | `ship.sh` | a failure aborts `ship.sh` |
-| `make check-documentation BASE_SHA=` | `ship.sh` | a non-zero exit, or the filter matching nothing, aborts at the pipeline |
-| `golangci-lint` in `paths.tools/bin` | `ship.sh` | a non-zero exit aborts `ship.sh`; so does the filter matching nothing |
-| `scripts/security_gate.py` | `ship.sh` | a non-zero exit, a timeout (124) too, aborts `ship.sh`; its "advisory" branch never runs |
-| `govulncheck` | `ship.sh` | exit unread (`\|\| echo`), only on a `go.mod` or `go.sum` change |
-| the same contracts, `make check-test-contract`, `scripts/base_checkers.py`, `golangci-lint` | `precheck.sh` | non-zero fails the run |
-| `scripts/security_gate.py` | `precheck.sh` | reported only |
+| `commands.commit` (built-in `git commit -q -F $FACTORY_MSG`) | `ship.sh` | exit unread (`\|\| true`); HEAD still at base exits 1 |
+| `gates` of phase `pre-commit`, then `pre-push` | `ship.sh` | a blocking gate's failure stops `ship.sh`; a non-blocking one is shown |
+| `commands.push` (built-in `git push -f -u $FACTORY_REMOTE $FACTORY_BRANCH`) | `ship.sh` | a rejected push exits 1 |
+| `commands.free_disk` | `ship.sh` | exit unread, only when under 5 GB are free |
+| `gates` of phase `precheck` | `precheck.sh` | all run; a blocking failure fails the run |
 | a pre-push hook reading the records file named by `commands.records_env` | `git push` in `ship.sh` | a rejected push exits 1 |
-| `scripts/merge_pr.sh --pr N --base next` | `wait-merge.sh` | its last line is shown; its exit is not read |
-| `.github/workflows/ci-next.yml` with jobs named `Test (...)` | `next_red.sh` | a failed job stops new deliveries |
+| `commands.merge` (built-in `gh pr merge $FACTORY_PR --merge`) | `wait-merge.sh` | its last line is shown; its exit is not read |
+| the workflow `checks.workflow` with jobs named by `checks.red_job_prefix` | `next_red.sh` | a failed job stops new deliveries (exit 1); a missing key exits 2 |
 
-`ship.sh` runs under `set -euo pipefail` (line 6), so in a pipeline any stage's non-zero exit ends it, and the message
-a later line would print is not reached. Only the `|| true` and `|| echo` lines above are unread.
+`ship.sh` runs under `set -euo pipefail` (line 9); only the `|| true` line above is unread.
 
 ## Check
 `profile.py check --file factory.toml` exits 0, and `python3 -B -m unittest discover -s pipeline -p 'test_*.py'`
@@ -118,18 +118,18 @@ effort, by text), or a cited file:line does not exist or no longer holds the lit
 list the keys to set and the commands to supply from this page and `AGENTS.md` alone.
 
 ## Known gaps
-- F1, script literals the profile has keys for and no script reads. Each cite is followed by the literal it holds:
-  - the branch and remote `next` and `origin`: `ship.sh:18` (`origin next`), `rebase-confirm.sh:13` (`origin next`),
-    `rebase-confirm.sh:15` (`origin/next`), `wait-merge.sh:74` (`--base next`), `open-pr.sh:23` (`origin/next`);
-  - the commit, gate and push commands: `ship.sh:54-64` (`golangci-lint`), `ship.sh:68` (`timeout 480`),
-    `ship.sh:82` (`git push -f -u origin`), `precheck.sh:21-28` (`timeout 480`);
-  - the free-disk command: `ship.sh:9` (`go clean -cache`); the merge command: `wait-merge.sh:74` (`--pr "$pr"`);
-  - the required checks and failure patterns: `wait-merge.sh:35` (`Lint & Format`), `wait-merge.sh:49-50`
-    (`DATA RACE`), `next_red.sh:15` (`ci-next.yml`), `next_red.sh:24` (`Test (`);
-  - the review agent, model, thinking level and timeouts: `open-pr.sh:11` (`QA-Engineer`), `open-pr.sh:28`
-    (`router/review`), `pi-review.sh:100` (`--thinking high`), `rebase-confirm.sh:26` (`QA-Engineer`).
+- F1, script literals the profile has keys for: closed for the branch and remote, the commit, gate, push, free-disk
+  and merge commands, the required checks and the failure patterns, the red-branch workflow and job prefix. `gates.py`
+  runs the gates and commands from the profile, `wait-merge.sh` reads `checks.*`, `next_red.sh` reads
+  `checks.workflow` and `checks.red_job_prefix`. What is left, each cite followed by the literal it holds:
+  - `precheck.sh:17` (`node_modules`) links the worktree's modules into the scratch checkout;
+  - `delivery_status.py:11` (`gosec.txt`) names a file the first project's ship leaves behind;
+  - `copilot_comments.sh:9` (`copilot`) names the bot reviewer in a jq test;
+  - `install.sh:108` (`-pipeline`) holds the first project's old pipeline path;
+  - the review agent, model, thinking level and timeouts: `open-pr.sh:12` (`QA-Engineer`), `open-pr.sh:29`
+    (`router/review`), `pi-review.sh:100` (`--thinking high`), `rebase-confirm.sh:29` (`QA-Engineer`).
 
-  Editing those profile keys changes nothing today, and a second project cannot run until the scripts read them.
+  Editing the profile keys for those changes nothing today.
 - F2, the plan approval still has an embedded fallback that imports the project's own modules:
   `signers/plan_approval.py:106` (`scripts.admission_metadata`), `signers/plan_approval.py:107`
   (`scripts.reconcile_config`), `signers/plan_approval.py:108` (`scripts.reconcile_records`) and

@@ -100,6 +100,8 @@ class ExpansionTest(GatesTest):
         for argv in (['bash', '-lc'], ['sh', '-ec'], ['bash', '-efc'], ['zsh', '-c'], ['env', 'bash', '-lc'],
                      ['/usr/bin/env', '-u', 'FOO', 'bash', '-o', 'pipefail', '-c'], ['env', 'FOO=1', 'sh', '-fc']):
             with self.subTest(argv=argv):
+                if any(shutil.which(word) is None for word in argv if word in ('bash', 'sh', 'zsh')):
+                    continue  # that shell is not installed here (GitHub's runner has no zsh)
                 item = gate('inj', argv + ['echo $FACTORY_BRANCH; echo "$0"', 'p'])
                 run = self.one(item, variables=['BRANCH=q;touch pwn'])
                 self.assertEqual((run.stdout.splitlines()[-1:], os.path.exists(os.path.join(self.wt, 'pwn'))),
