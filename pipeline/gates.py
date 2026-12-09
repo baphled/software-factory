@@ -26,7 +26,9 @@ variables, and $FACTORY_MSGFILE outside commit-msg, are unbound elsewhere: a ref
 
 Words: `$FACTORY_NAME` in any word of argv, in a gate's env table and in a log name is replaced by the value bound
 to NAME: the `--var`s the caller gives, and from the loaded profile TOOLS (paths.tools), WORK (paths.work), REMOTE,
-INTEGRATION_BRANCH and RELEASE_WORKTREE (repository). One pass: a value is never expanded again. A name that is not
+INTEGRATION_BRANCH and RELEASE_WORKTREE (repository), CHECKS_COMMIT_POLICY, CHECKS_BRANCH_PATTERN, CHECKS_BUDGETS,
+CHECKS_BUDGET_PREFIX and CHECKS_CHANGE_KINDS (the optional `checks` keys the generic checks read, empty when not set),
+and PIPELINE, the folder of this file (a gate runs `$FACTORY_PIPELINE/checks/subject.py` and the others). One pass: a value is never expanded again. A name that is not
 bound is a refusal, before anything runs. The words go to the program one each, as they are. In `bash -c SCRIPT ARGS...`
 SCRIPT is code and is never expanded: values reach it through ARGS ($0, $1...).
 
@@ -79,7 +81,12 @@ BUILTIN = {'commit': {'argv': ['git', 'commit', '-q', '-F', '$FACTORY_MSG'], 'ou
 BOUND_FROM_PROFILE = {'TOOLS': 'FACTORY_PATHS_TOOLS', 'WORK': 'FACTORY_PATHS_WORK',
                       'REMOTE': 'FACTORY_REPOSITORY_REMOTE',
                       'INTEGRATION_BRANCH': 'FACTORY_REPOSITORY_INTEGRATION_BRANCH',
-                      'RELEASE_WORKTREE': 'FACTORY_REPOSITORY_RELEASE_WORKTREE'}
+                      'RELEASE_WORKTREE': 'FACTORY_REPOSITORY_RELEASE_WORKTREE',
+                      'CHECKS_COMMIT_POLICY': 'FACTORY_CHECKS_COMMIT_POLICY',
+                      'CHECKS_BRANCH_PATTERN': 'FACTORY_CHECKS_BRANCH_PATTERN',
+                      'CHECKS_BUDGETS': 'FACTORY_CHECKS_BUDGETS', 'CHECKS_BUDGET_PREFIX': 'FACTORY_CHECKS_BUDGET_PREFIX',
+                      'CHECKS_CHANGE_KINDS': 'FACTORY_CHECKS_CHANGE_KINDS'}
+CHECK_KEYS = ('commit_policy', 'branch_pattern', 'budgets', 'budget_prefix', 'change_kinds')
 VARIABLE = re.compile(r'\$(FACTORY_[A-Z0-9_]+)')
 VAR_NAME = re.compile(r'[A-Z][A-Z0-9_]*')
 OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')
@@ -167,6 +174,7 @@ class Step:
 def bind(pairs):
     """The variables a program may name: the caller's --vars and the loaded profile's own."""
     bound = {name: os.environ[source] for name, source in BOUND_FROM_PROFILE.items() if source in os.environ}
+    bound['PIPELINE'] = os.path.dirname(os.path.realpath(__file__))  # the factory's own folder: checks/ is under it
     given = set()
     for pair in pairs:
         name, equals, value = pair.partition('=')
@@ -223,7 +231,8 @@ def committed(args):
     os.environ.update(FACTORY_PATHS_TOOLS=folders['tools'], FACTORY_PATHS_WORK=folders['work'],
                       FACTORY_REPOSITORY_REMOTE=remote,
                       FACTORY_REPOSITORY_INTEGRATION_BRANCH=values['repository']['integration_branch'],
-                      FACTORY_REPOSITORY_RELEASE_WORKTREE=values['repository']['release_worktree'])
+                      FACTORY_REPOSITORY_RELEASE_WORKTREE=values['repository']['release_worktree'],
+                      **{'FACTORY_CHECKS_' + key.upper(): values['checks'][key] for key in CHECK_KEYS})
     return {'gates': module.thaw(values['gates']), 'commands': module.thaw(values['commands'])}
 
 

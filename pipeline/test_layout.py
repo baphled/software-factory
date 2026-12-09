@@ -33,8 +33,8 @@ SLUG_OWNER = re.compile(rb'^slug\s*=\s*"([^"/\s]+)/', re.M)
 ACTOR = re.compile(rb'\buser[.:]([A-Za-z0-9_-]+)[.:]')
 # The folders the tool's source lives in, each with the patterns of the files it holds (the .gitignore allowlist's
 # own), and the files it ships at the root. Anything tracked beyond these is stray.
-SOURCE = {'signers': ('*.py',), 'runner': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/testdata': ('*.toml',),
-          'stages': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json'), '.github/workflows': ('*.yml',)}
+SOURCE = {'signers': ('*.py',), 'runner': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/checks': ('*.py',),
+          'pipeline/testdata': ('*.toml',), 'stages': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json'), '.github/workflows': ('*.yml',)}
 ROOT_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'Makefile', 'factory.toml', '.releaserc.json', 'package.json',
               'package-lock.json', '.gitignore', 'VERSION', 'CHANGELOG.md', 'app_manifest_flow.py')
 # Generated and local files that stay ignored wherever they appear.

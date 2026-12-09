@@ -26,6 +26,8 @@
 !pipeline/
 !pipeline/*.sh
 !pipeline/*.py
+!pipeline/checks/
+!pipeline/checks/*.py
 !pipeline/testdata/
 !pipeline/testdata/*.toml
 # The stage pages, one per delivery step (the contracts AGENTS.md routes to): allow the folder and its pages.
