@@ -2,13 +2,16 @@
 """scan_compare.py: fail on a finding the head's scan has and the base's scan does not; never waive one.
 
   scan_compare.py --base-report F --head-report F --base-root DIR --head-root DIR --base-exit N --head-exit N
-                  [--base-sarif F --head-sarif F]
+                  [--base-sarif F --head-sarif F] [--allow-nosec]
 
 The scanner is the project's: its argv (and its version pin) lives in the profile and writes the two reports, the
 base's from the trusted base copy (a gate with `trusted`), each scan run from its own root folder. This command only
 reads them. It runs no scanner, reads no environment, writes no file and takes no waiver: a `nosec` comment, a
 suppression entry, a baseline or an allow flag cannot remove a new finding. The scan should be made with the
 scanner's comment-suppression off (gosec: `-nosec=true`), so that a comment cannot hide a finding in the report.
+The original hard-codes that flag; here the wrapper supplies it, so the command checks the report: gosec records the
+findings a `#nosec` comment hid in `Stats.nosec`, and a report with `Stats.nosec` above 0 is exit 2 (absent or 0 is
+fine), unless `--allow-nosec` is given (a project that means to honour comments; then the original's behaviour).
 
 Reports: gosec's JSON (`Golang errors`, `Issues`, `Stats`) is the only report read for findings; `--base-sarif` and
 `--head-sarif` (both or neither) name each side's SARIF run of the same scan, a cross-check whose result count must
@@ -105,7 +108,7 @@ def context(lines, start, end):
     return '\n'.join(kept)
 
 
-def gosec_findings(data, root, label):
+def gosec_findings(data, root, label, allow_nosec=False):
     """A Counter of the findings of gosec's JSON report, after the report's own consistency checks."""
     if not isinstance(data, dict):
         raise Closed('%s: the report is not an object' % label)
@@ -118,6 +121,12 @@ def gosec_findings(data, root, label):
     scanned, found = stats.get('files'), stats.get('found')
     if type(scanned) is not int or scanned <= 0:
         raise Closed('%s: no scanned files' % label)
+    hidden = stats.get('nosec', 0)
+    if type(hidden) is not int or hidden < 0:
+        raise Closed('%s: invalid Stats.nosec' % label)
+    if hidden and not allow_nosec:
+        raise Closed('%s: the scan honoured nosec comments (Stats.nosec is %d); scan with -nosec=true or pass '
+                     '--allow-nosec' % (label, hidden))
     findings = Counter()
     for issue in issues:
         if not isinstance(issue, dict):
@@ -168,7 +177,7 @@ def scan(side, args):
     label = side
     report, root = getattr(args, side + '_report'), getattr(args, side + '_root')
     companion, statuses = getattr(args, side + '_sarif'), getattr(args, side + '_exit')
-    findings = gosec_findings(load(report, label), root, label)
+    findings = gosec_findings(load(report, label), root, label, args.allow_nosec)
     if companion is not None:
         results = sarif_results(load(companion, label + ' SARIF'), label + ' SARIF')
         if len(results) != sum(findings.values()):
@@ -214,6 +223,7 @@ def options(argv):
         parser.add_argument('--%s-root' % side, required=True, type=root_folder)
         parser.add_argument('--%s-exit' % side, required=True, type=exits)
         parser.add_argument('--%s-sarif' % side)
+    parser.add_argument('--allow-nosec', action='store_true')
     args = parser.parse_args(argv)
     if (args.base_sarif is None) != (args.head_sarif is None):
         parser.error('--base-sarif and --head-sarif go together')

@@ -165,6 +165,54 @@ class Verdicts(Case):
         self.assertIn("rules={'G401': 3}", done.stdout)
 
 
+def honoured(count, issues=()):
+    """A report of a scan that honoured nosec comments: gosec counts the findings it hid in Stats.nosec."""
+    data = report(list(issues))
+    if count is not None:
+        data['Stats']['nosec'] = count
+    else:
+        del data['Stats']['nosec']
+    return data
+
+
+class NosecHonoured(Case):
+    """A scan run without gosec's -nosec=true hides a commented finding; such a report is refused unless allowed."""
+
+    def refused(self, base, head, **kwargs):
+        done = self.verdict(base, head, 2, **kwargs)
+        self.assertIn('nosec', done.stdout)
+        self.assertEqual(len(done.stdout.splitlines()), 1, done.stdout)
+        return done
+
+    def test_a_head_report_that_honoured_nosec_comments_is_refused(self):
+        done = self.refused(report([]), honoured(1), base_exit=0, head_exit=0)
+        self.assertIn('head', done.stdout)
+
+    def test_a_base_report_that_honoured_nosec_comments_is_refused(self):
+        done = self.refused(honoured(2), report([]), base_exit=0, head_exit=0)
+        self.assertIn('base', done.stdout)
+
+    def test_a_report_with_no_nosec_count_or_zero_is_fine(self):
+        for count in (None, 0):
+            with self.subTest(count=count):
+                self.verdict(honoured(count), honoured(count), 0, base_exit=0, head_exit=0)
+
+    def test_a_nosec_count_that_is_not_a_count_is_refused(self):
+        for count in (True, '1', -1, 1.5, None):
+            with self.subTest(count=count):
+                data = honoured(0)
+                data['Stats']['nosec'] = count
+                self.verdict(report([]), data, 2, base_exit=0, head_exit=0)
+
+    def test_allow_nosec_gives_the_original_behaviour(self):
+        self.verdict(report([]), honoured(3), 0, base_exit=0, head_exit=0, extra=['--allow-nosec'])
+        self.verdict(honoured(3), report([]), 0, base_exit=0, head_exit=0, extra=['--allow-nosec'])
+        self.verdict([], honoured(1, [issue(self.head_root)]), 1, head_exit=1, extra=['--allow-nosec'])
+
+    def test_a_new_finding_beside_a_nosec_count_is_still_refused_not_reported(self):
+        self.refused([], honoured(1, [issue(self.head_root)]))
+
+
 class FailsClosed(Case):
     """Anything that is not a clean, consistent pair of reports is exit 2, whichever side is bad."""
 
