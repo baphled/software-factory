@@ -7,6 +7,7 @@ missing option, an unreadable file, a git failure, an empty data value). Nothing
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,12 @@ class Messages(unittest.TestCase):
                 self.assertEqual(errors, ['identity/review trailers belong in Vault, not commit messages'])
 
     def test_a_message_of_blank_lines_is_read_in_linear_time(self):
+        def too_slow(*_):
+            raise AssertionError('quadratic: the blank-line message was still being read after 10 seconds')
+        previous = signal.signal(signal.SIGALRM, too_slow)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 10)
         started = time.monotonic()
         policy().message_errors('x' + '\n' * 200000 + 'Project-Metadata: ' + REF)
         policy().text_errors('a.md', '.md', ('x' + '\n' * 200000).encode())
@@ -160,6 +167,12 @@ class Blobs(unittest.TestCase):
                 self.assertEqual(self.errors(path, content), [])
                 self.assertEqual(len(self.errors(path, content, forbid_bdd=True)), 1)
         self.assertEqual(self.errors('docs/godog.md', b'godog', forbid_bdd=True), [])
+
+    def test_a_go_toolchain_file_without_godog_or_cucumber_passes(self):
+        for path, content in {'go.mod': b'module x\n\ngo 1.22\n', 'x/go.sum': b'github.com/a/b v1 h1:x\n',
+                              'a.go': b'package a\n'}.items():
+            with self.subTest(path=path):
+                self.assertEqual(self.errors(path, content, forbid_bdd=True), [])
 
 
 class Repo(unittest.TestCase):

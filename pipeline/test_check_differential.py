@@ -887,7 +887,14 @@ class Metadata(Differential):
     def test_difference_without_the_library_the_original_crashes_and_here_the_schema_applies_in_full(self):
         case = self.make()
         path = self.receipt(case)
-        theirs, mine = self.both(case.root, '--receipt', path)
+        blocker = tempfile.mkdtemp(prefix='nolib.', dir='/tmp')  # first on sys.path: `import jsonschema` fails, as on a bare CI
+        self.addCleanup(shutil.rmtree, blocker)
+        with open(os.path.join(blocker, 'jsonschema.py'), 'w') as handle:
+            handle.write('raise ImportError("jsonschema is absent")\n')
+        env = dict(os.environ, PYTHONPATH=blocker)
+        theirs = run([sys.executable, '-B', os.path.join(self.tmp, 'scripts', 'project_metadata.py'), '--receipt', path],
+                     case.root, env)
+        mine = run([sys.executable, '-I', os.path.join(CHECKS, 'metadata.py'), *META_DATA, '--receipt', path], case.root)
         self.assertEqual((theirs[0], mine[0]), (1, 0))
         self.assertIn('TypeError', theirs[2])
         self.assertEqual(mine[1], 'PASS: receipt conforms to %s schema\n' % META_TYPE)
