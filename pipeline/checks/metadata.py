@@ -362,9 +362,9 @@ def build_parser():
         parser.add_argument(option, required=True)
     parser.add_argument('--trailer', default='Project-Metadata')
     parser.add_argument('--store', default='the evidence store')
-    parser.add_argument('--mirror', default='')
-    parser.add_argument('--type', default='')
-    parser.add_argument('--required-reads', default='', help='newline-separated paths')
+    parser.add_argument('--mirror')
+    parser.add_argument('--type')
+    parser.add_argument('--required-reads', help='newline-separated paths')
     parser.add_argument('--forbid-bdd', action='store_true')
     parser.add_argument('--base')
     parser.add_argument('--head', default='HEAD')
@@ -375,13 +375,17 @@ def build_parser():
     return parser
 
 
-PATH_OPTIONS = ('prepare_message', 'output', 'message_file', 'external_record', 'receipt', 'tree_root', 'base', 'head')
+def refuse_blank(parser, args):
+    """One check of the parsed namespace: a given value option is never empty or blank (a gate's empty `$VAR`)."""
+    for action in parser._actions:
+        value = getattr(args, action.dest, None)
+        if action.option_strings and action.nargs != 0 and isinstance(value, str) and not value.strip():
+            raise Cannot('%s is empty' % action.option_strings[0])
 
 
 def run(args, parser):
-    for option in PATH_OPTIONS:
-        if getattr(args, option) == '':  # a gate's empty `$VAR`: never a mode to skip
-            raise Cannot('--%s is empty' % option.replace('_', '-'))
+    refuse_blank(parser, args)
+    args.mirror, args.type, args.required_reads = args.mirror or '', args.type or '', args.required_reads or ''
     reads = [line for line in args.required_reads.split('\n') if line]
     need_data = any(getattr(args, o) is not None for o in ('receipt', 'external_record', 'prepare_message'))
     if need_data and not args.type:

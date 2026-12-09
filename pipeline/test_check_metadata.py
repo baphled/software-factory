@@ -464,6 +464,19 @@ class Modes(Repo):
                 code, out, _err = self.run_check(*args)
                 self.assertEqual((code, out), (2, ''))
 
+    def test_every_string_option_refuses_an_empty_or_blank_value_in_every_mode(self):
+        options = [a.option_strings[0] for a in metadata.build_parser()._actions
+                   if a.option_strings and a.nargs != 0 and a.option_strings[0] != '--help']
+        self.assertGreaterEqual(len(options), 12)
+        for option in options:
+            for value in ('', '  '):
+                for extra in ((), ('--staged',), ('--changed', '--base', self.base)):
+                    with self.subTest(option=option, value=value, extra=extra):
+                        code, out, err = self.run_check(*extra, option, value, common=FULL)
+                        self.assertEqual((code, out), (2, ''), err)
+                        self.assertEqual(len(err.splitlines()), 1)
+                        self.assertIn(option, err)
+
     def test_difference_a_nonexistent_tree_root_passes_in_the_original_and_cannot_run_here(self):
         self.assertEqual(self.run_check('--tree-root', os.path.join(self.tmp, 'nothing'))[0], 2)
 
