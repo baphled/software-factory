@@ -179,6 +179,26 @@ class InstallTest(HarnessTest):
                          (0, "ok        bot_comments.sh\nok        copilot_comments.sh\nok        one.sh\n"
                           "ok        profile.sh\nok        two.py\n"))
 
+    def test_a_dangling_link_into_the_source_folder_is_replaced_without_force(self):
+        """A renamed or removed script leaves its old link pointing into the source folder at nothing: that link is
+        the installer's own, so it is replaced; a second run prints only ok."""
+        self.h._write("tmp/src/bot_comments.sh", "#!/bin/bash\necho bot\n")
+        os.makedirs(self.dest, exist_ok=True)
+        os.symlink(os.path.join(self.h.home, "tmp", "src", "copilot_comments.sh"),
+                   os.path.join(self.dest, "copilot_comments.sh"))
+        run = self.install()
+        self.assertEqual((run.code, run.stderr, self.targets()["copilot_comments.sh"]),
+                         (0, "", "~/tmp/src/bot_comments.sh"))
+        self.assertIn("replaced  copilot_comments.sh", run.stdout)
+        self.assertEqual(self.install().stdout.split()[::2], ["ok"] * 5)
+
+    def test_a_dangling_link_elsewhere_is_still_refused(self):
+        os.makedirs(self.dest, exist_ok=True)
+        os.symlink(os.path.join(self.h.home, "gone", "one.sh"), os.path.join(self.dest, "one.sh"))
+        run = self.install()
+        self.assertEqual((run.code, os.readlink(os.path.join(self.dest, "one.sh"))),
+                         (1, os.path.join(self.h.home, "gone", "one.sh")))
+
     def test_a_differing_file_at_the_old_name_is_refused_and_the_rest_are_linked(self):
         self.h._write("tmp/src/bot_comments.sh", "#!/bin/bash\necho bot\n")
         self.put("copilot_comments.sh", "#!/bin/bash\necho mine\n")

@@ -129,7 +129,7 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   are read by `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh` and `bot_comments.sh`; the security gate's log
   name is the gate's own `log`, read by `delivery_status.py`; a dependency step is a gate of its phase
   (`precheck.sh` links nothing in). What is left, each cite followed by the literal it holds:
-  - `install.sh:108` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
+  - `install.sh:109` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
     name, which `test_layout` allows and nothing else names.
 - F2, the plan approval still has an embedded fallback that imports the project's own modules:
   `signers/plan_approval.py:106` (`scripts.admission_metadata`), `signers/plan_approval.py:107`
