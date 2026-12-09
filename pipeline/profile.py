@@ -110,6 +110,7 @@ class Profile:
 
 STR, INT, BOOL = 'str', 'int', 'bool'
 ABS, REL, SUB = 'abspath', 'relpath', 'subpath'
+REL_OR_EMPTY = 'relpath-or-empty'  # a relative path, or empty for "not set"
 SCALAR = 'name'
 SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH, TRUSTED_FROM = (
     'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each', 'trusted_from')
@@ -160,7 +161,9 @@ SCHEMA = {
                 'agent_review_file': STR, 'review_execution_file': STR, 'review_trailer': STR},
     'checks': {'required': List(STR), 'admission_context': STR, 'admission_result': STR, 'workflow': REL,
                'red_job_prefix': STR, 'real_failure': REGEX, 'infrastructure': REGEX,
-               'repair_env': VARIABLE_NAME, 'repair_note': REL},
+               'repair_env': VARIABLE_NAME, 'repair_note': REL,
+               'commit_policy': Opt(REL_OR_EMPTY, ''), 'branch_pattern': Opt(REGEX, ''),
+               'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, '')},
     'services': {'publisher': STR},  # empty means none
     'paths': {'links': ABS, 'work': ABS, 'scratch': ABS, 'tools': ABS, 'keys': Opt('abspath-or-empty', '')},
     'gates': List(GATE),
@@ -243,6 +246,8 @@ def _check(value, kind, key):
         if not expanded.startswith('/') or not _relative(expanded[1:]):
             fail('an absolute path (a leading ~ is expanded)')
         return expanded
+    if kind == REL_OR_EMPTY and value and not _relative(value):
+        fail('a relative path inside its root, or empty')
     if kind == REL and not _relative(value):
         fail('a relative path inside its root')
     if kind == FILE and value and not _relative(value):

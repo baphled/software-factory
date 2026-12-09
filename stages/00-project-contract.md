@@ -59,6 +59,9 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `checks.admission_result` | required | the check that mirrors it | `wait-merge.sh` |
 | `checks.repair_env`, `checks.repair_note` | required | a variable name; a file name | `ship.sh` (it passes the variable's name on to the next-red check) |
 | `checks.workflow`, `checks.red_job_prefix` | required | a workflow path; a job prefix | `next_red.sh` |
+| `checks.commit_policy` | optional | a commitlint-style JSON file in the repository, empty for none; bound as `$FACTORY_CHECKS_COMMIT_POLICY` | `gates.py` (the gate runs `pipeline/checks/subject.py`) |
+| `checks.branch_pattern` | optional | a Python regex the whole branch name must match, empty for none; `$FACTORY_CHECKS_BRANCH_PATTERN` | `gates.py` (the gate runs `pipeline/checks/branch.py`) |
+| `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` | optional | a `KEY=VALUE` budgets file; the keys' common prefix (`PREFIX_LINES`, `PREFIX_FILES`, each with a `_<TYPE>` override); `type=branchprefix` words | `gates.py` (the gate runs `pipeline/checks/budget.py` and `pipeline/checks/size.py`) |
 | `checks.real_failure`, `checks.infrastructure` | required | two regexes (`grep -aP`) | `wait-merge.sh` |
 | `services.publisher` | required | the publisher's user unit; empty means none | `wait-merge.sh` |
 | `paths.links` | required | absolute folder: the linked scripts | `attest.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `release_gate.sh`, `ship.sh`, `wait-merge.sh` |
@@ -116,6 +119,26 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | the workflow `checks.workflow` with jobs named by `checks.red_job_prefix` | `next_red.sh` | a failed job stops new deliveries (exit 1); a missing key exits 2 |
 
 `ship.sh` runs under `set -euo pipefail` (line 9); only the `|| true` line above is unread.
+
+### The generic checks
+
+The checks every project's delivery needs are the factory's own commands, in `pipeline/checks/`: standard library and
+`git` only, no home, no network, each one small and run on its own or as a gate. They hold no project's name or rule;
+the rules are the project's data, in files and keys the profile names, bound into a gate's argv as `$FACTORY_PIPELINE`
+(the factory's `pipeline/` folder) and `$FACTORY_CHECKS_<KEY>`. A key left empty is never a pass: the subject and
+branch checks exit 2; the `budget` and `size` checks exit 1 (their data
+cannot be used). Exits: 0 pass; 1 a rule is broken (budget and size: also data that cannot be used); 2 subject and
+branch cannot run, budget cannot classify the change (no known type, or title and branch disagree: a push job may skip
+it), size was misused (an absent or bad option). A data file is read from the base commit (`--at $FACTORY_BASE_SHA`),
+so a change under review cannot loosen the rules that judge it. Each check's header says its options;
+`testdata/example-profile.toml` wires all of them as gates.
+
+| Command | Checks | Data |
+|---|---|---|
+| `pipeline/checks/subject.py` | a commit subject (`--message-file` for a commit-msg hook, `--header` per commit): type, scope, case, lengths; Merge and Revert headers pass | `checks.commit_policy` |
+| `pipeline/checks/branch.py` | the whole branch name (`--branch NAME` or `--current`) against one regex | `checks.branch_pattern` |
+| `pipeline/checks/budget.py` | selects the line or path budget (`--files`) for the title's change kind, the branch prefix agreeing | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` |
+| `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
 
 ### Hooks and CI
 

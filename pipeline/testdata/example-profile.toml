@@ -63,6 +63,11 @@ real_failure = '\[FAIL\]|^--- FAIL|^FAIL\b|panic:'  # log lines that mean a real
 infrastructure = 'runner has received a shutdown signal|lost communication'  # log lines that earn one rerun
 repair_env = "EXAMPLE_REPAIR_NEXT"             # the variable that lets a repair delivery start on a red branch
 repair_note = "next-red-repair.txt"            # under the delivery's folder: the red run it records
+commit_policy = ".commitlintrc.json"           # optional: the commit subject rules, read from the base commit by subject.py
+branch_pattern = '^(feature|fix|chore|docs)/[a-z0-9]+(-[a-z0-9]+)*(-[0-9]{8})?$'  # optional: the whole branch name must match
+budgets = ".env.ci"                            # optional: EXAMPLE_PR_MAX_LINES[_KIND] and EXAMPLE_PR_MAX_FILES[_KIND]
+budget_prefix = "EXAMPLE_PR_MAX"               # optional: the common prefix of those keys
+change_kinds = "feat=feature fix=fix chore=chore docs=docs"  # optional: title type and the branch prefix it needs
 
 [services]
 publisher = "example-admission.service"  # the admission publisher's user unit
@@ -263,3 +268,42 @@ argv = ["bash", "-c", '''c=$(mktemp -d) && python3 -B scripts/base_checkers.py c
 phase = "precheck"
 blocking = true
 output = "tail:4"
+
+# The generic delivery checks the factory owns (pipeline/checks/*.py), wired as gates a hook or a CI job runs through
+# `gates.py run --base`. $FACTORY_PIPELINE is the factory's pipeline folder; $FACTORY_CHECKS_* are the keys above. The
+# data files are read from the base commit (--at), so a change cannot loosen the rules that judge it. A CI job passes
+# the pull request's facts as `--var PR_TITLE=... --var PR_BRANCH=... --var HEAD_SHA=...`. Exits: 0 pass, 1 a rule is
+# broken, 2 subject/branch cannot run, budget cannot classify, size misused. An unset key is never a pass: exit 2 for
+# subject and branch, exit 1 for budget and size.
+[[gates]]
+name = "commit-subject"                # the commit-msg hook: the first line of the message
+argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/subject.py", "--config", "$FACTORY_CHECKS_COMMIT_POLICY",
+        "--at", "$FACTORY_BASE_SHA", "--message-file", "$FACTORY_MSGFILE"]
+phase = "commit-msg"
+blocking = true
+
+[[gates]]
+name = "commit-subjects"               # CI: every commit of the pull request
+argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/subject.py", "--config", "$FACTORY_CHECKS_COMMIT_POLICY",
+        "--at", "$FACTORY_BASE_SHA", "--header", "$FACTORY_SUBJECT"]
+phase = "ci"
+job = "pr-policy"
+each = "commit"
+blocking = true
+
+[[gates]]
+name = "branch-name"                   # CI: the source branch of the pull request
+argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/branch.py", "--pattern", "$FACTORY_CHECKS_BRANCH_PATTERN",
+        "--branch=$FACTORY_PR_BRANCH"]
+phase = "ci"
+job = "pr-policy"
+blocking = true
+
+[[gates]]
+name = "pr-size"                       # CI: the budgets for the title's kind (lines, then paths), then the measure
+argv = ["bash", "-c", '''lines=$(python3 -I "$0/budget.py" --policy "$1" --at "$2" --prefix "$3" --kinds "$4" --title "$5" --branch "$6") && files=$(python3 -I "$0/budget.py" --policy "$1" --at "$2" --prefix "$3" --kinds "$4" --title "$5" --branch "$6" --files) && python3 -I "$0/size.py" --base "$2" --head "$7" --max-lines "$lines" --max-files "$files"''',
+        "$FACTORY_PIPELINE/checks", "$FACTORY_CHECKS_BUDGETS", "$FACTORY_BASE_SHA", "$FACTORY_CHECKS_BUDGET_PREFIX",
+        "$FACTORY_CHECKS_CHANGE_KINDS", "$FACTORY_PR_TITLE", "$FACTORY_PR_BRANCH", "$FACTORY_HEAD_SHA"]
+phase = "ci"
+job = "pr-policy"
+blocking = true
