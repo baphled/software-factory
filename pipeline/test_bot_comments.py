@@ -1,5 +1,5 @@
-"""copilot_comments.sh against a stub gh: waits for Copilot's review of the exact head, prints its inline
-comments, and exits 3 (naming the head) when Copilot has not reviewed it in time. The script names no project: the
+"""bot_comments.sh against a stub gh: waits for the bot's review of the exact head, prints its inline
+comments, and exits 3 (naming the head) when the bot has not reviewed it in time. The script names no project: the
 repository is GH_REPO (owner/name), with no default; without it nothing is asked. Nothing here reaches GitHub."""
 import os
 import shutil
@@ -9,25 +9,26 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPT = os.path.join(HERE, 'copilot_comments.sh')
+SCRIPT = os.path.join(HERE, 'bot_comments.sh')
 REPO = 'example/blank'
 # The stub answers the reviews call with REVIEWS and the comments call with COMMENTS, and logs every call.
 GH = ('#!/bin/bash\necho "gh $*" >> "$STUB_DIR/calls.log"\n'
       'case "$*" in *"/reviews"*) printf "%s" "$REVIEWS";; *"/comments"*) printf "%s" "$COMMENTS";; esac\n')
 
 
-class CopilotCommentsTest(unittest.TestCase):
+class BotCommentsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix='copilot-comments-test.', dir='/tmp')
+        self.tmp = tempfile.mkdtemp(prefix='bot-comments-test.', dir='/tmp')
         self.addCleanup(shutil.rmtree, self.tmp)
         gh = os.path.join(self.tmp, 'gh')
         with open(gh, 'w') as handle:
             handle.write(GH)
         os.chmod(gh, os.stat(gh).st_mode | stat.S_IXUSR)
 
-    def run_script(self, reviews, comments='', wait='0', repo=REPO, bot='copilot'):
+    def run_script(self, reviews, comments='', wait='0', repo=REPO, bot='copilot', **extra):
         env = dict(os.environ, PATH=self.tmp + ':' + os.environ['PATH'], STUB_DIR=self.tmp, REVIEWS=reviews,
-                   COMMENTS=comments, COPILOT_POLL='1', GH_REPO=repo, BOT_REVIEWER=bot)
+                   COMMENTS=comments, BOT_POLL='1', GH_REPO=repo, BOT_REVIEWER=bot)
+        env.update(extra)
         return subprocess.run(['bash', SCRIPT, '554', 'abc123', wait], env=env, capture_output=True, text=True,
                               timeout=30)
 
@@ -47,10 +48,29 @@ class CopilotCommentsTest(unittest.TestCase):
     def test_no_review_of_the_head_names_the_head(self):
         self.assertIn('abc123', self.run_script('0').stdout)
 
+    def test_the_message_names_the_bot_the_profile_names(self):
+        self.assertEqual(self.run_script('0', bot='second-bot').stdout, 'SECOND-BOT HAS NOT REVIEWED abc123 after 0s\n')
+
+    def sleeps(self, **extra):
+        """The seconds the script sleeps between asks, read from a sleep stub, when it waits 2 s for a review."""
+        sleep = os.path.join(self.tmp, 'sleep')
+        with open(sleep, 'w') as handle:
+            handle.write('#!/bin/bash\necho "$1" >> "$STUB_DIR/sleeps.log"\n')
+        os.chmod(sleep, 0o755)
+        self.run_script('0', wait='2', **extra)
+        with open(os.path.join(self.tmp, 'sleeps.log')) as handle:
+            return handle.read().split()
+
+    def test_the_old_poll_name_still_reads_when_the_new_one_is_not_set(self):
+        self.assertEqual(self.sleeps(BOT_POLL='', COPILOT_POLL='2'), ['2'])
+
+    def test_the_new_poll_name_wins_over_the_old_name(self):
+        self.assertEqual(self.sleeps(BOT_POLL='1', COPILOT_POLL='2'), ['1', '1'])
+
     def test_without_a_repository_nothing_is_asked(self):
         result = self.run_script('1', repo='')
         self.assertEqual((result.returncode, result.stdout), (1, ''))
-        self.assertIn('usage: GH_REPO=owner/name BOT_REVIEWER=login copilot_comments.sh PR HEAD [WAIT_SECONDS]', result.stderr)
+        self.assertIn('usage: GH_REPO=owner/name BOT_REVIEWER=login bot_comments.sh PR HEAD [WAIT_SECONDS]', result.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'calls.log')))
 
     def test_the_bot_asked_about_is_the_one_named(self):

@@ -121,11 +121,11 @@ if [[ -z $named || $named == "$default" ]]; then
 fi
 mkdir -p "$DEST"
 refused=0
-for src in "$SRC"/*.sh "$SRC"/*.py; do
-  name=$(basename "$src")
-  case $name in test_*|install.sh) continue;; esac
-  target=$DEST/$name
-  if [[ -L $target && $(readlink "$target") == "$src" ]]; then echo "ok        $name"; continue; fi
+# Old names that still link to a script's new one, for callers that name the old path (job bot-review-naming).
+compat_old=(copilot_comments.sh); compat_new=(bot_comments.sh)
+link_one() {  # link_one NAME SRCFILE : link DEST/NAME to SRCFILE as the rules above say
+  local name=$1 src=$2 target=$DEST/$1
+  if [[ -L $target && $(readlink "$target") == "$src" ]]; then echo "ok        $name"; return 0; fi
   if [[ -e $target || -L $target ]]; then
     if [[ -f $target && ! -L $target ]] && cmp -s "$src" "$target"; then
       :
@@ -133,10 +133,18 @@ for src in "$SRC"/*.sh "$SRC"/*.py; do
       :  # --force: the link below replaces it; no copy is kept
     else
       echo "REFUSED   $name: $target exists and is neither the expected symlink nor identical to the repo copy (use --force)" >&2
-      refused=1; continue
+      refused=1; return 0
     fi
   fi
   ln -sfn -- "$src" "$target"
   echo "linked    $name"
+}
+for src in "$SRC"/*.sh "$SRC"/*.py; do
+  name=$(basename "$src")
+  case $name in test_*|install.sh) continue;; esac
+  link_one "$name" "$src"
+  for i in "${!compat_new[@]}"; do
+    [[ $name == "${compat_new[$i]}" ]] && link_one "${compat_old[$i]}" "$src"
+  done
 done
 [[ $refused == 0 ]] || { echo "install: some targets were refused; nothing was overwritten for them" >&2; exit 1; }

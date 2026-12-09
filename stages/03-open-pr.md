@@ -17,9 +17,9 @@ reviewer needs in one prompt file. Command: `pipeline/open-pr.sh KEY WORKTREE TI
   (the agent when none is given), `FACTORY_REVIEW_REVIEW_MODEL`, `FACTORY_REVIEW_REVIEW_TIMEOUT`,
   `FACTORY_REVIEW_THINKING` (`pi-review.sh`), `FACTORY_REVIEW_BOT_REVIEWER` (the bot whose review is waited for;
   empty: none, and the comments file says so).
-- Environment: `COPILOT_WAIT` (120 s here; the bot not reviewing in time is no failure), `REVIEW_MODEL` (above
-  both models). `REVIEW_TIMEOUT` is not an input: `open-pr.sh` sets it to `review.review_timeout` itself (it is
-  `pi-review.sh`'s variable).
+- Environment: `BOT_WAIT` (120 s here; the old `COPILOT_WAIT` still reads; the bot not reviewing in time is no failure),
+  `REVIEW_MODEL` (above both models). `REVIEW_TIMEOUT` is not an input: `open-pr.sh` sets it to
+  `review.review_timeout` itself (it is `pi-review.sh`'s variable).
 
 Do NOT load: the profile's prompt texts and the agent definition's body (the script assembles the prompt), other
 pull requests' files, `.factory`.
@@ -28,13 +28,13 @@ pull requests' files, `.factory`.
 1. Loads the profile; refuses unless the branch is pushed at `HEAD` and the tree is clean (exit 1, no review).
 2. `gh pr create --base <integration branch> --body-file $W/$K-body.md` when there is no pull request yet; `N` is
    its number.
-3. The diff `$W/$K.patch`; Copilot's comments `$W/$K-copilot.txt` (`copilot_comments.sh`).
+3. The diff `$W/$K.patch`; the bot reviewer's comments `$W/$K-bot.txt` (`bot_comments.sh`).
 4. Builds the prompt `$W/$K-review.txt`: the profile's texts, a scope line, the task file, the bot's comments.
 5. A new session id `$W/$K.sid`, the number `$W/$K.num`; `pi-review.sh AGENT WORKTREE $W/$K-review.txt SID`
    starts in the background, its output in `$W/$K-review.out`. Prints `PR #N AGENT review started HH:MM:SS at HEAD`.
 
 ## Outputs
-- The pull request; in `W`: `$K.patch`, `$K-copilot.txt`, `$K-review.txt`, `$K.sid`, `$K.num`, `$K-review.out`.
+- The pull request; in `W`: `$K.patch`, `$K-bot.txt`, `$K-review.txt`, `$K.sid`, `$K.num`, `$K-review.out`.
 
 ## Check
 `$K-review.out` holds the reply: `APPROVE` or `REJECT` first, then findings with file:line and evidence. A REJECT
