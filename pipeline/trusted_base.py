@@ -6,17 +6,23 @@ from one commit: `base` is the commit id in $FACTORY_BASE_SHA (--base), which mu
 of HEAD; `tip` is refs/remotes/<remote>/<integration branch>, resolved here, never fetched. Why a copy: a change must
 not be able to rewrite the checker that judges it.
 
-How the copy is made, and why: `git ls-tree -rzl --full-tree` lists the paths at the commit, then each blob is read
-with `git cat-file blob`. `git archive` is not used: it applies .gitattributes (export-subst rewrites a file's
-bytes, export-ignore drops it) and $GIT_DIR/info/attributes, and no option turns that off for a tree; a blob read
-applies no attribute, filter or end-of-line rule, so the copy is the committed bytes. Every git call has
-GIT_NO_REPLACE_OBJECTS=1 and none inherits a GIT_* variable, so a refs/replace entry changes neither the ancestry
-check nor a byte of the copy. A path must be a plain relative one (no `..`, no `.git`, no glob or pathspec magic;
-git gets --literal-pathspecs too); every entry found must be one of the paths or under one; each must be a regular
-file (mode 100644 or 100755: no symlink, no gitlink); at most MAX_FILES files of at most MAX_FILE bytes, MAX_TOTAL in
-all. Files are made new (O_EXCL, O_NOFOLLOW) in a folder only the user can enter (0700) that mkdtemp made; nothing is
-ever written outside it. A path the commit lacks, or any other failure, raises Refused: the caller stops and
-never falls back to the working tree.
+How the copy is made, and why: git objects are read raw and every one is hash-verified. The commit, each tree from the
+root down every trusted path and each blob is read with `git cat-file <type> <id>`, and its id is recomputed from
+b'<type> <len>\\0' + the bytes (sha1, or sha256 when the repository's object format says so); a mismatch is a refusal.
+git does not check a hash when it reads a loose object or a pack entry, so a change with write access to .git (a test
+run by an earlier gate has it) could otherwise rewrite the checker's objects under their ids. Trees are parsed here
+(their binary form is simple) rather than listed with `ls-tree`, which would trust a tree before its hash is known.
+`git archive` is not used: it applies .gitattributes (export-subst rewrites a file's bytes, export-ignore drops it)
+and $GIT_DIR/info/attributes, and no option turns that off for a tree; a blob read applies no attribute, filter or
+end-of-line rule, so the copy is the committed bytes. Every git call has GIT_NO_REPLACE_OBJECTS=1 and none inherits a
+GIT_* variable, so a refs/replace entry changes neither the ancestry check nor a byte of the copy. A path must be a
+plain relative one (no `..`, no `.git`, no glob or pathspec magic); every entry must be a regular file (mode 100644 or
+100755: no symlink, no gitlink); at most MAX_FILES files of at most MAX_FILE bytes, MAX_TOTAL in all. Files are made
+new (O_EXCL, O_NOFOLLOW) in a folder only the user can enter (0700) that mkdtemp made; nothing is ever written outside
+it. A path the commit lacks, or any other failure, raises Refused: the caller stops and never falls back to the
+working tree. gates.py makes every trusted copy of the run before its first gate executes and holds them to the end.
+(The ancestry check of `base` uses git's own commit walk and is not hash-verified; it guards a mistake, the copied
+objects are what is trusted.)
 
 The gate then runs with that folder as its working directory and the environment of the caller minus every GIT_*,
 PYTHONPATH and PYTHONHOME, plus GIT_DIR (the change's repository, so the checker reads the change's objects),
@@ -25,6 +31,8 @@ removed on every exit: a pass, a failure, a refusal, an exception, SIGTERM, SIGI
 Standard library and git only.
 """
 import contextlib
+import functools
+import hashlib
 import os
 import re
 import shutil
@@ -34,6 +42,7 @@ import subprocess
 import tempfile
 
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
+FORMATS = {'sha1': 40, 'sha256': 64}
 REGULAR = {b'100644': 0o600, b'100755': 0o700}
 MAX_FILES, MAX_FILE, MAX_TOTAL = 1000, 4 << 20, 32 << 20
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -103,39 +112,111 @@ def resolve(worktree, origin, bound):
     raise Refused('trusted_from is %r: expected base or tip' % (origin,))
 
 
+@functools.lru_cache(maxsize=None)
+def object_format(worktree):
+    """(hash name, hex length) of the repository's object format: sha1 (40) or sha256 (64)."""
+    status, out = git(worktree, 'rev-parse', '--show-object-format')
+    name = out.decode('ascii', 'replace').strip()
+    if status or name not in FORMATS:
+        raise Refused('unknown object format %r' % name)
+    return name, FORMATS[name]
+
+
+def verified(worktree, kind, oid, size_limit=None, what=None):
+    """The raw bytes of object `oid`, which must be a `kind` (commit, tree or blob) whose hash is `oid`. git does not
+    check a hash when it reads (a loose file or a pack entry a change rewrote reads as if genuine), so the id is
+    recomputed here from b'<kind> <len>\0' + the bytes; a mismatch is a refusal. A size is asked first, to bound the
+    read, and is not trusted: the length of the bytes and their hash are."""
+    name, width = object_format(worktree)
+    if not re.fullmatch('[0-9a-f]{%d}' % width, oid):
+        raise Refused('%s is not a %s object id' % (oid, name))
+    if size_limit is not None:
+        status, out = git(worktree, 'cat-file', '-s', oid)
+        if status or not out.strip().isdigit() or int(out) > size_limit:
+            raise Refused('%s is over the size bound of %d (or unreadable)' % (what or oid, size_limit))
+    status, data = git(worktree, 'cat-file', kind, oid)
+    if status:
+        raise Refused('cannot read %s %s' % (kind, oid))
+    if size_limit is not None and len(data) > size_limit:
+        raise Refused('%s is over the size bound of %d' % (what or oid, size_limit))
+    if hashlib.new(name, b'%s %d\0' % (kind.encode(), len(data)) + data).hexdigest() != oid:
+        raise Refused('%s %s fails its hash: the object was altered' % (kind, oid))
+    return data
+
+
+def tree_rows(raw, width):
+    """[(mode, name, id)] of a tree object's binary form: `<mode> <name>\0<raw id>` repeated."""
+    rows, at, size = [], 0, width // 2
+    while at < len(raw):
+        space, nul = raw.find(b' ', at), raw.find(b'\0', at)
+        if space < 0 or nul < space or nul + 1 + size > len(raw):
+            raise Refused('a tree object is malformed')
+        try:
+            name = raw[space + 1:nul].decode('utf-8')
+        except UnicodeDecodeError:
+            raise Refused('a trusted path is not UTF-8: %r' % raw[space + 1:nul][:80]) from None
+        rows.append((raw[at:space], name, raw[nul + 1:nul + 1 + size].hex()))
+        at = nul + 1 + size
+    return rows
+
+
 def entries(worktree, commit, paths):
-    """{path: (mode bits, blob id, size)} of every file at the commit under `paths`, each refusal naming the path."""
+    """{path: (mode bits, blob id, size)} of every file at the commit under `paths`, each refusal naming the path.
+    The walk is ours, not `ls-tree`: the commit, every tree from the root down each path and every tree below it is
+    read raw and hash-verified (verified()), so each id followed is one the verified parent names."""
     if not (isinstance(paths, list) and paths and all(safe_path(path) for path in paths)):
         raise Refused('trusted is not a non-empty list of plain relative paths')
-    status, out = git(worktree, 'ls-tree', '-rzl', '--full-tree', commit, '--', *paths)
-    if status:
-        raise Refused('cannot list %s at %s' % (', '.join(paths), commit))
-    found, total = {}, 0
-    for row in filter(None, out.split(b'\0')):
-        head, tab, raw = row.partition(b'\t')
-        fields = head.split()
-        try:
-            name = raw.decode('utf-8')
-        except UnicodeDecodeError:
-            raise Refused('a trusted path is not UTF-8: %r' % raw[:80]) from None
-        if not tab or len(fields) != 4 or not safe_path(name):
-            raise Refused('an unexpected entry in the trusted tree: %r' % name[:80])
-        mode, kind, oid, size = fields
-        if mode not in REGULAR or kind != b'blob':
+    width = object_format(worktree)[1]
+    head = verified(worktree, 'commit', commit).split(b'\n', 1)[0]
+    if not head.startswith(b'tree ') or not re.fullmatch(b'[0-9a-f]{%d}' % width, head[5:]):
+        raise Refused('commit %s has no tree' % commit)
+    root = head[5:].decode('ascii')
+    found, total = {}, [0]
+    trees = {}
+
+    def rows_of(oid):
+        if oid not in trees:
+            trees[oid] = tree_rows(verified(worktree, 'tree', oid), width)
+        return trees[oid]
+
+    def add(name, mode, oid):
+        if mode not in REGULAR:
             raise Refused('%s is not a regular file at %s (mode %s): symlinks and submodules are refused' % (
                 name, commit[:12], mode.decode('ascii', 'replace')))
-        if not any(name == path or name.startswith(path + '/') for path in paths):
-            raise Refused('git listed %s, which is not under a trusted path' % name)
-        size = int(size)
-        if size > MAX_FILE:
-            raise Refused('%s is %d bytes: over the size bound of %d' % (name, size, MAX_FILE))
-        total += size if name not in found else 0
-        found[name] = (REGULAR[mode], oid.decode('ascii'), size)
-        if len(found) > MAX_FILES or total > MAX_TOTAL:
+        if name not in found:
+            data = verified(worktree, 'blob', oid, MAX_FILE, name)
+            total[0] += len(data)
+            found[name] = (REGULAR[mode], oid, data)
+        if len(found) > MAX_FILES or total[0] > MAX_TOTAL:
             raise Refused('the trusted paths hold over %d files or %d bytes' % (MAX_FILES, MAX_TOTAL))
+
+    def every(prefix, oid):
+        for mode, name, child in rows_of(oid):
+            full = prefix + '/' + name
+            if not safe_path(full):
+                raise Refused('an unexpected entry in the trusted tree: %r' % full[:80])
+            if mode == b'40000':
+                every(full, child)
+            else:
+                add(full, mode, child)
+
     for path in paths:
-        if not any(name == path or name.startswith(path + '/') for name in found):
-            raise Refused('trusted path %s is not in %s' % (path, commit))
+        tree, parts = root, path.split('/')
+        for depth, part in enumerate(parts):
+            row = [r for r in rows_of(tree) if r[1] == part]
+            if not row:
+                raise Refused('trusted path %s is not in %s' % (path, commit))
+            mode, _name, oid = row[0]
+            last = depth == len(parts) - 1
+            if mode == b'40000':
+                if last:
+                    every(path, oid)
+                tree = oid
+            elif last:
+                add(path, mode, oid)
+            else:
+                raise Refused('%s: %s is not a directory at %s (mode %s)' % (
+                    path, '/'.join(parts[:depth + 1]), commit[:12], mode.decode('ascii', 'replace')))
     return found
 
 
@@ -154,27 +235,28 @@ def write(dest, name, mode, data):
 
 def materialise(worktree, commit, paths, dest):
     """Write every file under `paths` at `commit` into dest, or raise Refused (what was written stays for the caller
-    to remove)."""
-    for name, (mode, oid, size) in entries(worktree, commit, paths).items():
-        status, data = git(worktree, 'cat-file', 'blob', oid)
-        if status or len(data) != size:
-            raise Refused('cannot read %s (%s)' % (name, oid))
+    to remove). Every object read was hash-verified (entries)."""
+    for name, (mode, _oid, data) in entries(worktree, commit, paths).items():
         try:
             write(dest, name, mode, data)
         except OSError as error:
             raise Refused('cannot write %s: %s' % (name, error.strerror or error)) from None
 
 
-def remove(path):
-    """Delete the folder whatever the checker did to it (a mode of 000 on a folder it made, say); links not followed."""
-    for here, folders, _files in os.walk(path):
-        for folder in folders:
-            full = os.path.join(here, folder)
-            if not os.path.islink(full):
-                with contextlib.suppress(OSError):
-                    os.chmod(full, 0o700)
+def open_up(folder):
+    """chmod u+rwx on `folder` and every real folder under it, top down, so a 000 one the checker made can be listed;
+    links are not followed."""
     with contextlib.suppress(OSError):
-        os.chmod(path, 0o700)
+        os.chmod(folder, 0o700)
+    with contextlib.suppress(OSError), os.scandir(folder) as found:
+        for entry in list(found):
+            if entry.is_dir(follow_symlinks=False):
+                open_up(entry.path)
+
+
+def remove(path):
+    """Delete the folder whatever the checker did to it (a mode of 000 on the folder or one it made, say)."""
+    open_up(path)
     shutil.rmtree(path)
 
 

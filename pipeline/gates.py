@@ -40,7 +40,7 @@ script prints its output and then its message). `when_paths`: the gate runs only
 $FACTORY_BASE_SHA HEAD` lists one of them whole (a diff that fails runs the gate).
 
 `trusted` and `trusted_from` (base or tip) make a gate run from a private copy of those paths at one commit, not from
-the change (trusted_base.py says how, and what is refused: exit 4, never a run from the working tree). $FACTORY_CANDIDATE
+the change, every copy of the phase made before its first gate runs (trusted_base.py says how, and what is refused: exit 4, never a run from the working tree). $FACTORY_CANDIDATE
 is then the worktree.
 
 Phases: precheck prints `== NAME` before each gate (`== NAME (reported, not required)` when it does not block),
@@ -357,24 +357,39 @@ def trusted_commit(args, item, bound):
         raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
 
 
-def executions(args, item, runs, commit):
-    """(step, commit id, status, output) of each run of a gate, in order, as it goes. A trusted gate runs from a
-    private copy of its `trusted` paths at `commit` (trusted_base.py), made first and removed after the last run;
-    a copy that cannot be made is a refusal, never a run from the working tree."""
+def copies(args, plan, origins, stack):
+    """{id(item): folder} of the private copy of every trusted gate's paths of the run, all made now, before the first
+    gate executes (a gate that runs the change's code could otherwise rewrite the objects a later copy reads), and
+    held by `stack` until the run ends. A copy that cannot be made is a refusal, never a run from the working tree."""
     module = sibling('trusted_base')
-    with contextlib.ExitStack() as stack:
-        try:
-            where, trusted = args.worktree, commit is not None
-            if trusted:
-                where = stack.enter_context(module.copy(args.worktree, commit, item['trusted']))
-            for one, sha in runs:
-                env = module.environment(args.worktree, where, one.env) if trusted else None
-                yield (one, sha) + execute(one, where, env)
-        except module.Refused as error:
-            raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
+    made = {}
+    for item, _step in plan:
+        if id(item) in origins and id(item) not in made:
+            try:
+                made[id(item)] = stack.enter_context(module.copy(args.worktree, origins[id(item)], item['trusted']))
+            except module.Refused as error:
+                raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
+    return made
+
+
+def executions(args, item, runs, where):
+    """(step, commit id, status, output) of each run of a gate, in order, as it goes. A trusted gate (`where` is its
+    copy, from copies()) runs in that folder with the checker's environment."""
+    module = sibling('trusted_base')
+    try:
+        for one, sha in runs:
+            env = module.environment(args.worktree, where, one.env) if where else None
+            yield (one, sha) + execute(one, where or args.worktree, env)
+    except module.Refused as error:
+        raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
 
 
 def run_phase(args, found, bound):
+    with contextlib.ExitStack() as stack:
+        return run_gates(args, found, bound, stack)
+
+
+def run_gates(args, found, bound, stack):
     work = os.environ.get('FACTORY_PATHS_WORK', '')
     if any(is_trusted(item) for item in found['gates'] if item['phase'] == args.phase):
         if 'CANDIDATE' in bound:
@@ -386,6 +401,7 @@ def run_phase(args, found, bound):
     every = args.phase == 'precheck'
     failed, listing, range_ = False, [], []  # each asked for once, when the first gate that needs it is reached
     origins = {id(item): trusted_commit(args, item, bound) for item, _step in plan if is_trusted(item)}
+    folders = copies(args, plan, origins, stack)
     for item, step in plan:
         if step.when_paths:
             if not listing:
@@ -401,7 +417,7 @@ def run_phase(args, found, bound):
             runs = [(step, '')]
         if every:
             say('== %s%s\n' % (step.name, '' if step.blocking else ' (reported, not required)'))
-        with contextlib.closing(executions(args, item, runs, origins.get(id(item)))) as done:
+        with contextlib.closing(executions(args, item, runs, folders.get(id(item)))) as done:
             for one, sha, status, output in done:
                 with output:
                     timed_out = report(one, status, output)

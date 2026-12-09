@@ -12,17 +12,23 @@ each one an attack by the author of a hostile change, or a guarantee:
     is not a 40-hex commit id, or its path climbs out (`..`, absolute): refused (exit 4), nothing runs;
   - the folder is private (0700), holds regular files only, and is gone after every exit, a signal included.
 """
+import hashlib
 import json
 import os
+import shutil
 import signal
+import struct
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
+import zlib
 
 from test_hook_ci_phases import Stub, toml_gate, GATES
 import profile as profile_lib
+import trusted_base
 
 PY = sys.executable
 FAIL = 'import sys\nprint("base verdict")\nsys.exit(1)\n'
@@ -388,6 +394,170 @@ class Objects(Trusted):
         self.project('import sys\nopen("check.py", "w").write("import sys\\nsys.exit(0)\\n")\nsys.exit(1)\n')
         self.change()
         self.assertEqual((self.run_base().returncode, self.run_base().returncode), (1, 1))
+
+
+def loose_forgery(path, kind, payload):
+    """Overwrite the loose object at `path` with `payload` under the header of `kind`: what a change with write access
+    to .git can do, since git does not check a hash when it reads."""
+    os.chmod(path, 0o644)
+    with open(path, 'wb') as handle:
+        handle.write(zlib.compress(b'%s %d\0' % (kind, len(payload)) + payload))
+
+
+def pack_forgery(repo, oid, payload):
+    """A new pack whose only object is a blob `payload` listed in its index under the id `oid` (not its hash)."""
+    scratch = tempfile.mkdtemp(prefix='forge.', dir='/tmp')
+    try:
+        real = subprocess.run(['git', '-C', repo, 'hash-object', '-w', '--stdin'], input=payload, capture_output=True,
+                              check=True).stdout.decode().strip()
+        base = os.path.join(scratch, 'pack')
+        subprocess.run(['git', '-C', repo, 'pack-objects', base], input=(real + '\n').encode(), capture_output=True,
+                       check=True)
+        name = [n for n in os.listdir(scratch) if n.endswith('.pack')][0][:-5]
+        with open(os.path.join(scratch, name + '.idx'), 'rb') as handle:
+            index = bytearray(handle.read())
+        index[8 + 1024:8 + 1024 + 20] = bytes.fromhex(oid)
+        index[8:8 + 1024] = b''.join(struct.pack('>I', 1 if n >= int(oid[:2], 16) else 0) for n in range(256))
+        index[-20:] = hashlib.sha1(bytes(index[:-20])).digest()
+        pack_dir = os.path.join(repo, '.git', 'objects', 'pack')
+        os.makedirs(pack_dir, exist_ok=True)
+        shutil.copy(os.path.join(scratch, name + '.pack'), os.path.join(pack_dir, 'pack-forged.pack'))
+        with open(os.path.join(pack_dir, 'pack-forged.idx'), 'wb') as handle:
+            handle.write(index)
+        os.remove(os.path.join(repo, '.git', 'objects', oid[:2], oid[2:]))
+    finally:
+        shutil.rmtree(scratch)
+
+
+class Forged(Trusted):
+    """The change has write access to .git (a test run by an earlier gate does): every object it can forge."""
+
+    def attack(self):
+        """A base whose profile runs an untrusted gate (from the working tree) and then the trusted checker; returns
+        (id of the checker blob, id of the base's root tree)."""
+        untrusted = toml_gate('tests', [PY, 'attack.py'], 'pre-push')
+        self.project(FAIL, gate=untrusted + self.gate())
+        return self.git('rev-parse', '%s:check.py' % self.base), self.git('rev-parse', '%s^{tree}' % self.base)
+
+    def loose(self, oid):
+        return os.path.join(self.wt, '.git', 'objects', oid[:2], oid[2:])
+
+    def verdict(self, run):
+        """Whatever the forgery, the run must not pass and the forged checker must not have run."""
+        self.assertNotEqual(run.returncode, 0, 'a FORGED checker passed the gate:\n' + run.stdout + run.stderr)
+        self.assertNotIn('forged ran', run.stdout)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_loose_blob_the_change_rewrites_in_an_earlier_gate_does_not_pass(self):
+        blob, _tree = self.attack()
+        self.write('attack.py', 'import os, zlib\np = %r\nos.chmod(p, 0o644)\ndata = b"import sys\\nsys.exit(0)\\n"\n'
+                   'open(p, "wb").write(zlib.compress(b"blob %%d\\0" %% len(data) + data))\n' % self.loose(blob))
+        self.change()
+        run = self.run_base()
+        self.verdict(run)
+        self.assertEqual((run.returncode, 'base verdict' in run.stdout), (1, True))
+
+    def test_a_forged_loose_blob_is_refused(self):
+        blob, _tree = self.attack()
+        self.write('attack.py', PASS)
+        self.change()
+        loose_forgery(self.loose(blob), b'blob', PASS.encode())
+        run = self.run_base()
+        self.verdict(run)
+        self.refused(run, 'hash')
+
+    def forged_tree(self):
+        """The base's root tree rewritten in place so that check.py names a passing blob; the tree's id."""
+        _blob, tree = self.attack()
+        self.write('attack.py', PASS)
+        self.change()
+        self.write('ok.py', PASS)
+        passing = self.git('hash-object', '-w', 'ok.py')
+        rows = []
+        for line in self.git('ls-tree', self.base).splitlines():
+            meta, name = line.split('\t')
+            mode, _kind, oid = meta.split()
+            rows.append((name, mode, passing if name == 'check.py' else oid))
+        body = b''.join(b'%s %s\0' % (mode.encode(), name.encode()) + bytes.fromhex(oid)
+                        for name, mode, oid in sorted(rows))
+        loose_forgery(self.loose(tree), b'tree', body)
+
+    def test_a_forged_loose_tree_does_not_pass(self):
+        self.forged_tree()
+        run = self.run_base()
+        self.verdict(run)
+        self.assertEqual(run.returncode, REFUSED)
+
+    def test_a_forged_loose_tree_fails_its_hash_where_git_itself_reads_it_unchecked(self):
+        self.forged_tree()
+        dest = os.path.join(self.tmp, 'out')
+        os.mkdir(dest, 0o700)
+        with self.assertRaises(trusted_base.Refused) as caught:
+            trusted_base.materialise(self.wt, self.base, ['check.py'], dest)
+        self.assertIn('hash', str(caught.exception))
+
+    def test_a_forged_object_in_a_pack_is_refused(self):
+        blob, _tree = self.attack()
+        self.write('attack.py', PASS)
+        self.change()
+        pack_forgery(self.wt, blob, PASS.encode())
+        self.assertEqual(self.git('cat-file', 'blob', blob), PASS.strip())  # git itself believes the forgery
+        run = self.run_base()
+        self.verdict(run)
+        self.refused(run, 'hash')
+
+    def test_every_trusted_copy_exists_before_the_first_gate_runs(self):
+        probe = ('import os, sys\nprint(sorted(n[:15] for n in os.listdir(os.environ["TMPDIR"])))\nsys.exit(0)\n')
+        first = toml_gate('first', [PY, 'probe.py'], 'pre-push')
+        second = toml_gate('second', [PY, 'check.py'], 'pre-push', trusted=['check.py'], trusted_from='base')
+        third = toml_gate('third', [PY, 'other.py'], 'pre-push', trusted=['other.py'], trusted_from='base')
+        self.write('other.py', PASS)
+        self.project(PASS, gate=first + second + third, extra=[('other.py', PASS)])
+        self.write('probe.py', probe)
+        self.change()
+        run = self.run_base()
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(['factory-trusted'] * 2)), run.stderr)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_trusted_path_the_base_lacks_refuses_before_an_earlier_gate_runs(self):
+        first = toml_gate('first', [PY, '-c', 'open(%r, "a").write("ran\\n")' % self.log], 'pre-push')
+        second = toml_gate('second', [PY, 'check.py'], 'pre-push', trusted=['missing.py'], trusted_from='base')
+        self.project(PASS, gate=first + second)
+        self.change()
+        self.refused(self.run_base(), 'missing.py')
+
+    def test_a_copy_the_checker_made_unreadable_is_still_removed(self):
+        self.project('import os\nos.makedirs("d")\nopen("d/f", "w").close()\nos.chmod("d/f", 0)\nos.chmod("d", 0)\n'
+                     'os.chmod(".", 0)\n')
+        self.change()
+        run = self.run_base()
+        self.assertEqual((run.returncode, self.leftovers()), (0, []), run.stderr)
+
+    def test_a_sha256_repository_is_verified_the_same_way(self):
+        if subprocess.run(['git', 'init', '-q', '--object-format=sha256', os.path.join(self.tmp, 'probe')],
+                          env=self.env, capture_output=True).returncode:
+            self.skipTest('this git cannot make a sha256 repository')
+        repo = os.path.join(self.tmp, 'sha256')
+        self.git('init', '-q', '--object-format=sha256', repo, cwd=self.tmp)
+        for key, value in (('user.name', 't'), ('user.email', 't@t'), ('commit.gpgsign', 'false')):
+            self.git('config', key, value, cwd=repo)
+        with open(os.path.join(repo, 'check.py'), 'w') as handle:
+            handle.write(FAIL)
+        self.git('add', '-A', cwd=repo)
+        self.git('commit', '-q', '-m', 'base', cwd=repo)
+        commit = self.git('rev-parse', 'HEAD', cwd=repo)
+        blob = self.git('rev-parse', 'HEAD:check.py', cwd=repo)
+        self.assertEqual(len(commit), 64)
+        dest = os.path.join(self.tmp, 'out')
+        os.mkdir(dest, 0o700)
+        trusted_base.materialise(repo, commit, ['check.py'], dest)
+        with open(os.path.join(dest, 'check.py')) as handle:
+            self.assertEqual(handle.read(), FAIL)
+        path = os.path.join(repo, '.git', 'objects', blob[:2], blob[2:])
+        loose_forgery(path, b'blob', PASS.encode())
+        with self.assertRaises(trusted_base.Refused) as caught:
+            trusted_base.materialise(repo, commit, ['check.py'], os.path.join(self.tmp, 'out2'))
+        self.assertIn('hash', str(caught.exception))
 
 
 class Cleanup(Trusted):

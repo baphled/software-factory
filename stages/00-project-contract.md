@@ -146,16 +146,31 @@ A gate that sets `trusted` and `trusted_from` runs its checker from a commit the
 a change cannot rewrite the gate that judges it. `trusted_base.py` (called by `gates.py`) holds the rules.
 - `base` is `$FACTORY_BASE_SHA` (`--base`): a 40-hex commit id, never a name, an abbreviation or a tag, and an ancestor
   of `HEAD`. `tip` is `refs/remotes/<remote>/<integration_branch>` as the profile names them, read and never fetched.
-- Before any gate of the run starts the commit is resolved; each trusted gate's paths are then copied from that commit
-  into a new private folder (mode 0700, from `mkdtemp`). The copy reads git objects with `ls-tree -z` and `cat-file`,
-  not `git archive`, which applies `.gitattributes`: `export-subst` would rewrite the checker's bytes and
-  `export-ignore` would drop it. Replacement refs are off for every git call, and no `GIT_*` variable is inherited.
+- Before the first gate of the phase starts, every trusted gate's commit is resolved and every trusted gate's paths are
+  copied from it into a new private folder (mode 0700, from `mkdtemp`); the folders are held until the run ends. A gate
+  that runs the change's code (`make test`, say) therefore cannot rewrite a checker a later gate has yet to copy.
+- Every git object read is hash-verified: the commit, each tree from the root down and each blob are read raw with
+  `cat-file`, and the id is recomputed from `<type> <length>`, a NUL and the bytes (sha1; sha256 in a sha256
+  repository, though `--base` is still a 40-hex id in this release). git does not check a hash when it reads, so a
+  change with write access to `.git` could otherwise rewrite a loose object or add a pack that answers to the same id.
+  A mismatch is a refusal. Trees are parsed by `trusted_base.py`, not listed by `ls-tree`, so none is believed before
+  its hash is known. `git archive` is not used: it applies `.gitattributes` (`export-subst` rewrites the checker's
+  bytes, `export-ignore` drops it). Replacement refs are off for every git call and no `GIT_*` variable is inherited.
 - Refused (exit 4, nothing runs, no fallback to the working tree): a path the commit lacks, a symlink, a submodule or
   any other non-regular entry, more than 1000 files, a file over 4 MiB or 32 MiB in all, a path with `..`, a leading
   `/` or `-`, `.git`, a glob or pathspec magic, a base that is not an ancestor, a worktree that is not a repository.
 - The gate's argv runs in the copy. It sees `$FACTORY_CANDIDATE` (the change's worktree) and `GIT_DIR` (the change's
   repository) with `GIT_WORK_TREE` set to the copy, so it reads the change's objects but runs the base's code. The
   folder is removed after the gate however it ends (`SIGKILL` excepted).
+- `GIT_INDEX_FILE` is stripped, on purpose: git's temporary index (under `git commit -a` or `git commit <paths>`) would
+  make a checker's `git add` or `git diff --cached` act on an index that is not the checker's own copy, and a checker
+  must not write the change's index. The result is that a trusted `pre-commit` gate reading the index reads the
+  repository's real index, not the temporary one a partial commit builds; it should read content through
+  `$FACTORY_CANDIDATE` or `git diff HEAD`, not assume `--cached` is what will be committed.
+- `GIT_WORK_TREE` is the copy, which has no `.gitattributes`, so the change's own attributes still apply to what a
+  checker reads from the repository: a `-diff` attribute makes `git diff` print "Binary files differ". A checker that
+  reads diffs should pass `--text` (or `git -c core.attributesFile=/dev/null` and its own handling) and not trust the
+  default.
 
 ## Check
 `profile.py check --file factory.toml` exits 0, and `python3 -B -m unittest discover -s pipeline -p 'test_*.py'`
