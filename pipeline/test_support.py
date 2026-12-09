@@ -78,7 +78,7 @@ case "$1 $2" in
       */reviews) echo "${GH_COPILOT_REVIEWS:-0}";;
       */comments) printf '%s' "${GH_COPILOT_COMMENTS:-}";;
     esac;;
-  "pr checks"*) printf 'Lint & Format\tpass\nTest (ubuntu-latest)\tpass\nBuild\tpass\n';;
+  "pr checks"*) printf '%b' "${GH_CHECKS-Lint & Format\tpass\nTest (ubuntu-latest)\tpass\nBuild\tpass\n}";;
   "pr create") echo "${GH_PR_URL:-https://github.com/example/project/pull/${GH_PR_NUMBER:-7}}";;
   "pr edit") ;;
   "pr view")
@@ -109,8 +109,7 @@ esac
 exit 0
 '''
 LINT = r'''#!/bin/bash
-# Stub golangci-lint. It prints "0 issues.": ship.sh's lint line is a set -e pipeline that ends in grep, which
-# stops the script unless some line matches.
+# Stub golangci-lint. It prints "0 issues.", the line the example profile's lint gates keep.
 NAME=golangci-lint
 ''' + LOG + r'''printf '%s %s (GOTOOLCHAIN=%s)\n' "$NAME" "$*" "${GOTOOLCHAIN:-unset}" >> "$STUB_LOG"
 echo "0 issues."
@@ -386,6 +385,12 @@ class Run:
 
 
 class Harness:
+    # What a second project (test_second_profile.py) changes: the integration branch and the remote it is fetched
+    # from, and files it adds to the repository's first commit (path -> text; a path under tools/ is executable).
+    INTEGRATION = "next"
+    REMOTE = "origin"
+    SEED = {}
+
     def __init__(self):
         self.home = tempfile.mkdtemp(prefix="commit-chain.", dir=SCRATCH)
         self.log = os.path.join(self.home, "stub.log")
@@ -525,20 +530,27 @@ class Harness:
                            ("base_checkers.py", BASE_CHECKERS), ("release_cli.py", RELEASE_CLI)):
             self._write("seed/scripts/" + name, body)
         write_executable(os.path.join(seed, "scripts", "merge_pr.sh"), MERGE_PR)
+        for path, text in self.SEED.items():
+            self._write("seed/" + path, text)
+            if path.startswith("tools/"):
+                os.chmod(os.path.join(seed, path), 0o755)
         self.git(seed, "add", "-A")
         self.git(seed, "commit", "-q", "-m", "base")
         main = self.git(seed, "rev-parse", "HEAD")
         self.git(seed, "push", "-q", origin, "main")
         self._write("seed/docs/RULES.md", "# Rules\n\nA short rule.\n\nA second rule, merged to next.\n")
         self.git(seed, "commit", "-q", "-am", "next")
-        self.git(seed, "push", "-q", origin, "HEAD:refs/heads/next")
+        self.git(seed, "push", "-q", origin, "HEAD:refs/heads/" + self.INTEGRATION)
         shutil.rmtree(seed)
         self.git(self.home, "clone", "-q", "--bare", origin, self.root)
-        self.git(self.root, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
-        self.git(self.root, "fetch", "-q", "origin")
-        next_sha = self.git(self.root, "rev-parse", "origin/next")
+        if self.REMOTE != "origin":
+            self.git(self.root, "remote", "rename", "origin", self.REMOTE)
+        self.git(self.root, "config", "remote.%s.fetch" % self.REMOTE, "+refs/heads/*:refs/remotes/%s/*" % self.REMOTE)
+        self.git(self.root, "fetch", "-q", self.REMOTE)
+        next_sha = self.git(self.root, "rev-parse", "%s/%s" % (self.REMOTE, self.INTEGRATION))
         self.git(self.root, "worktree", "add", "-q", self.main_wt, "main")
-        self.git(self.root, "worktree", "add", "-q", "-b", "feature/x", self.wt, "origin/next")
+        self.git(self.root, "worktree", "add", "-q", "-b", "feature/x", self.wt,
+                 "%s/%s" % (self.REMOTE, self.INTEGRATION))
         # The change to ship: an edited file and a new one, uncommitted, on feature/x at next.
         with open(os.path.join(self.wt, "README.md"), "a") as handle:
             handle.write("\nAn edit to ship.\n")
@@ -603,8 +615,8 @@ class Harness:
 
     def table(self):
         """Object names a run may print, and what to call each: the fixture's commits, then every object's type."""
-        names = {"MAIN": self.git(self.root, "rev-parse", "origin/main"),
-                 "NEXT": self.git(self.root, "rev-parse", "origin/next")}
+        names = {"MAIN": self.git(self.root, "rev-parse", "%s/main" % self.REMOTE),
+                 "NEXT": self.git(self.root, "rev-parse", "%s/%s" % (self.REMOTE, self.INTEGRATION))}
         names.update(self.names)
         head = self.git(self.wt, "rev-parse", "HEAD")
         if head not in names.values():

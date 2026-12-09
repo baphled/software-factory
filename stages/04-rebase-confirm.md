@@ -1,4 +1,4 @@
-# 04_rebase-confirm - rebase an approved pull request onto a moved `next` and have its reviewer confirm
+# 04_rebase-confirm - rebase an approved pull request onto a moved integration branch and have its reviewer confirm
 
 One job: the branch is rebased and pushed with its patch proved unchanged, and the same reviewer session confirms
 the new head. Runs in the foreground; chain stage 05 after it.
@@ -9,13 +9,15 @@ Command: `pipeline/rebase-confirm.sh WORKTREE ATTEMPT MSGFILE LABEL PR KEY TESTC
   stage 03; TESTCMD, the test command the reviewer runs on a `git archive` copy of the new head.
 - Files in `paths.work` (`W`): `$W/$KEY.sid`, the reviewer's session from stage 03.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK}`,
-  `FACTORY_REVIEW_REBASE` (the confirmation text, its braces filled in), and stage 02's keys through `ship.sh`.
+  `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (what the branch is rebased onto), `FACTORY_REVIEW_REBASE` (the
+  confirmation text, its braces filled in), and stage 02's keys through `ship.sh`.
 - Environment: `REVIEW_AGENT` (default `QA-Engineer`); the timeout is 900 s here.
 
 Do NOT load: the previous head's review prompt, `.factory`.
 
 ## Process
-1. Loads the profile; `git fetch origin next`; already on `next`: `already on next: <head>`, exit 0.
+1. Loads the profile; fetches the integration branch from the profile's remote; already on it:
+   `already on <branch>: <head>`, exit 0.
 2. The patch-id of the approved change (`git diff <old base> <old head> | git patch-id --stable`).
 3. `ship.sh WORKTREE ATTEMPT MSGFILE LABEL amend`, its output in `$W/$KEY-ship.log`.
 4. The patch-id of the rebased change: different, exit 2 (a full re-review is needed).

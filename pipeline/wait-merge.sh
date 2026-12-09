@@ -2,14 +2,21 @@
 # wait-merge.sh WORKTREE PR : wait for the required checks and merge admission on HEAD, then merge.
 # Exits: 0 merged, 2 real check failure, 3 admission publisher down, 4 not merged in time, 5 persistent admission
 # failure, 6 unresolved review conversations.
-# The worktree's profile (profile.sh, profile.py) names the repository, the admission status's context, the user
-# unit of the admission publisher (none: it is never asked about) and where the scripts are linked.
+# The worktree's profile (profile.sh, profile.py) names the repository, the checks that gate the merge
+# (checks.required), the admission status's context and its mirroring check, the log patterns that tell a real
+# failure from an infrastructure one (checks.real_failure, checks.infrastructure: Perl-compatible regular
+# expressions, as grep -P reads them, where a leading (?i) means any case), the merge command (commands.merge, the
+# built-in `gh pr merge PR --merge` when empty: gates.py runs it), the user unit of the admission publisher (none:
+# it is never asked about) and where the scripts are linked.
 set -uo pipefail
 wt=$1; pr=$2
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
 L=$FACTORY_PATHS_LINKS; publisher=$FACTORY_SERVICES_PUBLISHER
 # The status's context, as the jq program's string literal needs it: a backslash and a quote escaped.
 context=${FACTORY_CHECKS_ADMISSION_CONTEXT//\\/\\\\}; context=${context//\"/\\\"}
+# The names that gate the merge, one per line, for awk to read from the environment (no awk -v: it would read escape
+# sequences into them).
+FACTORY_REQUIRED_LIST=$(printf '%s\n' ${FACTORY_CHECKS_REQUIRED[@]+"${FACTORY_CHECKS_REQUIRED[@]}"}); export FACTORY_REQUIRED_LIST
 cd "$wt"; H=$(git rev-parse HEAD)
 # The merge-admission status is published by a local service. If it is down
 # nothing will ever arrive, so check it first and try one restart rather than
@@ -31,8 +38,8 @@ POLL=${WAIT_MERGE_POLL:-15}; ITERS=${WAIT_MERGE_ITERS:-90}
 S=unknown; admission_failures=0
 for i in $(seq "$ITERS"); do
   checks=$(gh pr checks "$pr" 2>&1 || true)
-  # Only the branch-protection contexts gate the merge; other jobs can lag.
-  P=$(printf '%s\n' "$checks" | awk -F'\t' '$2!="pass" && ($1=="Lint & Format" || $1=="Test (ubuntu-latest)" || $1=="Build")' | wc -l)
+  # Only the profile's required checks gate the merge; other jobs can lag.
+  P=$(printf '%s\n' "$checks" | awk -F'\t' 'BEGIN { n = split(ENVIRON["FACTORY_REQUIRED_LIST"], r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") need[r[i]] = 1 } $2!="pass" && ($1 in need)' | wc -l)
   # The context and the mirroring check are read from the environment the profile was loaded into (no awk -v: it
   # would read escape sequences into them).
   F=$(printf '%s\n' "$checks" | awk -F'\t' '$2=="fail" && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_RESULT"] && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_CONTEXT"]{print $1}' | paste -sd, -)
@@ -46,8 +53,10 @@ for i in $(seq "$ITERS"); do
   if [[ -n $F ]]; then
     runs=$(gh run list --commit "$H" --json databaseId,conclusion --jq '.[]|.databaseId')
     log=$(for r in $runs; do gh run view "$r" --log-failed 2>/dev/null; done | sed 's/\x1b\[[0-9;]*m//g' | head -n 4000)
-    real=$(printf '%s\n' "$log" | grep -aE '\[FAIL\]|^--- FAIL|^FAIL\b|panic:|\.go:[0-9]+:[0-9]+: |^make: \*\*\*|DATA RACE' | cut -c1-260 | awk '!seen[$0]++' | head -n 25)
-    infra=$(printf '%s\n' "$log" | grep -aiE 'runner has received a shutdown signal|lost communication|exceeded the maximum execution time|operation was canceled|TLS handshake timeout|connection reset|503 Service|Unable to resolve action' | head -n 1)
+    # An empty pattern matches nothing (to grep it would match every line).
+    real=; infra=
+    [[ -z $FACTORY_CHECKS_REAL_FAILURE ]] || real=$(printf '%s\n' "$log" | LC_ALL=C grep -aP -e "$FACTORY_CHECKS_REAL_FAILURE" | cut -c1-260 | awk '!seen[$0]++' | head -n 25)
+    [[ -z $FACTORY_CHECKS_INFRASTRUCTURE ]] || infra=$(printf '%s\n' "$log" | LC_ALL=C grep -aP -e "$FACTORY_CHECKS_INFRASTRUCTURE" | head -n 1)
     if [[ -n $real || -z $infra || ${rerun:-0} -ge 1 ]]; then
       echo "CI FAILED FAST ($F): not rerunning. Failing lines:"; printf '%s\n' "${real:-no failing spec found in the log; see gh run view --log-failed}"
       exit 2
@@ -56,7 +65,8 @@ for i in $(seq "$ITERS"); do
     for r in $runs; do gh run rerun "$r" --failed >/dev/null 2>&1 || true; done
     sleep 20; continue
   fi
-  # `next` requires resolved conversations, so an open one blocks the merge forever: name it and stop (exit 6).
+  # The integration branch requires resolved conversations, so an open one blocks the merge forever: name it and stop
+  # (exit 6).
   if [[ $P == 0 ]] && ! threads=$("$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" 2>&1); then
     printf '%s\n' "$threads" >&2; echo "REVIEW CONVERSATIONS OPEN: resolve them, then run the merge wait again" >&2; exit 6
   fi
@@ -71,7 +81,7 @@ for i in $(seq "$ITERS"); do
     exit 5
   fi
   if [[ $P == 0 && $SS == success ]]; then
-    bash scripts/merge_pr.sh --pr "$pr" --base next 2>&1 | tail -1
+    factory_command merge --worktree . --var "PR=$pr" --var "HEAD_SHA=$H" || true  # whether it merged is read below
     [[ $(gh pr view "$pr" --json state --jq .state) == MERGED ]] && break
   fi
   sleep "$POLL"

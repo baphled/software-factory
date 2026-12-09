@@ -1,4 +1,4 @@
-# 02_ship - commit through the project's commit command, rebuild the admission record, gate, push
+# 02_ship - commit through the profile's commit command, rebuild the admission record, gate, push
 
 One job: the change is committed on its branch and pushed, with the admission record the push's hook reads.
 Command: `pipeline/ship.sh WORKTREE SLUG MSGFILE SOURCE [amend]`. A new delivery starts with
@@ -7,38 +7,47 @@ Command: `pipeline/ship.sh WORKTREE SLUG MSGFILE SOURCE [amend]`. A new delivery
 says which step each delivery in `W` is at, from the files alone.
 
 ## Inputs
-- Arguments: the worktree, HEAD at `origin/next` (after stage 01); SLUG, the delivery's name; the message file;
-  SOURCE, the record's attribution label; `amend` for an in-flight pull request.
+- Arguments: the worktree, HEAD at the integration branch's tip on the profile's remote (after stage 01); SLUG,
+  the delivery's name; the message file; SOURCE, the record's attribution label; `amend` for an in-flight pull
+  request.
 - Files: the message file (`$W/$slug-msg.txt`, from `new-delivery.sh`); the evidence pack sealed and every
   required read present (else no record is built);
   `<attempts>/SLUG/packet.json` when the delivery has a packet.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK,TOOLS,SCRATCH}`,
   `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`, `FACTORY_RECORDS_ADMISSION_FILE`, `FACTORY_REPOSITORY_SLUG`,
-  `FACTORY_CHECKS_{REPAIR_ENV,REPAIR_NOTE}`, `FACTORY_COMMANDS_RECORDS_ENV`, `FACTORY_HOME` (its `venv` is on PATH
-  for the push); `docs_precheck.py` and `build_record.py` read `[docs]`, `[evidence]` and `[records]` themselves.
-- Environment: `PI_SESSION_ID` (the attribution); the repair variable, when `next` is red.
+  `FACTORY_CHECKS_{REPAIR_ENV,REPAIR_NOTE,WORKFLOW,RED_JOB_PREFIX}`, `FACTORY_COMMANDS_RECORDS_ENV`,
+  `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}`, `FACTORY_HOME` (its `venv` is on PATH for the push);
+  `docs_precheck.py` and `build_record.py` read `[docs]`, `[evidence]` and `[records]` themselves.
+- Profile tables run by `gates.py`: the `[[gates]]` of phases `pre-commit` then `pre-push`, and the commands
+  `commands.commit`, `commands.push` and `commands.free_disk` (the built-in commit is `git commit -q -F
+  $FACTORY_MSG` and the built-in push `git push -f -u $FACTORY_REMOTE $FACTORY_BRANCH`; no free_disk means nothing
+  is freed). Their words may name `$FACTORY_BASE_SHA`, `_SLUG`, `_BRANCH`, `_MSG`, `_RECORD`, `_REPORT` (a fresh path
+  for a gate's report) and `$FACTORY_TOOLS`; `gates.py`'s docstring has the whole contract.
+- Environment: `PI_SESSION_ID` (the attribution); the repair variable, when the integration branch is red.
 
 Do NOT load: the last delivery's files in `paths.work` (copy no glue file from them), the gate scripts, `.factory`.
 
 ## Process
-1. Loads the profile (none: exit 4); `git fetch origin next`; `BASE` is its tip.
+1. Loads the profile (none: exit 4); under 5 GB free, runs `commands.free_disk`; fetches the integration branch
+   from the profile's remote; `BASE` is its tip.
 2. `amend`: when `BASE` has moved, rebases onto it carrying uncommitted edits as a patch, then
    `git reset --soft BASE`; without `amend`, HEAD must equal `BASE`.
-3. New mode only: `next_red.sh`; a red `next` stops unless the repair variable is set (its value becomes the
-   repair note under `<attempts>/SLUG/`).
+3. New mode only: `next_red.sh` (the newest push run of `checks.workflow`, its jobs named with
+   `checks.red_job_prefix`); a red integration branch stops unless the repair variable is set (its value becomes
+   the repair note under `<attempts>/SLUG/`).
 4. `git add -A`; `docs_precheck.py`; `build_record.py --pending`: the pending admission record.
-5. The project's gates, literals in the script: `scripts/check_test_contract.py`, then
-   `make ai-commit FILE=MSGFILE RECORD=<admission record>`; then `build_record.py` writes the committed record
-   and the records map.
-6. `make check-code-contract`; the docs gate (blocking); the linter, the security scan and govulncheck (advisory);
-   `git push -f -u origin <branch>`, the records map exported for the pre-push hook.
+5. The `pre-commit` gates (a blocking failure stops here: nothing committed), then `commands.commit` with
+   MSGFILE and the pending admission record; then `build_record.py` writes the committed record and the records map.
+6. The `pre-push` gates in the profile's order (a blocking failure stops: not pushing; a gate with `blocking =
+   false` is reported), then `commands.push`, the records map exported for the pre-push hook under
+   `FACTORY_COMMANDS_RECORDS_ENV`.
 
 ## Outputs
 - The commit, pushed; `<attempts>/SLUG/admission.json` (`records.admission_file`); the records map
-  `$W/$slug-records.json` (`W` is `paths.work`), exported as `FACTORY_COMMANDS_RECORDS_ENV`; the scan's report
-  `$W/$slug-gosec.txt`; in new mode with `next` red, the repair note `<attempts>/SLUG/<checks.repair_note>`.
+  `$W/$slug-records.json` (`W` is `paths.work`), exported as `FACTORY_COMMANDS_RECORDS_ENV`; any gate's `log`
+  file under `W`; in new mode with the integration branch red, the repair note `<attempts>/SLUG/<checks.repair_note>`.
 
 ## Check
-Exit 0, the last line `HEAD=<sha> BASE=<sha>`, the remote branch at `HEAD`. Exit 1: not on current `next`; `next`
-red; a docs line over the limit; the commit, the docs gate or the push failed (its log is named). `next` and
-`origin` are the script's literals today.
+Exit 0, the last line `HEAD=<sha> BASE=<sha>`, the remote branch at `HEAD`. Exit 1: not on the current
+integration branch; it is red; a docs line over the limit; the commit, a blocking gate or the push failed (its
+log is named). The remote and the branch are the profile's `repository.remote` and `repository.integration_branch`.

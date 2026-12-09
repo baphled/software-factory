@@ -10,6 +10,8 @@ reviewer needs in one prompt file. Command: `pipeline/open-pr.sh KEY WORKTREE TI
 - Files in `W`: `$W/$K-body.md`, the pull request's body, written by hand (stage 05 appends its trailer);
   `$W/$K-task.txt`, what the reviewer is to check.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`,
+  `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (the branch the pull request targets, the remote the push is
+  read on), `FACTORY_DOCS_BASE_NAME` (how the scope line names the base),
   `FACTORY_PATHS_{LINKS,WORK}`, `FACTORY_NAME`, `FACTORY_REVIEW_{INTRO,RULES,BAR,HUNT,BOT_INTRO,REPORT}`,
   `FACTORY_REVIEW_AGENT_MODEL` (the session's model when the agent file names none).
 - Environment: `COPILOT_WAIT` (120 s here; Copilot not reviewing in time is no failure), `REVIEW_MODEL` (above
@@ -21,7 +23,8 @@ pull requests' files, `.factory`.
 
 ## Process
 1. Loads the profile; refuses unless the branch is pushed at `HEAD` and the tree is clean (exit 1, no review).
-2. `gh pr create --base next --body-file $W/$K-body.md` when there is no pull request yet; `N` is its number.
+2. `gh pr create --base <integration branch> --body-file $W/$K-body.md` when there is no pull request yet; `N` is
+   its number.
 3. The diff `$W/$K.patch`; Copilot's comments `$W/$K-copilot.txt` (`copilot_comments.sh`).
 4. Builds the prompt `$W/$K-review.txt`: the profile's texts, a scope line, the task file, the bot's comments.
 5. A new session id `$W/$K.sid`, the number `$W/$K.num`; `pi-review.sh AGENT WORKTREE $W/$K-review.txt SID`

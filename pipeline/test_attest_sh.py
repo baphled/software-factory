@@ -14,8 +14,8 @@ first six trace lines of every record: `profile.py env`, then the loader's git c
 Python is its virtualenv), the evidence folder and its references, the review records' file names and the PR
 trailer, and where the scripts and the state live. The fixture project is the example of
 `testdata/example-profile.toml`, which the harness installs as its profile (test_support.py): so every path and
-name in these records is the profile's. What is still the script's own (job gate-extraction): the check names
-wait-merge.sh waits for, the merge command's base branch and the failure log patterns.
+name in these records is the profile's, the merge command and the checks wait-merge.sh waits for included (job
+scripts-run-profile).
 """
 import json
 import os
