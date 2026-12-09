@@ -114,6 +114,12 @@ REL_OR_EMPTY = 'relpath-or-empty'  # a relative path, or empty for "not set"
 SCALAR = 'name'
 SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH, TRUSTED_FROM = (
     'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each', 'trusted_from')
+DOMAIN, TRAILER, LOGIN, POLICY_PATH, GLOB, SIZE = (
+    'signature domain', 'trailer name', 'login', 'policy path', 'glob path', 'size budget')
+LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
+TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
+MAX_BUDGET = 999999
+SHADOW_SUFFIX = '-shadow'  # the shadow publisher's context is the live context plus this
 TRUSTED_ORIGINS = ('base', 'tip')
 TRUSTED_PATH = 'trusted path'  # a relative path of plain parts, none `.git`, no glob or pathspec magic
 ARGV = 'source command'  # an argv list: a relative .py file of the source checkout, then fixed arguments
@@ -154,16 +160,22 @@ SCHEMA = {
                  'plans': REL, 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
                  'release_sets': REL, 'pack': REL, 'pack_manifest': REL,
                  'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),
+                 'read_roots': Opt(List(SUB), ()),
                  'repair_hint': STR, 'read_source': STR},
+    'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
                 'admission_file': REL, 'packet_file': REL, 'plan_approval_file': REL, 'delivery_file': REL,
-                'agent_review_file': STR, 'review_execution_file': STR, 'review_trailer': STR},
+                'agent_review_file': STR, 'review_execution_file': STR, 'review_trailer': STR,
+                'signature_domain': Opt(DOMAIN, ''), 'packet_type': Opt(STR, ''),
+                'metadata_trailer': Opt(TRAILER, '')},
     'checks': {'required': List(STR), 'admission_context': STR, 'admission_result': STR, 'workflow': REL,
                'red_job_prefix': STR, 'real_failure': REGEX, 'infrastructure': REGEX,
                'repair_env': VARIABLE_NAME, 'repair_note': REL,
                'commit_policy': Opt(REL_OR_EMPTY, ''), 'branch_pattern': Opt(REGEX, ''),
-               'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, '')},
+               'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, ''),
+               'admission_bot_logins': Opt(List(LOGIN), ()), 'size_budget': Opt(SIZE, 0),
+               'size_moved_tests': Opt(List(GLOB), ())},
     'services': {'publisher': STR},  # empty means none
     'paths': {'links': ABS, 'work': ABS, 'scratch': ABS, 'tools': ABS, 'keys': Opt('abspath-or-empty', '')},
     'gates': List(GATE),
@@ -222,11 +234,21 @@ def safe_trusted_path(value):
                         for part in value.split('/')))
 
 
+def _check_size(value, key):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise Bad('%s: expected an integer, got %s' % (key, _kind(value)))
+    if not 0 <= value <= MAX_BUDGET:
+        raise Bad('%s: expected 0 (no budget) or a positive integer of at most %d' % (key, MAX_BUDGET))
+    return value
+
+
 def _check(value, kind, key):
     """Return the checked scalar (a path with ~ expanded); raise Bad naming the key."""
     def fail(expected):
         raise Bad('%s: expected %s, got %s' % (key, expected, _kind(value)))
 
+    if kind == SIZE:
+        return _check_size(value, key)
     if kind == INT:
         if isinstance(value, bool) or not isinstance(value, int):
             fail('an integer')
@@ -278,6 +300,16 @@ def _check(value, kind, key):
         fail('commit')
     if kind == TRUSTED_FROM and value not in ('',) + TRUSTED_ORIGINS:
         fail(' or '.join(TRUSTED_ORIGINS))
+    if kind == DOMAIN and value and not NAME.fullmatch(value):
+        fail('empty, or a name of letters, digits, dot, underscore or hyphen')
+    if kind == TRAILER and value and not TRAILER_FORM.fullmatch(value):
+        fail('empty, or a trailer name of letters, digits and hyphens')
+    if kind == LOGIN and not LOGIN_FORM.fullmatch(value):
+        fail('a GitHub login (letters, digits, hyphens; a [bot] suffix)')
+    if kind == POLICY_PATH and value and not safe_trusted_path(value):
+        fail('empty, or a relative path of plain names (no .., no .git, no glob or leading dash)')
+    if kind == GLOB and not (_relative(value) and not value.startswith('-')):
+        fail('a relative path pattern inside the repository (no .., no leading dash)')
     if kind == TRUSTED_PATH and not safe_trusted_path(value):
         fail('a relative path of plain names (no .., no .git, no glob or leading dash)')
     return value
@@ -339,7 +371,9 @@ def validate(node, spec, where=''):
             wrong.add(key)
     for key, sub in spec.items():
         if key not in node:
-            if isinstance(sub, Opt):
+            if isinstance(sub, Opt) and isinstance(sub.spec, dict):
+                out[key] = validate({}, sub.spec, '%s.%s' % (where, key) if where else key)  # an optional table
+            elif isinstance(sub, Opt):
                 out[key] = dict(sub.default) if isinstance(sub.default, dict) else sub.default
             else:
                 errors.append("missing key '%s'" % ('%s.%s' % (where, key) if where else key))
@@ -347,6 +381,8 @@ def validate(node, spec, where=''):
         errors += _all_or_none(out['source'])
     if not errors and where == '' and 'gates' in out:
         errors += _gate_rules(out['gates'])
+    if not errors and where == '' and 'admission' in out:
+        errors += _admission_rules(out, node)
     if errors:
         raise Bad(*errors)
     return out
@@ -374,6 +410,40 @@ def _gate_rules(gates):
             errors.append('%s.each: a per-commit gate runs in pre-push, precheck or ci, not %s' % (where, item['phase']))
         if bool(item['trusted']) != bool(item['trusted_from']):
             errors.append('%s.trusted, %s.trusted_from: set both (the paths, and base or tip) or neither' % (where, where))
+    return errors
+
+
+def shadow_context(live):
+    """The shadow publisher's status context, derived from the live one; a shadow equal to the live context could
+    admit a merge, so that is refused (a Bad)."""
+    derived = live + SHADOW_SUFFIX
+    if derived == live:
+        raise Bad('checks.admission_context: the shadow context %r equals the live one' % derived)
+    return derived
+
+
+def _admission_rules(out, node):
+    """What a project that uses admission must also hold; `node` is the file as read, so a key that is set and empty
+    can be told from one that is left out."""
+    errors = []
+    checks = out['checks']
+    logins = node.get('checks', {}).get('admission_bot_logins') if isinstance(node.get('checks'), dict) else None
+    if logins is not None and not logins:
+        errors.append('checks.admission_bot_logins: set but empty: name at least one login, or leave the key out')
+    if not out['admission']['policy']:
+        return errors
+    if not checks['required']:
+        errors.append('checks.required: empty while admission.policy is set: admission needs the checks a merge waits for')
+    try:
+        shadow = shadow_context(checks['admission_context'])
+    except Bad as error:
+        errors += error.lines
+    else:
+        for name in ('admission_context', 'admission_result'):
+            if shadow == checks[name]:
+                errors.append('checks.%s: equals the derived shadow context %r' % (name, shadow))
+        if shadow in checks['required']:
+            errors.append('checks.required: lists the derived shadow context %r, which a shadow could then admit' % shadow)
     return errors
 
 

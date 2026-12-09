@@ -33,8 +33,8 @@ SLUG_OWNER = re.compile(rb'^slug\s*=\s*"([^"/\s]+)/', re.M)
 ACTOR = re.compile(rb'\buser[.:]([A-Za-z0-9_-]+)[.:]')
 # The folders the tool's source lives in, each with the patterns of the files it holds (the .gitignore allowlist's
 # own), and the files it ships at the root. Anything tracked beyond these is stray.
-SOURCE = {'signers': ('*.py',), 'runner': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/checks': ('*.py',),
-          'pipeline/testdata': ('*.toml',), 'stages': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json'), '.github/workflows': ('*.yml',)}
+SOURCE = {'signers': ('*.py',), 'runner': ('*.py',), 'runner/admission': ('*.py',), 'runner/admission/review': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/checks': ('*.py',),
+          'pipeline/testdata': ('*.toml',), 'stages': ('*.md',), 'workflow': ('*.md',), 'workflow/stages': ('*.md',), 'workflow/templates': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json'), '.github/workflows': ('*.yml',)}
 ROOT_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'Makefile', 'factory.toml', '.releaserc.json', 'package.json',
               'package-lock.json', '.gitignore', 'VERSION', 'CHANGELOG.md', 'app_manifest_flow.py')
 # Generated and local files that stay ignored wherever they appear.
@@ -107,8 +107,8 @@ class LayoutTest(unittest.TestCase):
 
     def test_the_earlier_runner_is_retired(self):
         """The admission runner and its watchdog are gone, and the README names neither: runner/ holds the signer's
-        shared module alone, tracked, with nothing new beside it."""
-        self.assertEqual(git('ls-files', '--', 'runner').split(), [b'runner/common.py'])
+        shared module and the publisher's package (runner/admission/), tracked, with nothing new beside them."""
+        self.assertEqual([n for n in git('ls-files', '--', 'runner').split() if n.count(b'/') == 1], [b'runner/common.py'])
         self.assertEqual(git('ls-files', '--others', '--exclude-standard', '--', 'runner'), b'')
         with open(os.path.join(ROOT, 'README.md'), 'rb') as handle:
             readme = handle.read()

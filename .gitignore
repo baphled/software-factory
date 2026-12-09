@@ -22,6 +22,10 @@
 !signers/*.py
 !runner/
 !runner/*.py
+!runner/admission/
+!runner/admission/*.py
+!runner/admission/review/
+!runner/admission/review/*.py
 !app_manifest_flow.py
 !pipeline/
 !pipeline/*.sh
@@ -33,6 +37,13 @@
 # The stage pages, one per delivery step (the contracts AGENTS.md routes to): allow the folder and its pages.
 !stages/
 !stages/*.md
+# The job workflow pages (ICM): CONTEXT.md, the stage pages and the job templates.
+!workflow/
+!workflow/*.md
+!workflow/stages/
+!workflow/stages/*.md
+!workflow/templates/
+!workflow/templates/*.md
 # The blank glue files new-delivery.sh copies for a new delivery.
 !templates/
 !templates/*

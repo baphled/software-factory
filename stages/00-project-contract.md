@@ -46,6 +46,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `evidence.plan_validator`, `evidence.plan_index`, `evidence.packets_heading` | required | files under plans; the plan heading that lists packets | `signers/plan_approval.py` |
 | `evidence.pack`, `evidence.pack_manifest`, `evidence.active`, `evidence.required_reads`, `evidence.repair_hint`, `evidence.read_source` | required | the sealed pack folder, its seal, the file naming the seal's digest, paths read before every record (leading slash), the repair text, the read label | `record_reads.py` |
 | `evidence.pack_exempt` | optional | file name suffixes the seal does not list | `record_reads.py` |
+| `evidence.read_roots` | optional | folders under root (leading slash) the admission reader may read; empty by default | none yet (`profile.py` validates) |
 | `records.project_metadata_type` | required | a record type name | `build_record.py` |
 | `records.agent_review_type`, `records.review_execution_type` | required | record type names | `signers/attest.py` |
 | `records.plan_approval_type`, `records.activation_type` | required | record type names | `signers/plan_approval.py` |
@@ -54,6 +55,9 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `records.packet_file` | required | a file name | `build_record.py`, `record_delivery.py` |
 | `records.plan_approval_file` | required | a file name | `build_record.py`, `signers/plan_approval.py` |
 | `records.agent_review_file`, `records.review_execution_file`, `records.review_trailer` | required | names with `{head}`; the PR body's trailer | `attest.sh` |
+| `records.signature_domain` | optional | the domain text a review signature covers: letters, digits, dot, underscore, hyphen; empty when none is signed | none yet (`profile.py` validates) |
+| `records.packet_type` | optional | the work packet's record type name; empty when the project has none | none yet (`profile.py` validates) |
+| `records.metadata_trailer` | optional | the commit trailer that names the project metadata (letters, digits, hyphens); empty when none | none yet (`profile.py` validates) |
 | `checks.required` | required | the check names that gate a merge | `wait-merge.sh`, `release_cut.py` |
 | `checks.admission_context` | required | the status the publisher writes | `wait-merge.sh`, `release_cut.py`, `runner/common.py` |
 | `checks.admission_result` | required | the check that mirrors it | `wait-merge.sh` |
@@ -63,6 +67,10 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `checks.branch_pattern` | optional | a Python regex the whole branch name must match, empty for none; `$FACTORY_CHECKS_BRANCH_PATTERN` | `gates.py` (the gate runs `pipeline/checks/branch.py`) |
 | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` | optional | a `KEY=VALUE` budgets file; the keys' common prefix (`PREFIX_LINES`, `PREFIX_FILES`, each with a `_<TYPE>` override); `type=branchprefix` words | `gates.py` (the gate runs `pipeline/checks/budget.py` and `pipeline/checks/size.py`) |
 | `checks.real_failure`, `checks.infrastructure` | required | two regexes (`grep -aP`) | `wait-merge.sh` |
+| `checks.admission_bot_logins` | optional | GitHub logins (a `[bot]` suffix allowed) whose status counts as the publisher's; left out means none, set and empty is refused; never derived (the CI token cannot look an App up) | none yet (`profile.py` validates) |
+| `checks.size_budget`, `checks.size_moved_tests` | optional | the most lines (added plus deleted) a pull request may change, 0 for no budget; path patterns (`fnmatch`, `*` crosses `/`) of moved test files, which the budget does not count | `pipeline/checks/size_budget.py` |
+| `admission.policy` | optional | a policy file in the repository (relative, plain names, no `.git`, no glob); empty means none. Setting it makes the loader refuse an empty `checks.required` and a derived shadow context (`checks.admission_context` plus `-shadow`) that equals the live context, `checks.admission_result` or a required check | none yet (`profile.py` validates) |
+| `admission.gate_cache` | optional | an absolute folder (`~` expanded) for the reconcile gate's cache; empty means a per-project folder under the user's cache. Never under the publisher's service home: hooks run the gate and agents are denied that home | none yet (`profile.py` validates) |
 | `services.publisher` | required | the publisher's user unit; empty means none | `wait-merge.sh` |
 | `paths.links` | required | absolute folder: the linked scripts | `attest.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `release_gate.sh`, `ship.sh`, `wait-merge.sh` |
 | `paths.work` | required | absolute folder: per-delivery state | `attest.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `ship.sh`, `new-delivery.sh`, `review-status.sh`, `delivery_status.py` |
@@ -139,6 +147,7 @@ so a change under review cannot loosen the rules that judge it. Each check's hea
 | `pipeline/checks/branch.py` | the whole branch name (`--branch NAME` or `--current`) against one regex | `checks.branch_pattern` |
 | `pipeline/checks/budget.py` | selects the line or path budget (`--files`) for the title's change kind, the branch prefix agreeing | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` |
 | `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
+| `pipeline/checks/size_budget.py` | adds the added and deleted lines of `--base`..`--head` (a rename as both) and compares them with the profile's own budget, read from the base commit; a path matching `checks.size_moved_tests` is not counted, a new test is; no budget, a binary file or a base that is no ancestor is exit 1; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/size_budget.py --base $FACTORY_BASE_SHA --head HEAD` | `checks.size_budget`, `checks.size_moved_tests` |
 | `pipeline/checks/scan_compare.py` | two scanner reports of the same scan, the base's and the head's (gosec JSON, with an optional SARIF run as a cross-check): a finding the head has beyond the base's count is new; none is waived | the project's scanner argv (below) |
 | `pipeline/checks/metadata.py` | no run record in a blob (`--changed --base B`, `--staged`, `--tree-root`), one neutral reference per commit message (`--message-file`); also `--receipt`, `--external-record`, `--prepare-message` | `evidence.ref_prefix`, `evidence.attempts` (`$FACTORY_EVIDENCE_REF_PREFIX`, `$FACTORY_EVIDENCE_ATTEMPTS`); `records.project_metadata_type` and `evidence.required_reads` for the record modes |
 
@@ -155,11 +164,13 @@ it; `testdata/example-profile.toml` has the gate (`scan-compare`, phase `ci`).
 - A finding is its file relative to the scanned folder, rule, details, the stripped text of the lines it covers,
   severity and confidence; a move to another line is the same finding, a rename or a changed rule, text, severity or
   confidence is new, and a copy beyond the base's count is new. Nothing waives a finding: a `nosec` comment, a
-  suppression entry or an inherited baseline is not read.
+  suppression entry or an inherited baseline is not read. A report whose `Stats.nosec` is above 0 (the scan honoured
+  comments, so suppressed findings are invisible) is exit 2 unless `--allow-nosec` is passed; absent or 0 is fine.
 - Prints `Inherited findings (...): N; rules=...; severity=...`, `New findings: N; rules=...; severity=...` and a
   `NEW xCOUNT: ...` line per new finding. Exit 0 no new finding; 1 a new finding; 2 the comparison cannot be made.
 - Exit 2, whatever the cause: a report that is missing, over 64 MiB, not JSON of the expected shape, reporting scanner
-  or import errors or no scanned file, whose counts disagree, or with a file outside its folder; a SARIF run that
+  or import errors or no scanned file, whose counts disagree, or with a file outside its folder; a `Stats.nosec`
+  above 0 without `--allow-nosec`; a SARIF run that
   disagrees, failed or notified; a scanner status other than 0 or 1, or not agreeing with the findings (a timeout,
   124, or a kill, 137, with any partial report, is exit 2); one report given for both sides. The command does not
   separate a timeout from an error: the gate does. An advisory gate (`blocking = false`) with `on_timeout` and
