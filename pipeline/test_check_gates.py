@@ -122,6 +122,30 @@ class ChecksAsGates(Stub):
                              env=env, capture_output=True, text=True)
         self.assertEqual((run.returncode, 'Branch name OK: fix/a' in run.stdout), (0, True), run.stderr)
 
+    def test_the_metadata_guard_runs_as_a_ci_gate_on_the_evidence_keys_the_profile_holds(self):
+        guard = toml_gate('metadata', ['python3', '-I', CHECKS + 'metadata.py', '--ref-prefix',
+                                       '$FACTORY_EVIDENCE_REF_PREFIX', '--attempts', '$FACTORY_EVIDENCE_ATTEMPTS',
+                                       '--changed', '--base', '$FACTORY_BASE_SHA'], 'ci')
+        self.adopt(guard)
+        reference = 'Project-Metadata: local:/blank/Metadata/attempts/a/r.json'
+        self.put('f', 'x\n')
+        self.commit('docs: fine\n\n' + reference)
+        run = self.run_phase('ci')
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.put('receipt-run.txt', 'x\n')
+        self.commit('docs: record\n\n' + reference)
+        run = self.run_phase('ci')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn('project metadata file must be stored in the evidence store: receipt-run.txt', run.stdout + run.stderr)
+
+    def test_the_metadata_guard_refuses_a_commit_without_the_reference(self):
+        self.adopt(toml_gate('metadata', ['python3', '-I', CHECKS + 'metadata.py', '--ref-prefix',
+                                          '$FACTORY_EVIDENCE_REF_PREFIX', '--attempts', '$FACTORY_EVIDENCE_ATTEMPTS',
+                                          '--changed', '--base', '$FACTORY_BASE_SHA'], 'ci'))
+        self.put('f', 'x\n')
+        self.commit('docs: bare')
+        self.assertEqual(self.run_phase('ci').returncode, 1)
+
     def test_the_pipeline_variable_cannot_be_given_by_the_caller(self):
         self.adopt(self.subject_gate())
         self.say('feat(app): fine\n')
