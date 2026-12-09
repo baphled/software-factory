@@ -24,7 +24,8 @@ TOOLS = {
                          'p.add_argument("--quick", action="store_true")\np.parse_args()\n'
                          'print("unit: 12 passed")\nif os.environ.get("UNIT_FAILS"):\n'
                          '    print("unit: 1 failed")\n    sys.exit(3)\n',
-    "tools/typecheck.py": 'print("error: model.py:3 a type")\nprint("fine")\n',
+    "tools/typecheck.py": 'import os\nif os.environ.get("SHOW_MODULES"):\n    print("error: node_modules is there: %s" % os.path.lexists("node_modules"))\n'
+                          'print("error: model.py:3 a type")\nprint("fine")\n',
     "tools/audit.py": 'import argparse\np = argparse.ArgumentParser()\np.add_argument("--out")\n'
                       'args = p.parse_args()\nopen(args.out, "x").write("report\\n")\nprint("FINDINGS: 0")\n',
     "tools/lock_check.py": 'print("lock ok")\n',
@@ -32,7 +33,7 @@ TOOLS = {
                        'echo "second-commit: $(head -1 "$1")"\necho "unrelated noise"\n',
     "tools/land.sh": '#!/bin/bash\ntouch "$STUB_STATE/merged"\necho "landed $*"\n',
 }
-FIRST_WORDS = ("make", "npm", "origin", "next", "origin/next")  # whole words of a trace line
+FIRST_WORDS = ("make", "npm", "QA-Engineer", "router/review", "gosec", "copilot", "origin", "next", "origin/next")  # whole words of a trace line
 FIRST_PARTS = ("golangci", "security_gate", "scripts/", "ci-next", "origin ")  # parts of one
 CHECKS_FIRST = "Lint & Format\tpending\nTest (ubuntu-latest)\tpending\nBuild\tpending\nci/unit\tpass\nci/lint & format\tpass\n"
 
@@ -166,6 +167,14 @@ class PrecheckTest(SecondTest):
                          (1, ["== unit", "unit: 12 passed", "unit: 1 failed", "FAILED (exit 3)"], True), run.pin())
 
 
+    def test_a_dependency_folder_of_the_worktree_is_not_linked_in_when_the_profile_has_no_gate_for_it(self):
+        self.h._write("Projects/example.git/wt-ship/.gitignore", "node_modules/\n")
+        self.h._write("Projects/example.git/wt-ship/node_modules/pkg/index.js", "x\n")
+        run = self.h.run("precheck.sh", self.h.wt, self.h.next_sha, SHOW_MODULES="1")
+        self.assertEqual(("node_modules is there: False" in run.stdout, "node_modules is there: True" in run.stdout),
+                         (True, False), run.pin())
+
+
 class WaitMergeTest(SecondTest):
     def wait(self, checks, iters="3"):
         return self.h.run("wait-merge.sh", self.h.wt, "7", GH_CHECKS=checks, WAIT_MERGE_POLL="0",
@@ -188,6 +197,32 @@ class WaitMergeTest(SecondTest):
 
 
 class OpenPrTest(SecondTest):
+    def started(self):
+        """nohup records the agent, the review model and the timeout it was started with."""
+        test_support.write_executable(os.path.join(self.h.home, "bin", "nohup"),
+                                      '#!/bin/bash\necho "$REVIEW_MODEL $REVIEW_TIMEOUT $*" > "$HOME/nohup.seen"\n')
+        self.pushed()
+        run = self.h.run("open-pr.sh", "fx", self.h.wt, "fixture: title", "20", GH_PR_CREATE="1",
+                         GH_COPILOT_REVIEWS="1", PYTHONPATH=test_support.yaml_path())
+        with open(os.path.join(self.h.home, "nohup.seen")) as handle:
+            return run, handle.read()
+
+    def test_the_review_starts_with_the_profile_s_agent_model_and_timeout(self):
+        run, seen = self.started()
+        self.assertEqual((run.code, seen.split()[:3], "PR #7 reader review started" in run.stdout),
+                         (0, ["second/review", "700", self.h.pipeline + "/pi-review.sh"], True), run.pin())
+
+    def test_an_agent_given_on_the_command_line_still_wins(self):
+        self.pushed()
+        run = self.h.run("open-pr.sh", "fx", self.h.wt, "fixture: title", "20", "minimal", GH_PR_CREATE="1",
+                         GH_COPILOT_REVIEWS="1", PYTHONPATH=test_support.yaml_path())
+        self.assertIn("PR #7 minimal review started", run.stdout, run.pin())
+
+    def test_the_bot_asked_about_is_the_profile_s_reviewer_and_not_copilot(self):
+        run, _ = self.started()
+        asked = [line for line in run.trace if line.startswith("gh api") and "/reviews" in line]
+        self.assertEqual(('test("second-bot";"i")' in asked[0], "copilot" in asked[0]), (True, False), run.pin())
+
     def pushed(self):
         self.h._write(".cache/example-pipeline/fx-body.md", "# Fixture PR\n\nThe body.\n")
         self.h._write(".cache/example-pipeline/fx-task.txt", "Task: review the fixture change.\n")
@@ -205,6 +240,26 @@ class OpenPrTest(SecondTest):
                              "~/.cache/example-pipeline/fx-body.md"])
         with open(os.path.join(self.h.pipeline, "fx-review.txt")) as handle:
             self.assertIn("(upstream/trunk)", handle.read())
+
+    def test_the_rebase_confirmation_runs_the_profile_s_rebase_agent_and_timeout(self):
+        self.h.git(self.h.wt, "add", "-A")  # committed, not pushed: ship's push has no force
+        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture: the approved change")
+        self.h._write(".cache/example-pipeline/fx.sid", "reviewer-session-0002\n")
+        mover = os.path.join(self.h.home, "next-mover")
+        self.h.git(self.h.home, "clone", "-q", "-b", "trunk", os.path.join(self.h.home, "Projects", "origin.git"), mover)
+        self.h._write("next-mover/OTHER.md", "other\n")
+        self.h.git(mover, "add", "-A")
+        self.h.git(mover, "commit", "-q", "-m", "trunk moves")
+        self.h.git(mover, "push", "-q", "origin", "trunk")
+        self.h.git(self.h.wt, "remote", "set-url", "upstream", os.path.join(self.h.home, "Projects", "origin.git"))
+        test_support.write_executable(os.path.join(self.h.pipeline, "pi-review.sh"),
+                                      '#!/bin/bash\necho "$1 $REVIEW_TIMEOUT" > "$HOME/rebase.seen"\necho APPROVE\n')
+        run = self.h.run("rebase-confirm.sh", self.h.wt, test_support.SLUG, self.h.message, "Pi", "7", "fx", "true")
+        seen = os.path.join(self.h.home, "rebase.seen")
+        self.assertTrue(os.path.exists(seen), run.pin())
+        with open(seen) as handle:
+            seen = handle.read()
+        self.assertEqual((run.code, seen), (0, "minimal 400\n"), run.pin())
 
     def test_a_rebase_confirmation_on_a_branch_already_on_the_profile_s_integration_branch_says_so(self):
         self.pushed()

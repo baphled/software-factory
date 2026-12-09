@@ -3,14 +3,16 @@
 # time-boxed review. Refuses to start a review unless the branch is pushed at the worktree's HEAD and the PR exists.
 # Needs KEY-body.md and KEY-task.txt in the profile's paths.work. Writes KEY.sid, KEY.num, KEY.patch, KEY-review.txt,
 # KEY-review.out there.
-# The project is the worktree's profile (profile.sh, profile.py): its repository (asked about Copilot's review), its
+# The project is the worktree's profile (profile.sh, profile.py): its repository and bot reviewer (asked about the
+# bot's review), the review agent, model and timeout (review.default_agent, review_model, review_timeout), its
 # remote and integration branch (the pull request's base, named in the scope as docs.base_name), where the scripts and
 # the state live, and the prompt's texts: the intro (the project's name, the PR, the title and the budget filled in),
 # the rules, the bar, the hunt, the bot's intro when it has one (the comments follow it), the report, and the
 # sentence every prompt ends with.
 set -euo pipefail
-K=$1; WT=$2; TITLE=$3; BUDGET=$4; AGENT=${5:-QA-Engineer}
+K=$1; WT=$2; TITLE=$3; BUDGET=$4
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$WT"
+AGENT=${5:-$FACTORY_REVIEW_DEFAULT_AGENT}  # the profile's review agent unless one is given
 L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this PR's files
 cd "$WT"; BR=$(git branch --show-current); H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
 [ "$(git ls-remote "$FACTORY_REPOSITORY_REMOTE" "refs/heads/$BR" | cut -f1)" = "$H" ] || { echo "branch $BR is not pushed at $H: no review started"; exit 1; }
@@ -18,7 +20,7 @@ cd "$WT"; BR=$(git branch --show-current); H=$(git rev-parse HEAD); B=$(git log 
 gh pr view --json number >/dev/null 2>&1 || gh pr create --base "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" --head "$BR" --title "$TITLE" --body-file "$W/$K-body.md" | tail -1
 N=$(gh pr view --json number --jq .number); [ -n "$N" ] || { echo "no PR: no review started"; exit 1; }
 git diff "$B" "$H" > "$W/$K.patch"
-CP="$W/$K-copilot.txt"; GH_REPO=$FACTORY_REPOSITORY_SLUG "$L/copilot_comments.sh" "$N" "$H" "${COPILOT_WAIT:-120}" > "$CP" 2>&1 || true
+CP="$W/$K-copilot.txt"; GH_REPO=$FACTORY_REPOSITORY_SLUG BOT_REVIEWER=$FACTORY_REVIEW_BOT_REVIEWER "$L/copilot_comments.sh" "$N" "$H" "${COPILOT_WAIT:-120}" > "$CP" 2>&1 || true
 intro=$(factory_fill "$FACTORY_REVIEW_INTRO" name="$FACTORY_NAME" pr="$N" title="$TITLE" budget="$BUDGET")
 { echo "$intro"; echo; echo "$FACTORY_REVIEW_RULES"; echo; echo "$FACTORY_REVIEW_BAR"; echo
   echo "Scope: PR number $N; worktree $WT; head SHA $H; base SHA $B ($FACTORY_DOCS_BASE_NAME); diff $W/$K.patch ($(git diff --name-only "$B" "$H" | wc -l) files)."; echo
@@ -26,5 +28,5 @@ intro=$(factory_fill "$FACTORY_REVIEW_INTRO" name="$FACTORY_NAME" pr="$N" title=
   if [[ -n $FACTORY_REVIEW_BOT_INTRO ]]; then echo "$FACTORY_REVIEW_BOT_INTRO"; cat "$CP"; echo; fi
   echo "$FACTORY_REVIEW_REPORT"; echo; echo "$FACTORY_NEVER_READ"; } > "$W/$K-review.txt"
 SID=$(python3 -c "import uuid;print(uuid.uuid7())"); echo "$SID" > "$W/$K.sid"; echo "$N" > "$W/$K.num"
-REVIEW_MODEL=${REVIEW_MODEL:-router/review} REVIEW_TIMEOUT=1500 nohup "$L/pi-review.sh" "$AGENT" "$WT" "$W/$K-review.txt" "$SID" > "$W/$K-review.out" 2>&1 &
+REVIEW_MODEL=${REVIEW_MODEL:-$FACTORY_REVIEW_REVIEW_MODEL} REVIEW_TIMEOUT=$FACTORY_REVIEW_REVIEW_TIMEOUT nohup "$L/pi-review.sh" "$AGENT" "$WT" "$W/$K-review.txt" "$SID" > "$W/$K-review.out" 2>&1 &
 echo "PR #$N $AGENT review started $(date +%H:%M:%S) at $H"

@@ -103,16 +103,16 @@ log = "dry-run.log"
 output = "tail:5"
 
 [review]
-default_agent = "QA-Engineer"
+default_agent = "reader"
 plan_reviewers = ["plan-reviewer", "QA-Engineer"]
-review_model = "router/review"         # the review session's model
+review_model = "second/review"         # the review session's model
 agent_model = "router/smart"           # a session's model when its agent file names none
-thinking = "high"                      # the thinking level a session runs with
-review_timeout = 1500                  # seconds before a review is stopped
-rebase_timeout = 900                   # seconds before a rebase confirmation is stopped
-rebase_agent = "QA-Engineer"
+thinking = "low"                       # the thinking level a session runs with
+review_timeout = 700                   # seconds before a review is stopped
+rebase_timeout = 400                   # seconds before a rebase confirmation is stopped
+rebase_agent = "minimal"
 intro = 'Exact-head review of {name} PR #{pr} "{title}". TIME BUDGET: {budget} minutes; you will be stopped at 25.'
-bot_reviewer = "copilot"               # the bot reviewer's login, matched without case
+bot_reviewer = "second-bot"           # the bot reviewer's login, matched without case
 bot_intro = "The bot's review of this head follows; confirm or refute each comment against the code:"
 rules = "READ-ONLY: change nothing in the worktree, and commit, push or stash nothing. Make your own scratch folder with `export TMPDIR=$(mktemp -d ~/.cache/example-scratch/review.XXXXXX)` and use only $TMPDIR. Run every command in the foreground under `timeout 600`."
 bar = "P0-P2 block the merge; P2 is a false claim, a broken gate or a broken stated contract; wording is P3. One pull request at a time."

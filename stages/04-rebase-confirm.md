@@ -11,7 +11,8 @@ Command: `pipeline/rebase-confirm.sh WORKTREE ATTEMPT MSGFILE LABEL PR KEY TESTC
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK}`,
   `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (what the branch is rebased onto), `FACTORY_REVIEW_REBASE` (the
   confirmation text, its braces filled in), and stage 02's keys through `ship.sh`.
-- Environment: `REVIEW_AGENT` (default `QA-Engineer`); the timeout is 900 s here.
+- Environment: `REVIEW_AGENT` (default `FACTORY_REVIEW_REBASE_AGENT`); the timeout is
+  `FACTORY_REVIEW_REBASE_TIMEOUT` seconds.
 
 Do NOT load: the previous head's review prompt, `.factory`.
 

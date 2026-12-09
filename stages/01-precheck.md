@@ -13,6 +13,8 @@ Command: `pipeline/precheck.sh WORKTREE BASE_SHA`.
   means none run. A gate's `argv` may name `$FACTORY_BASE_SHA` (BASE_SHA), `$FACTORY_REPORT` (a path under the
   scratch folder, for a gate that writes a report) and `$FACTORY_TOOLS` (`paths.tools`).
 - The project's own: the programs those gates name, as the profile writes them; nothing here names one.
+  Nothing is linked into the scratch checkout: a project whose gates need an installed dependency folder lists
+  that step as a precheck gate.
 
 Do NOT load: `ship.sh` (the next step commits), the gate scripts' bodies, the runtime home `.factory`.
 

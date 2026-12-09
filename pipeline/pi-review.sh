@@ -1,8 +1,9 @@
 #!/bin/bash
 # Run one agent role as a named, persisted Pi session (observable by the admission signer).
 # Usage: pi-review.sh AGENT CWD PROMPT_FILE [SESSION_ID]. Prints the session id, then the reply.
-# The model is the agent definition's, else REVIEW_MODEL's, else the one the project's profile gives a session whose
-# agent file names none (review.agent_model): the profile of CWD, a worktree of the project (profile.sh, profile.py).
+# The thinking level is the profile's (review.thinking). The model is the agent definition's, else REVIEW_MODEL's,
+# else the one the project's profile gives a session whose agent file names none (review.agent_model): the profile of
+# CWD, a worktree of the project (profile.sh, profile.py).
 # One command for a whole turn, reviewer or planner (stages/03-open-pr.md):
 #   pi-review.sh --turn [--slug SLUG] [--role ROLE] [--branch BRANCH] [--session SID] AGENT CWD PROMPT_FILE
 # It refuses (exit 2, pi not run) a CWD that is not a linked worktree of the profile's repository, is its release
@@ -97,17 +98,17 @@ PY
 )
 [[ $model != - ]] || model=$FACTORY_REVIEW_AGENT_MODEL  # the agent file names no model
 model=${REVIEW_MODEL:-$model}
-args=(-p --session-id "$sid" --name "$agent" --model "$model" --thinking high --append-system-prompt "$body")
+args=(-p --session-id "$sid" --name "$agent" --model "$model" --thinking "$FACTORY_REVIEW_THINKING" --append-system-prompt "$body")
 [[ $tools != - ]] && args+=(--tools "$tools")
 echo "$sid"
-# A review is time-boxed: one that has not reported within REVIEW_TIMEOUT seconds (default 25 minutes)
+# A review is time-boxed: one that has not reported within REVIEW_TIMEOUT seconds (default: review.review_timeout)
 # is stopped and says so, instead of hanging the pipeline. Fixture commits must not use the operator's
 # signing key (gpg waits ~20 s per commit inside a sandbox), so signing is switched off for the review.
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
        GIT_CONFIG_KEY_1=tag.gpgsign GIT_CONFIG_VALUE_1=false
 cd "$cwd"
-rc=0; timeout --signal=TERM --kill-after=30 "${REVIEW_TIMEOUT:-1500}" pi "${args[@]}" "$(cat "$prompt")" || rc=$?
+rc=0; timeout --signal=TERM --kill-after=30 "${REVIEW_TIMEOUT:-$FACTORY_REVIEW_REVIEW_TIMEOUT}" pi "${args[@]}" "$(cat "$prompt")" || rc=$?
 if [[ $rc -eq 124 || $rc -eq 137 ]]; then
-  echo "REVIEW TIMED OUT after ${REVIEW_TIMEOUT:-1500}s without a verdict (session $sid). See review-status.sh."
+  echo "REVIEW TIMED OUT after ${REVIEW_TIMEOUT:-$FACTORY_REVIEW_REVIEW_TIMEOUT}s without a verdict (session $sid). See review-status.sh."
 fi
 exit $rc
