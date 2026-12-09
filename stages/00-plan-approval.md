@@ -3,7 +3,8 @@
 One job: a signed approval receipt exists for one work item (a packet record) of one plan, written by a reviewer's
 session that is not the item's author's. Command: `signers/attest.py plan-approval` (the signer,
 `signers/plan_approval.py`); `signers/attest.py keygen` makes its dedicated key.
-A project with no plans does not run it.
+A project with no plans does not run it. Who writes a plan, and how its work items are shaped, is the project's own
+work model, set by its commands below and its plans folder, never by this tool.
 
 ## Inputs
 - Arguments: the packet record's path (it sits directly in an attempt folder under the evidence tree); the reviewer's
