@@ -6,11 +6,13 @@ or raise `ReconcileError` whose message names the defect. A record is refused wh
 strict JSON (duplicate keys, non-finite numbers and invalid UTF-8 included), is not an object, holds a control
 character in any key or string, lacks a key, carries an extra key (at any level) or holds a malformed value.
 
-The profile's record types and reference pattern arrive as a `RecordGrammar` (`from_values`): `records.packet_type`,
-`records.plan_approval_type` and `evidence.ref_pattern`, which also shapes `plan_ref`. Pattern lists use `reconcile_paths`: `allowed_paths` needs a literal first segment, `watched` may begin with a
-wildcard, and the literal lists hold literal paths. Lists hold at most 32 entries. `protected_paths` and
-`protected_paths_approved` are only shape-checked here; later packets compare them as sets. The attestation
-envelope is checked for shape only: no signature is verified and no digest is recomputed here.
+The profile's record types and reference rules arrive as a `RecordGrammar` (`from_values`): `records.packet_type`,
+`records.plan_approval_type`, and `evidence.ref_prefix` with `evidence.plans` and `evidence.attempts`. A `plan_ref`
+is `<ref_prefix>/<plans>/<name>.md`; a packet or delivery ref is `<ref_prefix>/<attempts>/<attempt>/<name>.json`; a
+name has no `..` and no slash. Pattern lists use `reconcile_paths`: `allowed_paths` needs a literal first segment,
+`watched` may begin with a wildcard, and the literal lists hold literal paths. Lists hold at most 32 entries.
+`protected_paths` and `protected_paths_approved` are only shape-checked here; later packets compare them as sets.
+The attestation envelope is checked for shape only: no signature is verified and no digest is recomputed here.
 """
 import re
 from datetime import datetime
@@ -25,7 +27,7 @@ MAX_BYTES = 128 * 1024
 MAX_ENTRIES = 32
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-# A dependency names `<plan id>/<heading id>`; the exact id set is the caller's `packet_ids`, so only the shape is fixed.
+# A dependency names `<plan id>/<heading id>`; the caller's `packet_ids` fix the exact set, so only the shape is fixed.
 DEPENDENCY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 TITLE = re.compile(r"\S.{0,199}")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
@@ -36,19 +38,27 @@ MOMENT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|
 COMMIT = re.compile(r"[0-9a-f]{40}|")
 
 
+SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+
+
 class RecordGrammar(NamedTuple):
-    """The profile's record grammar: the reference pattern and the packet and approval record types."""
-    reference: re.Pattern
+    """The profile's record grammar: plan and attempt reference patterns, packet and approval record types."""
+    plan: re.Pattern
+    attempt: re.Pattern
     packet_type: str
     approval_type: str
 
     @classmethod
     def from_values(cls, values):
         """Build it from a profile's values; an unset `records.packet_type` is refused (nothing to match)."""
-        records = values["records"]
+        records, evidence = values["records"], values["evidence"]
         if not records["packet_type"]:
             raise ReconcileError("the profile names no records.packet_type")
-        return cls(re.compile(values["evidence"]["ref_pattern"]), records["packet_type"], records["plan_approval_type"])
+        base = re.escape(evidence["ref_prefix"].rstrip("/"))
+        plan = re.compile("%s/%s/%s\\.md" % (base, re.escape(evidence["plans"].strip("/")), SEGMENT))
+        folder = re.escape(evidence["attempts"].strip("/"))
+        attempt = re.compile("%s/%s/%s/%s\\.json" % (base, folder, SEGMENT, SEGMENT))
+        return cls(plan, attempt, records["packet_type"], records["plan_approval_type"])
 
 
 def _text(pattern):
@@ -92,11 +102,11 @@ _ATTESTATION = _object({"algorithm": _exactly("Ed25519"), "key_id": _HEX64,
 
 
 def _packet_spec(packet_ids, grammar):
-    ref = _text(grammar.reference)
+    ref = _text(grammar.attempt)
     dependency = _object({"packet_id": _text(DEPENDENCY_ID), "packet_ref": ref, "delivery_ref": ref})
     return {
         "record_type": _exactly(grammar.packet_type), "packet_id": _member(packet_ids), "title": _text(TITLE),
-        "plan_ref": ref, "plan_sha256": _HEX64, "author_session": _SESSION,
+        "plan_ref": _text(grammar.plan), "plan_sha256": _HEX64, "author_session": _SESSION,
         "allowed_paths": _items(is_allowed_pattern), "protected_paths": _items(_literal),
         "deliverables_new": _items(_literal), "watched": _items(is_pattern), "dependencies": _items(dependency),
         "release_disposition": lambda value: isinstance(value, dict),
@@ -104,10 +114,10 @@ def _packet_spec(packet_ids, grammar):
 
 
 def _approval_spec(packet_ids, grammar):
-    ref = _text(grammar.reference)
+    ref = _text(grammar.attempt)
     return {
         "record_type": _exactly(grammar.approval_type), "packet_id": _member(packet_ids), "packet_ref": ref,
-        "packet_sha256": _HEX64, "plan_ref": ref, "plan_sha256": _HEX64, "reviewer": _REVIEWER,
+        "packet_sha256": _HEX64, "plan_ref": _text(grammar.plan), "plan_sha256": _HEX64, "reviewer": _REVIEWER,
         "author_session": _SESSION, "protected_paths_approved": _items(_literal), "verdict": _text(VERDICT),
         "findings": _items(_FINDING, 64), "approved_at": _moment, "delivered_commit": _text(COMMIT),
         "attestation": _ATTESTATION,

@@ -157,12 +157,16 @@ class CanonicalTest(unittest.TestCase):
                 load(raw, TYPE)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RecordTypeTest(unittest.TestCase):
     def test_other_or_empty_record_type_is_refused(self):
         for wanted in ("example-other-v1", ""):
             with self.subTest(wanted=wanted), self.assertRaisesRegex(ReconcileError, "record_type"):
                 load(raw_of(), wanted)
+
+    def test_an_empty_record_type_is_refused_even_when_the_record_carries_it(self):
+        with self.assertRaisesRegex(ReconcileError, "record_type"):
+            seal(fields(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

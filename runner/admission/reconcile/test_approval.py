@@ -19,8 +19,9 @@ if HAVE_CRYPTO:
 NEEDS = unittest.skipUnless(HAVE_CRYPTO, "the cryptography package is not installed (the publisher's venv has it)")
 
 PLAN = "local:/example/plans/PLAN-SDLC-001-r11-continuous-reconciliation.md"
-GRAMMAR = RecordGrammar(re.compile(r"local:/example/(?:plans/PLAN-[A-Z]+-[0-9]{3}-r[0-9]+-[a-z-]+\.md|attempts/[a-z0-9-]+/[a-z-]+\.json)"),
-                        "example-packet-v1", "example-approval-v1")
+VALUES = {"records": {"packet_type": "example-packet-v1", "plan_approval_type": "example-approval-v1"},
+          "evidence": {"ref_prefix": "local:/example", "plans": "plans", "attempts": "attempts"}}
+GRAMMAR = RecordGrammar.from_values(VALUES)
 DOMAIN, OTHER_DOMAIN = "example-approval-domain-v1", "example-other-domain-v1"
 IDS = ("PLAN-SDLC-001", "PLAN-SDLC-001/APPROVAL1")
 AUTHOR, REVIEWER, STRANGER = (
@@ -51,6 +52,8 @@ PRIVATE, OTHER = (Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()) if
 
 
 def public(private):
+    if private is None:
+        return b""
     return private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 

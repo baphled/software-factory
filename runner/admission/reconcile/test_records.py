@@ -29,8 +29,9 @@ APPROVAL = {
     "findings": [{"id": "F1", "severity": "P3", "status": "resolved"}], "approved_at": "2026-11-26T10:00:00Z",
     "delivered_commit": "", "attestation": {"algorithm": "Ed25519", "key_id": "ef" * 32, "signature": "01" * 64},
 }
-GRAMMAR = RecordGrammar(re.compile(r"local:/example/(?:plans/PLAN-[A-Z]+-[0-9]{3}-r[0-9]+-[a-z-]+\.md|attempts/[a-z0-9-]+/[a-z-]+\.json)"),
-                        "example-packet-v1", "example-approval-v1")
+VALUES = {"records": {"packet_type": "example-packet-v1", "plan_approval_type": "example-approval-v1"},
+          "evidence": {"ref_prefix": "local:/example", "plans": "plans", "attempts": "attempts"}}
+GRAMMAR = RecordGrammar.from_values(VALUES)
 LOADERS = (("packet", load_packet, PACKET), ("approval", load_approval, APPROVAL))
 
 
@@ -147,14 +148,11 @@ class PacketFieldsTest(unittest.TestCase):
         self.assertEqual(load_packet(raw(changed(PACKET, "packet_id", "PLAN-SDLC-001")), IDS, GRAMMAR)["packet_id"],
                          "PLAN-SDLC-001")
 
-    def test_plan_ref_outside_the_profile_reference_pattern_is_rejected(self):
-        for ref in ("https://x.test/PLAN-SDLC-001-r11-a.md", "",
-                    "local:/example/plans/PLAN-SDLC-001-r11-continuous reconciliation.md",
-                    "local:/example/plans/PLAN-SDLC-001-continuous.md",
-                    "local:/example/plans/plan-SDLC-001-r11-x.md",
-                    "local:/example/plans/PLAN-SDLC-01-r11-x.md",
-                    "local:/example/plans/../PLAN-SDLC-001-r11-x.md",
-                    "local:/example/plans/PLAN-SDLC-001-r11-x.json"):
+    def test_plan_ref_must_be_a_plan_file_under_the_plans_folder(self):
+        for ref in ("https://x.test/PLAN-SDLC-001-r11-a.md", "", ATTEMPT + "packet.json", ATTEMPT + "x/y.md",
+                    "local:/example/plans/a b.md", "local:/example/plans/.md", "local:/example/plans/a/b.md",
+                    "local:/example/plans/../attempts/x/y.json", "local:/example/plans/../../etc/x.md",
+                    "local:/example/plans/PLAN-SDLC-001-r11-x.json", 3):
             self.rejected("plan_ref", ref)
             self.rejected("plan_ref", ref, APPROVAL, load_approval)
 
@@ -163,8 +161,13 @@ class PacketFieldsTest(unittest.TestCase):
             self.rejected("author_session", session)
             self.rejected("author_session", session, APPROVAL, load_approval)
 
-    def test_references_must_match_the_profile_reference_pattern(self):
-        for ref in ("https://x.test/a/b.json", ATTEMPT + "x/y.json", "local:/example/ACTIVE.json", 3):
+    def test_plan_ref_accepts_a_markdown_plan_file(self):
+        self.assertEqual(load_packet(raw(changed(PACKET, "plan_ref", "local:/example/plans/other.md")), IDS, GRAMMAR)
+                         ["plan_ref"], "local:/example/plans/other.md")
+
+    def test_packet_and_delivery_refs_must_be_attempt_records(self):
+        for ref in ("https://x.test/a/b.json", ATTEMPT + "x/y.json", "local:/example/ACTIVE.json", PLAN, 3,
+                    "local:/example/attempts/../x/y.json", "local:/example/attempts/a/b.md"):
             self.rejected("packet_ref", ref, APPROVAL, load_approval)
             self.rejected("dependencies", [dict(PACKET["dependencies"][0], delivery_ref=ref)])
             self.rejected("dependencies", [dict(PACKET["dependencies"][0], packet_ref=ref)])
