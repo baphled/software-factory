@@ -11,7 +11,7 @@ REF = "local:/example/Metadata/attempts/example-01/commit.json"
 PARENT = "1" * 40
 READS = ("/example/Dev/00-START-HERE.md", "/example/Metadata/ACTIVE.json")
 GRAMMAR = Grammar(re.compile(r"local:/example/Metadata/attempts/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.json"),
-                  "Project-Metadata", "example-project-metadata-v1", frozenset(READS))
+                  "Example-Evidence", "example-project-metadata-v1", frozenset(READS))
 
 
 def record():
@@ -24,15 +24,15 @@ def record():
 
 class MetadataContract(unittest.TestCase):
     def test_trailer_duplicates_fail(self):
-        with self.assertRaisesRegex(AdmissionError, "one valid Project-Metadata"):
-            metadata_reference("Project-Metadata: " + REF + "\nProject-Metadata: " + REF, GRAMMAR)
+        with self.assertRaisesRegex(AdmissionError, "one valid Example-Evidence"):
+            metadata_reference("Example-Evidence: " + REF + "\nExample-Evidence: " + REF, GRAMMAR)
 
     def test_reference_outside_the_profile_pattern_fails(self):
         with self.assertRaises(AdmissionError):
-            metadata_reference("Project-Metadata: local:/other/Metadata/attempts/a/b.json", GRAMMAR)
+            metadata_reference("Example-Evidence: local:/other/Metadata/attempts/a/b.json", GRAMMAR)
 
     def test_the_trailer_is_the_profiles(self):
-        self.assertEqual(metadata_reference("subject\n\nProject-Metadata: " + REF, GRAMMAR), REF)
+        self.assertEqual(metadata_reference("subject\n\nExample-Evidence: " + REF, GRAMMAR), REF)
         with self.assertRaises(AdmissionError):
             metadata_reference("Other-Trailer: " + REF, GRAMMAR)
 
