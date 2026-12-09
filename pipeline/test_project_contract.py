@@ -56,7 +56,10 @@ def schema_keys():
         return 'optional' if isinstance(spec, profile.Opt) else 'required'
 
     for name, spec in profile.SCHEMA.items():
-        if isinstance(spec, dict):
+        if isinstance(spec, profile.Opt) and isinstance(spec.spec, dict):  # an optional table: every key optional
+            for key in spec.spec:
+                found['%s.%s' % (name, key)] = 'optional'
+        elif isinstance(spec, dict):
             for key, inner in spec.items():
                 found['%s.%s' % (name, key)] = status(inner)
         elif isinstance(spec, profile.List) and isinstance(spec.item, dict):
