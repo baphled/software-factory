@@ -509,7 +509,7 @@ class ScanCompare(Differential):
     def git(cls, *args):
         return subprocess.run(['git', '-C', cls.repo, *args], capture_output=True, text=True, check=True).stdout
 
-    def both(self, base, head):
+    def both(self, base, head, extra=()):
         """(original, factory) as (exit, stdout lines) for one scenario of two sides, each from side()."""
         type(self).number += 1
         plan = os.path.join(self.tmp, 'plan%d.json' % self.number)
@@ -533,7 +533,7 @@ class ScanCompare(Differential):
                 argv += [flag % name, path]
             argv += ['--%s-root' % name, roots[name], '--%s-exit' % name,
                      '%d,%d' % (plan_side['json']['exit'], plan_side['sarif']['exit'])]
-        status, out, _ = run(argv, self.tmp)
+        status, out, _ = run(argv + list(extra), self.tmp)
         return theirs, (status, out.splitlines())
 
     def alike(self, base, head, label=''):
@@ -592,6 +592,19 @@ class ScanCompare(Differential):
             self.alike(side([{}]), side([{}], sarif_data=data), repr(data))
         self.alike(side([{}]), side([{}], sarif_exit=124))
         self.alike(side([{}]), side([{}], sarif_exit=0))
+
+    def test_difference_a_report_that_honoured_nosec_comments(self):
+        """The original forces -nosec=true itself; the factory's wrapper supplies it, so a report that says comments
+        were honoured (Stats.nosec > 0) is refused unless --allow-nosec, which restores the original's verdict."""
+        hidden = report([])
+        hidden['Stats']['nosec'] = 1
+        base, head = side(report([]), exit_status=0), side(hidden, exit_status=0)
+        theirs, mine = self.both(base, head)
+        self.assertEqual(theirs[0], 0)
+        self.assertEqual(mine[0], 2)
+        self.assertIn('nosec', mine[1][0])
+        theirs, allowed = self.both(base, head, ['--allow-nosec'])
+        self.assertEqual(allowed, theirs)
 
     def test_a_line_separator_in_the_source_line_is_read_alike(self):
         for mark in ('\x0c', '\u2028', '\x1c', '\x85'):

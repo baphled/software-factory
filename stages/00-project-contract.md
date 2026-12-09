@@ -155,11 +155,13 @@ it; `testdata/example-profile.toml` has the gate (`scan-compare`, phase `ci`).
 - A finding is its file relative to the scanned folder, rule, details, the stripped text of the lines it covers,
   severity and confidence; a move to another line is the same finding, a rename or a changed rule, text, severity or
   confidence is new, and a copy beyond the base's count is new. Nothing waives a finding: a `nosec` comment, a
-  suppression entry or an inherited baseline is not read.
+  suppression entry or an inherited baseline is not read. A report whose `Stats.nosec` is above 0 (the scan honoured
+  comments, so suppressed findings are invisible) is exit 2 unless `--allow-nosec` is passed; absent or 0 is fine.
 - Prints `Inherited findings (...): N; rules=...; severity=...`, `New findings: N; rules=...; severity=...` and a
   `NEW xCOUNT: ...` line per new finding. Exit 0 no new finding; 1 a new finding; 2 the comparison cannot be made.
 - Exit 2, whatever the cause: a report that is missing, over 64 MiB, not JSON of the expected shape, reporting scanner
-  or import errors or no scanned file, whose counts disagree, or with a file outside its folder; a SARIF run that
+  or import errors or no scanned file, whose counts disagree, or with a file outside its folder; a `Stats.nosec`
+  above 0 without `--allow-nosec`; a SARIF run that
   disagrees, failed or notified; a scanner status other than 0 or 1, or not agreeing with the findings (a timeout,
   124, or a kill, 137, with any partial report, is exit 2); one report given for both sides. The command does not
   separate a timeout from an error: the gate does. An advisory gate (`blocking = false`) with `on_timeout` and
