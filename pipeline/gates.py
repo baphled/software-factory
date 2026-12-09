@@ -39,6 +39,10 @@ are printed before the output, when they apply, and after it when the output is 
 script prints its output and then its message). `when_paths`: the gate runs only when `git diff --name-only
 $FACTORY_BASE_SHA HEAD` lists one of them whole (a diff that fails runs the gate).
 
+`trusted` and `trusted_from` (base or tip) make a gate run from a private copy of those paths at one commit, not from
+the change, every copy of the phase made before its first gate runs (trusted_base.py says how, and what is refused: exit 4, never a run from the working tree). $FACTORY_CANDIDATE
+is then the worktree.
+
 Phases: precheck prints `== NAME` before each gate (`== NAME (reported, not required)` when it does not block),
 runs every gate, prints `FAILED (exit N)` after a blocking one that failed and exits 1 at the end. The other phases
 stop at the first blocking failure, naming it on stderr, and exit 1. A gate that does not block never stops
@@ -191,13 +195,17 @@ def spec():
     return found
 
 
-def profile_module():
-    """profile.py of this folder, by its path: `-I` keeps the folder off the path, and `profile` is also a library."""
-    where = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'profile.py')
-    found = importlib.util.spec_from_file_location('factory_profile', where)
+def sibling(name):
+    """A module of this folder, by its path: `-I` keeps the folder off the path, and `profile` is also a library."""
+    where = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + '.py')
+    found = importlib.util.spec_from_file_location('factory_' + name, where)
     module = importlib.util.module_from_spec(found)
     found.loader.exec_module(module)
     return module
+
+
+def profile_module():
+    return sibling('profile')
 
 
 def committed(args):
@@ -224,7 +232,7 @@ def private(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW, 0o666)
 
 
-def execute(step, cwd):
+def execute(step, cwd, env=None):
     """(status, a file holding the program's whole output, rewound): the output is also written to the step's log.
     The output lives in a temporary file, so a program that prints a great deal costs no memory here."""
     out = tempfile.TemporaryFile()
@@ -233,7 +241,7 @@ def execute(step, cwd):
             sink = stack.enter_context(open(step.log, 'wb', opener=private)) if step.log else None
             command = (['timeout', str(step.timeout)] if step.timeout else []) + step.argv
             try:
-                done = subprocess.run(command, cwd=cwd, env=dict(os.environ, **step.env), stdin=subprocess.DEVNULL,
+                done = subprocess.run(command, cwd=cwd, env=dict(os.environ, **step.env) if env is None else env, stdin=subprocess.DEVNULL,
                                       stdout=out, stderr=subprocess.STDOUT, check=False)
                 status = done.returncode if done.returncode >= 0 else 128 - done.returncode
             except (OSError, ValueError) as error:
@@ -331,13 +339,69 @@ def planned(args, found, bound, work):
     return plan
 
 
+def is_trusted(item):
+    """A gate that sets `trusted` or `trusted_from` to anything is a trusted gate, whatever else it holds: half of the
+    pair, an empty list or an unknown origin is a refusal, not a run from the working tree. (A loaded profile has both
+    keys, empty, on every gate that is not one.)"""
+    return bool(item.get('trusted') or item.get('trusted_from'))
+
+
+def trusted_commit(args, item, bound):
+    """The commit a trusted gate's copy is taken from, checked before any gate of the run starts."""
+    module = sibling('trusted_base')
+    try:
+        if not (isinstance(item.get('trusted'), list) and item['trusted']):
+            raise module.Refused('trusted is not a non-empty list of paths')
+        return module.resolve(args.worktree, item.get('trusted_from'), bound)
+    except module.Refused as error:
+        raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
+
+
+def copies(args, plan, origins, stack):
+    """{id(item): folder} of the private copy of every trusted gate's paths of the run, all made now, before the first
+    gate executes (a gate that runs the change's code could otherwise rewrite the objects a later copy reads), and
+    held by `stack` until the run ends. A copy that cannot be made is a refusal, never a run from the working tree."""
+    module = sibling('trusted_base')
+    made = {}
+    for item, _step in plan:
+        if id(item) in origins and id(item) not in made:
+            try:
+                made[id(item)] = stack.enter_context(module.copy(args.worktree, origins[id(item)], item['trusted']))
+            except module.Refused as error:
+                raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
+    return made
+
+
+def executions(args, item, runs, where):
+    """(step, commit id, status, output) of each run of a gate, in order, as it goes. A trusted gate (`where` is its
+    copy, from copies()) runs in that folder with the checker's environment."""
+    module = sibling('trusted_base')
+    try:
+        for one, sha in runs:
+            env = module.environment(args.worktree, where, one.env) if where else None
+            yield (one, sha) + execute(one, where or args.worktree, env)
+    except module.Refused as error:
+        raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
+
+
 def run_phase(args, found, bound):
+    with contextlib.ExitStack() as stack:
+        return run_gates(args, found, bound, stack)
+
+
+def run_gates(args, found, bound, stack):
     work = os.environ.get('FACTORY_PATHS_WORK', '')
+    if any(is_trusted(item) for item in found['gates'] if item['phase'] == args.phase):
+        if 'CANDIDATE' in bound:
+            raise Stop(USAGE, '--var CANDIDATE is the change\'s worktree, bound by gates.py for a trusted gate')
+        bound = dict(bound, CANDIDATE=os.path.realpath(args.worktree))
     plan = planned(args, found, bound, work)
     if 'BASE_SHA' not in bound and any(step.when_paths or item.get('each') for item, step in plan):
         raise Stop(USAGE, 'a gate with when_paths or each needs --var BASE_SHA=<commit> (or --base)')
     every = args.phase == 'precheck'
     failed, listing, range_ = False, [], []  # each asked for once, when the first gate that needs it is reached
+    origins = {id(item): trusted_commit(args, item, bound) for item, _step in plan if is_trusted(item)}
+    folders = copies(args, plan, origins, stack)
     for item, step in plan:
         if step.when_paths:
             if not listing:
@@ -353,24 +417,24 @@ def run_phase(args, found, bound):
             runs = [(step, '')]
         if every:
             say('== %s%s\n' % (step.name, '' if step.blocking else ' (reported, not required)'))
-        for one, sha in runs:
-            status, output = execute(one, args.worktree)
-            with output:
-                timed_out = report(one, status, output)
-            if status == 0:
-                continue
-            what = ('timed out after %d s' % step.timeout) if timed_out else 'failed (exit %d)' % status
-            what += ' on commit %s' % sha[:12] if sha else ''
-            if step.blocking:
-                failed = True
-                if every:
-                    say('FAILED (exit %d)\n' % status)
-                    break
-                say('gate %s %s\n' % (step.name, what), sys.stderr)
-                return 1
-            if not (step.on_timeout if timed_out else step.on_error):
-                say('gate %s: %s (not blocking)\n' % (step.name, 'timed out after %d s' % step.timeout if timed_out
-                                                      else 'exit %d' % status))
+        with contextlib.closing(executions(args, item, runs, folders.get(id(item)))) as done:
+            for one, sha, status, output in done:
+                with output:
+                    timed_out = report(one, status, output)
+                if status == 0:
+                    continue
+                what = ('timed out after %d s' % step.timeout) if timed_out else 'failed (exit %d)' % status
+                what += ' on commit %s' % sha[:12] if sha else ''
+                if step.blocking:
+                    failed = True
+                    if every:
+                        say('FAILED (exit %d)\n' % status)
+                        break
+                    say('gate %s %s\n' % (step.name, what), sys.stderr)
+                    return 1
+                if not (step.on_timeout if timed_out else step.on_error):
+                    say('gate %s: %s (not blocking)\n' % (step.name, 'timed out after %d s' % step.timeout
+                                                          if timed_out else 'exit %d' % status))
     return 1 if failed else 0
 
 
