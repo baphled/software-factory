@@ -111,8 +111,10 @@ class Profile:
 STR, INT, BOOL = 'str', 'int', 'bool'
 ABS, REL, SUB = 'abspath', 'relpath', 'subpath'
 SCALAR = 'name'
-SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH = (
-    'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each')
+SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH, TRUSTED_FROM = (
+    'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each', 'trusted_from')
+TRUSTED_ORIGINS = ('base', 'tip')
+TRUSTED_PATH = 'trusted path'  # a relative path of plain parts, none `.git`, no glob or pathspec magic
 ARGV = 'source command'  # an argv list: a relative .py file of the source checkout, then fixed arguments
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
@@ -140,7 +142,7 @@ def output_fields():
 
 GATE = {'name': STR, 'argv': List(STR), 'phase': PHASE, 'blocking': BOOL, 'timeout': Opt(INT, 0),
         'when_paths': Opt(List(STR), ()), 'env': Opt(STRINGS, {}), 'job': Opt(SCALAR, ''), 'each': Opt(EACH, ''),
-        **output_fields()}
+        'trusted': Opt(List(TRUSTED_PATH), ()), 'trusted_from': Opt(TRUSTED_FROM, ''), **output_fields()}
 COMMAND = MayBeEmpty({'argv': List(STR), **output_fields()})
 SCHEMA = {
     'schema': SCHEMA_TAG,
@@ -209,6 +211,14 @@ def safe_branch(name):
             and '@{' not in name and not BAD_IN_BRANCH.search(name))
 
 
+def safe_trusted_path(value):
+    """A path gates.py may copy from a commit: relative, plain parts, never `.git`, never a glob or pathspec
+    magic, never an option. Whatever is not listed here is refused, not escaped."""
+    return (isinstance(value, str) and _relative(value) and not value.startswith('-')
+            and not any(part.lower() == '.git' or part.startswith(':') or re.search(r'[*?\[\]\\]', part)
+                        for part in value.split('/')))
+
+
 def _check(value, kind, key):
     """Return the checked scalar (a path with ~ expanded); raise Bad naming the key."""
     def fail(expected):
@@ -261,6 +271,10 @@ def _check(value, kind, key):
         fail(', '.join(PHASES[:-1]) + ' or ' + PHASES[-1])
     if kind == EACH and value != 'commit':
         fail('commit')
+    if kind == TRUSTED_FROM and value not in ('',) + TRUSTED_ORIGINS:
+        fail(' or '.join(TRUSTED_ORIGINS))
+    if kind == TRUSTED_PATH and not safe_trusted_path(value):
+        fail('a relative path of plain names (no .., no .git, no glob or leading dash)')
     return value
 
 
@@ -353,6 +367,8 @@ def _gate_rules(gates):
             errors.append('%s.job: only a gate of phase ci has a job' % where)
         if item['each'] and item['phase'] in ('pre-commit', 'commit-msg'):
             errors.append('%s.each: a per-commit gate runs in pre-push, precheck or ci, not %s' % (where, item['phase']))
+        if bool(item['trusted']) != bool(item['trusted_from']):
+            errors.append('%s.trusted, %s.trusted_from: set both (the paths, and base or tip) or neither' % (where, where))
     return errors
 
 
@@ -368,6 +384,7 @@ def git(*args, cwd=None):
     """Run git without the caller's GIT_DIR-family redirects (they would send every call elsewhere)."""
     env = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECTS}
     env['GIT_TERMINAL_PROMPT'] = '0'
+    env['GIT_NO_REPLACE_OBJECTS'] = '1'  # a replace ref in the repository must not change what a commit holds
     return subprocess.run(['git'] + (['-C', cwd] if cwd else []) + list(args), capture_output=True, env=env)
 
 

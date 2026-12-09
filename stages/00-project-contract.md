@@ -33,6 +33,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `gates[].job`, `gates[].each` | optional | a CI job name (phase `ci` only); `commit`: run once per commit of the range (pre-push, precheck, ci) | `gates.py` |
 | `gates[].timeout`, `gates[].when_paths`, `gates[].env`, `gates[].output`, `gates[].filter` | optional | seconds; paths that trigger the gate; variables; `full`, `quiet`, `tail:N` or `head:N`; a regex | `gates.py` |
 | `gates[].strip_colour`, `gates[].on_timeout`, `gates[].on_error`, `gates[].error_output` | optional | colour flag; messages; what a failure prints (`on_error`'s `{exit}`) | `gates.py` |
+| `gates[].trusted`, `gates[].trusted_from` | optional | set both or neither: plain relative paths (the checker, its config, `go.mod`: files and trees); `base` or `tip`, the commit they are copied from | `gates.py` |
 | `gates[].log` | optional | a log file name under `paths.work`; named `$FACTORY_SLUG-NAME`, it is the delivery's file in `delivery_status.py` | `gates.py`, `delivery_status.py` |
 | `repository.slug` | required | `owner/name` on the forge | `attest.sh`, `open-pr.sh`, `ship.sh`, `wait-merge.sh`, `release_gate.sh`, `release_cut.py`, `runner/common.py` |
 | `repository.integration_branch`, `repository.remote` | required | a safe branch name; a remote name | `ship.sh`, `open-pr.sh`, `rebase-confirm.sh`, `gates.py`, `release_gate.sh`, `release_gate.py`, `release_cut.py`, `runner/common.py` |
@@ -138,6 +139,23 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
 - Exit rule: 0 every blocking gate passed; 1 a blocking gate failed, timed out or could not start (a missing tool is
   exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
   profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
+
+### Trusted gates
+
+A gate that sets `trusted` and `trusted_from` runs its checker from a commit the change under review cannot touch, so
+a change cannot rewrite the gate that judges it. `trusted_base.py` (called by `gates.py`) holds the rules.
+- `base` is `$FACTORY_BASE_SHA` (`--base`): a 40-hex commit id, never a name, an abbreviation or a tag, and an ancestor
+  of `HEAD`. `tip` is `refs/remotes/<remote>/<integration_branch>` as the profile names them, read and never fetched.
+- Before any gate of the run starts the commit is resolved; each trusted gate's paths are then copied from that commit
+  into a new private folder (mode 0700, from `mkdtemp`). The copy reads git objects with `ls-tree -z` and `cat-file`,
+  not `git archive`, which applies `.gitattributes`: `export-subst` would rewrite the checker's bytes and
+  `export-ignore` would drop it. Replacement refs are off for every git call, and no `GIT_*` variable is inherited.
+- Refused (exit 4, nothing runs, no fallback to the working tree): a path the commit lacks, a symlink, a submodule or
+  any other non-regular entry, more than 1000 files, a file over 4 MiB or 32 MiB in all, a path with `..`, a leading
+  `/` or `-`, `.git`, a glob or pathspec magic, a base that is not an ancestor, a worktree that is not a repository.
+- The gate's argv runs in the copy. It sees `$FACTORY_CANDIDATE` (the change's worktree) and `GIT_DIR` (the change's
+  repository) with `GIT_WORK_TREE` set to the copy, so it reads the change's objects but runs the base's code. The
+  folder is removed after the gate however it ends (`SIGKILL` excepted).
 
 ## Check
 `profile.py check --file factory.toml` exits 0, and `python3 -B -m unittest discover -s pipeline -p 'test_*.py'`
