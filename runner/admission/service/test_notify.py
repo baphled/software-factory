@@ -4,6 +4,7 @@ import socket
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from runner.admission.notify import Notifier
 from runner.admission.supervisor import supervise
@@ -56,11 +57,12 @@ class Messages(Listening):
         self.assertEqual(self.got(), ["READY=1"])
 
     def test_nothing_is_sent_and_nothing_fails_without_a_notify_socket(self):
-        quiet = Notifier({}, lambda: 0)
-        quiet.ready()
-        quiet.watchdog()
-        quiet.stopping()
-        self.assertEqual(self.got(), [])
+        with mock.patch("socket.socket") as made:
+            quiet = Notifier({}, lambda: 0)
+            quiet.ready()
+            quiet.watchdog()
+            quiet.stopping()
+        self.assertEqual(made.call_count, 0)
 
     def test_a_dead_socket_is_ignored(self):
         self.notifier(path=os.path.join(self.folder, "gone.sock")).ready()
@@ -99,12 +101,36 @@ class Boss:
         return any(child["proc"] for child in self.children.values())
 
 
+class SlowBoss(Boss):
+    """Told to stop on tick 4 (announcing STOPPING like the signal handler), its workers last one more tick."""
+    def __init__(self, stop, notifier):
+        super().__init__(stop)
+        self.notifier = notifier
+
+    def tick(self):
+        self.ticks += 1
+        if self.ticks == 2:
+            for child in self.children.values():
+                child["proc"] = object()
+        if self.ticks == 4:
+            self.stop.set()
+            self.notifier.stopping()
+        if self.ticks == 5:
+            for child in self.children.values():
+                child["proc"] = None
+
+
 class Loop(Listening):
-    def run_loop(self):
+    def run_loop(self, step=40, slow=False):
         stop = threading.Event()
-        stop.wait = lambda _seconds: self.now.__setitem__(0, self.now[0] + 40)
-        supervise(Boss(stop), stop, self.notifier())
+        stop.wait = lambda _seconds: self.now.__setitem__(0, self.now[0] + step)
+        notifier = self.notifier()
+        supervise(SlowBoss(stop, notifier) if slow else Boss(stop), stop, notifier)
         return self.got()
+
+    def test_no_watchdog_is_sent_after_stopping_even_when_workers_outlive_the_stop(self):
+        sent = self.run_loop(step=60, slow=True)
+        self.assertEqual(sent[sent.index("STOPPING=1"):], ["STOPPING=1"])
 
     def test_ready_comes_once_after_every_worker_has_started_then_the_watchdog_only_while_running(self):
         self.assertEqual(self.run_loop(), ["WATCHDOG=1", "READY=1", "WATCHDOG=1"])
