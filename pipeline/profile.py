@@ -34,10 +34,12 @@ no profile, no values.
 read-only mappings and lists as tuples, and `profile['repository.slug']` reads one. A program with no worktree
 (the services) gives a home and the repository is looked for beside it. `env` prints scalars as
 FACTORY_<SECTION>_<KEY> and lists of scalars as shell arrays, every value quoted with shlex; lists of tables
-(`gates`) stay in Python. Standard library only; Python 3.14 (tomllib).
+(`gates`) stay in Python: `gates` and `commands` also go, as one JSON text, in FACTORY_RUN_JSON, for pipeline/gates.py,
+and FACTORY_PYTHON is the interpreter that read the profile. Standard library only; Python 3.14 (tomllib).
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -56,6 +58,7 @@ DEFAULT_PATH = 'factory.toml'
 FIXTURE = os.path.join('testdata', 'blank-profile.toml')
 REFUSED = 4
 MAX_PROFILE_BYTES = 1 << 20
+MAX_RUN_JSON = 60000  # an environment variable of more than 128 KiB would stop every program the scripts start
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 REMOTE_REF = re.compile(r'refs/remotes/([^/]+)/(.+)')
 SOURCE_PATH = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._/-]*')
@@ -131,7 +134,8 @@ class MayBeEmpty(NamedTuple):
 
 def output_fields():
     return {'output': Opt(OUTPUT_FORM, 'full'), 'filter': Opt(REGEX, ''), 'strip_colour': Opt(BOOL, False),
-            'log': Opt(FILE, ''), 'on_timeout': Opt(STR, ''), 'on_error': Opt(STR, '')}
+            'log': Opt(FILE, ''), 'on_timeout': Opt(STR, ''), 'on_error': Opt(STR, ''),
+            'error_output': Opt(OUTPUT_FORM, '')}  # '': a failed gate shows what output says
 
 
 GATE = {'name': STR, 'argv': List(STR), 'phase': PHASE, 'blocking': BOOL, 'timeout': Opt(INT, 0),
@@ -250,7 +254,7 @@ def _check(value, kind, key):
             re.compile(value)
         except re.error as error:
             raise Bad('%s: not a regular expression: %s' % (key, error)) from None
-    if kind == OUTPUT_FORM and not OUTPUT.fullmatch(value):
+    if kind == OUTPUT_FORM and value != '' and not OUTPUT.fullmatch(value):
         fail('full, quiet, tail:N or head:N')
     if kind == PHASE and value not in PHASES:
         fail('pre-commit, pre-push or precheck')
@@ -626,6 +630,25 @@ def read(home, common, root, layout, worktree_paths=None):
 
 # ---- the commands -------------------------------------------------------------------------------
 
+def thaw(value):
+    """A frozen value as plain dicts and lists, for JSON."""
+    if isinstance(value, (dict, MappingProxyType)):
+        return {key: thaw(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [thaw(item) for item in value]
+    return value
+
+
+def run_json(profile):
+    """The gates and commands as one JSON text, for pipeline/gates.py (lists of tables cannot be shell arrays)."""
+    text = json.dumps({'gates': thaw(profile.values['gates']), 'commands': thaw(profile.values['commands'])},
+                      sort_keys=True, separators=(',', ':'))
+    if len(text.encode()) > MAX_RUN_JSON:
+        raise Refusal('the profile\'s gates and commands hold %d bytes: more than the %d that FACTORY_RUN_JSON may '
+                      'hold; shorten them' % (len(text.encode()), MAX_RUN_JSON))
+    return text
+
+
 def assignments(profile):
     """`eval`-able lines: the loader's facts first, then every scalar as FACTORY_<SECTION>_<KEY>."""
     def quote(value):
@@ -657,7 +680,8 @@ def assignments(profile):
     head = [('FACTORY_HOME', profile.home), ('FACTORY_COMMON_DIR', profile.common),
             ('FACTORY_PROJECT_ROOT', profile.root), ('FACTORY_PROFILE_REF', profile.ref),
             ('FACTORY_PROFILE_COMMIT', profile.commit), ('FACTORY_PROFILE_SHA256', profile.sha256),
-            ('FACTORY_PROFILE_PATH', profile.path)]
+            ('FACTORY_PROFILE_PATH', profile.path), ('FACTORY_PYTHON', sys.executable),
+            ('FACTORY_RUN_JSON', run_json(profile))]
     body = [line for line in lines(SCHEMA, profile.values, 'FACTORY') if not line.startswith('FACTORY_PATHS_KEYS=')]
     body.append('FACTORY_PATHS_KEYS=%s' % shlex.quote(profile.keys))  # resolved, never empty
     return ['%s=%s' % (name, shlex.quote(value)) for name, value in head] + body

@@ -21,8 +21,9 @@ patch ids, the test command and the PR, filled in); ship.sh, inside it, reads it
 six loader lines (`profile.py env`, then the loader's git calls) after the script's own line, and the four that
 reach ship.sh hold them again after its line. The fixture project is the example of
 `testdata/example-profile.toml`, which the harness installs as its profile (test_support.py). What ship.sh runs
-inside is recorded in test_ship_sh.py: the pending admission record is build_record.py's now, and every helper that
-reads a project is followed by the loader's git calls.
+inside is recorded in test_ship_sh.py: the pending admission record is build_record.py's now, every helper that
+reads a project is followed by the loader's git calls, and the gates are the profile's (gates.py, job
+scripts-run-profile: the two `bash -c` gates add the bash wrapper's line).
 """
 import hashlib
 import os
@@ -31,7 +32,7 @@ import unittest
 
 import test_support
 from test_support import HarnessTest, logged, record, yaml_path
-from test_ship_sh import LOADER, LOOKUP, PENDING_RECORD
+from test_ship_sh import DEPENDENCIES, LINT_GATE, LOADER, LOOKUP, PENDING_RECORD
 
 RULES = "# Rules\n\nA short rule.\n\nA second rule, merged to next.\n"
 MOVED_NEXT = RULES.replace("# Rules", "# The rules")  # far from the approved patch: the patch-id survives
@@ -78,8 +79,8 @@ SHIP_AFTER_THE_COMMIT = [
     "git -c commit.gpgsign=false commit -q -F ~/msg.txt", "git rev-parse HEAD", BUILD_RECORD, *LOADER,
     "git -C ~/Projects/example.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-renames HEAD",
     "git -C ~/Projects/example.git/wt-ship cat-file blob <blob>", "make check-code-contract BASE_SHA=NEXT",
-    "npm ci --no-audit --no-fund", "make check-documentation BASE_SHA=NEXT", "make check-documentation BASE_SHA=NEXT",
-    "golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)", SHIP_SECURITY,
+    DEPENDENCIES, "npm ci --no-audit --no-fund", "make check-documentation BASE_SHA=NEXT",
+    "make check-documentation BASE_SHA=NEXT", LINT_GATE, "golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)", SHIP_SECURITY,
     "python3 -B scripts/security_gate.py --base NEXT --output "
     "~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report",
     "git diff --name-only NEXT HEAD", "git push -f -u origin feature/x", "git ls-remote origin refs/heads/feature/x"]

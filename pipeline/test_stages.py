@@ -47,7 +47,9 @@ FACTORY_NAME = re.compile(r"`(FACTORY_[A-Z0-9_]*(?:\{[A-Z0-9_,]+\}[A-Z0-9_]*)?)`
 ENV_NAME = re.compile(r"`([A-Z][A-Z0-9_]{2,})(?:=[^`]*)?`")
 # Files besides a page's step scripts that may read what its Inputs name.
 ALSO = {
-    "02-ship": ("build_record.py", "docs_precheck.py", "next_red.sh", "record_reads.py"),
+    "01-precheck": ("gates.py",),
+    "02-ship": ("build_record.py", "docs_precheck.py", "gates.py", "next_red.sh", "record_reads.py"),
+    "06-wait-merge": ("gates.py",),
     "05-attest": ("../signers/attest.py", "record_delivery.py", "review_threads.sh"),
     "07-release": ("release_cli.py", "release_gate.py", "release_cut.py", "../Makefile"),
 }

@@ -1,18 +1,21 @@
 #!/bin/bash
 # rebase-confirm.sh WORKTREE ATTEMPT MSGFILE LABEL PR KEY TESTCMD
-# After another PR merged: rebase an APPROVED PR onto next, prove the patch is unchanged (patch-id), and get
-# the SAME reviewer session (KEY.sid) to confirm the new head. Exit 0 only if the patch-id is equal and the
-# reviewer answers APPROVE. Prints the new head. Runs in the foreground; meant to be chained before attest.sh.
-# The worktree's profile (profile.sh, profile.py) says where the scripts and the state live and holds the
-# confirmation text, with the values it names in braces filled in here.
+# After another PR merged: rebase an APPROVED PR onto the integration branch, prove the patch is unchanged
+# (patch-id), and get the SAME reviewer session (KEY.sid) to confirm the new head. Exit 0 only if the patch-id is
+# equal and the reviewer answers APPROVE. Prints the new head. Runs in the foreground; meant to be chained before
+# attest.sh.
+# The worktree's profile (profile.sh, profile.py) says where the scripts and the state live, which remote and
+# integration branch the PR is rebased onto, and holds the confirmation text, with the values it names in braces
+# filled in here.
 set -uo pipefail
 WT=$1; ATTEMPT=$2; MSG=$3; LABEL=$4; PR=$5; KEY=$6; TESTCMD=$7
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$WT"
 L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this PR's files
 cd "$WT" || exit 1
-git fetch -q origin next
+remote=$FACTORY_REPOSITORY_REMOTE; integ=$FACTORY_REPOSITORY_INTEGRATION_BRANCH  # where the base comes from
+git fetch -q "$remote" "$integ"
 OLD=$(git rev-parse HEAD); OB=$(git log -1 --format=%P HEAD)
-if [ "$OB" = "$(git rev-parse origin/next)" ]; then echo "already on next: $OLD"; exit 0; fi
+if [ "$OB" = "$(git rev-parse "$remote/$integ")" ]; then echo "already on $integ: $OLD"; exit 0; fi
 OLDPID=$(git diff "$OB" "$OLD" | git patch-id --stable | cut -d' ' -f1)
 "$L/ship.sh" "$WT" "$ATTEMPT" "$MSG" "$LABEL" amend > "$W/$KEY-ship.log" 2>&1 || { echo "ship failed (see $KEY-ship.log)"; exit 1; }
 H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)

@@ -11,8 +11,12 @@ worktree's profile (`profile.sh`, `profile.py env`: the first six trace lines of
 evidence folder and its references, the record type, the repair variable and its note, the variable that names the
 records during a push, where the scripts, the state, the scratch and the tools live. The fixture project is the
 example of `testdata/example-profile.toml`, which the harness installs as its profile (test_support.py): so every
-path and name in these records is the profile's. What is still the script's own (job gate-extraction): the gates and
-commands it runs, the workflow it reads runs of, the check names and the lint filters.
+path and name in these records is the profile's. The gates, the commit and push commands, the remote, the branch, the
+workflow it reads runs of and the job prefix are the profile's too (job scripts-run-profile): gates.py runs them and
+the example profile holds the first project's values, so the records are those of 7 December, with these exceptions
+only: the two `bash -c` gates (the dependency check and the linter) log the bash wrapper's own line before the
+program the script runs, and the two Python snippets of next_red.sh read the workflow and the job prefix from the
+environment, so their text (RUNS_PARSE, JOBS_PARSE) names the variables. test_second_profile.py runs other values.
 """
 import json
 import os
@@ -22,11 +26,12 @@ import unittest
 import test_support
 from test_support import HarnessTest, record, write_executable
 
-RUNS_PARSE = ('python3 -c ⏎import json, sys⏎runs = [r for r in json.load(sys.stdin).get("workflow_runs", []) '
-              'if r.get("path") == ".github/workflows/ci-next.yml"]⏎runs.sort(key=lambda r: r.get("created_at", ""))⏎'
+RUNS_PARSE = ('python3 -c ⏎import json, os, sys⏎runs = [r for r in json.load(sys.stdin).get("workflow_runs", []) '
+              'if r.get("path") == os.environ["FACTORY_CHECKS_WORKFLOW"]]⏎runs.sort(key=lambda r: r.get("created_at", ""))⏎'
               'print("%s %s" % (runs[-1]["id"], runs[-1].get("html_url", "")) if runs else "")')
-JOBS_PARSE = ('python3 -c ⏎import json, sys⏎for j in json.load(sys.stdin).get("jobs", []):⏎    '
-              'if j.get("name", "").startswith("Test (") and j.get("conclusion") in ("failure", "timed_out"):⏎        '
+JOBS_PARSE = ('python3 -c ⏎import json, os, sys⏎for j in json.load(sys.stdin).get("jobs", []):⏎    '
+              'if j.get("name", "").startswith(os.environ["FACTORY_CHECKS_RED_JOB_PREFIX"]) and '
+              'j.get("conclusion") in ("failure", "timed_out"):⏎        '
               'print("  %s: %s" % (j["name"], j["conclusion"]))')
 # The pending admission record the commit step references (build_record.py --pending): the profile's identity, no
 # paths yet. Every helper that reads a project loads the profile itself, so its call is followed by the loader's
@@ -38,6 +43,12 @@ BUILD_RECORD = ('python3 ~/.cache/example-pipeline/build_record.py ~/Projects/ex
                 'local:/example/Metadata/attempts/fixture-packet/admission.json '
                 '~/evidence/example/Metadata/attempts/fixture-packet Pi '
                 '~/.cache/example-pipeline/fixture-packet-records.json')
+# Two gates of the profile are `bash -c` scripts (the dependencies check and the linter on the repository's
+# toolchain), so the bash wrapper logs its own line before the program the script runs: the only lines gates.py
+# adds to a record. The script's arguments are the profile's words, expanded.
+DEPENDENCIES = 'bash -c [[ -d node_modules ]] || npm ci --no-audit --no-fund'
+LINT_GATE = ('bash -c GOTOOLCHAIN=go$(sed -n \'s/^go //p\' go.mod) "$0" run --new-from-rev="$1" ./... '
+             '~/.cache/example-pipeline/bin/golangci-lint NEXT')
 REPAIR_HINT = ('Repair next in its own PR first; ship that PR with '
                'EXAMPLE_REPAIR_NEXT=https://github.com/example/project/actions/runs/7.')
 SHIP_SECURITY = ('timeout 480 python3 -B scripts/security_gate.py --base NEXT --output '
@@ -100,9 +111,11 @@ git -C ~/Projects/example.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-
 git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
 git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
 make check-code-contract BASE_SHA=NEXT
+@DEPENDENCIES@
 npm ci --no-audit --no-fund
 make check-documentation BASE_SHA=NEXT
 make check-documentation BASE_SHA=NEXT
+@LINT_GATE@
 golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 @SHIP_SECURITY@
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
@@ -110,7 +123,8 @@ git diff --name-only NEXT HEAD
 git push -f -u origin feature/x
 git ls-remote origin refs/heads/feature/x
 """, LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
-    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED)
+    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED, DEPENDENCIES=DEPENDENCIES,
+    LINT_GATE=LINT_GATE)
 
 PUSH_REJECTED = record("""\
 exit 1
@@ -156,16 +170,19 @@ git -C ~/Projects/example.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-
 git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
 git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
 make check-code-contract BASE_SHA=NEXT
+@DEPENDENCIES@
 npm ci --no-audit --no-fund
 make check-documentation BASE_SHA=NEXT
 make check-documentation BASE_SHA=NEXT
+@LINT_GATE@
 golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 @SHIP_SECURITY@
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
 git diff --name-only NEXT HEAD
 git push -f -u origin feature/x
 """, LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
-    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED)
+    BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED, DEPENDENCIES=DEPENDENCIES,
+    LINT_GATE=LINT_GATE)
 
 COMMIT_FAILED = record("""\
 exit 1
@@ -272,9 +289,11 @@ git -C ~/Projects/example.git/wt-ship diff-tree --no-commit-id -r --raw -z --no-
 git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
 git -C ~/Projects/example.git/wt-ship cat-file blob <blob>
 make check-code-contract BASE_SHA=NEXT
+@DEPENDENCIES@
 npm ci --no-audit --no-fund
 make check-documentation BASE_SHA=NEXT
 make check-documentation BASE_SHA=NEXT
+@LINT_GATE@
 golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 @SHIP_SECURITY@
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
@@ -282,7 +301,8 @@ git diff --name-only NEXT HEAD
 git push -f -u origin feature/x
 git ls-remote origin refs/heads/feature/x
 """, LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT,
-    PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER), BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED)
+    PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER), BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED, DEPENDENCIES=DEPENDENCIES,
+    LINT_GATE=LINT_GATE)
 
 
 class ShipTest(HarnessTest):
