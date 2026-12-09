@@ -69,7 +69,7 @@ VARIABLE = re.compile(r'[A-Z_][A-Z0-9_]*')
 BAD_IN_BRANCH = re.compile(r'[\x00-\x20\x7f~^:?*[\\]')
 BAD_IN_HOME = re.compile(r'[\s:]')  # the scripts pass the home as one word and put its venv on PATH
 OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')
-PHASES = ('pre-commit', 'pre-push', 'precheck')
+PHASES = ('pre-commit', 'commit-msg', 'pre-push', 'precheck', 'ci')
 GIT_REDIRECTS = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR',
                  'GIT_NAMESPACE', 'GIT_GRAFT_FILE', 'GIT_PREFIX')
 
@@ -111,8 +111,8 @@ class Profile:
 STR, INT, BOOL = 'str', 'int', 'bool'
 ABS, REL, SUB = 'abspath', 'relpath', 'subpath'
 SCALAR = 'name'
-SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE = (
-    'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file')
+SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH = (
+    'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each')
 ARGV = 'source command'  # an argv list: a relative .py file of the source checkout, then fixed arguments
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
@@ -139,7 +139,8 @@ def output_fields():
 
 
 GATE = {'name': STR, 'argv': List(STR), 'phase': PHASE, 'blocking': BOOL, 'timeout': Opt(INT, 0),
-        'when_paths': Opt(List(STR), ()), 'env': Opt(STRINGS, {}), **output_fields()}
+        'when_paths': Opt(List(STR), ()), 'env': Opt(STRINGS, {}), 'job': Opt(SCALAR, ''), 'each': Opt(EACH, ''),
+        **output_fields()}
 COMMAND = MayBeEmpty({'argv': List(STR), **output_fields()})
 SCHEMA = {
     'schema': SCHEMA_TAG,
@@ -257,7 +258,9 @@ def _check(value, kind, key):
     if kind == OUTPUT_FORM and value != '' and not OUTPUT.fullmatch(value):
         fail('full, quiet, tail:N or head:N')
     if kind == PHASE and value not in PHASES:
-        fail('pre-commit, pre-push or precheck')
+        fail(', '.join(PHASES[:-1]) + ' or ' + PHASES[-1])
+    if kind == EACH and value != 'commit':
+        fail('commit')
     return value
 
 
@@ -323,6 +326,8 @@ def validate(node, spec, where=''):
                 errors.append("missing key '%s'" % ('%s.%s' % (where, key) if where else key))
     if not errors and where == '' and 'source' in out:
         errors += _all_or_none(out['source'])
+    if not errors and where == '' and 'gates' in out:
+        errors += _gate_rules(out['gates'])
     if errors:
         raise Bad(*errors)
     return out
@@ -336,6 +341,19 @@ def _all_or_none(source):
     if 0 < sum(1 for key in COMMAND_KEYS if source[key]) < len(COMMAND_KEYS):
         return ['source.packet_ids, source.load_packet and source.check_approval: set all three or none']
     return []
+
+
+def _gate_rules(gates):
+    """A job names a CI job, so only a ci gate has one; a per-commit gate needs commits: it runs where a range of
+    them exists (pre-push, precheck, ci), not while a message or a first commit is being made."""
+    errors = []
+    for index, item in enumerate(gates):
+        where = 'gates[%d]' % index
+        if item['job'] and item['phase'] != 'ci':
+            errors.append('%s.job: only a gate of phase ci has a job' % where)
+        if item['each'] and item['phase'] in ('pre-commit', 'commit-msg'):
+            errors.append('%s.each: a per-commit gate runs in pre-push, precheck or ci, not %s' % (where, item['phase']))
+    return errors
 
 
 def freeze(value):
@@ -603,6 +621,24 @@ def validate_profile(data, path, where):
         return validate(data, SCHEMA)
     except Bad as error:
         raise Refusal('%s at %s:\n  %s' % (path, where, '\n  '.join(error.lines))) from None
+
+
+def load_at(worktree, commit):
+    """(values, sha256) of the profile at the commit named by its 40-hex id, home-less: the hooks' and CI's read.
+
+    The same blob reader and schema as load(), with no home, no source.toml and no fetch: the caller names the
+    integration tip (or the pull request's base) and that commit's `factory.toml` is the profile, never a file of
+    the worktree. A commit that is not in the repository, a missing or invalid profile, is a refusal.
+    """
+    if not (isinstance(commit, str) and COMMIT_ID.fullmatch(commit)):
+        raise Refusal('%r is not a 40-hex commit id' % (commit,))
+    common = common_dir(worktree)
+    resolved = git('rev-parse', '--verify', '--quiet', commit + '^{commit}', cwd=common)
+    if resolved.returncode or resolved.stdout.decode().strip() != commit:
+        raise Refusal('commit %s is not in %s: fetch it (a shallow checkout needs the base)' % (commit, common))
+    blob = read_blob(common, commit, DEFAULT_PATH, project_name(project_root(common)[0]))
+    values = validate_profile(parse(blob, DEFAULT_PATH, commit), DEFAULT_PATH, commit)
+    return values, hashlib.sha256(blob).hexdigest()
 
 
 def load(worktree=None, home=None):
