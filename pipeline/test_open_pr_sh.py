@@ -72,7 +72,7 @@ COMMENT = "README.md:5\tthe edit has a typo\n"
 CHECKED = [ARGV, "git branch --show-current", "git rev-parse HEAD", "git log -1 --format=%P HEAD",
            "git ls-remote origin refs/heads/feature/x", "git status --porcelain"]
 PR_READ = ["gh pr view --json number", "gh pr view --json number --jq .number"]
-PATCH_AND_COPILOT = ["git diff NEXT HEAD", "copilot_comments.sh 7 HEAD 120", COPILOT_REVIEWS, COPILOT_COMMENTS]
+PATCH_AND_COPILOT = ["git diff NEXT HEAD", "bot_comments.sh 7 HEAD 120", COPILOT_REVIEWS, COPILOT_COMMENTS]
 BUILT = ["git diff --name-only NEXT HEAD", "python3 -c import uuid;print(uuid.uuid7())"]
 
 NORMAL = record("""\
@@ -91,7 +91,7 @@ git status --porcelain
 gh pr view --json number
 gh pr view --json number --jq .number
 git diff NEXT HEAD
-copilot_comments.sh 7 HEAD 120
+bot_comments.sh 7 HEAD 120
 @COPILOT_REVIEWS@
 @COPILOT_COMMENTS@
 git diff --name-only NEXT HEAD
@@ -190,6 +190,16 @@ class OpenPrTest(HarnessTest):
         real home would fail the normalisation, as in any record."""
         return self.h.normalise(self.read("fx-review.txt"), self.h.table())
 
+    def waited(self, **extra):
+        """The seconds open-pr.sh gave bot_comments.sh to wait, from the trace line that names it."""
+        run = self.open_pr(GH_COPILOT_REVIEWS="1", **extra)
+        return [line.split()[-1] for line in run.trace if line.startswith("bot_comments.sh ")][-1:]
+
+    def test_the_bot_wait_is_bot_wait_and_the_old_name_still_reads_but_the_new_one_wins(self):
+        self.pushed()
+        self.assertEqual((self.waited(BOT_WAIT="30"), self.waited(COPILOT_WAIT="40"),
+                          self.waited(BOT_WAIT="30", COPILOT_WAIT="40")), (["30"], ["40"], ["30"]))
+
     def test_normal_case_checks_the_push_builds_the_prompt_and_starts_the_review(self):
         self.pushed()
         run = self.open_pr(GH_COPILOT_REVIEWS="1")
@@ -199,7 +209,7 @@ class OpenPrTest(HarnessTest):
                          (True, REVIEW_PROMPT_SHA["Copilot reviewed, no comment"]))
         sid = self.read("fx.sid")
         self.assertRegex(sid, UUID7)
-        self.assertEqual((sid.strip() in run.raw_trace, self.read("fx.num"), self.read("fx-copilot.txt"),
+        self.assertEqual((sid.strip() in run.raw_trace, self.read("fx.num"), self.read("fx-bot.txt"),
                           self.read("fx-review.out"), self.read("fx.patch")),
                          (True, "7\n", "", "", self.h.git(self.h.wt, "diff", self.h.next_sha, "HEAD") + "\n"))
 
@@ -214,7 +224,7 @@ class OpenPrTest(HarnessTest):
         self.pushed()
         run = self.open_pr(GH_COPILOT_REVIEWS="1", GH_COPILOT_COMMENTS=COMMENT)
         self.assertEqual(pin(run), NORMAL)
-        self.assertEqual(self.read("fx-copilot.txt"), COMMENT)
+        self.assertEqual(self.read("fx-bot.txt"), COMMENT)
         prompt = self.prompt()
         self.assertEqual(prompt, REVIEW_PROMPT.replace(COPILOT_LINE, COPILOT_LINE + COMMENT))
         self.assertEqual(hashlib.sha256(prompt.encode()).hexdigest(),
@@ -224,7 +234,7 @@ class OpenPrTest(HarnessTest):
         self.pushed()
         run = self.open_pr()  # the stub's default: no review of this head within the 120 s wait
         self.assertEqual(pin(run), UNREVIEWED)
-        self.assertEqual(self.read("fx-copilot.txt"),
+        self.assertEqual(self.read("fx-bot.txt"),
                          "COPILOT HAS NOT REVIEWED %s after 120s\n" % self.h.git(self.h.wt, "rev-parse", "HEAD"))
         prompt = self.prompt()
         self.assertEqual(prompt, REVIEW_PROMPT.replace(

@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile  # noqa: E402
 
 SUFFIX = (r"(?:body\.md|task\.txt|findings\.json|msg\.txt|ship\d*\.log|review\.txt|review\d*\.out|rereview\d*\.out"
-          r"|attest\d*\.log|rebase\.(?:out|txt)|confirm\.log|merge\.log|release\.log|copilot\.txt|records\.json"
+          r"|attest\d*\.log|rebase\.(?:out|txt)|confirm\.log|merge\.log|release\.log|bot\.txt|copilot\.txt|records\.json"
           r"|plan[a-z-]*\.out|[a-z][a-z0-9-]*\.session)")
 GATE_LOG = "$FACTORY_SLUG-"  # a gate's log is a delivery's file when its name starts so (gates.py binds the slug)
 

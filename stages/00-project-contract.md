@@ -75,7 +75,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `review.default_agent`, `review.review_model` | required | the review's agent (the command line's wins); its model (`REVIEW_MODEL` wins) | `open-pr.sh` |
 | `review.review_timeout` | required | seconds a review session may run (`pi-review.sh`: when `REVIEW_TIMEOUT` is not set) | `open-pr.sh`, `pi-review.sh` |
 | `review.rebase_agent`, `review.rebase_timeout` | required | the rebase confirmation's agent (`REVIEW_AGENT` wins); seconds | `rebase-confirm.sh` |
-| `review.bot_reviewer` | required | a login matched without case, empty for none; `open-pr.sh` hands it to `copilot_comments.sh` as `BOT_REVIEWER` | `open-pr.sh` |
+| `review.bot_reviewer` | required | a login matched without case, empty for none; `open-pr.sh` hands it to `bot_comments.sh` as `BOT_REVIEWER` | `open-pr.sh` |
 | `source.modules` | required | project modules the embedded fallback imports; used only while no command below is named | `signers/plan_approval.py` |
 | `source.packet_ids`, `source.load_packet`, `source.check_approval` | optional | argv lists, all three or none, empty by default: a `.py` file of the source checkout (relative, no `.` or `..`) then fixed arguments; run `-I -B`, 60 s, shapes in [00 plan approval](00-plan-approval.md) | `signers/plan_approval.py` |
 | `source.worktree` | required | an absolute checkout path, exported as `FACTORY_SOURCE_WORKTREE` | `signers/attest.py`, `signers/plan_approval.py` (the variable names the checkout the signer imports, else `trusted-src/`) |
@@ -126,7 +126,7 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   and merge commands, the required checks and the failure patterns, the red-branch workflow and job prefix. `gates.py`
   runs the gates and commands from the profile, `wait-merge.sh` reads `checks.*`, `next_red.sh` reads
   `checks.workflow` and `checks.red_job_prefix`; the review agents, model, thinking level, timeouts and bot reviewer
-  are read by `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh` and `copilot_comments.sh`; the security gate's log
+  are read by `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh` and `bot_comments.sh`; the security gate's log
   name is the gate's own `log`, read by `delivery_status.py`; a dependency step is a gate of its phase
   (`precheck.sh` links nothing in). What is left, each cite followed by the literal it holds:
   - `install.sh:108` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
