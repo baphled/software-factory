@@ -9,7 +9,7 @@ import unittest
 
 from runner.admission.metadata import AdmissionError
 from runner.admission.service.fakes import project, scratch
-from runner.admission.supervisor import ROOT, Entry, Supervisor, heartbeat_path, load_projects, main, touch
+from runner.admission.supervisor import ROOT, Entry, Terminated, serve, Supervisor, heartbeat_path, load_projects, main, touch
 from runner.admission.worker import Worker
 
 
@@ -72,6 +72,32 @@ class Table(unittest.TestCase):
         os.remove(os.path.join(self.home, "projects.toml"))
         with self.assertRaises(AdmissionError):
             load_projects(self.home)
+
+    def test_a_bad_branch_or_project_name_is_refused(self):
+        row = '[[project]]\nname="%s"\nrepository="o/a"\nrepository_id=1\nbranch="%s"\nmode="live"\n'
+        for name, branch in (("a", "x..y"), ("a", ""), ("a", "-rf"), ("A", "next"), ("a b", "next"), ("-a", "next")):
+            self.write(row % (name, branch))
+            with self.assertRaises(AdmissionError, msg=(name, branch)):
+                load_projects(self.home)
+
+    def test_a_good_branch_with_a_slash_is_accepted(self):
+        self.write('[[project]]\nname="a"\nrepository="o/a"\nrepository_id=1\nbranch="release/1.x"\nmode="live"\n')
+        self.assertEqual(load_projects(self.home)[0].branch, "release/1.x")
+
+    def test_terminated_is_not_an_exception_so_a_scan_cannot_swallow_it(self):
+        self.assertFalse(issubclass(Terminated, Exception))
+
+    def test_the_heartbeat_is_touched_before_the_first_scan(self):
+        class Stub:
+            project = type("P", (), {"state": self.home})()
+
+            def step(stub):
+                seen.append(os.path.exists(os.path.join(self.home, "heartbeat")))
+                stop.set()
+                return 0
+        seen, stop = [], threading.Event()
+        serve(Stub(), stop)
+        self.assertEqual(seen, [True])
 
     def test_a_worker_for_an_unknown_project_exits_two(self):
         self.write("")

@@ -1,6 +1,6 @@
 """The publisher's supervisor: one long-lived worker process per project, kept alive by a heartbeat.
 
-`python -B -I -m runner.admission.supervisor [--home DIR]` reads `projects.toml` in the service home (`[[project]]`
+`python -B -m runner.admission.supervisor [--home DIR]` reads `projects.toml` in the service home (`[[project]]`
 tables: name, repository, repository_id, branch, mode `off|shadow|live`, poll seconds) and runs
 `... supervisor worker --home DIR --project NAME` as a child per project that is not `off`, with the checkout root as its
 working directory. A worker touches `state/heartbeat` before every scan and at least every 30 s while it waits, so only a
@@ -21,6 +21,8 @@ import tomllib
 from typing import NamedTuple
 
 from runner.admission.metadata import AdmissionError
+from runner.admission.notify import Notifier
+from runner.admission.tip import valid_branch
 
 HEARTBEAT, BEAT, SILENCE, GRACE, RESTART = "heartbeat", 30, 300, 10, 5
 DEFAULT_HOME = os.path.expanduser("~/.local/share/software-factory/publisher")
@@ -57,7 +59,8 @@ def load_projects(home):
         ints = (table.get("repository_id"), poll)
         if (not isinstance(table.get("name"), str) or not NAME.fullmatch(table["name"]) or mode not in MODES
                 or any(type(n) is not int or n <= 0 for n in ints)
-                or not all(isinstance(table.get(k), str) and table[k] for k in ("repository", "branch"))):
+                or not isinstance(table.get("repository"), str) or not table["repository"]
+                or not valid_branch(table.get("branch"))):
             raise AdmissionError("projects.toml: a [[project]] is malformed")
         entries.append(Entry(table["name"], table["repository"], table["repository_id"], table["branch"], mode, poll))
     if len({entry.name for entry in entries}) != len(entries):
@@ -186,10 +189,27 @@ def main(argv=None):
         return 2
     stop = threading.Event()
     boss = Supervisor(home, entries, lambda e: subprocess.Popen(worker_command(home, e.name), cwd=ROOT))
+    notifier = Notifier()
+
+    def on_signal(*_):
+        stop.set()
+        boss.stop()
+        notifier.stopping()
     for number in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(number, lambda *_: (stop.set(), boss.stop()))
+        signal.signal(number, on_signal)
+    return supervise(boss, stop, notifier)
+
+
+def supervise(boss, stop, notifier):
+    """Tick until stopped and every worker has exited; READY once all have started, WATCHDOG while not stopping."""
+    ready = False
     while not (stop.is_set() and not boss.running()):
         boss.tick()
+        if not stop.is_set():
+            if not ready and all(child["proc"] is not None for child in boss.children.values()):
+                ready = True
+                notifier.ready()
+            notifier.watchdog()
         stop.wait(1)
     return 0
 
