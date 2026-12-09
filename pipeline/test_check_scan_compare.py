@@ -374,54 +374,64 @@ class Companion(Case):
         self.assertEqual(self.run_with(sarif(0), sarif(0), head_exit='0,124').returncode, 2)
 
 
-class Sarif(Case):
-    """--format sarif: the SARIF report alone is the source (a scanner with no JSON of gosec's shape)."""
+class StandAloneSarif(Case):
+    """SARIF is never a source of findings: gosec's drops a package's taint findings (G701, G706) when the head
+    has a type error there, and exits 1 all the same, so only the JSON (`Golang errors`) shows the failed scan."""
 
-    def result(self, root, uri='fixture.go', rule='G401', text='weak', snippet='3: return md5.Sum(x)', level='error',
-               start=3, end=3):
-        return {'ruleId': rule, 'level': level, 'message': {'text': text},
-                'locations': [{'physicalLocation': {'artifactLocation': {'uri': uri},
-                                                    'region': {'startLine': start, 'endLine': end,
-                                                               'snippet': {'text': snippet}}}}]}
+    def sarif_of(self, rules):
+        return {'runs': [{'tool': {'driver': {'name': 'gosec'}}, 'results': [{'ruleId': r} for r in rules]}]}
 
-    def run_sarif(self, base, head, base_exit=None, head_exit=None):
-        def whole(results):
-            return results if isinstance(results, dict) else {'runs': [{'tool': {'driver': {}}, 'results': results}]}
-        guess = lambda side: 1 if isinstance(side, list) and side else 0
-        argv = [sys.executable, '-I', COMMAND, '--format', 'sarif', '--base-report', self.put(whole(base)),
-                '--head-report', self.put(whole(head)), '--base-root', self.base_root, '--head-root', self.head_root,
-                '--base-exit', str(guess(base) if base_exit is None else base_exit),
-                '--head-exit', str(guess(head) if head_exit is None else head_exit)]
-        return subprocess.run(argv, capture_output=True, text=True, cwd='/tmp')
+    def run_with(self, *extra, **files):
+        argv = [sys.executable, '-I', COMMAND, '--base-root', self.base_root, '--head-root', self.head_root,
+                '--base-exit', files.get('base_exit', '1,1'), '--head-exit', files.get('head_exit', '1,1')]
+        return subprocess.run(argv + list(extra), capture_output=True, text=True, cwd='/tmp')
 
-    def test_inherited_new_and_moved(self):
-        base = [self.result(self.base_root)]
-        self.assertEqual(self.run_sarif(base, [self.result(self.head_root)]).returncode, 0)
-        moved = self.result(self.head_root, snippet='9: return md5.Sum(x)', start=9, end=9)
-        self.assertEqual(self.run_sarif(base, [moved]).returncode, 0)
-        self.assertEqual(self.run_sarif(base, [moved, moved]).returncode, 1)
-        self.assertEqual(self.run_sarif([], base).returncode, 1)
-        self.assertEqual(self.run_sarif(base, [self.result(self.head_root, uri='other.go')]).returncode, 1)
-        self.assertEqual(self.run_sarif(base, [self.result(self.head_root, rule='G501')]).returncode, 1)
-        self.assertEqual(self.run_sarif(base, [self.result(self.head_root, level='warning')]).returncode, 1)
+    def test_a_head_with_a_type_error_and_a_sarif_without_the_finding_is_closed(self):
+        base = report([issue(self.base_root, rule='G104')])
+        head = report([issue(self.head_root, rule='G104')], errors={'p': [{'line': 1, 'column': 1, 'error': 'x'}]})
+        done = self.run_with('--base-report', self.put(base), '--head-report', self.put(head),
+                             '--base-sarif', self.put(self.sarif_of(['G104'])),
+                             '--head-sarif', self.put(self.sarif_of(['G104'])))
+        self.assertEqual((done.returncode, 'scanner/import errors' in done.stdout), (2, True))
 
-    def test_a_file_uri_inside_the_root_is_read(self):
-        done = self.run_sarif([], [self.result(self.head_root, uri='file://' + self.head_root + '/fixture.go')])
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("('fixture.go', 'G401', 'weak', 'return md5.Sum(x)', 'error', '')", done.stdout)
+    def test_the_same_head_without_a_companion_is_closed_too(self):
+        base = report([issue(self.base_root, rule='G104')])
+        head = report([issue(self.head_root, rule='G104')], errors={'p': [{'error': 'x'}]})
+        done = self.run_with('--base-report', self.put(base), '--head-report', self.put(head),
+                             base_exit='1', head_exit='1')
+        self.assertEqual(done.returncode, 2)
 
-    def test_closed(self):
-        good = self.result(self.head_root)
-        broken = [dict(good, ruleId=''), dict(good, level='fatal'), dict(good, message={}), dict(good, locations=[]),
-                  self.result(self.head_root, uri='/etc/passwd'), self.result(self.head_root, uri='../x.go'),
-                  self.result(self.head_root, snippet=''), self.result(self.head_root, snippet='   '), 3]
-        for result in broken:
-            with self.subTest(result=result):
-                self.assertEqual(self.run_sarif([], [result]).returncode, 2)
-        self.assertEqual(self.run_sarif([], [good], head_exit=0).returncode, 2)
-        self.assertEqual(self.run_sarif([], [good], head_exit=124).returncode, 2)
-        self.assertEqual(self.run_sarif([], {'runs': []}).returncode, 2)
-        self.assertEqual(self.run_sarif([], [], head_exit=1).returncode, 2)
+    def test_the_stand_alone_sarif_format_is_a_usage_error(self):
+        sar = self.put(self.sarif_of([]))
+        for extra in (('--format', 'sarif'), ('--format', 'sarif', '--sarif-reports-load-errors'),
+                      ('--sarif-reports-load-errors',)):
+            with self.subTest(extra=extra):
+                done = self.run_with('--base-report', sar, '--head-report', self.put(self.sarif_of([])), *extra,
+                                     base_exit='0', head_exit='0')
+                self.assertEqual((done.returncode, done.stdout), (2, ''))
+
+    def test_the_contract_page_and_the_docstring_offer_no_stand_alone_sarif(self):
+        page = os.path.join(HERE, '..', 'stages', '00-project-contract.md')
+        for path in (page, COMMAND, os.path.join(HERE, 'testdata', 'example-profile.toml')):
+            with open(path, encoding='utf-8') as handle:
+                with self.subTest(path=path):
+                    self.assertNotIn('sarif-reports-load-errors', handle.read())
+        with open(page, encoding='utf-8') as handle:
+            self.assertIn('SARIF is never a stand-alone source', handle.read())
+
+
+class ContextLines(Case):
+    """A line the scanner's source holds that `str.splitlines` splits (form feed, U+2028) reads as the original does."""
+
+    def test_a_separator_in_the_source_line_reads_as_the_original_does(self):
+        for mark in ('\x0c', '\u2028', '\x1c', '\x85'):
+            with self.subTest(mark=repr(mark)):
+                base = [{'code': '3: call(a)%sb' % mark}]
+                head = [{'code': '9: call(a)%sb' % mark, 'line': '9'}]
+                self.verdict(base, head, 0)
+
+    def test_the_text_after_a_separator_is_not_part_of_the_finding(self):
+        self.verdict([{'code': '3: call(a)\x0cone'}], [{'code': '3: call(a)\x0ctwo'}], 0)
 
 
 class Usage(Case):

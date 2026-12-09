@@ -2,7 +2,7 @@
 """scan_compare.py: fail on a finding the head's scan has and the base's scan does not; never waive one.
 
   scan_compare.py --base-report F --head-report F --base-root DIR --head-root DIR --base-exit N --head-exit N
-                  [--base-sarif F --head-sarif F] [--format gosec|sarif]
+                  [--base-sarif F --head-sarif F]
 
 The scanner is the project's: its argv (and its version pin) lives in the profile and writes the two reports, the
 base's from the trusted base copy (a gate with `trusted`), each scan run from its own root folder. This command only
@@ -10,9 +10,11 @@ reads them. It runs no scanner, reads no environment, writes no file and takes n
 suppression entry, a baseline or an allow flag cannot remove a new finding. The scan should be made with the
 scanner's comment-suppression off (gosec: `-nosec=true`), so that a comment cannot hide a finding in the report.
 
-Reports: `--format gosec` (the default) reads gosec's JSON (`Golang errors`, `Issues`, `Stats`); `--base-sarif` and
+Reports: gosec's JSON (`Golang errors`, `Issues`, `Stats`) is the only report read for findings; `--base-sarif` and
 `--head-sarif` (both or neither) name each side's SARIF run of the same scan, a cross-check whose result count must
-equal the JSON's. `--format sarif` reads the SARIF reports alone (rule, level, message, snippet). `--base-root` and
+equal the JSON's. SARIF is never a stand-alone source: gosec's drops a package's taint findings (G701, G706) when the
+head has a type error there and still exits 1, so only the JSON, with its `Golang errors`, shows that the scan failed;
+a JSON with load errors, or a SARIF run whose result count differs, is exit 2. `--base-root` and
 `--head-root` are the absolute folders the two scans ran in: a finding's file must be an absolute path inside its root
 (lexically; `..` is folded, links are not followed) and is identified by the path relative to it.
 
@@ -36,11 +38,9 @@ import json
 import os
 import re
 import sys
-import urllib.parse
 
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 GRADES = ('LOW', 'MEDIUM', 'HIGH')
-LEVELS = ('error', 'warning', 'note')
 EXIT = re.compile(r'0|-?[1-9][0-9]{0,2}')
 LINE = re.compile(r'([0-9]+)(?:-([0-9]+))?', re.ASCII)
 NUMBERED = re.compile(r'^(\d+):\s?(.*)$')
@@ -92,13 +92,13 @@ def inside(root, name, what):
 
 
 def context(lines, start, end):
-    """The stripped text of the numbered lines inside start..end; lines with no number are kept as they are."""
+    """The stripped text of the numbered lines inside start..end, as the original reads them: a line with no number
+    is dropped (`str.splitlines` splits on form feed and U+2028 too, so a source line holding one has a tail with no
+    number, which is not part of the finding)."""
     kept = []
     for line in lines:
         found = NUMBERED.match(line)
-        if found is None:
-            kept.append(line.strip())
-        elif start <= int(found[1]) <= end:
+        if found is not None and start <= int(found[1]) <= end:
             kept.append(found[2].strip())
     if not any(kept):
         raise Closed('a finding has no code context')
@@ -163,45 +163,16 @@ def sarif_results(data, label):
     return results
 
 
-def sarif_findings(results, root, label):
-    """A Counter of the findings of a SARIF report (its results, one run)."""
-    findings = Counter()
-    for result in results:
-        try:
-            rule, level, message = result['ruleId'], result['level'], result['message']['text']
-            place = result['locations'][0]['physicalLocation']
-            uri, region = place['artifactLocation']['uri'], place['region']
-            start, snippet = region['startLine'], region['snippet']['text']
-            end = region.get('endLine', start)
-        except (KeyError, IndexError, TypeError):
-            raise Closed('%s: incomplete SARIF result' % label)
-        for value in (rule, level, message, uri, snippet):
-            text(value, label + ': a SARIF result field')
-        if not rule or not message or level not in LEVELS or any(type(n) is not int for n in (start, end)):
-            raise Closed('%s: incomplete SARIF result' % label)
-        if uri.startswith('file://'):
-            uri = urllib.parse.unquote(uri[len('file://'):])
-        elif not uri.startswith('/') and uri:
-            uri = root + '/' + uri
-        name = inside(root, uri, label + ": a result's file")
-        findings[(name, rule, message, context(snippet.splitlines(), start, end), level, '')] += 1
-    return findings
-
-
 def scan(side, args):
     """The findings of one side, or the reasons it cannot be used."""
     label = side
     report, root = getattr(args, side + '_report'), getattr(args, side + '_root')
     companion, statuses = getattr(args, side + '_sarif'), getattr(args, side + '_exit')
-    if args.format == 'sarif':
-        results = sarif_results(load(report, label), label)
-        findings = sarif_findings(results, root, label)
-    else:
-        findings = gosec_findings(load(report, label), root, label)
-        if companion is not None:
-            results = sarif_results(load(companion, label + ' SARIF'), label + ' SARIF')
-            if len(results) != sum(findings.values()):
-                raise Closed('%s: JSON/SARIF scans disagree' % label)
+    findings = gosec_findings(load(report, label), root, label)
+    if companion is not None:
+        results = sarif_results(load(companion, label + ' SARIF'), label + ' SARIF')
+        if len(results) != sum(findings.values()):
+            raise Closed('%s: JSON/SARIF scans disagree' % label)
     expected = 1 if findings else 0
     for status in statuses:
         if status not in (0, 1):
@@ -238,7 +209,6 @@ def root_folder(value):
 
 def options(argv):
     parser = Usage(description=__doc__, allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--format', choices=('gosec', 'sarif'), default='gosec')
     for side in ('base', 'head'):
         parser.add_argument('--%s-report' % side, required=True)
         parser.add_argument('--%s-root' % side, required=True, type=root_folder)
@@ -247,8 +217,6 @@ def options(argv):
     args = parser.parse_args(argv)
     if (args.base_sarif is None) != (args.head_sarif is None):
         parser.error('--base-sarif and --head-sarif go together')
-    if args.format == 'sarif' and args.base_sarif is not None:
-        parser.error('--format sarif reads the SARIF report as the report; no companion')
     if args.base_root == args.head_root:
         parser.error('the base and the head were scanned in the same folder')
     for side in ('base', 'head'):

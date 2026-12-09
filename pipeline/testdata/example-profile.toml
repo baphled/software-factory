@@ -315,6 +315,8 @@ blocking = true
 # exit statuses. `trusted` runs that wrapper from the base commit, so the change under review cannot rewrite the gate
 # that judges it, and the base report is produced from base code. For a report-only gate set `blocking = false`,
 # `timeout`, `on_timeout` and `on_error`: a timeout or scanner error is exit 2 and is reported, never a clean pass.
+# Pass the JSON reports (and, as a cross-check only, the SARIF runs with `--base-sarif`/`--head-sarif`); SARIF is never
+# a stand-alone source, because gosec's SARIF hides a head's type error that the JSON shows.
 [[gates]]
 name = "scan-compare"                  # CI: new scanner findings of the pull request against its base
 argv = ["bash", "tools/scan.sh", "$FACTORY_BASE_SHA", "$FACTORY_CANDIDATE", "$FACTORY_PIPELINE/checks/scan_compare.py"]

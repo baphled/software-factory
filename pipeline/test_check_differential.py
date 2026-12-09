@@ -593,6 +593,13 @@ class ScanCompare(Differential):
         self.alike(side([{}]), side([{}], sarif_exit=124))
         self.alike(side([{}]), side([{}], sarif_exit=0))
 
+    def test_a_line_separator_in_the_source_line_is_read_alike(self):
+        for mark in ('\x0c', '\u2028', '\x1c', '\x85'):
+            old = report([issue(ROOT, code='3: call(a)%sb' % mark)])
+            new = report([issue(ROOT, code='9: call(a)%sb' % mark, line='9')])
+            self.alike(side(old, exit_status=1, sarif_data=sarif(1)), side(new, exit_status=1, sarif_data=sarif(1)),
+                       repr(mark))
+
     def test_broken_reports_are_closed_alike(self):
         good = report([issue(ROOT)])
         broken = [
