@@ -170,6 +170,13 @@ it; `testdata/example-profile.toml` has the gate (`scan-compare`, phase `ci`).
 - A source line that `str.splitlines` splits (form feed, U+2028) is read as the original reads it: the part with no
   line number is not part of the finding.
 
+| `pipeline/checks/metadata.py` | no run record in a blob (`--changed --base B`, `--staged`, `--tree-root`), one neutral reference per commit message (`--message-file`); also `--receipt`, `--external-record`, `--prepare-message` | `evidence.ref_prefix`, `evidence.attempts` (`$FACTORY_EVIDENCE_REF_PREFIX`, `$FACTORY_EVIDENCE_ATTEMPTS`); `records.project_metadata_type` and `evidence.required_reads` for the record modes |
+
+The metadata guard's reference is `ref_prefix/attempts/<attempt>/<record>.json` in one trailer line (`--trailer`,
+default `Project-Metadata`); `--store` names the place records live in its messages, `--mirror DIR` makes a trailer
+resolve to a readable file in a local copy, and `--forbid-bdd` also refuses Cucumber and Godog files. It exits 0 pass,
+1 a record or message breaks the policy, 2 it cannot run (an empty option, an unreadable file, a git failure).
+
 ### Hooks and CI
 
 A project's git hooks and CI jobs hold no gate list: they call the factory, so the profile's `gates` are the one list.

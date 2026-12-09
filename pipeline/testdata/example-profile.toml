@@ -326,3 +326,12 @@ blocking = true
 timeout = 480
 trusted = ["tools/scan.sh"]
 trusted_from = "base"
+
+[[gates]]
+name = "metadata"                      # CI: no run record in the pull request's blobs, one neutral reference per commit
+argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/metadata.py", "--ref-prefix", "$FACTORY_EVIDENCE_REF_PREFIX",
+        "--attempts", "$FACTORY_EVIDENCE_ATTEMPTS", "--store", "the evidence store", "--forbid-bdd", "--changed",
+        "--base", "$FACTORY_BASE_SHA", "--head", "$FACTORY_HEAD_SHA"]
+phase = "ci"
+job = "pr-policy"
+blocking = true
