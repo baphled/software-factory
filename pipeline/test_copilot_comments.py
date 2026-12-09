@@ -25,9 +25,9 @@ class CopilotCommentsTest(unittest.TestCase):
             handle.write(GH)
         os.chmod(gh, os.stat(gh).st_mode | stat.S_IXUSR)
 
-    def run_script(self, reviews, comments='', wait='0', repo=REPO):
+    def run_script(self, reviews, comments='', wait='0', repo=REPO, bot='copilot'):
         env = dict(os.environ, PATH=self.tmp + ':' + os.environ['PATH'], STUB_DIR=self.tmp, REVIEWS=reviews,
-                   COMMENTS=comments, COPILOT_POLL='1', GH_REPO=repo)
+                   COMMENTS=comments, COPILOT_POLL='1', GH_REPO=repo, BOT_REVIEWER=bot)
         return subprocess.run(['bash', SCRIPT, '554', 'abc123', wait], env=env, capture_output=True, text=True,
                               timeout=30)
 
@@ -50,8 +50,27 @@ class CopilotCommentsTest(unittest.TestCase):
     def test_without_a_repository_nothing_is_asked(self):
         result = self.run_script('1', repo='')
         self.assertEqual((result.returncode, result.stdout), (1, ''))
-        self.assertIn('usage: GH_REPO=owner/name copilot_comments.sh PR HEAD [WAIT_SECONDS]', result.stderr)
+        self.assertIn('usage: GH_REPO=owner/name BOT_REVIEWER=login copilot_comments.sh PR HEAD [WAIT_SECONDS]', result.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'calls.log')))
+
+    def test_the_bot_asked_about_is_the_one_named(self):
+        self.run_script('1', bot='other-bot[bot]')
+        self.assertEqual([call.count('test("other-bot[bot]";"i")') for call in self.calls()], [1, 1])
+
+    def test_a_bot_whose_name_would_break_the_query_is_refused_before_anything_is_asked(self):
+        result = self.run_script('1', bot='a"b')
+        self.assertEqual((result.returncode, os.path.exists(os.path.join(self.tmp, 'calls.log'))), (2, False))
+
+    def test_with_no_bot_named_the_script_says_so_and_asks_nothing(self):
+        result = self.run_script('1', bot='')
+        self.assertEqual((result.returncode, result.stdout, os.path.exists(os.path.join(self.tmp, 'calls.log'))),
+                         (0, 'NO BOT REVIEWER IS NAMED in the profile (review.bot_reviewer)\n', False))
+
+    def test_without_the_variable_at_all_it_is_a_usage_error(self):
+        env = {k: v for k, v in os.environ.items() if k != 'BOT_REVIEWER'}
+        env.update(GH_REPO=REPO)
+        result = subprocess.run(['bash', SCRIPT, '554', 'abc123', '0'], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, 'BOT_REVIEWER' in result.stderr), (1, True))
 
 
 if __name__ == '__main__':

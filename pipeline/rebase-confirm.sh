@@ -5,7 +5,8 @@
 # equal and the reviewer answers APPROVE. Prints the new head. Runs in the foreground; meant to be chained before
 # attest.sh.
 # The worktree's profile (profile.sh, profile.py) says where the scripts and the state live, which remote and
-# integration branch the PR is rebased onto, and holds the confirmation text, with the values it names in braces
+# integration branch the PR is rebased onto, which agent confirms and for how long (review.rebase_agent,
+# review.rebase_timeout), and holds the confirmation text, with the values it names in braces
 # filled in here.
 set -uo pipefail
 WT=$1; ATTEMPT=$2; MSG=$3; LABEL=$4; PR=$5; KEY=$6; TESTCMD=$7
@@ -26,6 +27,6 @@ NEWPID=$(git diff "$B" "$H" | git patch-id --stable | cut -d' ' -f1)
                            head="$H" worktree="$WT" old_patch_id="$OLDPID" new_patch_id="$NEWPID" \
                            test_command="$TESTCMD")"; echo
   printf '%s\n' "$FACTORY_NEVER_READ"; } > "$W/$KEY-rebase.txt"
-REVIEW_TIMEOUT=900 "$L/pi-review.sh" "${REVIEW_AGENT:-QA-Engineer}" "$WT" "$W/$KEY-rebase.txt" "$(cat "$W/$KEY.sid")" > "$W/$KEY-rebase.out" 2>&1
+REVIEW_TIMEOUT=$FACTORY_REVIEW_REBASE_TIMEOUT "$L/pi-review.sh" "${REVIEW_AGENT:-$FACTORY_REVIEW_REBASE_AGENT}" "$WT" "$W/$KEY-rebase.txt" "$(cat "$W/$KEY.sid")" > "$W/$KEY-rebase.out" 2>&1
 grep -a -v "^Warning\|^[0-9a-f-]\{36\}$" "$W/$KEY-rebase.out" | grep -a -m1 -E "APPROVE|REJECT" | grep -q "APPROVE" || { echo "reviewer did not confirm (see $KEY-rebase.out)"; exit 3; }
 echo "confirmed: $H"

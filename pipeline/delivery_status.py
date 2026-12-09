@@ -8,7 +8,7 @@ delivery is every `<slug>-<suffix>` or `<slug>.<sid|num|patch>` file there that 
 glue files of stages/*.md); the output is one line per delivery, `slug<TAB>stage<TAB>next command<TAB>age of its newest file`, as
 _tools/status.py prints one per job. The stage is the furthest step whose outputs exist:
 
-    closed                      only ship records (records.json, gosec.txt) remain: no live work, finished
+    closed                      only ship records (records.json, the security gate's log) remain: no live work, finished
     merged                      the attempt's delivery note exists (records.delivery_file), or an attest or merge log
                                 holds a `MERGED <sha>` line: finished, listed only with --all
     attested, not merged        an attest log, no merge:                       wait-merge.sh
@@ -35,9 +35,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile  # noqa: E402
 
 SUFFIX = (r"(?:body\.md|task\.txt|findings\.json|msg\.txt|ship\d*\.log|review\.txt|review\d*\.out|rereview\d*\.out"
-          r"|attest\d*\.log|rebase\.(?:out|txt)|confirm\.log|merge\.log|release\.log|copilot\.txt|records\.json|gosec\.txt"
+          r"|attest\d*\.log|rebase\.(?:out|txt)|confirm\.log|merge\.log|release\.log|copilot\.txt|records\.json"
           r"|plan[a-z-]*\.out|[a-z][a-z0-9-]*\.session)")
-GLUE = re.compile(r"^(?P<slug>.+?)(?:-%s|\.(?:sid|num|patch))$" % SUFFIX)
+GATE_LOG = "$FACTORY_SLUG-"  # a gate's log is a delivery's file when its name starts so (gates.py binds the slug)
+
+
+def glue(gates):
+    """The pattern of a delivery's file names: the fixed ones, and the log of each gate the profile gives one named
+    after the delivery (`log = "$FACTORY_SLUG-NAME"`: the security gate's, for the first project)."""
+    logs = sorted({re.escape(gate["log"][len(GATE_LOG):]) for gate in gates
+                   if gate.get("log", "").startswith(GATE_LOG) and "$" not in gate["log"][len(GATE_LOG):]})
+    suffix = "|".join([SUFFIX] + logs)
+    return re.compile(r"^(?P<slug>.+?)(?:-(?:%s)|\.(?:sid|num|patch))$" % suffix)
 REVIEW = re.compile(r"^.+?-(?:re)?review\d*\.out$")
 ATTEST = re.compile(r"^.+?-attest\d*\.log$")
 VERDICT = re.compile(r"\b(APPROVE|REJECT|ACCEPT)\b|(?i:\bverdict:\s*(approve))\b")
@@ -69,7 +78,7 @@ def age(files, now):
     return "%dd ago" % (hours // 24) if hours >= 24 else "%dh ago" % max(hours, 0)
 
 
-def slugs(work):
+def slugs(work, pattern):
     """{slug: {file name: modification time}} for every delivery file of the work folder."""
     found = {}
     try:
@@ -77,7 +86,7 @@ def slugs(work):
     except OSError:
         return found
     for name in names:
-        match = GLUE.match(name)
+        match = pattern.match(name)
         if not match:
             continue
         try:
@@ -197,7 +206,7 @@ def main(argv):
     work = loaded["paths"]["work"]
     evidence = loaded["evidence"]
     attempts = os.path.join(evidence["root"], evidence["tree"], evidence["attempts"])
-    found = slugs(work)
+    found = slugs(work, glue(loaded["gates"]))
     if not found:
         print("no deliveries in %s: start one with new-delivery.sh SLUG" % work)
         return 0
