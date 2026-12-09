@@ -22,6 +22,10 @@
 !signers/*.py
 !runner/
 !runner/*.py
+!runner/admission/
+!runner/admission/*.py
+!runner/admission/review/
+!runner/admission/review/*.py
 !app_manifest_flow.py
 !pipeline/
 !pipeline/*.sh

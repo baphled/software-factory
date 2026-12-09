@@ -20,7 +20,7 @@ runtime home.
 | `signers/attest.py` | Signs review and execution records for a pull request (`attest.sh` in the pipeline calls it). |
 | `signers/session_observation.py` | Observes agent-harness sessions before anything is signed; rejects an id present in two session files. |
 | `signers/test_session_observation.py` | Specs for the observation; run with the virtualenv Python. |
-| `runner/` | The signer's shared module (`common`); it reads the project's profile from its home. |
+| `runner/` | The signer's shared module (`common`), and `runner/admission/`: the publisher's transport, metadata, manifest and review signature (project data from the profile, never in code). |
 | `app_manifest_flow.py` | One-off flow that registers the GitHub App. |
 | `.releaserc.json`, `package.json`, `package-lock.json`, `.github/workflows/`, `Makefile`, `VERSION`, `CHANGELOG.md` | The factory's own release: `ci.yml` (pull requests to `next`), `ci-next.yml` (pushes to `next`) and `release.yml` (pushes to `main`, where semantic-release, installed by `npm ci` from the two package files that pin it and lock every package it pulls in, computes the version from conventional commits, pushes its commit with the repository secret `RELEASE_TOKEN` (the workflow's `GITHUB_TOKEN` while that secret is not set) and writes `VERSION` and `CHANGELOG.md`). `make check` runs both test commands; `make release` is the release tool, run by hand from the release worktree (`DRY_RUN=1` only prints, and any other value than empty, 0 or 1 is refused; `make release-restore RECORD=` restores a record's protection, closing a record still pending), and `release_gate.sh` runs the tool after a merge. |
 | `factory.toml` | This repository's own profile. |
@@ -70,6 +70,7 @@ in that folder stay local and are not versioned.
 ```sh
 python3 -B -m unittest discover -s signers -p 'test_*.py'
 python3 -B -m unittest discover -s pipeline -p 'test_*.py'
+python3 -B -m unittest discover -s runner/admission -t . -p 'test_*.py'
 ```
 
 Run them as written: `python3 -m unittest pipeline.<module>` from the repository root resolves `profile` to the standard
