@@ -16,7 +16,7 @@ gates = []                              # no gate: the commands below run alone
 slug = "baphled/software-factory"       # owner/name on the forge
 integration_branch = "next"             # pull requests target it; the profile is read from its remote copy
 release_branch = "main"                 # releases are cut from it: main holds what is released, nothing else
-release_worktree = "~/Projects/software-factory"  # the checkout `make release` merges next into main in
+release_worktree = "~/Projects/software-factory-release"  # the checkout `make release` merges next into main in
 remote = "origin"                       # the remote the integration branch is fetched from
 
 [evidence]
@@ -113,6 +113,9 @@ rebase = "Confirm the rebased head {head} on base {base}."
 [source]
 modules = []                            # the project modules the signer imports: none (the tool's own signer)
 worktree = "~/Projects/software-factory"  # read by nothing: the signer imports from the home's trusted-src
+packet_ids = []                       # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
+load_packet = []                      # optional argv: loads and checks one packet record
+check_approval = []                   # optional argv: loads one signed approval and verifies its signature
 
 [docs]
 columns = 120                           # the longest documentation line

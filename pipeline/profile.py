@@ -110,6 +110,7 @@ ABS, REL, SUB = 'abspath', 'relpath', 'subpath'
 SCALAR = 'name'
 SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE = (
     'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file')
+ARGV = 'source command'  # an argv list: a relative .py file of the source checkout, then fixed arguments
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
 
@@ -163,7 +164,8 @@ SCHEMA = {
                'agent_model': STR, 'thinking': STR, 'review_timeout': INT, 'rebase_timeout': INT, 'rebase_agent': SCALAR,
                'intro': STR, 'bot_reviewer': STR, 'bot_intro': STR, 'rules': STR, 'bar': STR, 'hunt': STR,
                'report': STR, 'rebase': STR},
-    'source': {'modules': List(REL), 'worktree': ABS},
+    'source': {'modules': List(REL), 'worktree': ABS, 'packet_ids': Opt(ARGV, ()), 'load_packet': Opt(ARGV, ()),
+               'check_approval': Opt(ARGV, ())},
     'docs': {'columns': INT, 'citation': REGEX, 'pr_number': REGEX, 'base_name': STR},
     'app': {'name': STR, 'url': STR, 'record_type': STR, 'install_text': STR},
 }
@@ -266,6 +268,19 @@ def _variables(node, where):
     return dict(node)
 
 
+def _argv(node, where):
+    """A source command: empty, or strings whose first is a relative path of the REL kind ending .py."""
+    if not isinstance(node, list):
+        raise Bad('%s: expected a list, got %s' % (where, _kind(node)))
+    items = tuple(_check(item, STR, '%s[%d]' % (where, i)) for i, item in enumerate(node))
+    for i, item in enumerate(items):
+        if '\x00' in item:
+            raise Bad('%s[%d]: an argument cannot hold a NUL character' % (where, i))
+    if items and not (_relative(items[0]) and items[0].endswith('.py')):
+        raise Bad('%s[0]: expected a relative path inside the source checkout, ending .py' % where)
+    return items
+
+
 def validate(node, spec, where=''):
     """Return the validated copy of node (lists become tuples); raise Bad naming every key that is wrong."""
     if isinstance(spec, Opt):
@@ -278,6 +293,8 @@ def validate(node, spec, where=''):
         return {} if node == {} else validate(node, spec.spec, where)
     if spec == STRINGS:
         return _variables(node, where)
+    if spec == ARGV:
+        return _argv(node, where)
     if isinstance(spec, str):
         return _check(node, spec, where)
     if not isinstance(node, dict):
@@ -300,9 +317,21 @@ def validate(node, spec, where=''):
                 out[key] = dict(sub.default) if isinstance(sub.default, dict) else sub.default
             else:
                 errors.append("missing key '%s'" % ('%s.%s' % (where, key) if where else key))
+    if not errors and where == '' and 'source' in out:
+        errors += _all_or_none(out['source'])
     if errors:
         raise Bad(*errors)
     return out
+
+
+COMMAND_KEYS = ('packet_ids', 'load_packet', 'check_approval')
+
+
+def _all_or_none(source):
+    """The three work-model commands are set together or not at all: a half-set profile is refused."""
+    if 0 < sum(1 for key in COMMAND_KEYS if source[key]) < len(COMMAND_KEYS):
+        return ['source.packet_ids, source.load_packet and source.check_approval: set all three or none']
+    return []
 
 
 def freeze(value):
@@ -607,6 +636,8 @@ def assignments(profile):
     def lines(spec, value, prefix):
         if isinstance(spec, Opt):
             spec = spec.spec
+        if spec == ARGV:
+            return ['%s=(%s)' % (prefix, ' '.join(shlex.quote(item) for item in value))]
         if isinstance(spec, List):
             if isinstance(spec.item, dict):
                 return []  # lists of tables stay in Python

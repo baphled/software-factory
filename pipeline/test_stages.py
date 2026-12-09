@@ -26,6 +26,9 @@ PIPELINE = os.path.join(ROOT, "pipeline")
 STAGES = os.path.join(ROOT, "stages")
 ENTRY = os.path.join(ROOT, "AGENTS.md")
 # The page (its file stem) and the step scripts it is the contract of; the first is the page's own.
+CONTRACT = "00-project-contract"  # what a project supplies: no step script (test_project_contract.py)
+PLAN_APPROVAL = "00-plan-approval"  # the steps before a delivery: signers/plan_approval.py, not a pipeline script
+UNNUMBERED = (PLAN_APPROVAL, CONTRACT)
 PAGES = {
     "01-precheck": ("precheck.sh",),
     "02-ship": ("ship.sh", "new-delivery.sh"),
@@ -115,7 +118,7 @@ def section(text, heading):
 
 class StagesTest(unittest.TestCase):
     def test_the_pages_are_the_numbered_steps_in_order(self):
-        found = pages()
+        found = [stem for stem in pages() if stem not in UNNUMBERED]
         self.assertEqual(found, sorted(PAGES), "stages/ holds a page PAGES does not name, or lacks one")
         self.assertEqual([stem[:2] for stem in found], ["%02d" % number for number in range(1, len(found) + 1)])
 
@@ -135,6 +138,8 @@ class StagesTest(unittest.TestCase):
                 if named.startswith(PROJECT_OWN):
                     continue
                 target = os.path.join(ROOT, named) if "/" in named else os.path.join(PIPELINE, named)
+                if not os.path.isfile(target):  # a bare name may be one of the root files (app_manifest_flow.py)
+                    target = os.path.join(ROOT, named)
                 self.assertTrue(os.path.isfile(target), "%s names %s, which is not a file" % (
                     os.path.relpath(path, ROOT), named))
 
@@ -166,6 +171,12 @@ class StagesTest(unittest.TestCase):
             self.assertNotIn(-1, found, "stages/%s.md lacks a heading of %s" % (stem, HEADINGS))
             self.assertEqual(found, sorted(found), "stages/%s.md: the headings are out of order" % stem)
             self.assertIn("\nDo NOT load: ", text, "stages/%s.md has no Do NOT load line" % stem)
+
+    def test_the_plan_approval_page_names_the_three_commands_the_trust_and_the_signer(self):
+        text = page(PLAN_APPROVAL)
+        for wanted in ("source.packet_ids", "source.load_packet", "source.check_approval", "`signers/plan_approval.py`",
+                       "--source-worktree", "FACTORY_SOURCE_WORKTREE", "-I -B", "60 seconds", "plan approval is off"):
+            self.assertIn(wanted, text, "stages/%s.md does not name %s" % (PLAN_APPROVAL, wanted))
 
     def test_the_entry_file_routes_by_what_just_happened_and_links_every_page(self):
         entry = read(ENTRY)
