@@ -1,5 +1,14 @@
 # Software Factory Changelog
 
+## [1.6.0](https://github.com/baphled/software-factory/compare/v1.5.2...v1.6.0) (2026-12-09)
+
+### Features
+
+* **pipeline:** a links checker, agent pointer files and the missing stage notes ([#27](https://github.com/baphled/software-factory/issues/27)) ([5fd6645](https://github.com/baphled/software-factory/commit/5fd6645204fde1fe018d340ddc795063d39a30b7))
+* **pipeline:** run a gate's checker from the trusted base commit ([#29](https://github.com/baphled/software-factory/issues/29)) ([6d8c956](https://github.com/baphled/software-factory/commit/6d8c95659eb2560267ff2be670e44215a46189fb))
+* **pipeline:** run a project's hook and CI gates from the profile ([#28](https://github.com/baphled/software-factory/issues/28)) ([fb88593](https://github.com/baphled/software-factory/commit/fb88593d783e8a21e724f19090a1f75f26fad006))
+* **pipeline:** the generic delivery checks, owned by the factory ([#30](https://github.com/baphled/software-factory/issues/30)) ([647dfda](https://github.com/baphled/software-factory/commit/647dfdaa9ede5947f42727eb13885790dac44941))
+
 ## [1.5.2](https://github.com/baphled/software-factory/compare/v1.5.1...v1.5.2) (2026-12-09)
 
 ### Bug Fixes
