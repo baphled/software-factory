@@ -1,5 +1,5 @@
-# The software factory's own targets. `make check` runs both test commands of README.md (ci.yml, ci-next.yml and
-# release.yml run the same two); `make release` cuts a release with the tool in pipeline/.
+# The software factory's own targets. `make check` runs the test commands of README.md (ci.yml, ci-next.yml and
+# release.yml run the same three); `make release` cuts a release with the tool in pipeline/.
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 .ONESHELL:
@@ -12,6 +12,7 @@ export DRY_RUN BOUNDARY RECORD   # the recipes read them from the environment, s
 check:
 	python3 -B -m unittest discover -s signers -p 'test_*.py'
 	python3 -B -m unittest discover -s pipeline -p 'test_*.py'
+	python3 -B -m unittest discover -s runner/admission -t . -p 'test_*.py'
 
 # A release is next merged --no-ff into main and pushed to main by the release tool, pipeline/release_cli.py,
 # which reads this repository's profile (factory.toml) for the branches, the remote and the folder of the record.
