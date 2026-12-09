@@ -2,7 +2,8 @@
 # install.sh [--force] : link every versioned pipeline script into FACTORY_DEFAULT, the folder profile.sh names
 # (~/.cache/software-factory), or into PIPELINE_DIR.
 # Idempotent. A target that is the expected symlink is left alone; a byte-identical regular file is replaced by
-# the symlink; anything else makes the script refuse unless --force, which replaces it with the link and keeps no
+# the symlink, and so is a link of its own left dangling (into this source folder, at a script since renamed or
+# removed); anything else makes the script refuse unless --force, which replaces it with the link and keeps no
 # copy of it (no backups). Per-PR state and one-off wrappers in that directory are never touched.
 # One-time move: the scripts used to be linked into a folder named for the first project. When that folder exists,
 # the default one does not and PIPELINE_DIR names nothing else, it is moved to the default folder and a link is left
@@ -126,6 +127,10 @@ compat_old=(copilot_comments.sh); compat_new=(bot_comments.sh)
 link_one() {  # link_one NAME SRCFILE : link DEST/NAME to SRCFILE as the rules above say
   local name=$1 src=$2 target=$DEST/$1
   if [[ -L $target && $(readlink "$target") == "$src" ]]; then echo "ok        $name"; return 0; fi
+  if [[ -L $target && ! -e $target && $(dirname -- "$(readlink "$target")") == "$SRC" ]]; then
+    # Its own stale link: a script renamed or removed here left it pointing at nothing in the source folder.
+    ln -sfn -- "$src" "$target"; echo "replaced  $name (its old link pointed at a removed script)"; return 0
+  fi
   if [[ -e $target || -L $target ]]; then
     if [[ -f $target && ! -L $target ]] && cmp -s "$src" "$target"; then
       :
