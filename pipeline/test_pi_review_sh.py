@@ -169,6 +169,13 @@ class PiReviewTest(HarnessTest):
                          run.pin())
         self.assertEqual(run.code, 0)
 
+    def test_with_another_profile_the_thinking_level_and_the_timeout_are_its_own(self):
+        self.h.use_profile("second-profile.toml")
+        run = self.review("QA-Engineer", self.h.wt, self.prompt, "reviewer-session-0002")
+        argv = self.pi_argv()
+        self.assertEqual((argv[argv.index("--thinking") + 1], [line for line in run.trace if " 700 pi " in line] != [],
+                          run.code), ("low", True, 0), run.pin())
+
     def test_an_unknown_agent_stops_before_anything_is_run(self):
         self.assertEqual(self.review("nobody", self.h.wt, self.prompt, "reviewer-session-0002").pin(), UNKNOWN_AGENT)
 

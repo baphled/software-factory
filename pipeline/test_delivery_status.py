@@ -202,6 +202,18 @@ class StatusTest(HarnessTest):
             self.put(name, "" if name.endswith(".out") else "x\n")
         self.assertEqual([row[0] for row in self.rows("--all")], ["a"])
 
+    def test_the_security_gate_s_log_is_the_one_the_profile_names(self):
+        self.h.use_profile("second-profile.toml")
+        self.put("a-audit.txt")
+        self.put("b-gosec.txt")
+        self.assertEqual([row[0] for row in self.rows("--all")], ["a"])
+
+    def test_with_a_profile_that_has_no_such_log_none_is_looked_for(self):
+        self.h.use_profile("blank-profile.toml")
+        self.put("a-audit.txt")
+        self.put("a-gosec.txt")
+        self.assertEqual([row[0][:15] for row in self.rows("--all")], ["no deliveries i"])
+
     def test_each_row_ends_with_the_age_of_its_newest_file(self):
         self.put("a-msg.txt")
         os.utime(os.path.join(self.h.pipeline, "a-msg.txt"), (1, 1))

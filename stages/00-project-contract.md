@@ -31,7 +31,8 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `gates` | required | a list of tables, empty when none | `gates.py` |
 | `gates[].name`, `gates[].argv`, `gates[].phase`, `gates[].blocking` | required | name; argv list; phase `pre-commit`, `pre-push` or `precheck`; blocking flag | `gates.py` |
 | `gates[].timeout`, `gates[].when_paths`, `gates[].env`, `gates[].output`, `gates[].filter` | optional | seconds; paths that trigger the gate; variables; `full`, `quiet`, `tail:N` or `head:N`; a regex | `gates.py` |
-| `gates[].strip_colour`, `gates[].log`, `gates[].on_timeout`, `gates[].on_error`, `gates[].error_output` | optional | colour flag; a log file name under `paths.work`; messages; what a failure prints (`on_error`'s `{exit}`) | `gates.py` |
+| `gates[].strip_colour`, `gates[].on_timeout`, `gates[].on_error`, `gates[].error_output` | optional | colour flag; messages; what a failure prints (`on_error`'s `{exit}`) | `gates.py` |
+| `gates[].log` | optional | a log file name under `paths.work`; named `$FACTORY_SLUG-NAME`, it is the delivery's file in `delivery_status.py` | `gates.py`, `delivery_status.py` |
 | `repository.slug` | required | `owner/name` on the forge | `attest.sh`, `open-pr.sh`, `ship.sh`, `wait-merge.sh`, `release_gate.sh`, `release_cut.py`, `runner/common.py` |
 | `repository.integration_branch`, `repository.remote` | required | a safe branch name; a remote name | `ship.sh`, `open-pr.sh`, `rebase-confirm.sh`, `gates.py`, `release_gate.sh`, `release_gate.py`, `release_cut.py`, `runner/common.py` |
 | `repository.release_branch` | required | a safe branch name | `release_gate.sh`, `release_gate.py`, `release_cut.py`, `pi-review.sh`, `runner/common.py` |
@@ -69,9 +70,12 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `review.intro`, `review.rules`, `review.bar`, `review.hunt`, `review.report`, `review.bot_intro` | required | texts printed to the reviewer | `open-pr.sh` |
 | `review.rebase` | required | the rebase confirmation text | `rebase-confirm.sh` |
 | `review.agent_model` | required | the model when an agent file names none | `pi-review.sh` |
+| `review.thinking` | required | the thinking level a session runs with | `pi-review.sh` |
 | `review.plan_reviewers` | required | agent names allowed to review a plan | `signers/plan_approval.py` |
-| `review.default_agent`, `review.rebase_agent`, `review.review_model`, `review.thinking` | required | agent names; a model; a level | none |
-| `review.review_timeout`, `review.rebase_timeout`, `review.bot_reviewer` | required | seconds; seconds; a login, empty for none | none |
+| `review.default_agent`, `review.review_model` | required | the review's agent (the command line's wins); its model (`REVIEW_MODEL` wins) | `open-pr.sh` |
+| `review.review_timeout` | required | seconds a review session may run (`pi-review.sh`: when `REVIEW_TIMEOUT` is not set) | `open-pr.sh`, `pi-review.sh` |
+| `review.rebase_agent`, `review.rebase_timeout` | required | the rebase confirmation's agent (`REVIEW_AGENT` wins); seconds | `rebase-confirm.sh` |
+| `review.bot_reviewer` | required | a login matched without case, empty for none; `open-pr.sh` hands it to `copilot_comments.sh` as `BOT_REVIEWER` | `open-pr.sh` |
 | `source.modules` | required | project modules the embedded fallback imports; used only while no command below is named | `signers/plan_approval.py` |
 | `source.packet_ids`, `source.load_packet`, `source.check_approval` | optional | argv lists, all three or none, empty by default: a `.py` file of the source checkout (relative, no `.` or `..`) then fixed arguments; run `-I -B`, 60 s, shapes in [00 plan approval](00-plan-approval.md) | `signers/plan_approval.py` |
 | `source.worktree` | required | an absolute checkout path, exported as `FACTORY_SOURCE_WORKTREE` | `signers/attest.py`, `signers/plan_approval.py` (the variable names the checkout the signer imports, else `trusted-src/`) |
@@ -121,15 +125,12 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
 - F1, script literals the profile has keys for: closed for the branch and remote, the commit, gate, push, free-disk
   and merge commands, the required checks and the failure patterns, the red-branch workflow and job prefix. `gates.py`
   runs the gates and commands from the profile, `wait-merge.sh` reads `checks.*`, `next_red.sh` reads
-  `checks.workflow` and `checks.red_job_prefix`. What is left, each cite followed by the literal it holds:
-  - `precheck.sh:17` (`node_modules`) links the worktree's modules into the scratch checkout;
-  - `delivery_status.py:11` (`gosec.txt`) names a file the first project's ship leaves behind;
-  - `copilot_comments.sh:9` (`copilot`) names the bot reviewer in a jq test;
-  - `install.sh:108` (`-pipeline`) holds the first project's old pipeline path;
-  - the review agent, model, thinking level and timeouts: `open-pr.sh:12` (`QA-Engineer`), `open-pr.sh:29`
-    (`router/review`), `pi-review.sh:100` (`--thinking high`), `rebase-confirm.sh:29` (`QA-Engineer`).
-
-  Editing the profile keys for those changes nothing today.
+  `checks.workflow` and `checks.red_job_prefix`; the review agents, model, thinking level, timeouts and bot reviewer
+  are read by `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh` and `copilot_comments.sh`; the security gate's log
+  name is the gate's own `log`, read by `delivery_status.py`; a dependency step is a gate of its phase
+  (`precheck.sh` links nothing in). What is left, each cite followed by the literal it holds:
+  - `install.sh:108` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
+    name, which `test_layout` allows and nothing else names.
 - F2, the plan approval still has an embedded fallback that imports the project's own modules:
   `signers/plan_approval.py:106` (`scripts.admission_metadata`), `signers/plan_approval.py:107`
   (`scripts.reconcile_config`), `signers/plan_approval.py:108` (`scripts.reconcile_records`) and

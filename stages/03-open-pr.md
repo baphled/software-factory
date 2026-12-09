@@ -6,17 +6,20 @@ reviewer needs in one prompt file. Command: `pipeline/open-pr.sh KEY WORKTREE TI
 ## Inputs
 - Arguments: KEY, the prefix of this pull request's files in `paths.work` (`W`); the worktree, clean and pushed
   at its HEAD (after stage 02); the title; the budget in minutes; AGENT, a definition under
-  `~/.pi/agent/agents/` (default `QA-Engineer`, the script's literal).
+  `~/.pi/agent/agents/` (default `review.default_agent`).
 - Files in `W`: `$W/$K-body.md`, the pull request's body, written by hand (stage 05 appends its trailer);
   `$W/$K-task.txt`, what the reviewer is to check.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`,
   `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (the branch the pull request targets, the remote the push is
   read on), `FACTORY_DOCS_BASE_NAME` (how the scope line names the base),
   `FACTORY_PATHS_{LINKS,WORK}`, `FACTORY_NAME`, `FACTORY_REVIEW_{INTRO,RULES,BAR,HUNT,BOT_INTRO,REPORT}`,
-  `FACTORY_REVIEW_AGENT_MODEL` (the session's model when the agent file names none).
-- Environment: `COPILOT_WAIT` (120 s here; Copilot not reviewing in time is no failure), `REVIEW_MODEL` (above
-  both models). `REVIEW_TIMEOUT` is not an input: `open-pr.sh` sets it to 1500 s itself (it is `pi-review.sh`'s
-  variable).
+  `FACTORY_REVIEW_AGENT_MODEL` (the session's model when the agent file names none), `FACTORY_REVIEW_DEFAULT_AGENT`
+  (the agent when none is given), `FACTORY_REVIEW_REVIEW_MODEL`, `FACTORY_REVIEW_REVIEW_TIMEOUT`,
+  `FACTORY_REVIEW_THINKING` (`pi-review.sh`), `FACTORY_REVIEW_BOT_REVIEWER` (the bot whose review is waited for;
+  empty: none, and the comments file says so).
+- Environment: `COPILOT_WAIT` (120 s here; the bot not reviewing in time is no failure), `REVIEW_MODEL` (above
+  both models). `REVIEW_TIMEOUT` is not an input: `open-pr.sh` sets it to `review.review_timeout` itself (it is
+  `pi-review.sh`'s variable).
 
 Do NOT load: the profile's prompt texts and the agent definition's body (the script assembles the prompt), other
 pull requests' files, `.factory`.
