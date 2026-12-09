@@ -195,12 +195,21 @@ class StatusTest(HarnessTest):
         self.assertEqual([row[:2] for row in self.rows("--all")], [["old", "closed: only ship records remain"]])
 
     def test_every_name_a_script_writes_belongs_to_its_slug(self):
-        for name in ("a-body.md", "a-task.txt", "a-review.txt", "a-review.out", "a-copilot.txt", "a.patch", "a.sid",
+        for name in ("a-body.md", "a-task.txt", "a-review.txt", "a-review.out", "a-bot.txt", "a-copilot.txt", "a.patch", "a.sid",
                      "a.num", "a-gosec.txt", "a-records.json", "a-ship2.log", "a-rereview2.out", "a-attest2.log",
                      "a-rebase.out", "a-confirm.log", "a-release.log", "a-findings.json", "a-msg.txt",
                      "a-rebase.txt"):
             self.put(name, "" if name.endswith(".out") else "x\n")
         self.assertEqual([row[0] for row in self.rows("--all")], ["a"])
+
+    def test_the_bot_s_file_alone_names_its_delivery_under_either_name(self):
+        for name in ("a-bot.txt", "a-copilot.txt"):  # the new name, and the old one deliveries still hold
+            with self.subTest(name=name):
+                self.put(name)
+                try:
+                    self.assertEqual([row[0] for row in self.rows("--all")], ["a"])
+                finally:
+                    os.remove(os.path.join(self.h.pipeline, name))
 
     def test_the_security_gate_s_log_is_the_one_the_profile_names(self):
         self.h.use_profile("second-profile.toml")

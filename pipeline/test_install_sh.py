@@ -166,6 +166,26 @@ class InstallTest(HarnessTest):
                                          "two.py": "~/tmp/src/two.py"})
         self.assertEqual(self.install().pin(), AGAIN)
 
+    def test_bot_comments_is_linked_with_a_compatibility_link_at_its_old_name_and_a_second_run_prints_only_ok(self):
+        self.h._write("tmp/src/bot_comments.sh", "#!/bin/bash\necho bot\n")
+        first = self.install()
+        self.assertEqual((first.code, first.stdout, first.stderr),
+                         (0, "linked    bot_comments.sh\nlinked    copilot_comments.sh\nlinked    one.sh\n"
+                          "linked    profile.sh\nlinked    two.py\n", ""))
+        self.assertEqual((self.targets()["bot_comments.sh"], self.targets()["copilot_comments.sh"]),
+                         ("~/tmp/src/bot_comments.sh", "~/tmp/src/bot_comments.sh"))
+        again = self.install()
+        self.assertEqual((again.code, again.stdout),
+                         (0, "ok        bot_comments.sh\nok        copilot_comments.sh\nok        one.sh\n"
+                          "ok        profile.sh\nok        two.py\n"))
+
+    def test_a_differing_file_at_the_old_name_is_refused_and_the_rest_are_linked(self):
+        self.h._write("tmp/src/bot_comments.sh", "#!/bin/bash\necho bot\n")
+        self.put("copilot_comments.sh", "#!/bin/bash\necho mine\n")
+        run = self.install()
+        self.assertEqual((run.code, self.targets()["copilot_comments.sh"], self.targets()["two.py"]),
+                         (1, "NOT A LINK", "~/tmp/src/two.py"))
+
     def test_a_differing_file_is_refused_and_left_as_it_is_while_the_rest_are_linked(self):
         self.install()
         self.put("one.sh", "#!/bin/bash\necho something else\n")

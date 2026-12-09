@@ -1,8 +1,8 @@
 #!/bin/bash
 # review_threads.sh PR REPO : exit 0 when every review conversation on the PR is resolved, 1 naming each
-# unresolved one (author, path:line, first words), 2 when GitHub cannot be read. Bot reviewers such as Copilot
+# unresolved one (author, path:line, first words), 2 when GitHub cannot be read. Bot reviewers (an AI code reviewer, say)
 # count the same as people: `next` requires resolved conversations, and a finding is answered by fixing it or by
-# a reply that says why not, then resolving the thread. Added 2026-12-01 after PR #549's Copilot findings were
+# a reply that says why not, then resolving the thread. Added 2026-12-01 after PR #549's bot findings were
 # missed: nothing in the pipeline read them, so attestation would have signed and the merge wait timed out.
 # REPO is owner/name on the forge: there is no default (attest.sh and wait-merge.sh pass the profile's).
 set -uo pipefail

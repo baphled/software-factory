@@ -2,7 +2,8 @@
 # open-pr.sh KEY WORKTREE TITLE BUDGET_MINUTES [AGENT] : open the PR for a pushed branch and start a scoped,
 # time-boxed review. Refuses to start a review unless the branch is pushed at the worktree's HEAD and the PR exists.
 # Needs KEY-body.md and KEY-task.txt in the profile's paths.work. Writes KEY.sid, KEY.num, KEY.patch, KEY-review.txt,
-# KEY-review.out there.
+# KEY-review.out there, and KEY-bot.txt (the bot reviewer's comments). BOT_WAIT is the seconds to wait for the bot
+# (default 120); the old name COPILOT_WAIT still reads when BOT_WAIT is unset or empty.
 # The project is the worktree's profile (profile.sh, profile.py): its repository and bot reviewer (asked about the
 # bot's review), the review agent, model and timeout (review.default_agent, review_model, review_timeout), its
 # remote and integration branch (the pull request's base, named in the scope as docs.base_name), where the scripts and
@@ -20,7 +21,7 @@ cd "$WT"; BR=$(git branch --show-current); H=$(git rev-parse HEAD); B=$(git log 
 gh pr view --json number >/dev/null 2>&1 || gh pr create --base "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" --head "$BR" --title "$TITLE" --body-file "$W/$K-body.md" | tail -1
 N=$(gh pr view --json number --jq .number); [ -n "$N" ] || { echo "no PR: no review started"; exit 1; }
 git diff "$B" "$H" > "$W/$K.patch"
-CP="$W/$K-copilot.txt"; GH_REPO=$FACTORY_REPOSITORY_SLUG BOT_REVIEWER=$FACTORY_REVIEW_BOT_REVIEWER "$L/copilot_comments.sh" "$N" "$H" "${COPILOT_WAIT:-120}" > "$CP" 2>&1 || true
+CP="$W/$K-bot.txt"; GH_REPO=$FACTORY_REPOSITORY_SLUG BOT_REVIEWER=$FACTORY_REVIEW_BOT_REVIEWER "$L/bot_comments.sh" "$N" "$H" "${BOT_WAIT:-${COPILOT_WAIT:-120}}" > "$CP" 2>&1 || true
 intro=$(factory_fill "$FACTORY_REVIEW_INTRO" name="$FACTORY_NAME" pr="$N" title="$TITLE" budget="$BUDGET")
 { echo "$intro"; echo; echo "$FACTORY_REVIEW_RULES"; echo; echo "$FACTORY_REVIEW_BAR"; echo
   echo "Scope: PR number $N; worktree $WT; head SHA $H; base SHA $B ($FACTORY_DOCS_BASE_NAME); diff $W/$K.patch ($(git diff --name-only "$B" "$H" | wc -l) files)."; echo
