@@ -1,0 +1,204 @@
+"""Owning tests for runner.py, moved from the source project's runner tests and adapted: the gate the publisher is
+handed as `extra_checks`, driven directly (the publisher's own scan is the worker's, job 8a). Example data only."""
+import copy
+import hashlib
+import io
+import itertools
+import json
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+from urllib.error import HTTPError
+
+from runner.admission.dropbox import LocalDropbox
+from runner.admission.metadata import AdmissionError
+from runner.admission.reconcile import runner
+from runner.admission.reconcile.config import CONTEXTS
+from runner.admission.reconcile.evidence import load
+from runner.admission.reconcile.gate import decide
+from runner.admission.reconcile.runner import API_ONLY, NO_ROOT, gate
+from runner.admission.reconcile.config import ReconcileError
+from runner.admission.reconcile.test_gate import (ACTIVATION_REF, ADMISSION, ADMISSION_RECORD, APPROVAL_REF, HEAD, NEEDS, PACKET,
+                                                  PACKET_RECORD, PACKET_REF, PLAN_BYTES, PLAN_REF, RECEIPT, RULES, TIP, VALUES,
+                                                  raw, settings, sha, signed)
+
+MOVED, TREE, PATH, BLOB_SHA, TOKEN = "b" * 40, "e" * 40, "docs/gate.md", "c" * 40, "ghp_" + "s3cr3t" * 8
+ACTIVE, PACK, GOVERNED = "/example/Metadata/ACTIVE.json", "d" * 64, "/example/Dev/AGENTS.md"
+LIVE = copy.deepcopy(VALUES)
+LIVE["evidence"].update(tree="example", active="Metadata/ACTIVE.json", required_reads=[GOVERNED, ACTIVE])
+
+
+def admission(**changes):
+    """The head's record: the binding the gate compares, plus read digests equal to the live files."""
+    reads = [{"path": GOVERNED, "file_id": "id:1", "sha256": sha(b"agents\n")}, {"path": ACTIVE, "file_id": "id:2", "sha256": "b" * 64}]
+    return dict(ADMISSION_RECORD, dropbox_reads=reads, docs_pack_manifest_sha256=PACK, **changes)
+
+
+def files(**changes):
+    tree = {ADMISSION: raw(admission()), PACKET_REF: raw(PACKET_RECORD), APPROVAL_REF: signed(RECEIPT), PLAN_REF: PLAN_BYTES,
+            "local:" + GOVERNED: b"agents\n", "local:" + ACTIVE: raw({"docs_pack_manifest_sha256": PACK})}
+    return dict(tree, **changes)
+
+
+class Api:
+    """The runner's GitHub reader over one repository: `tips` is read once per resolution and repeats TIP, `diffs` maps
+    a compare range to its changed paths and `faults` holds `(path prefix, exception)` pairs the next match raises."""
+
+    def __init__(self, tips=None, message=None, diffs=None, rows=(PATH,), faults=()):
+        self.tips = itertools.repeat(TIP) if tips is None else iter(tips)
+        self.message = "feat: x\n\nExample-Metadata: " + ADMISSION if message is None else message
+        self.diffs, self.rows, self.faults, self.paths = {(TIP, HEAD): list(rows), **(diffs or {})}, list(rows), list(faults), []
+
+    def request(self, method, path):
+        self.paths.append(path)
+        for fault in [f for f in self.faults if path.startswith(f[0])]:
+            self.faults.remove(fault)
+            raise fault[1]
+        name, _, _ = path.partition("?")
+        if name == "":
+            return {"full_name": "acme/widget"}
+        if name == "/branches/dev":
+            return {"commit": {"sha": next(self.tips)}}
+        if name.startswith("/compare/"):
+            base, head = name[len("/compare/"):].split("...")
+            return {"status": "ahead", "files": [{"filename": p, "status": "modified"} for p in self.diffs.get((base, head), [])]}
+        if name.startswith("/git/trees/"):
+            tree = name[len("/git/trees/"):]  # the head's tree holds the change, the target's none
+            return {"sha": tree, "truncated": False, "tree": [{"path": p, "mode": "100644", "type": "blob", "sha": BLOB_SHA} for p in self.rows if tree == TREE]}
+        if name.startswith("/commits/"):
+            return {"sha": name[len("/commits/"):], "commit": {"message": self.message, "tree": {"sha": TREE if name.endswith(HEAD) else "f" * 40}}}
+        raise AssertionError(path)
+
+
+def reconcile_json(**changes):
+    document = dict(settings(), resolve_modes={context: ["api"] for context in CONTEXTS}, activation_ref=ACTIVATION_REF)
+    return json.dumps(dict(document, **changes)).encode()
+
+
+@NEEDS
+class GateTest(unittest.TestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.sync, self.home, self.cache = [os.path.join(root, name) for name in ("sync", "home", "cache")]
+        for folder in (self.sync, self.home):
+            os.mkdir(folder)
+        os.chmod(self.sync, 0o700)
+        Path(self.home, "reconcile.json").write_bytes(reconcile_json())
+
+    def reader(self, **changes):
+        for reference, content in files(**changes).items():
+            path = Path(self.sync + reference.removeprefix("local:"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        return LocalDropbox(self.sync, ["/example"], RULES.metadata.reference)
+
+    def check(self, api, reader=None, **options):
+        """The reconciled tip for HEAD, or the AdmissionError the publisher would publish as a failure."""
+        return gate(RULES, LIVE, self.home, self.cache, **options)(HEAD, api, reader or self.reader())
+
+    def refused(self, api, reader=None):
+        with self.assertRaises(AdmissionError) as raised:
+            self.check(api, reader)
+        return str(raised.exception)
+
+    def cached(self):
+        return load(Path(self.cache, "pre-merge-" + HEAD + ".json").read_bytes(), RULES.evidence_type)
+
+    def test_a_bound_approved_head_returns_the_live_tip_and_never_the_reported_base(self):
+        api = Api()
+        with mock.patch.object(runner, "decide", wraps=decide) as judged:
+            tip = self.check(api)
+        compares = [p for p in api.paths if p.startswith("/compare/")]
+        self.assertEqual((tip, judged.call_args.args[0].packet_id, compares), (TIP, PACKET, [f"/compare/{TIP}...{HEAD}"]))
+        self.assertEqual(self.cached()["outcome"], "current")
+
+    def test_a_tip_that_advanced_with_a_watched_change_is_refused_and_one_without_is_re_evaluated(self):
+        reader = self.reader()
+        api = Api(diffs={(TIP, MOVED): ["Makefile"]})
+        self.assertEqual(self.check(api, reader), TIP)
+        api.tips = itertools.repeat(MOVED)
+        self.assertEqual(self.refused(api, reader), "reconcile material: WATCHED_PATH_CHANGED")
+        self.assertEqual(self.cached()["previous_sha"], TIP)
+        api = Api(diffs={(TIP, MOVED): ["docs/other.md"]})
+        self.check(api, reader)
+        api.tips = itertools.repeat(MOVED)
+        self.assertEqual(self.check(api, reader), MOVED)
+        self.assertEqual((self.cached()["outcome"], self.cached()["upstream_paths"]), ("non_material", ["docs/other.md"]))
+
+    def test_a_tip_that_moves_between_the_two_resolutions_of_every_try_is_refused(self):
+        self.assertTrue(self.refused(Api(tips=[TIP, MOVED, TIP, MOVED])).startswith("reconcile refused: "))
+
+    def test_a_missing_trailer_attempt_directory_or_unapproved_packet_is_refused_never_allowed(self):
+        packet = dict(PACKET_RECORD, packet_id="PLAN-X-001/NOPE1")
+        cases = {"no trailer": (Api(message="feat: none"), {}),
+                 "trailer naming a missing record": (Api(message="feat: x\n\nExample-Metadata: local:/example/attempts/gone/commit.json"), {}),
+                 "packet not in the approved plan": (Api(), {ADMISSION: raw(admission(packet_id="PLAN-X-001/NOPE1", packet_sha256=sha(raw(packet)))),
+                                                             PACKET_REF: raw(packet), APPROVAL_REF: signed(dict(RECEIPT, packet_id="PLAN-X-001/NOPE1", packet_sha256=sha(raw(packet))))})}
+        for name, (api, changes) in cases.items():
+            with self.subTest(name=name):
+                self.assertTrue(self.refused(api, self.reader(**changes)).startswith("reconcile "))
+
+    def test_a_404_compare_a_5xx_or_a_dropped_connection_is_refused_naming_only_the_type(self):
+        for name, error in {"404": HTTPError("https://api.example.test", 404, "Not Found", None, io.BytesIO()),
+                            "5xx": HTTPError("https://api.example.test", 503, "unavailable", None, io.BytesIO()),
+                            "refused connection": ConnectionRefusedError(), "timeout": TimeoutError()}.items():
+            with self.subTest(name=name):
+                api = Api(faults=[("/compare/", error)])
+                self.assertEqual(self.refused(api), "reconcile refused: ReconcileError")
+                self.assertEqual(api.faults, [])  # the adapter met the outage
+                if isinstance(error, HTTPError):
+                    error.close()
+
+    def test_an_exception_publishes_its_type_alone_and_an_interrupt_escapes(self):
+        with mock.patch.object(runner, "decide", side_effect=KeyError(TOKEN)):
+            message = self.refused(Api())
+        self.assertEqual((message, TOKEN in message), ("reconcile refused: KeyError", False))
+        with mock.patch.object(runner, "decide", side_effect=KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            self.check(Api())
+
+    def test_a_missing_configuration_a_mode_other_than_api_or_a_reader_without_a_sync_root_is_refused(self):
+        Path(self.home, "reconcile.json").write_bytes(reconcile_json(resolve_modes={**{c: ["api"] for c in CONTEXTS}, "runner": ["ls-remote", "api"]}))
+        self.assertEqual(self.refused(Api()), API_ONLY)
+        Path(self.home, "reconcile.json").write_bytes(reconcile_json())
+        self.assertEqual(self.refused(Api(), SimpleNamespace(record=lambda reference: {})), NO_ROOT)
+        Path(self.home, "reconcile.json").unlink()
+        self.assertEqual(self.refused(Api()), "reconcile refused: ReconcileError")
+
+    def test_a_head_that_binds_no_packet_reaches_the_gate_as_unbound_and_only_an_activation_record_allows_it(self):
+        unbound = {key: value for key, value in admission().items() if key != "packet_id"}
+        listed = {"record_type": "example-activation-v1", "exempt": [{"pr_number": 7, "head_sha": HEAD}], "issued_at": "2026-11-27T11:00:00Z"}
+        with mock.patch.object(runner, "decide", wraps=decide) as judged:
+            self.assertTrue(self.refused(Api(), self.reader(**{ADMISSION: raw(unbound)})).startswith("reconcile "))
+            self.assertEqual(judged.call_args.args[0].packet_id, "unbound")
+            self.assertEqual(self.check(Api(), self.reader(**{ADMISSION: raw(unbound), ACTIVATION_REF: signed(listed)})), TIP)
+
+    def test_a_record_with_read_evidence_that_differs_from_the_live_files_is_refused_naming_them(self):
+        stale = admission()
+        stale["dropbox_reads"][0]["sha256"] = "a" * 64
+        self.assertIn("read evidence differs", self.refused(Api(), self.reader(**{ADMISSION: raw(stale)})))
+
+    def test_a_change_outside_the_packet_is_refused(self):
+        rogue = "internal/app/rogue.go"
+        self.assertTrue(self.refused(Api(rows=[rogue])).startswith("reconcile "))
+
+    def test_a_cache_under_the_service_home_is_refused_when_the_gate_is_built(self):
+        with self.assertRaises(ReconcileError):
+            gate(RULES, dict(LIVE, admission={"gate_cache": self.home + "/c"}), self.home)
+
+
+class SourceTest(unittest.TestCase):
+    def test_the_module_imports_nothing_from_the_worker_the_publisher_or_the_installer(self):
+        source = (Path(__file__).parent / "runner.py").read_text()
+        imported = re.findall(r"^(?:from|import) (runner\.admission[\w.]*)", source, re.M)
+        self.assertEqual(sorted(imported), ["runner.admission.metadata", "runner.admission.preflight", "runner.admission.reconcile.changes",
+                                            "runner.admission.reconcile.config", "runner.admission.reconcile.gate",
+                                            "runner.admission.reconcile.wiring", "runner.admission.transport"])
+        self.assertNotRegex(source, r"\.status\(|StatusIssuer|ChangedStatusPublisher|paired|install_root")
+
+
+if __name__ == "__main__":
+    unittest.main()
