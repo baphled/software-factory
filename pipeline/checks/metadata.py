@@ -338,9 +338,9 @@ def range_errors(policy, args):
                 errors.extend('%s: %s' % (commit[:12], e) for e in tree_errors(policy, commit))
             message = git('show', '-s', '--format=%B', commit).decode('utf-8', 'replace')
             errors.extend('%s: %s' % (commit[:12], e) for e in policy.message_errors(message))
-    if args.message_file:
+    if args.message_file is not None:
         errors.extend(policy.message_errors(read_text(args.message_file)))
-    if args.external_record:
+    if args.external_record is not None:
         errors.extend(policy.external_errors(args.external_record))
     return errors
 
@@ -375,25 +375,32 @@ def build_parser():
     return parser
 
 
+PATH_OPTIONS = ('prepare_message', 'output', 'message_file', 'external_record', 'receipt', 'tree_root')
+
+
 def run(args, parser):
+    for option in PATH_OPTIONS:
+        if getattr(args, option) == '':  # a gate's empty `$VAR`: never a mode to skip
+            raise Cannot('--%s is empty' % option.replace('_', '-'))
     reads = [line for line in args.required_reads.split('\n') if line]
-    need_data = args.receipt or args.external_record or args.prepare_message
+    need_data = any(getattr(args, o) is not None for o in ('receipt', 'external_record', 'prepare_message'))
     if need_data and not args.type:
         raise Cannot('--type is needed for a receipt or an external record')
-    if (args.external_record or args.prepare_message) and not reads:
+    if (args.external_record is not None or args.prepare_message is not None) and not reads:
         raise Cannot('--required-reads is needed for an external record')
     policy = Policy(args.ref_prefix, args.attempts, args.trailer, args.store, args.mirror, args.forbid_bdd, args.type, reads)
-    if args.receipt:
+    if args.receipt is not None:
         errors = policy.receipt_errors(load_json(args.receipt))
         return report(errors, 'PASS: receipt conforms to %s schema' % args.type)
-    if args.prepare_message:
-        if not args.external_record or not args.output:
+    if args.prepare_message is not None:
+        if args.external_record is None or args.output is None:
             parser.error('--prepare-message requires --external-record and --output')
         return report(policy.prepare(args.prepare_message, args.external_record, args.output))
-    if args.message_file and not (args.tree_root or args.base or args.staged or args.external_record):
+    if args.message_file is not None and not (args.tree_root is not None or args.base or args.staged
+                                              or args.external_record is not None):
         return report(policy.message_errors(read_text(args.message_file)),
                       'PASS: commit message carries only a neutral %s reference' % args.store, args.store)
-    if args.tree_root:
+    if args.tree_root is not None:
         return report(directory_errors(policy, args.tree_root), 'PASS: no project run records in the checked tree', args.store)
     return report(range_errors(policy, args), 'PASS: checked blobs and commit references satisfy metadata policy', args.store)
 

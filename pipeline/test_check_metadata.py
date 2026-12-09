@@ -445,6 +445,66 @@ class Modes(Repo):
         source = self.write('src.txt', 'fix: a\n', self.tmp)
         self.assertEqual(self.run_check('--prepare-message', source, common=FULL)[0], 2)
 
+    def test_a_path_option_given_empty_cannot_run(self):
+        record = self.external()
+        for option in ('--message-file', '--receipt', '--tree-root', '--external-record', '--prepare-message', '--output'):
+            with self.subTest(option=option):
+                code, out, _err = self.run_check(option, '', common=FULL)
+                self.assertEqual((code, out), (2, ''))
+        for extra in ('--message-file', '--receipt', '--tree-root'):
+            with self.subTest(option=extra, with_record=True):
+                self.assertEqual(self.run_check('--external-record', record, extra, '', common=FULL)[0], 2)
+        with self.subTest(option='--external-record', with_base=True):
+            self.assertEqual(self.run_check('--changed', '--base', self.base, '--external-record', '', common=FULL)[0], 2)
+
+    def test_difference_a_nonexistent_tree_root_passes_in_the_original_and_cannot_run_here(self):
+        self.assertEqual(self.run_check('--tree-root', os.path.join(self.tmp, 'nothing'))[0], 2)
+
+    def test_difference_a_submodule_under_changed_is_judged_by_its_path(self):
+        sha = self.git('rev-parse', 'HEAD').strip()
+        self.git('update-index', '--add', '--cacheinfo', '160000,%s,lib/sub' % sha)
+        self.git('commit', '-qm', 'docs: x\n\nProject-Metadata: ' + REF)
+        self.assertEqual(self.run_check('--changed', '--base', self.base)[0], 0)
+        self.git('update-index', '--add', '--cacheinfo', '160000,%s,receipts/sub' % sha)
+        self.git('commit', '-qm', 'docs: y\n\nProject-Metadata: ' + REF)
+        self.assertEqual(len(self.failures('--changed', '--base', self.base)), 1)
+
+    def test_difference_unmerged_entries_are_listed_before_the_record_failures(self):
+        self.write('z.txt', 'a\n')
+        self.commit()
+        self.git('checkout', '-qb', 'side')
+        self.write('z.txt', 'b\n')
+        self.commit()
+        self.git('checkout', '-q', '-')
+        self.write('z.txt', 'c\n')
+        self.commit()
+        subprocess.run(['git', 'merge', 'side'], cwd=self.repo, capture_output=True)
+        self.write('receipts/x.txt', 'x')
+        self.git('add', 'receipts/x.txt')
+        lines = self.failures('--staged')
+        self.assertTrue(lines[0].startswith('FAIL: unmerged index entry'))
+        self.assertTrue(lines[-1].startswith('FAIL: project metadata file'))
+
+    def test_difference_abbreviated_options_are_a_usage_error(self):
+        self.assertEqual(self.run_check('--chang', '--bas', self.base)[0], 2)
+        self.assertEqual(self.run_check('--stag')[0], 2)
+
+    def test_difference_upper_case_code_and_workflow_names_are_toolchain_files(self):
+        bad = 'github.com/cucumber/godog\n'
+        for path in ('a.GO', 'GO.MOD', 'go.mod', 'GO.SUM', '.github/workflows/ci.YML', '.github/workflows/ci.Yaml'):
+            with self.subTest(path=path):
+                self.write(path, bad if 'workflows' not in path else 'run: godog\n')
+                self.git('add', '-A')
+                self.assertTrue(any(line.endswith(': ' + path) for line in self.failures('--staged', '--forbid-bdd')))
+
+    def test_difference_a_receipt_value_ending_in_a_newline_or_a_float_file_id_fails(self):
+        for change in ({'base_sha': self.base + '\n'}, {'docs_pack_manifest_sha256': SHORT + '\n'},
+                       {'metadata_ref': REF + '\n'}):
+            with self.subTest(change=change):
+                self.assertEqual(self.run_check('--receipt', self.receipt(**change), common=FULL)[0], 1)
+        reads = [{'path': path, 'sha256': 'b' * 64, 'file_id': 1.0} for path in READS]
+        self.assertEqual(self.run_check('--receipt', self.receipt(dropbox_reads=reads), common=FULL)[0], 1)
+
 
 class Options(Repo):
     def test_the_data_options_are_required_and_not_empty(self):
