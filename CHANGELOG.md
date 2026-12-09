@@ -1,5 +1,18 @@
 # Software Factory Changelog
 
+## [1.8.0](https://github.com/baphled/software-factory/compare/v1.7.0...v1.8.0) (2026-12-09)
+
+### Features
+
+* **pipeline:** add the publisher's profile keys, size budget check and import-order check ([#36](https://github.com/baphled/software-factory/issues/36)) ([877561d](https://github.com/baphled/software-factory/commit/877561d589d61839f4eae3cca852aec5b2fd992e))
+* **runner:** move the admission transport, evidence grammar, manifest and review signature into the factory ([#37](https://github.com/baphled/software-factory/issues/37)) ([3fafb17](https://github.com/baphled/software-factory/commit/3fafb1743d5b5a2b20be4377113283a04d23bf9d))
+* **runner:** move the App credentials and status issuer into the factory with the shadow rule ([#39](https://github.com/baphled/software-factory/issues/39)) ([2f9536c](https://github.com/baphled/software-factory/commit/2f9536cc2010754533f249e13678ec90536d136b))
+
+### Bug Fixes
+
+* **pipeline:** refuse a scan report that honoured nosec comments ([#35](https://github.com/baphled/software-factory/issues/35)) ([cc56861](https://github.com/baphled/software-factory/commit/cc5686120d51bb4cd3ea0af540e48758dcebbc34))
+* **pipeline:** refuse any empty option in the metadata guard ([#34](https://github.com/baphled/software-factory/issues/34)) ([e95ace6](https://github.com/baphled/software-factory/commit/e95ace67b6e4c76419e83d6333fe8c210f56fe19))
+
 ## [1.7.0](https://github.com/baphled/software-factory/compare/v1.6.0...v1.7.0) (2026-12-09)
 
 ### Features
