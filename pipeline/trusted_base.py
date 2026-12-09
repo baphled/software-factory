@@ -21,6 +21,11 @@ plain relative one (no `..`, no `.git`, no glob or pathspec magic); every entry 
 new (O_EXCL, O_NOFOLLOW) in a folder only the user can enter (0700) that mkdtemp made; nothing is ever written outside
 it. A path the commit lacks, or any other failure, raises Refused: the caller stops and never falls back to the
 working tree. gates.py makes every trusted copy of the run before its first gate executes and holds them to the end.
+Threat model, stated so no one reads more into it: the copy is made from verified objects before any change code runs,
+so a change cannot alter what the checker IS. It cannot stop code that runs as the same user at the same time from
+rewriting the copy under $TMPDIR while the run lasts, or from planting repository config (a `core.fsmonitor` program)
+that a trusted checker which itself runs `git status` would execute: the same limit as running the checkers from a
+base copy anywhere. Run the gates in a job that executes no change code (or in a separate step) where that matters.
 (The ancestry check of `base` uses git's own commit walk and is not hash-verified; it guards a mistake, the copied
 objects are what is trusted.)
 

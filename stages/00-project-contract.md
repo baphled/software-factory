@@ -143,7 +143,10 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
 ### Trusted gates
 
 A gate that sets `trusted` and `trusted_from` runs its checker from a commit the change under review cannot touch, so
-a change cannot rewrite the gate that judges it. `trusted_base.py` (called by `gates.py`) holds the rules.
+a change cannot rewrite the gate that judges it. `trusted_base.py` (called by `gates.py`) holds the rules. The copy is
+made before any change code runs and cannot be rewritten by the change; it cannot stop code running as the same user
+at the same time from touching the copy or the repository config for the run's length (see the module's threat-model
+paragraph), so run trusted gates in a step that runs no change code where that matters.
 - `base` is `$FACTORY_BASE_SHA` (`--base`): a 40-hex commit id, never a name, an abbreviation or a tag, and an ancestor
   of `HEAD`. `tip` is `refs/remotes/<remote>/<integration_branch>` as the profile names them, read and never fetched.
 - Before the first gate of the phase starts, every trusted gate's commit is resolved and every trusted gate's paths are
