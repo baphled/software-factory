@@ -1,0 +1,35 @@
+# Software factory workspace: turn a requested change into a landed, checked change in the tool
+
+One job: take one change from the plan, make it in the tool's repository, have a different agent check it, and land it.
+
+## Inputs
+- Working (this job): `jobs/<date>-<name>/decide.md`
+- Reference (every job): _meta/owner-directions.md (the owner's words; they win over any later step), PLAN.md,
+  the stage page for the current stage, the tool's `README.md` and its tests
+
+Where things are: this page, `workflow/stages/` and `workflow/templates/` are in the factory repository. The job
+folders (`jobs/`), `_meta/`, PLAN.md and the scripts `_tools/status.py`, `_tools/claim.sh`, `_tools/start-job.sh`,
+`_tools/finish-job.sh` and `_tools/land-pr.sh` are in the workspace folder `~/Dropbox/software-factory`; run those
+scripts from there. A stage page's path to a template is repository-relative (`workflow/templates/decide.md`).
+
+The stages, in order: [01 decide](stages/01-decide.md), [02 change](stages/02-change.md), [03 check](stages/03-check.md),
+[04 land](stages/04-land.md), [05 canary](stages/05-canary.md).
+
+Do NOT load: other jobs' folders, the delivering project's governance pack, its plans, old plan revisions.
+
+## Process
+1. If the job has no `decide.md`, or it names an owner decision that has no answer, stop and say which. Claim the job
+   (`_tools/claim.sh`); stop if someone else holds it.
+2. Follow the stage page that `_tools/status.py` names. The tool's code is changed only in its repository, tests first.
+3. An agent other than the one that made the change writes `check.md`.
+4. Land only at a quiet point, and record in `landed.md` what landed.
+
+## Outputs
+- `jobs/<date>-<name>/`: `decide.md`, then `change.md`, then `check.md`, then `landed.md`
+- a pull request merged into the tool's `next` (`~/Projects/software-factory`), and a release on `main` when one is cut
+  (`make release`); nothing kept aside as a backup
+
+## Check
+`python3 -I _tools/status.py` shows the job as `4 of 4 landed`, and both test commands in the tool's `README.md` pass.
+A fresh agent started in this folder answers "what is in progress and what is next" from `AGENTS.md` plus at most two
+reads.
