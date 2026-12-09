@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.4.0](https://github.com/baphled/software-factory/compare/v1.3.0...v1.4.0) (2026-12-09)
+
+### Features
+
+* **pipeline:** run the profile's gates, commands, checks and branches ([#21](https://github.com/baphled/software-factory/issues/21)) ([688dd57](https://github.com/baphled/software-factory/commit/688dd570e727156045eda4a1754b1615bf52f9ec)), references [#19](https://github.com/baphled/software-factory/issues/19)
+
 ## [1.3.0](https://github.com/baphled/software-factory/compare/v1.2.0...v1.3.0) (2026-12-09)
 
 ### Features
