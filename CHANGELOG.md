@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.3.0](https://github.com/baphled/software-factory/compare/v1.2.0...v1.3.0) (2026-12-09)
+
+### Features
+
+* **signers:** run the project's plan checks as commands the profile names ([#20](https://github.com/baphled/software-factory/issues/20)) ([76e4f6d](https://github.com/baphled/software-factory/commit/76e4f6dcb5a4600ccea2796babb087c9b794b6ad))
+
+### Bug Fixes
+
+* **config:** name the release worktree of the live checkout's repository ([#23](https://github.com/baphled/software-factory/issues/23)) ([792f7e7](https://github.com/baphled/software-factory/commit/792f7e731a3cae3ca156817f7ca04903b2b7b5e2))
+
 ## [1.2.0](https://github.com/baphled/software-factory/compare/v1.1.4...v1.2.0) (2026-12-08)
 
 ### Features
