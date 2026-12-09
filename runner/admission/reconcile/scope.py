@@ -32,7 +32,8 @@ class Live:
     public key. `plan_raw` and `packet_ids` are the candidate's plan bytes and ids, which the gate passes
     positionally; no dependency is ever verified against them. The profile supplies the rest: `grammar` (record
     types and reference patterns), `domain` (`records.signature_domain`), `delivery_type` (the delivery note's
-    record type), `metadata` (the `admission.metadata.Grammar` of the commit trailer) and `ids_of`, which maps plan bytes to their packet ids (a plan layout is the project's)."""
+    record type), `metadata` (the `admission.metadata.Grammar` of the commit trailer) and `ids_of`, which maps plan
+    bytes to an iterable of packet ids, never a bare str (a plan layout is the project's)."""
     tip: str
     source: object
     read: object
@@ -102,8 +103,9 @@ def check_changes(packet, receipt, changes, protected_globs, protected_files):
     """Refuse the first changed path outside the approved packet; return None when every one is inside.
 
     Every path must match an `allowed_paths` pattern and a symlink or gitlink change is never allowed. The protected
-    set is built from the configured `protected_globs` through `protect` with the project's `protected_files` (the profile file, then the policy file or ""), so a deficient configuration
-    refuses the check; a path under it must be listed in the packet's and in the receipt's protected paths.
+    set is built from the configured `protected_globs` through `protect` with the project's `protected_files` (the
+    profile file, then the policy file or ""), so a deficient configuration refuses the check; a path under it must
+    be listed in the packet's and in the receipt's protected paths.
     """
     globs, work = effective_globs(protected_globs, *protected_files), Work()
     for change in changes:

@@ -210,6 +210,13 @@ class ChangedPathsTest(unittest.TestCase):
         with self.assertRaisesRegex(ReconcileError, "protected path absent"):
             scope(profile, record, {"protected_paths_approved": ["factory.toml"]}, configured=MINIMUM[1:])
 
+    def test_a_change_to_the_policy_file_without_approval_is_blocked_end_to_end(self):
+        policy = [Change("rules/policy.json", "M", "100644", "100644")]
+        record = packet("PLAN-SDLC-001/SCOPE1", ["rules/policy.json"], protected_paths=[])
+        for receipt in ({"protected_paths_approved": []}, {"protected_paths_approved": ["rules/policy.json"]}):
+            with self.subTest(receipt=receipt), self.assertRaisesRegex(ReconcileError, "protected path absent"):
+                scope(policy, record, receipt)
+
     def test_an_exhausted_matcher_budget_blocks_instead_of_passing(self):
         with mock.patch("runner.admission.reconcile.scope.match", side_effect=WorkExceeded("budget")), self.assertRaisesRegex(ReconcileError, "WorkExceeded"):
             scope(ADDED)
@@ -253,6 +260,12 @@ class DependencyTest(unittest.TestCase):
         world = World()
         unset = Live(TIP, world, world.read, CANDIDATE_BYTES, PUBLIC, IDS, GRAMMAR, DOMAIN, "", ids_of, METADATA)
         with self.assertRaises(ReconcileError):
+            check_dependencies(DECIDER, unset)
+
+    def test_an_empty_record_type_never_satisfies_an_unconfigured_delivery_type(self):
+        world = World(files={DELIVERY_REF: delivery(record_type="")})
+        unset = Live(TIP, world, world.read, CANDIDATE_BYTES, PUBLIC, IDS, GRAMMAR, DOMAIN, "", ids_of, METADATA)
+        with self.assertRaisesRegex(ReconcileError, "record_type is invalid"):
             check_dependencies(DECIDER, unset)
 
     def test_a_delivery_note_naming_an_unreachable_commit_is_blocked(self):
