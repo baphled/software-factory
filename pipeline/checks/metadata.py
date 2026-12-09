@@ -331,8 +331,8 @@ def range_errors(policy, args):
     if args.changed:
         errors = changed_errors(policy, args.base, args.head)
     else:
-        errors = tree_errors(policy, args.head) if args.base and not args.staged else index_errors(policy)
-    if args.base:
+        errors = tree_errors(policy, args.head) if args.base is not None and not args.staged else index_errors(policy)
+    if args.base is not None:
         for commit in git('rev-list', '%s..%s' % (args.base, args.head)).decode().split():
             if not args.changed:
                 errors.extend('%s: %s' % (commit[:12], e) for e in tree_errors(policy, commit))
@@ -375,7 +375,7 @@ def build_parser():
     return parser
 
 
-PATH_OPTIONS = ('prepare_message', 'output', 'message_file', 'external_record', 'receipt', 'tree_root')
+PATH_OPTIONS = ('prepare_message', 'output', 'message_file', 'external_record', 'receipt', 'tree_root', 'base', 'head')
 
 
 def run(args, parser):
@@ -396,7 +396,7 @@ def run(args, parser):
         if args.external_record is None or args.output is None:
             parser.error('--prepare-message requires --external-record and --output')
         return report(policy.prepare(args.prepare_message, args.external_record, args.output))
-    if args.message_file is not None and not (args.tree_root is not None or args.base or args.staged
+    if args.message_file is not None and not (args.tree_root is not None or args.base is not None or args.staged
                                               or args.external_record is not None):
         return report(policy.message_errors(read_text(args.message_file)),
                       'PASS: commit message carries only a neutral %s reference' % args.store, args.store)
@@ -411,7 +411,7 @@ def main(argv=None):
     sys.stderr.reconfigure(errors='backslashreplace')
     sys.stdout.reconfigure(errors='backslashreplace')
     try:
-        if args.changed and not args.base:
+        if args.changed and args.base is None:
             parser.error('--changed requires --base')
         return run(args, parser)
     except Cannot as error:

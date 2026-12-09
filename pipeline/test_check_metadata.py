@@ -457,6 +457,13 @@ class Modes(Repo):
         with self.subTest(option='--external-record', with_base=True):
             self.assertEqual(self.run_check('--changed', '--base', self.base, '--external-record', '', common=FULL)[0], 2)
 
+    def test_an_empty_base_or_head_cannot_run(self):
+        for args in (('--base', ''), ('--head', ''), ('--base', self.base, '--head', ''), ('--base', '', '--staged'),
+                     ('--changed', '--base', ''), ('--changed', '--base', self.base, '--head', '')):
+            with self.subTest(args=args):
+                code, out, _err = self.run_check(*args)
+                self.assertEqual((code, out), (2, ''))
+
     def test_difference_a_nonexistent_tree_root_passes_in_the_original_and_cannot_run_here(self):
         self.assertEqual(self.run_check('--tree-root', os.path.join(self.tmp, 'nothing'))[0], 2)
 

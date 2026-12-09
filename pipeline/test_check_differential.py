@@ -689,7 +689,13 @@ class Metadata(Differential):
     def test_difference_without_the_library_the_original_crashes_and_here_the_schema_applies_in_full(self):
         case = self.make()
         path = self.receipt(case)
-        theirs, mine = self.both(case.root, '--receipt', path)
+        stub = os.path.join(case.tmp, 'nolib')
+        os.makedirs(stub)
+        with open(os.path.join(stub, 'jsonschema.py'), 'w') as handle:
+            handle.write('raise ImportError("the library is absent by design")\n')
+        theirs = run([sys.executable, '-B', os.path.join(self.tmp, 'scripts', 'project_metadata.py'), '--receipt', path],
+                     case.root, dict(os.environ, PYTHONPATH=stub))
+        mine = self.both(case.root, '--receipt', path)[1]
         self.assertEqual((theirs[0], mine[0]), (1, 0))
         self.assertIn('TypeError', theirs[2])
         self.assertEqual(mine[1], 'PASS: receipt conforms to %s schema\n' % META_TYPE)
