@@ -31,7 +31,7 @@ def with_keys(text, **keys):
     return text
 
 
-class ChecksAsGates(Stub):
+class GateCase(Stub):
     def put(self, name, text):
         with open(os.path.join(self.wt, name), 'w', encoding='utf-8') as handle:
             handle.write(text)
@@ -53,6 +53,8 @@ class ChecksAsGates(Stub):
         with open(self.message, 'w', encoding='utf-8') as handle:
             handle.write(text)
 
+
+class ChecksAsGates(GateCase):
     def subject_gate(self):
         return toml_gate('subject', ['python3', '-I', CHECKS + 'subject.py', '--config', '$FACTORY_CHECKS_COMMIT_POLICY',
                                      '--at', '$FACTORY_BASE_SHA', '--message-file', '$FACTORY_MSGFILE'], 'commit-msg')
@@ -122,11 +124,116 @@ class ChecksAsGates(Stub):
                              env=env, capture_output=True, text=True)
         self.assertEqual((run.returncode, 'Branch name OK: fix/a' in run.stdout), (0, True), run.stderr)
 
+    def test_the_metadata_guard_runs_as_a_ci_gate_on_the_evidence_keys_the_profile_holds(self):
+        guard = toml_gate('metadata', ['python3', '-I', CHECKS + 'metadata.py', '--ref-prefix',
+                                       '$FACTORY_EVIDENCE_REF_PREFIX', '--attempts', '$FACTORY_EVIDENCE_ATTEMPTS',
+                                       '--changed', '--base', '$FACTORY_BASE_SHA'], 'ci')
+        self.adopt(guard)
+        reference = 'Project-Metadata: local:/blank/Metadata/attempts/a/r.json'
+        self.put('f', 'x\n')
+        self.commit('docs: fine\n\n' + reference)
+        run = self.run_phase('ci')
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.put('receipt-run.txt', 'x\n')
+        self.commit('docs: record\n\n' + reference)
+        run = self.run_phase('ci')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn('project metadata file must be stored in the evidence store: receipt-run.txt', run.stdout + run.stderr)
+
+    def test_the_metadata_guard_refuses_a_commit_without_the_reference(self):
+        self.adopt(toml_gate('metadata', ['python3', '-I', CHECKS + 'metadata.py', '--ref-prefix',
+                                          '$FACTORY_EVIDENCE_REF_PREFIX', '--attempts', '$FACTORY_EVIDENCE_ATTEMPTS',
+                                          '--changed', '--base', '$FACTORY_BASE_SHA'], 'ci'))
+        self.put('f', 'x\n')
+        self.commit('docs: bare')
+        self.assertEqual(self.run_phase('ci').returncode, 1)
+
     def test_the_pipeline_variable_cannot_be_given_by_the_caller(self):
         self.adopt(self.subject_gate())
         self.say('feat(app): fine\n')
         run = self.run_phase('commit-msg', '--var', 'PIPELINE=/elsewhere')
         self.assertEqual(run.returncode, 2)
+
+
+SCANNER = '''#!/usr/bin/env python3
+import json, os, sys
+out = sys.argv[sys.argv.index('-out') + 1]
+found = os.path.exists('bad.go')
+issue = {'file': os.getcwd() + '/bad.go', 'rule_id': 'G401', 'details': 'weak', 'code': '1: md5.Sum(x)', 'line': '1',
+         'severity': 'HIGH', 'confidence': 'HIGH'}
+with open(out, 'w') as handle:
+    json.dump({'Golang errors': {}, 'Issues': [issue] if found else [],
+               'Stats': {'files': 1, 'found': int(found)}}, handle)
+raise SystemExit(int(found))
+'''
+WRAPPER = '''set -u
+base=$1; candidate=$2; compare=$3
+tmp=$(mktemp -d) || exit 2
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/base" "$tmp/head"
+git -C "$candidate" archive "$base" | tar -x -C "$tmp/base" || exit 2
+git -C "$candidate" archive HEAD | tar -x -C "$tmp/head" || exit 2
+for side in base head; do
+  (cd "$tmp/$side" && scanner -nosec=true -fmt json -out "$tmp/$side.json" ./...; echo $? > "$tmp/$side.exit")
+done
+python3 -I "$compare" --base-report "$tmp/base.json" --head-report "$tmp/head.json" --base-root "$tmp/base" \\
+  --head-root "$tmp/head" --base-exit "$(cat "$tmp/base.exit")" --head-exit "$(cat "$tmp/head.exit")"
+'''
+
+
+class ScanAsAGate(GateCase):
+    """The base report is produced by the project's wrapper, run from the base commit as a trusted gate."""
+
+    def setUp(self):
+        super().setUp()
+        scanner = os.path.join(self.bin, 'scanner')
+        with open(scanner, 'w', encoding='utf-8') as handle:
+            handle.write(SCANNER)
+        os.chmod(scanner, 0o755)
+        os.makedirs(os.path.join(self.wt, 'tools'))
+        self.put('tools/scan.sh', WRAPPER)
+        self.adopt(toml_gate('scan', ['bash', 'tools/scan.sh', '$FACTORY_BASE_SHA', '$FACTORY_CANDIDATE',
+                                      CHECKS + 'scan_compare.py'], 'ci', job='security', trusted=['tools/scan.sh'],
+                             trusted_from='base'))
+
+    def scan(self):
+        return self.run_phase('ci', '--job', 'security')
+
+    def test_a_head_with_no_new_finding_passes(self):
+        self.commit('feat(app): clean')
+        run = self.scan()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('New findings: 0', run.stdout)
+
+    def test_a_head_with_a_new_finding_fails_and_says_so(self):
+        self.put('bad.go', 'md5\n')
+        self.commit('feat(app): weak')
+        run = self.scan()
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("New findings: 1; rules={'G401': 1}", run.stdout)
+
+    def test_a_finding_the_base_already_has_is_inherited(self):
+        self.put('bad.go', 'md5\n')
+        self.adopt(toml_gate('scan', ['bash', 'tools/scan.sh', '$FACTORY_BASE_SHA', '$FACTORY_CANDIDATE',
+                                      CHECKS + 'scan_compare.py'], 'ci', job='security', trusted=['tools/scan.sh'],
+                             trusted_from='base'))
+        self.commit('feat(app): more')
+        run = self.scan()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('Inherited findings (unresolved debt, not a security clearance): 1', run.stdout)
+
+    def test_a_change_that_rewrites_the_wrapper_is_still_judged_by_the_base_s(self):
+        self.put('bad.go', 'md5\n')
+        self.put('tools/scan.sh', 'exit 0\n')
+        self.commit('feat(app): weak and silent')
+        self.assertEqual(self.scan().returncode, 1)
+
+    def test_a_scanner_that_cannot_run_is_closed_not_a_pass(self):
+        os.unlink(os.path.join(self.bin, 'scanner'))
+        self.commit('feat(app): clean')
+        run = self.scan()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('failed closed', run.stdout)
 
 
 class Schema(unittest.TestCase):

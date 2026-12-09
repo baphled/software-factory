@@ -139,6 +139,44 @@ so a change under review cannot loosen the rules that judge it. Each check's hea
 | `pipeline/checks/branch.py` | the whole branch name (`--branch NAME` or `--current`) against one regex | `checks.branch_pattern` |
 | `pipeline/checks/budget.py` | selects the line or path budget (`--files`) for the title's change kind, the branch prefix agreeing | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` |
 | `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
+| `pipeline/checks/scan_compare.py` | two scanner reports of the same scan, the base's and the head's (gosec JSON, with an optional SARIF run as a cross-check): a finding the head has beyond the base's count is new; none is waived | the project's scanner argv (below) |
+| `pipeline/checks/metadata.py` | no run record in a blob (`--changed --base B`, `--staged`, `--tree-root`), one neutral reference per commit message (`--message-file`); also `--receipt`, `--external-record`, `--prepare-message` | `evidence.ref_prefix`, `evidence.attempts` (`$FACTORY_EVIDENCE_REF_PREFIX`, `$FACTORY_EVIDENCE_ATTEMPTS`); `records.project_metadata_type` and `evidence.required_reads` for the record modes |
+
+### The scan comparison
+
+`pipeline/checks/scan_compare.py` compares two scanner reports and holds no scanner. The project supplies the scan: a
+wrapper script (the scanner, its version pin and its flags are the project's) that writes one report for the base and
+one for the head, each from a folder that holds every tracked blob of that commit, with the scanner's
+comment-suppression off (gosec: `-nosec=true`), and then calls the command with `--base-report`, `--head-report`,
+`--base-root`, `--head-root` (the folders the scans ran in) and `--base-exit`, `--head-exit` (the scanner's statuses,
+`1,1` when a SARIF run came too). The profile runs the wrapper as a gate with `trusted = [wrapper]` and
+`trusted_from = "base"`, so the base report is produced by base code and a change cannot rewrite the scan that judges
+it; `testdata/example-profile.toml` has the gate (`scan-compare`, phase `ci`).
+- A finding is its file relative to the scanned folder, rule, details, the stripped text of the lines it covers,
+  severity and confidence; a move to another line is the same finding, a rename or a changed rule, text, severity or
+  confidence is new, and a copy beyond the base's count is new. Nothing waives a finding: a `nosec` comment, a
+  suppression entry or an inherited baseline is not read.
+- Prints `Inherited findings (...): N; rules=...; severity=...`, `New findings: N; rules=...; severity=...` and a
+  `NEW xCOUNT: ...` line per new finding. Exit 0 no new finding; 1 a new finding; 2 the comparison cannot be made.
+- Exit 2, whatever the cause: a report that is missing, over 64 MiB, not JSON of the expected shape, reporting scanner
+  or import errors or no scanned file, whose counts disagree, or with a file outside its folder; a SARIF run that
+  disagrees, failed or notified; a scanner status other than 0 or 1, or not agreeing with the findings (a timeout,
+  124, or a kill, 137, with any partial report, is exit 2); one report given for both sides. The command does not
+  separate a timeout from an error: the gate does. An advisory gate (`blocking = false`) with `on_timeout` and
+  `on_error` messages reports exit 2 without stopping anything; a blocking gate stops on it. The command never
+  passes on a failed scan.
+- SARIF is never a stand-alone source, and there is no `--format` option. gosec's SARIF drops a package's taint findings
+  (G701, G706) when the head has a type error there and the exit stays 1; only the JSON shows it (`Golang errors`, exit
+  2). The SARIF run is a cross-check only: a result count that differs from the JSON's is exit 2.
+- A source line that `str.splitlines` splits (form feed, U+2028) is read as the original reads it: the part with no
+  line number is not part of the finding.
+
+### The metadata guard
+
+Its reference is `ref_prefix/attempts/<attempt>/<record>.json` in one trailer line (`--trailer`,
+default `Project-Metadata`); `--store` names the place records live in its messages, `--mirror DIR` makes a trailer
+resolve to a readable file in a local copy, and `--forbid-bdd` also refuses Cucumber and Godog files. It exits 0 pass,
+1 a record or message breaks the policy, 2 it cannot run (an empty option, an unreadable file, a git failure).
 
 ### Hooks and CI
 

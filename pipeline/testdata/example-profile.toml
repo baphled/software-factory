@@ -307,3 +307,31 @@ argv = ["bash", "-c", '''lines=$(python3 -I "$0/budget.py" --policy "$1" --at "$
 phase = "ci"
 job = "pr-policy"
 blocking = true
+
+# The scan comparison (pipeline/checks/scan_compare.py): fails on a finding the head's scan has and the base's does not.
+# The scanner and its version pin are the project's; the project's wrapper script (tools/scan.sh here) materialises
+# every tracked blob of the base and of the head (not `git archive`, which honours export-ignore), runs the scanner in
+# each with its comment-suppression off, and calls scan_compare.py with the two reports, the two folders and the two
+# exit statuses. `trusted` runs that wrapper from the base commit, so the change under review cannot rewrite the gate
+# that judges it, and the base report is produced from base code. For a report-only gate set `blocking = false`,
+# `timeout`, `on_timeout` and `on_error`: a timeout or scanner error is exit 2 and is reported, never a clean pass.
+# Pass the JSON reports (and, as a cross-check only, the SARIF runs with `--base-sarif`/`--head-sarif`); SARIF is never
+# a stand-alone source, because gosec's SARIF hides a head's type error that the JSON shows.
+[[gates]]
+name = "scan-compare"                  # CI: new scanner findings of the pull request against its base
+argv = ["bash", "tools/scan.sh", "$FACTORY_BASE_SHA", "$FACTORY_CANDIDATE", "$FACTORY_PIPELINE/checks/scan_compare.py"]
+phase = "ci"
+job = "security"
+blocking = true
+timeout = 480
+trusted = ["tools/scan.sh"]
+trusted_from = "base"
+
+[[gates]]
+name = "metadata"                      # CI: no run record in the pull request's blobs, one neutral reference per commit
+argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/metadata.py", "--ref-prefix", "$FACTORY_EVIDENCE_REF_PREFIX",
+        "--attempts", "$FACTORY_EVIDENCE_ATTEMPTS", "--store", "the evidence store", "--forbid-bdd", "--changed",
+        "--base", "$FACTORY_BASE_SHA", "--head", "$FACTORY_HEAD_SHA"]
+phase = "ci"
+job = "pr-policy"
+blocking = true
