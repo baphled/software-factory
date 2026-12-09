@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.7.0](https://github.com/baphled/software-factory/compare/v1.6.0...v1.7.0) (2026-12-09)
+
+### Features
+
+* **pipeline:** the base-versus-head scan comparison, owned by the factory ([#31](https://github.com/baphled/software-factory/issues/31)) ([7b44cb2](https://github.com/baphled/software-factory/commit/7b44cb25df6ec99a744deacfc3d973b6023227a5))
+* **pipeline:** the project metadata guard, owned by the factory ([#32](https://github.com/baphled/software-factory/issues/32)) ([b9106e2](https://github.com/baphled/software-factory/commit/b9106e24b3c30fcb8baa861b92699c38b9e01df2))
+
 ## [1.6.0](https://github.com/baphled/software-factory/compare/v1.5.2...v1.6.0) (2026-12-09)
 
 ### Features
