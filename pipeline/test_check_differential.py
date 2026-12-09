@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 
+from test_check_scan_compare import issue, report, sarif
 from test_check_size import Repository
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +25,7 @@ FIRST = 'flow' + 'state'
 REPO = os.environ.get('SOURCES_REPO') or os.path.expanduser('~/Projects/%s.git' % (FIRST[:4].title() + FIRST[4:].title()))
 REF = os.environ.get('SOURCES_REF') or 'origin/next'
 WANTED = ('scripts/check_commit_subject.py', 'scripts/pr_size.py', 'scripts/pr_review_budget.py', '.commitlintrc.json',
-          '.env.ci', '.github/workflows/pr-validation.yml')
+          '.env.ci', '.github/workflows/pr-validation.yml', 'scripts/security_gate.py')
 KINDS = 'feat=feature fix=fix chore=chore docs=docs refactor=refactor test=test perf=perf revert=revert'
 PREFIX = FIRST.upper() + '_PR_MAX'
 
@@ -445,6 +446,203 @@ class Size(Differential):
         mine = run([sys.executable, '-I', os.path.join(CHECKS, 'size.py'), '--base', case.base, '--head', head],
                    case.root, env)
         self.assertEqual(mine[0], 2)
+
+
+FAKE_SCANNER = '''#!/usr/bin/env python3
+import json, os, pathlib, sys
+fmt = sys.argv[sys.argv.index('-fmt') + 1]
+out = pathlib.Path(sys.argv[sys.argv.index('-out') + 1])
+side = 'base' if pathlib.Path.cwd().name == 'base' else 'head'
+plan = json.load(open(os.environ['SCAN_FIXTURE']))[side][fmt]
+out.write_text(plan['text'].replace('@ROOT@', str(pathlib.Path.cwd())))
+raise SystemExit(plan['exit'])
+'''
+ROOT = '@ROOT@'
+
+
+def one(plain, found, exit_status=None, sarif_data=None, sarif_exit=None):
+    """The scanner's two runs for one side: JSON (a report, or text as is) then SARIF (the matching count)."""
+    count = len(found) if isinstance(found, list) else 0
+    status = (1 if count else 0) if exit_status is None else exit_status
+    data = plain if isinstance(plain, str) else json.dumps(plain)
+    return {'json': {'text': data, 'exit': status},
+            'sarif': {'text': json.dumps(sarif(count) if sarif_data is None else sarif_data),
+                      'exit': status if sarif_exit is None else sarif_exit}}
+
+
+def side(found, **more):
+    """A side of a scenario from issue overrides (rooted at @ROOT@), or a whole report given as it is."""
+    if isinstance(found, (dict, str)):
+        return one(found, found, **more)
+    return one(report([issue(ROOT, **item) for item in found]), found, **more)
+
+
+@unittest.skipUnless(available(), 'the originals are not at %s %s' % (REPO, REF))
+class ScanCompare(Differential):
+    """The base-versus-head comparison of the original gate (which runs the scanner) on canned reports: the original
+    runs a stand-in scanner that writes the scenario's reports; the factory command reads the same reports."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.repo = os.path.join(cls.tmp, 'repo')
+        os.mkdir(cls.repo)
+        cls.git('init', '-q')
+        cls.git('config', 'commit.gpgsign', 'false')
+        for name, text in (('go.mod', 'module example.com/fixture\n\ngo 1.26.0\n'), ('fixture.go', 'package fixture\n')):
+            with open(os.path.join(cls.repo, name), 'w') as handle:
+                handle.write(text)
+        cls.git('add', '.')
+        cls.git('-c', 'user.name=n', '-c', 'user.email=n@example.invalid', 'commit', '-qm', 'base')
+        cls.base = cls.git('rev-parse', 'HEAD').strip()
+        with open(os.path.join(cls.repo, 'next.go'), 'w') as handle:
+            handle.write('package fixture\n')
+        cls.git('add', '.')
+        cls.git('-c', 'user.name=n', '-c', 'user.email=n@example.invalid', 'commit', '-qm', 'head')
+        cls.scanner = os.path.join(cls.tmp, 'scanner')
+        with open(cls.scanner, 'w') as handle:
+            handle.write(FAKE_SCANNER)
+        os.chmod(cls.scanner, 0o755)
+        cls.number = 0
+
+    @classmethod
+    def git(cls, *args):
+        return subprocess.run(['git', '-C', cls.repo, *args], capture_output=True, text=True, check=True).stdout
+
+    def both(self, base, head):
+        """(original, factory) as (exit, stdout lines) for one scenario of two sides, each from side()."""
+        type(self).number += 1
+        plan = os.path.join(self.tmp, 'plan%d.json' % self.number)
+        with open(plan, 'w') as handle:
+            json.dump({'base': base, 'head': head}, handle)
+        env = dict(os.environ, SCAN_FIXTURE=plan)
+        status, out, _ = run([sys.executable, '-B', self.original('security_gate.py'), '--repo', self.repo, '--base',
+                              self.base, '--scanner', self.scanner, '--output', os.path.join(self.tmp, 'out%d' % self.number)],
+                             self.repo, env)
+        theirs = (status, [line for line in out.splitlines() if not line.startswith('Immutable')])
+        folder = os.path.join(self.tmp, 'mine%d' % self.number)
+        roots = {'base': os.path.join(folder, 'base'), 'head': os.path.join(folder, 'head')}
+        os.makedirs(roots['base'])
+        os.makedirs(roots['head'])
+        argv = [sys.executable, '-I', os.path.join(CHECKS, 'scan_compare.py')]
+        for name, plan_side in (('base', base), ('head', head)):
+            for kind, flag in (('json', '--%s-report'), ('sarif', '--%s-sarif')):
+                path = os.path.join(folder, '%s.%s' % (name, kind))
+                with open(path, 'w') as handle:
+                    handle.write(plan_side[kind]['text'].replace(ROOT, roots[name]))
+                argv += [flag % name, path]
+            argv += ['--%s-root' % name, roots[name], '--%s-exit' % name,
+                     '%d,%d' % (plan_side['json']['exit'], plan_side['sarif']['exit'])]
+        status, out, _ = run(argv, self.tmp)
+        return theirs, (status, out.splitlines())
+
+    def alike(self, base, head, label=''):
+        theirs, mine = self.both(base, head)
+        if theirs[0] == 2:  # the failure line is worded differently on purpose; the verdict is the same
+            self.assertEqual(mine[0], 2, label)
+            self.assertTrue(mine[1][0].startswith('Scan comparison failed closed: '), label)
+        else:
+            self.assertEqual(mine, theirs, label)
+        return theirs
+
+    MOVED = {'code': '9: return md5.Sum([]byte("value"))', 'line': '9'}
+
+    def test_findings_that_move_rename_reorder_or_repeat_have_the_same_verdict_and_lines(self):
+        other = {'file': 'other.go', 'rule': 'G501'}
+        scenarios = {
+            'same': ([{}], [{}]), 'new': ([], [{}]), 'removed': ([{}], []), 'clean': ([], []), 'moved': ([{}], [self.MOVED]),
+            'renamed': ([{}], [{'file': 'renamed.go'}]), 'reordered': ([{}, other], [other, {}]),
+            'duplicate': ([{}], [{}, self.MOVED]), 'same count': ([{}, {}], [{}, {}]), 'third': ([{}, {}], [{}, {}, {}]),
+            'fewer': ([{}, {}], [{}]), 'severity': ([{}], [{'severity': 'LOW'}]), 'confidence': ([{}], [{'confidence': 'LOW'}]),
+            'rule': ([{}], [{'rule': 'G402'}]), 'details': ([{}], [{'details': 'x'}]), 'code': ([{}], [{'code': '3: x'}]),
+            'dot dot': ([{}], [{'file': 'a/../fixture.go'}]), 'column': ([{}], [{'column': '99'}]),
+            'indent': ([{}], [{'code': '3:      return md5.Sum([]byte("value"))   '}]),
+            'range': ([{'line': '3-4', 'code': '2: a\n3: b\n4: c\n5: d'}], [{'line': '3-4', 'code': '2: a\n3: b\n4: c\n5: e'}]),
+            'range changed': ([{'line': '3-4', 'code': '3: b\n4: c'}], [{'line': '3-4', 'code': '3: b\n4: d'}]),
+            'suppressed': ([], [{'nosec': True, 'suppressions': [{'kind': 'inSource', 'justification': 'x'}]}]),
+            'suppressed base': ([{'nosec': True}], [{'nosec': True}, other]), 'many': ([{}] * 5 + [other], [other] + [{}] * 7),
+            'unicode': ([{'details': 'caf\u00e9', 'code': '3: caf\u00e9'}], [{'details': 'caf\u00e9', 'code': '3: caf\u00e9'}, {}]),
+            'multi digit line': ([{'line': '12', 'code': '11: a\n12: b'}], [{'line': '112', 'code': '111: a\n112: b'}]),
+        }
+        for name, (base, head) in scenarios.items():
+            self.alike(side(base), side(head), name)
+
+    def test_the_counts_and_lines_printed_are_the_same(self):
+        theirs = self.alike(side([{}, {}, {'file': 'o.go'}]), side([{}, {}, {}, {'file': 'o.go'}, {'file': 'p.go', 'rule': 'G9'}]))
+        self.assertEqual(theirs[0], 1)
+        self.assertTrue(any(line.startswith('NEW x') for line in theirs[1]))
+
+    def test_a_null_issues_list(self):
+        self.alike(side(report(None), exit_status=0), side(report(None), exit_status=0))
+        self.alike(side(report(None), exit_status=0), side([{}]))
+
+    def test_scanner_exit_statuses_are_judged_alike(self):
+        for status in (0, 1, 2, 7, 124, 137, 139, 255):
+            self.alike(side([{}]), side([{}], exit_status=status), 'head %d' % status)
+            self.alike(side([{}], exit_status=status), side([{}]), 'base %d' % status)
+            self.alike(side([]), side([], exit_status=status), 'clean %d' % status)
+
+    def test_the_sarif_run_is_cross_checked_alike(self):
+        for count in (0, 1, 2):
+            self.alike(side([{}]), side([{}], sarif_data=sarif(count)), 'count %d' % count)
+        for data in (sarif(1, invocations=[{'executionSuccessful': False}]),
+                     sarif(1, invocations=[{'toolExecutionNotifications': [{'message': 'x'}]}]),
+                     sarif(1, invocations=[{'executionSuccessful': True}]), {'runs': []}, {'runs': [{'results': []}]},
+                     {'runs': [sarif(1)['runs'][0]] * 2}):
+            self.alike(side([{}]), side([{}], sarif_data=data), repr(data))
+        self.alike(side([{}]), side([{}], sarif_exit=124))
+        self.alike(side([{}]), side([{}], sarif_exit=0))
+
+    def test_a_line_separator_in_the_source_line_is_read_alike(self):
+        for mark in ('\x0c', '\u2028', '\x1c', '\x85'):
+            old = report([issue(ROOT, code='3: call(a)%sb' % mark)])
+            new = report([issue(ROOT, code='9: call(a)%sb' % mark, line='9')])
+            self.alike(side(old, exit_status=1, sarif_data=sarif(1)), side(new, exit_status=1, sarif_data=sarif(1)),
+                       repr(mark))
+
+    def test_broken_reports_are_closed_alike(self):
+        good = report([issue(ROOT)])
+        broken = [
+            '{', '', report([], errors={'p': [{'e': 1}]}), report([], files=0), report([], found=1),
+            dict(good, Stats={'files': 1, 'found': 2}), {k: v for k, v in good.items() if k != 'Issues'},
+            {k: v for k, v in good.items() if k != 'Golang errors'}, {k: v for k, v in good.items() if k != 'Stats'},
+            report([issue(ROOT, severity='CRITICAL')]), report([issue(ROOT, confidence='')]),
+            report([issue(ROOT, rule='')]), report([issue(ROOT, details='')]), report([issue(ROOT, code='')]),
+            report([issue(ROOT, code='1: other')]), report([issue(ROOT, line='x')]), report([issue(ROOT, line='')]),
+            report([issue(ROOT, line='4-3')]), report([issue('/etc', file='/etc/passwd')]),
+            report([issue(ROOT, file='../outside.go')]), report({}, found=0), report('x', found=0),
+        ]
+        for data in broken:
+            count = 1 if isinstance(data, dict) and data.get('Issues') else 0
+            self.alike(side([{}]), side(data, exit_status=count, sarif_data=sarif(count)), repr(data)[:80])
+            self.alike(side(data, exit_status=count, sarif_data=sarif(count)), side([{}]), repr(data)[:80])
+
+    # Deliberate differences: the original fails open (or crashes, exit 1 as a finding does), the factory is closed.
+    def test_difference_a_finding_with_no_code_but_blank_lines(self):
+        data = report([issue(ROOT, code='3:    ')])
+        theirs, mine = self.both(side([]), side(data, exit_status=1, sarif_data=sarif(1)))
+        self.assertEqual((theirs[0], mine[0]), (1, 2))
+
+    def test_difference_a_field_of_the_wrong_type_is_a_traceback_there_and_closed_here(self):
+        data = report([issue(ROOT, code=3)])
+        theirs, mine = self.both(side([]), side(data, exit_status=1, sarif_data=sarif(1)))
+        self.assertEqual((theirs[0], mine[0]), (1, 2))
+        self.assertEqual(theirs[1], [])
+
+    def test_difference_a_report_that_is_not_an_object_is_a_traceback_there_and_closed_here(self):
+        for text in ('[]', 'null', '1', '"x"'):
+            theirs, mine = self.both(side([]), side(text, exit_status=0))
+            self.assertEqual((theirs[0], mine[0]), (1, 2), text)
+
+    def test_difference_a_boolean_for_the_scanned_file_count_passes_there(self):
+        data = report([], files=True)
+        theirs, mine = self.both(side([]), side(data, exit_status=0))
+        self.assertEqual((theirs[0], mine[0]), (0, 2))
+
+    def test_difference_a_line_in_unicode_digits_is_read_there_and_closed_here(self):
+        data = report([issue(ROOT, line='\u0663', code='3: x')])
+        theirs, mine = self.both(side([]), side(data, exit_status=1, sarif_data=sarif(1)))
+        self.assertEqual((theirs[0], mine[0]), (1, 2))
 
 
 if __name__ == '__main__':
