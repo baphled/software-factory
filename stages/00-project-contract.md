@@ -124,11 +124,14 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 
 The checks every project's delivery needs are the factory's own commands, in `pipeline/checks/`: standard library and
 `git` only, no home, no network, each one small and run on its own or as a gate. They hold no project's name or rule;
-the rules are the project's data, in files and keys the profile names, bound into a gate's argv as
-`$FACTORY_PIPELINE` (the factory's `pipeline/` folder) and `$FACTORY_CHECKS_<KEY>`. A key left empty is an exit 2 for
-its check, never a pass. Exits: 0 pass; 1 a rule is broken; 2 the check cannot run. A data file is read from the base
-commit (`--at $FACTORY_BASE_SHA`), so a change under review cannot loosen the rules that judge it. Each check's header
-says its options; `testdata/example-profile.toml` wires all of them as gates.
+the rules are the project's data, in files and keys the profile names, bound into a gate's argv as `$FACTORY_PIPELINE`
+(the factory's `pipeline/` folder) and `$FACTORY_CHECKS_<KEY>`. A key left empty is never a pass: the subject and
+branch checks exit 2; the `budget` and `size` checks exit 1 (their data
+cannot be used). Exits: 0 pass; 1 a rule is broken (budget and size: also data that cannot be used); 2 subject and
+branch cannot run, budget cannot classify the change (no known type, or title and branch disagree: a push job may skip
+it), size was misused (an absent or bad option). A data file is read from the base commit (`--at $FACTORY_BASE_SHA`),
+so a change under review cannot loosen the rules that judge it. Each check's header says its options;
+`testdata/example-profile.toml` wires all of them as gates.
 
 | Command | Checks | Data |
 |---|---|---|

@@ -273,7 +273,8 @@ output = "tail:4"
 # `gates.py run --base`. $FACTORY_PIPELINE is the factory's pipeline folder; $FACTORY_CHECKS_* are the keys above. The
 # data files are read from the base commit (--at), so a change cannot loosen the rules that judge it. A CI job passes
 # the pull request's facts as `--var PR_TITLE=... --var PR_BRANCH=... --var HEAD_SHA=...`. Exits: 0 pass, 1 a rule is
-# broken, 2 the check cannot run (an unset key is exit 2, never a pass).
+# broken, 2 subject/branch cannot run, budget cannot classify, size misused. An unset key is never a pass: exit 2 for
+# subject and branch, exit 1 for budget and size.
 [[gates]]
 name = "commit-subject"                # the commit-msg hook: the first line of the message
 argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/subject.py", "--config", "$FACTORY_CHECKS_COMMIT_POLICY",

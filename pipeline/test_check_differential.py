@@ -149,6 +149,18 @@ class Subject(Differential):
         mine = run([sys.executable, '-I', os.path.join(CHECKS, 'subject.py'), *args], self.tmp)
         self.assertEqual((theirs[0], mine[0]), (0, 2))
 
+    def test_difference_a_rule_level_other_than_zero_one_or_two_is_enforced_or_ignored_there_and_refused_here(self):
+        # Level 3 and 2.0 are enforced by the original, `true` is ignored by it; each is malformed policy here.
+        for name, level in (('three', 3), ('float', 2.0), ('bool', True)):
+            with self.subTest(name):
+                path = self.path('level-%s.json' % name)
+                with open(path, 'w', encoding='utf-8') as handle:
+                    json.dump({'rules': {'type-enum': [level, 'always', ['fix']]}}, handle)
+                args = ['--config', path, '--header=feat: x']
+                theirs = run([sys.executable, '-B', self.original('check_commit_subject.py'), *args], self.tmp)
+                mine = run([sys.executable, '-I', os.path.join(CHECKS, 'subject.py'), *args], self.tmp)
+                self.assertEqual((theirs[0] in (0, 1), theirs[0] == 0, mine[0]), (True, name == 'bool', 2), theirs[2])
+
 
 class Branch(Differential):
     """The original is a shell step of a workflow: its script is cut from the workflow text and run as it is."""
@@ -407,6 +419,18 @@ class Size(Differential):
         theirs, mine = self.compare(case, '--live', '--base', 'HEAD', cwd=os.path.join(case.root, 'sub'))
         self.assertEqual(json.loads(mine[1].splitlines()[0])['totals']['changed_lines'], 9)
         self.assertNotEqual(theirs[1], mine[1])
+
+    def test_difference_head_with_live_is_ignored_by_the_original_and_a_usage_error_here(self):
+        case = self.make()
+        case.write('a.txt', 'a\n' * 4)
+        head = case.git('rev-parse', 'HEAD').strip()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(PREFIX)}
+        env[PREFIX + '_LINES'], env[PREFIX + '_FILES'] = '50', '10'
+        theirs = run([sys.executable, '-B', self.original('pr_size.py'), '--base', case.base, '--head', head, '--live'],
+                     case.root, env)
+        mine = run([sys.executable, '-I', os.path.join(CHECKS, 'size.py'), '--base', case.base, '--head', head, '--live',
+                    '--max-lines', '50', '--max-files', '10'], case.root, env)
+        self.assertEqual((theirs[0], json.loads(theirs[1].splitlines()[0])['totals']['changed_lines'], mine[0]), (0, 4, 2))
 
     def test_difference_the_limits_are_flags_here_and_the_environment_there(self):
         case = self.make()
