@@ -91,7 +91,9 @@ class Install(unittest.TestCase):
         self.assertEqual((self.pin(), self.calls), (None, []))
 
     def test_a_tag_that_is_not_the_commit_is_refused(self):
-        self.refused(commit=self.commit_files('other'))
+        other = self.commit_files('other')
+        git(self.checkout, 'pull', '-q')
+        self.refused(commit=other)
 
     def test_a_dirty_checkout_is_refused(self):
         with open(os.path.join(self.checkout, 'runner', 'a.py'), 'a') as handle:
@@ -146,6 +148,17 @@ class Install(unittest.TestCase):
         os.chmod(leftover, 0o500)
         self.run_install()
         self.assertFalse(os.path.exists(leftover))
+
+    def test_a_failed_venv_build_is_rebuilt_by_the_rerun_before_the_pin(self):
+        def broken(home, commit):
+            os.makedirs(os.path.join(home, 'venv', commit))
+            raise subprocess.CalledProcessError(1, 'venv')
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_install(venv=broken)
+        self.assertEqual((self.pin(), self.calls), (None, []))
+        self.assertEqual(self.run_install(), 0)
+        self.assertEqual((self.pin(), self.venvs), (self.first, [self.first]))
 
     def test_requirements_without_a_hash_are_refused(self):
         self.assertEqual([installer.hashed(t) for t in ('', 'x==1\n', 'x==1 \\\n  --hash=sha256:%s\n' % ('a' * 64))],
