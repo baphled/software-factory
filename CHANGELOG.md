@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.5.0](https://github.com/baphled/software-factory/compare/v1.4.0...v1.5.0) (2026-12-09)
+
+### Features
+
+* **pipeline:** read the review roles, model, timeouts and bot from the profile ([#24](https://github.com/baphled/software-factory/issues/24)) ([e71fae6](https://github.com/baphled/software-factory/commit/e71fae61853c022a3ee9dea6c8f6a7724db8b090))
+
 ## [1.4.0](https://github.com/baphled/software-factory/compare/v1.3.0...v1.4.0) (2026-12-09)
 
 ### Features
