@@ -645,5 +645,380 @@ class ScanCompare(Differential):
         self.assertEqual((theirs[0], mine[0]), (1, 2))
 
 
+STORE = FIRST[:4].title() + FIRST[4:].title()  # the first project's evidence folder, as its references spell it
+META_TYPE = FIRST + '-project-metadata-v1'
+META_READS = ['/%s/Dev/00-AGENT-READ-FIRST.md' % STORE, '/%s/Dev/AGENTS.md' % STORE,
+              '/%s/Dev/governance/OWNER-DECISIONS-AND-OPEN-QUESTIONS.md' % STORE, '/%s/Metadata/ACTIVE.json' % STORE]
+META_REF = 'dropbox:/%s/Metadata/attempts/synthetic/record.json' % STORE
+META_DATA = ['--ref-prefix', 'dropbox:/' + STORE, '--attempts', 'Metadata/attempts', '--store', 'Dropbox', '--type',
+             META_TYPE, '--required-reads', '\n'.join(META_READS), '--forbid-bdd']
+
+
+class Metadata(Differential):
+    """scripts/project_metadata.py (and its package) against pipeline/checks/metadata.py."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='originals.', dir='/tmp')
+        archive = subprocess.run(['git', '-C', REPO, 'archive', REF, 'scripts/project_metadata.py',
+                                  'scripts/project_metadata'], capture_output=True, check=True)
+        subprocess.run(['tar', '-x', '-C', cls.tmp], input=archive.stdout, check=True)
+
+    def make(self):
+        case = Repository('setUp')
+        case.setUp()
+        self.addCleanup(shutil.rmtree, case.tmp)
+        return case
+
+    def both(self, cwd, *args):
+        theirs = run([sys.executable, '-B', os.path.join(self.tmp, 'scripts', 'project_metadata.py'), *args], cwd)
+        mine = run([sys.executable, '-I', os.path.join(CHECKS, 'metadata.py'), *META_DATA, *args], cwd)
+        return theirs, mine
+
+    def tree(self, files):
+        case = self.make()
+        root = os.path.join(case.tmp, 'tree')
+        for path, data in files.items():
+            target = os.path.join(root, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, 'wb') as handle:
+                handle.write(data if isinstance(data, bytes) else data.encode())
+        return case, root
+
+    BLOBS = {
+        'README.md': 'text', 'reports/run.txt': 'x', 'a/receipt.json': '{}', 'docs/qualification-x.md': 'x',
+        'receipts/a': 'x', 'x/Evidence/y': 'x', 'HANDOFF.md': 'x', 'a/progress.md': 'x', 'plan/a.txt': 'x',
+        'tasks-1/a': 'x', 'x/agent-metadata.json': '{}', 'a/b/review-result.log': 'x', 'REPORTS/x.md': 'x',
+        'docs/plans.md': 'x', 'a/replan.txt': 'x', 'reportsx/a.txt': 'x', 'scripts/receipts/run.py': 'x',
+        'reports/x.go': 'x', 'plan/a.sh': 'x', 'reports/a.schema.json': '{}', 'reports/A.PY': 'x',
+        'testdata/receipts/a.json': '{"synthetic_fixture": true, "evidence": 1}',
+        'docs/a.json': '{"synthetic_fixture": true, "evidence": 1, "gate_outcome": 1, "repo_state": 1}',
+        'n.md': 'x\n  Project-Metadata:   %s  \n' % META_REF, 'n.TXT': 'Project-Metadata: %s\n' % META_REF,
+        'j.log': 'Project-Metadata: %s' % META_REF, 'n.rst': 'Project-Metadata: %s\n' % META_REF,
+        't.txt': 'Project-Metadata: dropbox:/%s/Metadata/attempts/<a>/<r>.json\n' % STORE,
+        't2.md': 'Project-Metadata: %s extra\n' % META_REF, 't3.md': 'Project-Metadata: dropbox:/other/x.json\n',
+        'c/x.json': '{"schema_version": "x-qualification-v1"}', 'c/y.json': '{"record_type": "a-work-packet-1"}',
+        'c/z.json': '{"gate_outcome": 1, "repo_state": 2, "evidence": 3}', 'c/w.json': '{"gate_outcome": 1}',
+        'c/l.json': '[1]', 'c/s.json': '"x"', 'c/n.json': 'null', 'c/bad.json': '{', 'c/bom.json': b'\xef\xbb\xbf{}',
+        'c/u16.json': '{"record_type": "project-metadata"}'.encode('utf-16'), 'c/ver.json': '{"schema_version": 5}',
+        'a.feature': '', 'go.mod': 'require github.com/cucumber/godog v1', 'x/go.sum': 'github.com/DATA-DOG/godog v1',
+        'a.go': 'import "github.com/cucumber/x"', 'b.go': 'import "fmt"', 'docs/godog.md': 'godog',
+        '.github/workflows/ci.yml': 'run: make bdd', '.github/workflows/ok.yml': 'run: make build',
+        '.github/workflows/ci.yaml': 'run: godog\n', '.github/workflows/x.txt': 'godog', 'x.js': 'cucumber-js',
+        'sp ace/receipt x.md': 'x', 'caf\u00e9/report.txt': 'x', 'a\nb/reports.txt': 'x'}
+
+    def test_every_blob_gets_the_same_verdict_and_lines_in_a_plain_tree(self):
+        for path, data in self.BLOBS.items():
+            with self.subTest(path):
+                case, root = self.tree({path: data})
+                self.same(*self.both(case.root, '--tree-root', root), label=path)
+
+    def test_the_whole_set_at_once_prints_the_same_lines_in_the_same_order(self):
+        case, root = self.tree(self.BLOBS)
+        theirs, mine = self.both(case.root, '--tree-root', root)
+        self.same(theirs, mine)
+        self.assertEqual(theirs[0], 1)
+
+    def test_every_blob_is_judged_alike_in_the_index_and_in_committed_ranges(self):
+        for path, data in self.BLOBS.items():
+            if '\n' in path:
+                continue
+            with self.subTest(path):
+                case = self.make()
+                case.write(path, data)
+                case.git('add', '-A')
+                self.same(*self.both(case.root, '--staged'), label='staged ' + path)
+                case.git('commit', '-qm', 'docs: x\n\nProject-Metadata: ' + META_REF)
+                for args in (('--changed', '--base', case.base), ('--base', case.base)):
+                    self.same(*self.both(case.root, *args), label=path)
+
+    MESSAGES = [
+        'fix: x\n\nProject-Metadata: ' + META_REF + '\n', 'fix: x', '', '\n', 'Project-Metadata: ' + META_REF,
+        'Project-Metadata: ' + META_REF + ' ', 'Project-Metadata: ' + META_REF + '\r\n', 'project-metadata: ' + META_REF,
+        'x\nProject-Metadata: ' + META_REF + '\nProject-Metadata: ' + META_REF, 'Project-Metadata:' + META_REF,
+        'Project-Metadata: ' + META_REF.replace('synthetic', '.s'), 'Project-Metadata: ' + META_REF.replace('record', 'r/x'),
+        'Project-Metadata: ' + META_REF.replace('.json', '.JSON'), 'Project-Metadata: ' + META_REF + '\u00e9',
+        'Project-Metadata: ' + META_REF.replace(STORE, 'Other'), 'Project-Metadata: ' + META_REF.replace('dropbox', 'file'),
+        'Project-Metadata: ' + META_REF.replace('Metadata/attempts', 'Metadata/attempt'), '  Project-Metadata: ' + META_REF,
+        'x\n\nProject-Metadata: %s\nAI-Agent: x' % META_REF, 'Project-Metadata: %s\n  reviewed-by : x' % META_REF,
+        'Project-Metadata: %s\nCo-authored-by: a' % META_REF, 'Project-Metadata: %s\nAI-Model: m\nAI-Generated-By: g' % META_REF,
+        'Signed-off-by: a\nProject-Metadata: ' + META_REF, 'Project-Metadata: ' + META_REF.replace('synthetic', 'a' * 300),
+        'Project-Metadata: ' + META_REF.replace('synthetic', '\u0661'), 'Project-Metadata: ' + META_REF + '\n\n\n']
+
+    def test_every_message_gets_the_same_verdict_and_lines(self):
+        case = self.make()
+        for number, text in enumerate(self.MESSAGES):
+            path = os.path.join(case.tmp, 'M%d' % number)
+            with open(path, 'w', encoding='utf-8', newline='') as handle:
+                handle.write(text)
+            with self.subTest(repr(text)):
+                self.same(*self.both(case.root, '--message-file', path), label=repr(text))
+
+    def test_commit_messages_of_a_range_are_judged_alike(self):
+        for text in self.MESSAGES:
+            with self.subTest(repr(text)):
+                case = self.make()
+                case.write('f.txt', 'x')
+                case.git('add', '-A')
+                if not text.strip():
+                    continue
+                case.git('commit', '-q', '--cleanup=verbatim', '-m', text)
+                for args in (('--changed', '--base', case.base), ('--base', case.base)):
+                    self.same(*self.both(case.root, *args), label=repr(text))
+
+    def test_range_shapes_are_judged_alike(self):
+        def clean(case):
+            case.write('a.txt', 'x')
+
+        def record_then_delete(case):
+            case.write('receipts/a.txt', 'x')
+            case.settle()
+            case.git('rm', '-q', '-r', 'receipts')
+
+        def many(case):
+            for n in range(4):
+                case.write('f%d.txt' % n, 'x')
+                case.write('reports/r%d.txt' % n, 'x')
+                case.settle()
+
+        def odd(case):
+            for path in ('-n.txt', ':c.txt', 'sp ace/x.txt', '\u00e9.txt', 'reports/a b.txt', 'a"b/reports.txt'):
+                case.write(path, 'x')
+
+        def merge(case):
+            case.git('checkout', '-q', '-b', 'side')
+            case.write('receipts/s.txt', 'x')
+            case.settle()
+            case.git('checkout', '-q', '-')
+            case.write('m.txt', 'x')
+            case.settle()
+            case.git('merge', '--no-ff', '-q', '-m', 'merge\n\nProject-Metadata: ' + META_REF, 'side')
+
+        def merge_two_trailers(case):
+            case.git('checkout', '-q', '-b', 'side')
+            case.write('s.txt', 'x')
+            case.git('add', '-A')
+            case.git('commit', '-qm', 'a\n\nProject-Metadata: ' + META_REF)
+            case.git('checkout', '-q', '-')
+            case.write('m.txt', 'x')
+            case.git('add', '-A')
+            case.git('commit', '-qm', 'b\n\nProject-Metadata: ' + META_REF)
+            case.git('merge', '--no-ff', '-q', '-m', 'merge\n\nProject-Metadata: ' + META_REF + '\nProject-Metadata: ' + META_REF,
+                     'side')
+
+        def symlink(case):
+            os.symlink('reports/x', os.path.join(case.root, 'link'))
+            case.write('receipts-ln', 'x')
+
+        def mode_and_type(case):
+            case.write('run.sh', 'x')
+            case.settle()
+            os.chmod(os.path.join(case.root, 'run.sh'), 0o755)
+
+        for name, build in (('clean', clean), ('record then delete', record_then_delete), ('many', many), ('odd', odd),
+                            ('merge', merge), ('merge two trailers', merge_two_trailers), ('symlink', symlink),
+                            ('mode only', mode_and_type), ('empty', lambda case: None)):
+            with self.subTest(name):
+                case = self.make()
+                start = case.git('rev-parse', 'HEAD').strip()
+                build(case)
+                case.git('add', '-A')
+                if name not in ('merge', 'merge two trailers', 'record then delete', 'many'):
+                    case.git('commit', '--allow-empty', '-qm', 'docs: x\n\nProject-Metadata: ' + META_REF)
+                elif name in ('record then delete',):
+                    case.git('commit', '-qm', 'docs: x\n\nProject-Metadata: ' + META_REF)
+                for args in (('--changed', '--base', start), ('--base', start), ('--staged',), ()):
+                    self.same(*self.both(case.root, *args), label='%s %s' % (name, args))
+
+    def test_refusals_and_usage_have_the_same_verdict(self):
+        case = self.make()
+        case.write('f.txt', 'x')
+        case.settle()
+        for args in (('--changed',), ('--changed', '--base', '0' * 40), ('--changed', '--base', 'nope'),
+                     ('--base', 'nope'), ('--nope',), ('--prepare-message', 'x'), ('--message-file', '/nonexistent/m')):
+            theirs, mine = self.both(case.root, *args)
+            self.assertEqual((mine[0] != 0, mine[1]), (theirs[0] != 0, theirs[1]), repr(args))
+
+    def receipt(self, case, **change):
+        value = {'record_type': META_TYPE, 'metadata_ref': META_REF, 'base_sha': case.git('rev-parse', 'HEAD').strip(),
+                 'docs_pack_manifest_sha256': 'a' * 64,
+                 'attribution': dict.fromkeys(('agent', 'provider', 'model', 'harness', 'source'), 'unverified'),
+                 'dropbox_reads': [{'path': p, 'sha256': 'b' * 64, 'file_id': 'id'} for p in META_READS]}
+        value.update(change)
+        path = os.path.join(case.tmp, 'record%d.json' % len(os.listdir(case.tmp)))
+        with open(path, 'w') as handle:
+            json.dump(value, handle)
+        return path
+
+    def library_original(self, case, path):
+        """The original's receipt check, run by an interpreter that has jsonschema: without one its fallback is a
+        TypeError (`manual_errors()` is called with two arguments), so it validates nothing at all."""
+        return run(['python3', '-B', os.path.join(self.tmp, 'scripts', 'project_metadata.py'), '--receipt', path], case.root)
+
+    def test_receipts_are_given_the_same_verdict(self):
+        """Verdict only: the original's lines are the library's own wording."""
+        if subprocess.run(['python3', '-c', 'import jsonschema']).returncode:
+            self.skipTest('no python3 with jsonschema to run the original\'s receipt check')
+        case = self.make()
+        reads = lambda p, d='b' * 64, f='id': {'path': p, 'sha256': d, 'file_id': f}
+        cases = [{}, {'record_type': 'x'}, {'metadata_ref': 'x'}, {'metadata_ref': 5}, {'docs_pack_manifest_sha256': 'abc'},
+                 {'docs_pack_manifest_sha256': 'A' * 64}, {'attribution': {'agent': 'a'}}, {'attribution': 'a'},
+                 {'attribution': dict.fromkeys(('agent', 'provider', 'model', 'harness', 'source'), '')},
+                 {'dropbox_dummy': 1}, {'dropbox_reads': [reads('/%s/x' % STORE, 'zz')]},
+                 {'dropbox_reads': [reads('/%s/x' % STORE), reads('/%s/y' % STORE, 'q')]},
+                 {'dropbox_reads': []}, {'dropbox_reads': 'x'}, {'dropbox_reads': [1]}, {'base_sha': 'xyz'},
+                 {'dropbox_reads': [reads('/other/x')]}, {'dropbox_reads': [{'path': '/%s/x' % STORE, 'sha256': 'b' * 64}]},
+                 {'record_type': 'x', 'metadata_ref': 'y', 'docs_pack_manifest_sha256': 'z', 'attribution': {}}]
+        for change in cases:
+            with self.subTest(change):
+                path = self.receipt(case, **change)
+                theirs = self.library_original(case, path)
+                mine = run([sys.executable, '-I', os.path.join(CHECKS, 'metadata.py'), *META_DATA, '--receipt', path], case.root)
+                self.assertEqual((mine[0], mine[1]), (theirs[0], theirs[1]), repr(change))
+        for key in ('record_type', 'metadata_ref', 'dropbox_reads', 'docs_pack_manifest_sha256', 'attribution'):
+            path = self.receipt(case)
+            with open(path) as handle:
+                value = json.load(handle)
+            del value[key]
+            with open(path, 'w') as handle:
+                json.dump(value, handle)
+            mine = run([sys.executable, '-I', os.path.join(CHECKS, 'metadata.py'), *META_DATA, '--receipt', path], case.root)
+            self.assertEqual(mine[0], self.library_original(case, path)[0], key)
+
+    def test_difference_without_the_library_the_original_crashes_and_here_the_schema_applies_in_full(self):
+        case = self.make()
+        path = self.receipt(case)
+        blocker = tempfile.mkdtemp(prefix='nolib.', dir='/tmp')  # first on sys.path: `import jsonschema` fails, as on a bare CI
+        self.addCleanup(shutil.rmtree, blocker)
+        with open(os.path.join(blocker, 'jsonschema.py'), 'w') as handle:
+            handle.write('raise ImportError("jsonschema is absent")\n')
+        env = dict(os.environ, PYTHONPATH=blocker)
+        theirs = run([sys.executable, '-B', os.path.join(self.tmp, 'scripts', 'project_metadata.py'), '--receipt', path],
+                     case.root, env)
+        mine = run([sys.executable, '-I', os.path.join(CHECKS, 'metadata.py'), *META_DATA, '--receipt', path], case.root)
+        self.assertEqual((theirs[0], mine[0]), (1, 0))
+        self.assertIn('TypeError', theirs[2])
+        self.assertEqual(mine[1], 'PASS: receipt conforms to %s schema\n' % META_TYPE)
+
+    def external(self, case, **change):
+        return self.receipt(case, **change)
+
+    def test_external_records_are_judged_alike(self):
+        case = self.make()
+        case.write('f.txt', 'x')
+        case.settle()
+        ns = [{'path': 'ns:12//%s' % p.lstrip('/'), 'sha256': 'c' * 64, 'file_id': 1} for p in META_READS]
+        good_reads = [{'path': p, 'sha256': 'c' * 64, 'file_id': 1} for p in META_READS]
+        cases = [{}, {'base_sha': '0' * 40}, {'record_type': 'x'}, {'metadata_ref': 'x'}, {'dropbox_reads': ns},
+                 {'dropbox_reads': good_reads}, {'dropbox_reads': good_reads[:3]}, {'dropbox_reads': 'x'},
+                 {'dropbox_reads': [dict(good_reads[0], file_id=0)] + good_reads[1:]},
+                 {'dropbox_reads': [dict(good_reads[0], sha256='z')] + good_reads[1:]},
+                 {'docs_pack_manifest_sha256': 'x'}, {'attribution': {}}, {'attribution': 'x'},
+                 {'attribution': dict.fromkeys(('agent', 'provider', 'model', 'harness', 'source'), ' ')},
+                 {'record_type': 'x', 'base_sha': 'y', 'attribution': 3}]
+        for change in cases:
+            with self.subTest(change):
+                theirs, mine = self.both(case.root, '--external-record', self.external(case, **change))
+                theirs = (theirs[0], theirs[1], theirs[2].replace('Dropbox entry/rules/decisions/ACTIVE', 'Dropbox required'))
+                self.same(theirs, mine, label=repr(change))
+
+    def test_difference_the_required_reads_line_names_no_specific_files(self):
+        case = self.make()
+        theirs, mine = self.both(case.root, '--external-record', self.external(case, dropbox_reads=[]))
+        self.assertIn('current Dropbox entry/rules/decisions/ACTIVE reads and hashes are required', theirs[2])
+        self.assertIn('current Dropbox required reads and hashes are required', mine[2])
+
+    def test_an_external_record_inside_the_checkout_and_unreadable_ones(self):
+        case = self.make()
+        inside = os.path.join(case.root, 'cache.json')
+        shutil.copy(self.receipt(case), inside)
+        self.same(*self.both(case.root, '--external-record', inside))
+        text = os.path.join(case.tmp, 'list.json')
+        with open(text, 'w') as handle:
+            handle.write('[]')
+        self.same(*self.both(case.root, '--external-record', text))
+
+    def test_prepared_messages_are_judged_alike_and_written_alike(self):
+        case = self.make()
+        case.write('f.txt', 'x')
+        case.settle()
+        record = self.external(case)
+        for number, text in enumerate(('fix: thing\n', 'fix: thing', '...\n', '\n', '', 'fix: a\n\nProject-Metadata: ' + META_REF,
+                                       'fix: a\n\nProject-Metadata: ' + META_REF.replace('synthetic', 'other'),
+                                       'fix: a\nAI-Agent: x\n', 'fix: a\n\n\n\n', 'fix: \u00e9\u0661\n')):
+            source = os.path.join(case.tmp, 'src%d' % number)
+            with open(source, 'w', encoding='utf-8') as handle:
+                handle.write(text)
+            outputs = []
+            for runner in (0, 1):
+                out = os.path.join(case.tmp, 'out%d_%d' % (number, runner))
+                outputs.append(out)
+            theirs = run([sys.executable, '-B', os.path.join(self.tmp, 'scripts', 'project_metadata.py'),
+                          '--prepare-message', source, '--external-record', record, '--output', outputs[0]], case.root)
+            mine = run([sys.executable, '-I', os.path.join(CHECKS, 'metadata.py'), *META_DATA, '--prepare-message', source,
+                        '--external-record', record, '--output', outputs[1]], case.root)
+            self.same(theirs, mine, label=repr(text))
+            self.assertEqual(os.path.exists(outputs[0]), os.path.exists(outputs[1]))
+            if os.path.exists(outputs[0]):
+                with open(outputs[0], 'rb') as one, open(outputs[1], 'rb') as two:
+                    self.assertEqual(one.read(), two.read())
+        theirs, mine = self.both(case.root, '--prepare-message', os.path.join(case.tmp, 'src0'), '--external-record', record,
+                                 '--output', record)
+        self.same(theirs, mine)
+
+    # Deliberate differences: fail-closed where the original fails open, or neutral where it named the project.
+    def test_difference_upper_case_suffixes_are_not_a_way_around_the_content_and_toolchain_rules(self):
+        for path, data in (('c/x.JSON', '{"schema_version": "x-qualification-v1"}'), ('a.FEATURE', ''), ('a.Go', 'x')):
+            case, root = self.tree({path: data})
+            theirs, mine = self.both(case.root, '--tree-root', root)
+            self.assertEqual((theirs[0], mine[0]), (0, 1) if path != 'a.Go' else (0, 0), path)
+
+    def test_difference_json_too_deeply_nested_is_refused_here_and_a_crash_there(self):
+        case, root = self.tree({'c/x.json': '[' * 3000000 + ']' * 3000000})
+        theirs, mine = self.both(case.root, '--tree-root', root)
+        self.assertIn(theirs[0], (0, 1))
+        self.assertIn(mine[0], (0, 1))
+
+    def test_a_submodule_entry_in_a_commit_is_judged_alike_and_in_the_index_by_its_path_here(self):
+        for path, verdict in (('receipts-x/sub', 1), ('ok/sub', 0)):
+            case = self.make()
+            case.git('update-index', '--add', '--cacheinfo', '160000,%s,%s' % (case.base, path))
+            theirs, mine = self.both(case.root, '--staged')
+            self.assertEqual((theirs[0], mine[0]), (1, verdict))  # the original: `cat-file blob` of a commit fails
+            case.git('commit', '-qm', 'docs: y\n\nProject-Metadata: ' + META_REF)
+            self.same(*self.both(case.root, '--changed', '--base', case.base), label=path)
+
+    def test_difference_a_submodule_in_a_walked_tree_is_judged_by_its_path_here_and_skipped_there(self):
+        case = self.make()
+        case.git('update-index', '--add', '--cacheinfo', '160000,%s,receipts-x/sub' % case.base)
+        case.git('commit', '-qm', 'docs: y\n\nProject-Metadata: ' + META_REF)
+        theirs, mine = self.both(case.root, '--base', case.base)
+        self.assertEqual((theirs[0], mine[0]), (0, 1))
+
+    def test_difference_a_git_failure_or_an_unreadable_file_cannot_run_here_and_is_exit_one_there(self):
+        case = self.make()
+        theirs, mine = self.both(case.root, '--changed', '--base', 'nope')
+        self.assertEqual((theirs[0], mine[0]), (1, 2))
+        path = os.path.join(case.tmp, 'bin')
+        with open(path, 'wb') as handle:
+            handle.write(b'\xff\xfe')
+        theirs, mine = self.both(case.root, '--message-file', path)
+        self.assertEqual((theirs[0], mine[0]), (1, 2))
+
+    def test_difference_the_mirror_is_named_not_read_from_the_environment(self):
+        """The original looked for /<STORE> or $<PROJECT>_DROPBOX_ROOT (and joined the reference to it twice); here
+        --mirror DIR is the local copy of the reference prefix and a trailer must name a file in it."""
+        case = self.make()
+        mirror = os.path.join(case.tmp, 'mirror')
+        os.makedirs(os.path.join(mirror, 'Metadata/attempts/synthetic'))
+        path = os.path.join(case.tmp, 'm.txt')
+        with open(path, 'w') as handle:
+            handle.write('fix: x\n\nProject-Metadata: ' + META_REF)
+        self.assertEqual(self.both(case.root, '--message-file', path)[1][0], 0)
+        mine = run([sys.executable, '-I', os.path.join(CHECKS, 'metadata.py'), *META_DATA, '--mirror', mirror,
+                    '--message-file', path], case.root)
+        self.assertEqual(mine[0], 1)
+        self.assertIn('missing on the evidence mirror', mine[2])
+
+
 if __name__ == '__main__':
     unittest.main()

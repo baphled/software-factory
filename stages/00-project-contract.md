@@ -140,6 +140,7 @@ so a change under review cannot loosen the rules that judge it. Each check's hea
 | `pipeline/checks/budget.py` | selects the line or path budget (`--files`) for the title's change kind, the branch prefix agreeing | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` |
 | `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
 | `pipeline/checks/scan_compare.py` | two scanner reports of the same scan, the base's and the head's (gosec JSON, with an optional SARIF run as a cross-check): a finding the head has beyond the base's count is new; none is waived | the project's scanner argv (below) |
+| `pipeline/checks/metadata.py` | no run record in a blob (`--changed --base B`, `--staged`, `--tree-root`), one neutral reference per commit message (`--message-file`); also `--receipt`, `--external-record`, `--prepare-message` | `evidence.ref_prefix`, `evidence.attempts` (`$FACTORY_EVIDENCE_REF_PREFIX`, `$FACTORY_EVIDENCE_ATTEMPTS`); `records.project_metadata_type` and `evidence.required_reads` for the record modes |
 
 ### The scan comparison
 
@@ -169,6 +170,13 @@ it; `testdata/example-profile.toml` has the gate (`scan-compare`, phase `ci`).
   2). The SARIF run is a cross-check only: a result count that differs from the JSON's is exit 2.
 - A source line that `str.splitlines` splits (form feed, U+2028) is read as the original reads it: the part with no
   line number is not part of the finding.
+
+### The metadata guard
+
+Its reference is `ref_prefix/attempts/<attempt>/<record>.json` in one trailer line (`--trailer`,
+default `Project-Metadata`); `--store` names the place records live in its messages, `--mirror DIR` makes a trailer
+resolve to a readable file in a local copy, and `--forbid-bdd` also refuses Cucumber and Godog files. It exits 0 pass,
+1 a record or message breaks the policy, 2 it cannot run (an empty option, an unreadable file, a git failure).
 
 ### Hooks and CI
 

@@ -28,7 +28,9 @@ Words: `$FACTORY_NAME` in any word of argv, in a gate's env table and in a log n
 to NAME: the `--var`s the caller gives, and from the loaded profile TOOLS (paths.tools), WORK (paths.work), REMOTE,
 INTEGRATION_BRANCH and RELEASE_WORKTREE (repository), CHECKS_COMMIT_POLICY, CHECKS_BRANCH_PATTERN, CHECKS_BUDGETS,
 CHECKS_BUDGET_PREFIX and CHECKS_CHANGE_KINDS (the optional `checks` keys the generic checks read, empty when not set),
-and PIPELINE, the folder of this file (a gate runs `$FACTORY_PIPELINE/checks/subject.py` and the others). One pass: a value is never expanded again. A name that is not
+EVIDENCE_REF_PREFIX, EVIDENCE_ATTEMPTS and RECORDS_PROJECT_METADATA_TYPE (the metadata guard's data), and PIPELINE,
+the folder of this file (a gate runs `$FACTORY_PIPELINE/checks/subject.py` and the others). One pass: a value is never
+expanded again. A name that is not
 bound is a refusal, before anything runs. The words go to the program one each, as they are. In `bash -c SCRIPT ARGS...`
 SCRIPT is code and is never expanded: values reach it through ARGS ($0, $1...).
 
@@ -85,7 +87,10 @@ BOUND_FROM_PROFILE = {'TOOLS': 'FACTORY_PATHS_TOOLS', 'WORK': 'FACTORY_PATHS_WOR
                       'CHECKS_COMMIT_POLICY': 'FACTORY_CHECKS_COMMIT_POLICY',
                       'CHECKS_BRANCH_PATTERN': 'FACTORY_CHECKS_BRANCH_PATTERN',
                       'CHECKS_BUDGETS': 'FACTORY_CHECKS_BUDGETS', 'CHECKS_BUDGET_PREFIX': 'FACTORY_CHECKS_BUDGET_PREFIX',
-                      'CHECKS_CHANGE_KINDS': 'FACTORY_CHECKS_CHANGE_KINDS'}
+                      'CHECKS_CHANGE_KINDS': 'FACTORY_CHECKS_CHANGE_KINDS',
+                      'EVIDENCE_REF_PREFIX': 'FACTORY_EVIDENCE_REF_PREFIX',
+                      'EVIDENCE_ATTEMPTS': 'FACTORY_EVIDENCE_ATTEMPTS',
+                      'RECORDS_PROJECT_METADATA_TYPE': 'FACTORY_RECORDS_PROJECT_METADATA_TYPE'}
 CHECK_KEYS = ('commit_policy', 'branch_pattern', 'budgets', 'budget_prefix', 'change_kinds')
 VARIABLE = re.compile(r'\$(FACTORY_[A-Z0-9_]+)')
 VAR_NAME = re.compile(r'[A-Z][A-Z0-9_]*')
@@ -232,6 +237,9 @@ def committed(args):
                       FACTORY_REPOSITORY_REMOTE=remote,
                       FACTORY_REPOSITORY_INTEGRATION_BRANCH=values['repository']['integration_branch'],
                       FACTORY_REPOSITORY_RELEASE_WORKTREE=values['repository']['release_worktree'],
+                      FACTORY_EVIDENCE_REF_PREFIX=values['evidence']['ref_prefix'],
+                      FACTORY_EVIDENCE_ATTEMPTS=values['evidence']['attempts'],
+                      FACTORY_RECORDS_PROJECT_METADATA_TYPE=values['records']['project_metadata_type'],
                       **{'FACTORY_CHECKS_' + key.upper(): values['checks'][key] for key in CHECK_KEYS})
     return {'gates': module.thaw(values['gates']), 'commands': module.thaw(values['commands'])}
 
