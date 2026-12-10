@@ -1,0 +1,40 @@
+"""The factory's own admission policy: the repository's real factory.toml and admission-policy.json must build the
+reconcile gate's `Rules`, so the checks enforced on a project are enforced on this one."""
+import json
+import os
+import sys
+import tomllib
+import unittest
+
+import profile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from runner.admission.reconcile.gate import Rules  # noqa: E402
+
+
+def load():
+    with open(os.path.join(ROOT, 'factory.toml'), 'rb') as handle:
+        values = profile.validate(tomllib.load(handle), profile.SCHEMA)
+    with open(os.path.join(ROOT, values['admission']['policy']), encoding='utf-8') as handle:
+        return values, json.load(handle)
+
+
+class OwnAdmissionTest(unittest.TestCase):
+    def test_the_profile_names_the_policy_file(self):
+        self.assertEqual(load()[0]['admission']['policy'], 'admission-policy.json')
+
+    def test_the_rules_build_from_the_repository_files(self):
+        values, policy = load()
+        rules = Rules.from_values(values, policy, 'factory.toml')
+        self.assertEqual(rules.protected_files, ('factory.toml', 'admission-policy.json'))
+
+    def test_the_plan_layout_reads_a_plan_that_follows_it(self):
+        values, policy = load()
+        plan = Rules.from_values(values, policy, 'factory.toml').plan
+        text = b'id: PLAN-SF-001\n## 9. Packets\n### P1 \xe2\x80\x94 one\n## 10. End\n'
+        self.assertEqual(plan.ids(text), ('PLAN-SF-001', 'PLAN-SF-001/P1'))
+
+
+if __name__ == '__main__':
+    unittest.main()
