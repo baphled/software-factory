@@ -38,6 +38,18 @@ class Unit(unittest.TestCase):
                                  env={'PATH': os.environ['PATH']})
             self.assertEqual((run.returncode, run.stdout.strip()), (0, "supervisor ['--home', '%s']" % home))
 
+    def test_the_notify_socket_is_bound_in_read_only_so_ready_reaches_systemd(self):
+        self.assertIn('BindReadOnlyPaths=%t/systemd/notify\n', self.text)
+
+    def test_each_evidence_root_is_bound_in_read_only(self):
+        text = unit.render('/srv/pub', COMMIT, ['/home/u/Dropbox/x', '/data/ev'])
+        self.assertTrue(all(('BindReadOnlyPaths=%s\n' % path) in text for path in ('/home/u/Dropbox/x', '/data/ev')))
+
+    def test_an_evidence_root_that_would_change_the_file_is_refused(self):
+        for path in ('/a b', '/a\nExecStart=x', '/a/../b', 'rel'):
+            with self.assertRaises(ValueError):
+                unit.render('/srv/pub', COMMIT, [path])
+
     def test_the_name_is_the_new_unit(self):
         self.assertEqual(unit.NAME, 'software-factory-publisher.service')
 

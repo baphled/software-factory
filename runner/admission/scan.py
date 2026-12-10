@@ -29,6 +29,7 @@ from runner.admission.config import private_file
 from runner.admission.github import GitHub, RateLimited
 from runner.admission.metadata import AdmissionError, AdmissionPending, SHA, refusal_state
 from runner.admission.publish import ChangedStatusPublisher, retain_heads
+from runner.admission.reconcile.config import ReconcileError
 from runner.admission.status import StatusIssuer, Target
 from runner.admission.tip import TipError, fetch_or_pending, tip_blobs
 from runner.admission.transport import strict_json
@@ -155,7 +156,10 @@ class CandidatePublisher:
 
 def reason(error):
     """One bounded line of printable characters; an unexpected exception is named by its type only, never its text."""
-    text = str(error) if isinstance(error, AdmissionError) else "internal admission error: " + type(error).__name__
+    if isinstance(error, ReconcileError):  # its messages are fixed texts naming a rule, never a value read from a file
+        text = "policy refused: " + str(error)
+    else:
+        text = str(error) if isinstance(error, AdmissionError) else "internal admission error: " + type(error).__name__
     return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:REASON_LIMIT]
 
 
