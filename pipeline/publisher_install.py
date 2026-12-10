@@ -194,7 +194,13 @@ def install(args, systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a
     if not os.path.isdir(final):
         sibling('trusted_base').materialise(mirror, args.commit, PATHS, partial)
         seal(partial, final)
+    complete = os.path.join(home, 'venv', args.commit, 'COMPLETE')
+    if not os.path.exists(complete):
+        if os.path.lexists(os.path.dirname(complete)):
+            remove(os.path.dirname(complete))
         venv(home, args.commit)
+        os.makedirs(os.path.dirname(complete), mode=0o700, exist_ok=True)
+        write_private(complete, b'')
     unit = sibling('publisher_unit')
     unit_path = os.path.join(os.path.expanduser(args.unit_dir), unit.NAME)
     write_private(unit_path, unit.render(home, args.commit).encode())

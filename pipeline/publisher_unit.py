@@ -2,7 +2,7 @@
 """publisher_unit.py: the text of the publisher's systemd user unit, rendered for one service home and one release.
 
 The unit is `software-factory-publisher.service` (the old status unit keeps running until the cut-over). It runs the
-supervisor from the checked release copy with that release's venv, notifies systemd (Type=notify) and is restarted
+supervisor from the checked release copy with that release's venv, notifies systemd (Type=notify, NotifyAccess=main; the supervisor's sd_notify is job 8b) and is restarted
 on failure or a missed 120 s watchdog. The sandbox: no new privileges, a private /tmp, a read-only file system except the
 service home, and a home folder that is an empty tmpfs with only the service home bound in (so the worker cannot read
 the owner's other files). UMask 0077 keeps every file it makes owner-only. Standard library only; installing the text
@@ -23,7 +23,7 @@ Wants=network-online.target
 Type=notify
 NotifyAccess=main
 WorkingDirectory={home}/releases/{commit}
-ExecStart={home}/venv/{commit}/bin/python -B -I -m runner.admission.supervisor --home {home}
+ExecStart={home}/venv/{commit}/bin/python -B -m runner.admission.supervisor --home {home}
 Restart=always
 RestartSec=5
 WatchdogSec=120
