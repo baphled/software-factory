@@ -106,7 +106,16 @@ def in_a_repository(folder):
         return False
 
 
+def require_records(*keys):
+    """Stop, before any signing work, when the profile leaves a records key the program needs empty."""
+    try:
+        profile.require_records(PROFILE, keys)
+    except profile.Refusal as error:
+        raise SystemExit("profile: %s" % error) from None
+
+
 PROJECT_HOME, PROFILE = project_profile()
+require_records("signature_domain")  # every signer signs or verifies under it; refused before the source is fetched
 PINNED_SRC = os.path.join(PROJECT_HOME, "trusted-src")  # the trusted source's worktree
 KEYS_DIR = PROFILE.keys  # the profile's paths.keys, else <home>/keys: the loader resolved and checked it
 STATE_DIR = os.path.join(PROJECT_HOME, "state")

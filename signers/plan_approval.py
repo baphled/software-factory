@@ -48,6 +48,7 @@ sys.path.insert(0, os.path.join(BASE, "runner"))
 import common  # noqa: E402  (the home and the profile; attest.py has imported it already)
 
 PROFILE = common.PROFILE
+common.require_records("signature_domain", "packet_type")  # plan approval loads a packet and signs: refuse at load
 EVIDENCE, RECORDS = PROFILE["evidence"], PROFILE["records"]
 KEYS = common.KEYS_DIR
 APPROVAL_KEY = os.path.join(KEYS, "plan-approval.pem")
