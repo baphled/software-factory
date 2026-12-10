@@ -38,14 +38,16 @@ def headings(template):
 
 def problems(body, wanted):
     """`missing:`/`empty:` lines for a body against the wanted headings (in order)."""
-    sections, current = {}, None
+    sections, current, dupes = {}, None, []
     for line in COMMENT.sub("", body).splitlines():
         if line.startswith("## "):
             current = line[3:].strip()
+            if current in sections:
+                dupes.append("duplicate: ## " + current)
             sections.setdefault(current, [])
         elif current is not None:
             sections[current].append(line)
-    out = []
+    out = list(dupes)
     order = [name for name in sections if name in wanted]
     for name in wanted:
         if name not in sections:

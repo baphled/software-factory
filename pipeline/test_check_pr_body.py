@@ -36,6 +36,9 @@ class PrBody(unittest.TestCase):
     def test_headings_out_of_order_fail(self):
         self.assertEqual(run('## Why\ny\n\n## What\nx\n\n## How it is checked\nz\n\n## Not in this change\nn\n')[0], 1)
 
+    def test_a_repeated_heading_fails(self):
+        self.assertEqual(run('## What\n\n## What\nx\n' + GOOD[len('## What\nx\n'):])[0], 1)
+
     def test_the_unfilled_template_fails(self):
         with open(os.path.join(HERE, '..', '.github', 'pull_request_template.md')) as handle:
             self.assertEqual(run(handle.read())[0], 1)
