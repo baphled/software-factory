@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.10.0](https://github.com/baphled/software-factory/compare/v1.9.0...v1.10.0) (2026-12-10)
+
+### Features
+
+* **publisher:** the signer and runner/common.py import runner.admission; wait-merge.sh asks health for the new unit ([#68](https://github.com/baphled/software-factory/issues/68)) ([c221302](https://github.com/baphled/software-factory/commit/c221302259d9c50e74b81e49059415326954ae2f))
+
+### Bug Fixes
+
+* **checks:** count only added lines toward the size budget ([#65](https://github.com/baphled/software-factory/issues/65)) ([6a28bf0](https://github.com/baphled/software-factory/commit/6a28bf02ed2dcf2a47f96e335c0b57546fa1d2e8))
+* **gates:** let a nested --base run proceed under a factory run ([#67](https://github.com/baphled/software-factory/issues/67)) ([e0fd8fe](https://github.com/baphled/software-factory/commit/e0fd8fe969f520d2e22135f832d09ce3d53d0434))
+* **publisher:** refuse at load without records.signature_domain/packet_type; wait-merge health no SIGPIPE ([#69](https://github.com/baphled/software-factory/issues/69)) ([d40d141](https://github.com/baphled/software-factory/commit/d40d1416e21b438b9a5435013da8863a1891f86d))
+
 ## [1.9.0](https://github.com/baphled/software-factory/compare/v1.8.0...v1.9.0) (2026-12-10)
 
 ### Features
