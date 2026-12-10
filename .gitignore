@@ -22,6 +22,7 @@
 !signers/*.py
 !runner/
 !runner/*.py
+!runner/requirements-admission.txt
 !runner/admission/
 !runner/admission/*.py
 !runner/admission/review/
