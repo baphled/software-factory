@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -313,6 +314,36 @@ class IcmTest(unittest.TestCase):
         before = (self.git('status', '--porcelain'), self.git('ls-files', '-s'))
         self.run_check(add=False)
         self.assertEqual((self.git('status', '--porcelain'), self.git('ls-files', '-s')), before)
+
+
+class FactoryAdoptionTest(unittest.TestCase):
+    """The factory's own tree, with its own factory.toml [icm] table and gate, is the model project."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path[:0] = [HERE, os.path.join(HERE, 'checks')]
+        import icm
+        import profile
+        cls.icm, cls.profile = icm, profile
+        with open(os.path.join(FACTORY, 'factory.toml'), 'rb') as handle:
+            cls.values = profile.validate_profile(tomllib.loads(handle.read().decode('utf-8')), 'factory.toml', 'worktree')
+
+    def test_the_icm_table_is_the_four_headings_over_both_stage_folders(self):
+        table = self.values['icm']
+        self.assertEqual((table['entry'], list(table['stage_globs']), list(table['headings'])), (
+            'AGENTS.md', ['stages/*.md', 'workflow/stages/*.md'], ['## Inputs', '## Process', '## Outputs', '## Check']))
+
+    def test_the_factorys_own_tree_passes_its_own_rules(self):
+        result = self.icm.check(FACTORY, self.values['icm'])
+        self.assertEqual((result['broken'], result['missing_headings'], result['unreachable']), ([], [], []))
+
+    def test_the_icm_gate_is_advisory_and_runs_trusted_from_the_base(self):
+        gates = {gate['name']: gate for gate in self.values['gates']}
+        gate = gates['icm']
+        self.assertEqual((gate['phase'], gate['blocking'], list(gate['argv']), list(gate['trusted']), gate['trusted_from']), (
+            'precheck', False, ['python3', '-I', 'pipeline/checks/icm.py', '--base', '$FACTORY_BASE_SHA',
+                                '--worktree', '$FACTORY_CANDIDATE'],
+            ['pipeline/checks/icm.py', 'pipeline/profile.py', '_tools/links.py'], 'base'))
 
 
 if __name__ == '__main__':
