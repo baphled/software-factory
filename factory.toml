@@ -54,6 +54,9 @@ delivery_file = "delivery.json"
 agent_review_file = "agent-review-{head}.json"        # {head}: the reviewed commit
 review_execution_file = "review-execution-{head}.json"
 review_trailer = "Agent-Review"         # the pull request body's trailer for the review record
+signature_domain = "SOFTWARE-FACTORY-REVIEW-V1"  # the domain text a review signature covers
+packet_type = "software-factory-work-packet-v1"  # the work packet's record type (this project has no plans yet)
+metadata_trailer = "Software-Factory-Metadata"  # the commit trailer that names the project metadata
 
 [checks]
 required = ["Test (signers)", "Test (pipeline)"]  # the check names that gate a merge: ci.yml's jobs
@@ -72,6 +75,9 @@ size_moved_tests = ["runner/admission/test_*.py"]  # moved test files, which the
 entry = "AGENTS.md"                     # the page every stage page must be reachable from
 stage_globs = ["stages/*.md", "workflow/stages/*.md"]  # the stage pages
 headings = ["## Inputs", "## Process", "## Outputs", "## Check"]  # each stage page holds all four
+
+[admission]
+policy = "admission-policy.json"        # the reconcile gate's policy file: evidence type and plan layout
 
 [services]
 publisher = ""                          # the admission publisher's user unit; empty means none

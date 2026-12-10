@@ -1,0 +1,8 @@
+{
+  "evidence_type": "software-factory-reconciliation-v1",
+  "plan": {
+    "id": "(?m)^id: (PLAN-SF-[0-9]{3})$",
+    "section": "(?ms)^## 9\\. .*(?=^## 10\\. )",
+    "heading": "(?m)^### ([A-Z][A-Z0-9]*[0-9]+[a-z]?(?:\\.[0-9]+)?) \u2014 "
+  }
+}
