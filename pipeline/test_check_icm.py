@@ -1,0 +1,319 @@
+"""pipeline/checks/icm.py: the documentation-tree gate on fixture git repositories.
+
+One fixture (an entry page, a context page, two stage pages, all headings) is built once per spec; each spec breaks
+one rule or one way the check cannot be made. The rules come from the profile at --base; the pages come from the
+index (`git ls-files`); every exit is 0 (pass), 1 (a rule broken or the data unusable, never a pass) or 2 (cannot
+start). Run each spec as `python3 -B -m unittest discover -s pipeline -p 'test_check_icm.py'`.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FACTORY = os.path.dirname(HERE)
+SCRIPT = os.path.join(HERE, 'checks', 'icm.py')
+EXAMPLE = os.path.join(HERE, 'testdata', 'example-profile.toml')
+ICM = '[icm]\nentry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\nheadings = ["## Inputs", "## Check"]\n\n'
+STAGE = '# Stage\n\n## Inputs\n\n## Process\n\n## Check\n'
+
+
+def profile_text(icm=ICM):
+    with open(EXAMPLE, encoding='utf-8') as handle:
+        text = handle.read()
+    return re.sub(r'\[icm\].*?\n\n(?=\[services\])', lambda _: icm, text, flags=re.S)
+
+
+class IcmTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='icm.', dir='/tmp')
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = os.path.join(self.tmp, 'repo')
+        os.makedirs(self.root)
+        self.git('init', '-q')
+        self.git('config', 'user.name', 'Synthetic Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('config', 'commit.gpgsign', 'false')
+        self.write('factory.toml', profile_text())
+        self.write('AGENTS.md', '# Entry\n\n[context](CONTEXT.md)\n')
+        self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n')
+        self.write('stages/01-a.md', STAGE)
+        self.write('stages/02-b.md', STAGE)
+        self.base = self.commit('base')
+
+    def git(self, *args, cwd=None):
+        return subprocess.check_output(['git', *args], cwd=cwd or self.root, text=True).strip()
+
+    def write(self, path, data):
+        target = os.path.join(self.root, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, 'wb') as handle:
+            handle.write(data if isinstance(data, bytes) else data.encode())
+
+    def commit(self, message='step'):
+        self.git('add', '-A')
+        self.git('commit', '--allow-empty', '-qm', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def run_check(self, base=None, worktree=None, add=True, script=SCRIPT, cwd=None, env=None, args=None):
+        if add:
+            self.git('add', '-A')
+        argv = [sys.executable, '-I', '-B', script] + (args if args is not None else [
+            '--base', base or self.base, '--worktree', worktree or self.root])
+        return subprocess.run(argv, capture_output=True, text=True, cwd=cwd, env=env, timeout=60)
+
+    def failed(self, done, text=''):
+        """(exit 1, the reason is on stderr, the rules were evaluated: one JSON line on stdout)."""
+        return (done.returncode, text in done.stderr, bool(done.stdout.strip()))
+
+    def unusable(self, done, text=''):
+        """(exit 1, the reason is on stderr, stdout empty): the data cannot be used."""
+        return (done.returncode, text in done.stderr, done.stdout)
+
+    def refused(self, done, text=''):
+        return (done.returncode, text in done.stderr, 'Traceback' in done.stderr)
+
+    def with_profile(self, icm):
+        self.write('factory.toml', profile_text(icm))
+        self.base = self.commit('profile')
+
+    # ---- pass, entry, links --------------------------------------------------------------------
+
+    def test_a_clean_tree_passes_and_prints_the_counts(self):
+        done = self.run_check()
+        self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {
+            'pages': 4, 'stage_pages': 2, 'checked': 3, 'broken': [], 'missing_headings': [], 'unreachable': []}))
+
+    def test_a_missing_entry_fails(self):
+        self.git('rm', '-q', 'AGENTS.md')
+        self.assertEqual(self.failed(self.run_check(), 'AGENTS.md'), (1, True, True))
+
+    def test_an_entry_on_disk_but_untracked_fails(self):
+        self.git('rm', '-q', '--cached', 'AGENTS.md')
+        self.assertEqual(self.failed(self.run_check(add=False), 'AGENTS.md'), (1, True, True))
+
+    def test_a_broken_link_names_the_page_and_target(self):
+        self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[x](gone.md)\n')
+        self.assertEqual(self.failed(self.run_check(), 'CONTEXT.md: gone.md'), (1, True, True))
+
+    def test_a_link_to_an_existing_untracked_file_is_not_tracked(self):
+        self.write('later.md', '# Later\n')
+        self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[x](later.md)\n')
+        self.assertEqual(self.failed(self.run_check(add=False), 'later.md (not tracked)'), (1, True, True))
+
+    # ---- security inputs ----------------------------------------------------------------------
+
+    def test_a_target_outside_the_root_fails_each_way(self):
+        with open(os.path.join(self.tmp, 'outside.md'), 'w', encoding='utf-8') as handle:
+            handle.write('# Outside\n')
+        os.symlink(os.path.join(self.tmp, 'outside.md'), os.path.join(self.root, 'linked.md'))
+        for name, target in (('dots', '../outside.md'), ('absolute', '/etc/hosts'), ('encoded', '..%2Foutside.md'),
+                             ('symlink', 'linked.md')):
+            with self.subTest(name):
+                self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[x](%s)\n' % target)
+                done = self.run_check()
+                self.assertEqual(self.failed(done, '(leaves the root)'), (1, True, True))
+
+    def test_a_tracked_md_symlink_pointing_outside_leaves_the_root(self):
+        with open(os.path.join(self.tmp, 'outside.md'), 'w', encoding='utf-8') as handle:
+            handle.write('# Outside\n\n[gone](nowhere.md)\n')
+        os.symlink(os.path.join(self.tmp, 'outside.md'), os.path.join(self.root, 'linked.md'))
+        done = self.run_check()
+        self.assertEqual((self.failed(done, 'linked.md (leaves the root)'), 'nowhere.md' in done.stderr),
+                         ((1, True, True), False))
+
+    def test_an_import_or_input_outside_the_root_fails(self):
+        for name, line in (('absolute', '@/etc/x.md'), ('home', '@~/x.md'), ('input', '- `../outside.md`')):
+            with self.subTest(name):
+                self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n\n## Inputs\n\n%s\n'
+                           % line)
+                self.assertEqual(self.failed(self.run_check(), '(leaves the root)'), (1, True, True))
+
+    def test_a_page_named_like_a_git_option_is_read(self):
+        self.write('-x.md', '# Dash\n')
+        self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[x](-x.md)\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+    # ---- inputs --------------------------------------------------------------------------------
+
+    def test_a_missing_reference_input_fails(self):
+        self.write('stages/02-b.md', '# Stage\n\n## Inputs\n\n- `refs/none.md` (reference)\n\n## Check\n')
+        self.assertEqual(self.failed(self.run_check(), 'refs/none.md'), (1, True, True))
+
+    def test_an_input_in_a_folder_holding_a_tracked_file_passes(self):
+        self.write('out/made.txt', 'x')
+        self.write('stages/02-b.md', '# Stage\n\n## Inputs\n\n- `out/later.md`\n\n## Check\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+    # ---- headings (D9) -------------------------------------------------------------------------
+
+    def test_a_stage_page_missing_a_heading_names_page_and_heading(self):
+        self.write('stages/02-b.md', '# Stage\n\n## Inputs\n')
+        done = self.run_check()
+        self.assertEqual((self.failed(done, 'stages/02-b.md: ## Check'),
+                          json.loads(done.stdout)['missing_headings']), ((1, True, True), ['stages/02-b.md: ## Check']))
+
+    def test_a_heading_only_inside_a_fence_is_missing(self):
+        self.write('stages/02-b.md', '# Stage\n\n## Inputs\n\n```\n## Check\n```\n')
+        self.assertEqual(self.failed(self.run_check(), '## Check'), (1, True, True))
+
+    def test_crlf_and_trailing_spaces_still_match(self):
+        self.write('stages/01-a.md', '# Stage\r\n\r\n## Inputs\r\n\r\n## Check\r\n')
+        self.write('stages/02-b.md', '# Stage\n\n## Inputs \t\n\n## Check   \n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_a_leading_space_or_another_level_does_not_match(self):
+        for name, text in (('space', '# S\n\n## Inputs\n\n ## Check\n'), ('level', '# S\n\n## Inputs\n\n### Check\n')):
+            with self.subTest(name):
+                self.write('stages/02-b.md', text)
+                self.assertEqual(self.failed(self.run_check(), '## Check'), (1, True, True))
+
+    # ---- reachability (D5) ---------------------------------------------------------------------
+
+    def test_a_stage_page_nothing_links_is_unreachable(self):
+        self.write('stages/03-c.md', STAGE)
+        done = self.run_check()
+        self.assertEqual((self.failed(done, 'stages/03-c.md'), json.loads(done.stdout)['unreachable']),
+                         ((1, True, True), ['stages/03-c.md']))
+
+    def test_a_stage_page_reached_through_another_page_passes(self):
+        self.write('stages/03-c.md', STAGE)
+        self.write('mid.md', '# Mid\n\n[c](stages/03-c.md)\n')
+        self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[m](mid.md)\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_a_cycle_that_never_reaches_the_stage_page_ends_and_fails(self):
+        self.write('stages/03-c.md', STAGE)
+        self.write('x.md', '# X\n\n[y](y.md)\n')
+        self.write('y.md', '# Y\n\n[x](x.md)\n')
+        self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[x](x.md)\n')
+        self.assertEqual(self.failed(self.run_check(), 'stages/03-c.md'), (1, True, True))
+
+    # ---- skip set (D8) -------------------------------------------------------------------------
+
+    def test_a_broken_link_in_a_skipped_folder_is_not_reported(self):
+        self.write('_archive/old.md', '# Old\n\n[gone](nowhere.md)\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_a_stage_glob_matching_inside_a_skipped_folder_fails(self):
+        self.with_profile(ICM.replace('["stages/*.md"]', '["stages/*.md", "_archive/*.md"]'))
+        self.write('_archive/old.md', STAGE)
+        self.assertEqual(self.failed(self.run_check(), '_archive/old.md'), (1, True, True))
+
+    # ---- the index -----------------------------------------------------------------------------
+
+    def test_a_staged_stage_page_passes_and_an_unstaged_one_is_not_tracked(self):
+        self.write('stages/03-c.md', STAGE)
+        self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[c](stages/03-c.md)\n')
+        self.git('add', 'stages/03-c.md', 'CONTEXT.md')
+        staged = self.run_check(add=False).returncode
+        self.git('reset', '-q', 'stages/03-c.md')
+        self.assertEqual((staged, self.failed(self.run_check(add=False), 'stages/03-c.md (not tracked)')),
+                         (0, (1, True, True)))
+
+    # ---- data unusable: exit 1, stdout empty ---------------------------------------------------
+
+    def test_no_icm_table_or_an_empty_one_is_not_a_pass(self):
+        for name, icm in (('none', ''), ('empty', '[icm]\n\n')):
+            with self.subTest(name):
+                self.with_profile(icm)
+                self.assertEqual(self.unusable(self.run_check(), 'icm'), (1, True, ''))
+
+    def test_a_glob_matching_nothing_is_not_a_pass(self):
+        self.with_profile(ICM.replace('["stages/*.md"]', '["stages/*.md", "nope/*.md"]'))
+        self.assertEqual(self.unusable(self.run_check(), 'nope/*.md'), (1, True, ''))
+
+    def test_a_profile_the_loader_refuses_is_not_a_pass(self):
+        self.with_profile('[icm]\nentry = "AGENTS.md"\n\n')
+        self.assertEqual(self.unusable(self.run_check(), 'icm'), (1, True, ''))
+
+    def test_a_tracked_page_missing_from_the_worktree_is_not_a_pass(self):
+        os.remove(os.path.join(self.root, 'stages', '02-b.md'))
+        self.assertEqual(self.unusable(self.run_check(add=False), '02-b.md'), (1, True, ''))
+
+    # ---- the rules come from the base ----------------------------------------------------------
+
+    def test_a_head_that_drops_a_heading_and_the_profile_key_still_fails(self):
+        self.write('factory.toml', profile_text(ICM.replace(', "## Check"', '')))
+        self.write('stages/02-b.md', '# Stage\n\n## Inputs\n')
+        self.assertEqual(self.failed(self.run_check(), '## Check'), (1, True, True))
+
+    # ---- commits -------------------------------------------------------------------------------
+
+    def test_a_short_unknown_or_unrelated_base_is_not_a_pass(self):
+        self.git('checkout', '-q', '-b', 'other', self.git('rev-list', '--max-parents=0', 'HEAD'))
+        self.write('other.txt', 'x')
+        other = self.commit('other')
+        self.git('checkout', '-q', '-')
+        for name, base in (('short', self.base[:12]), ('unknown', '0' * 40), ('not an ancestor', other)):
+            with self.subTest(name):
+                self.assertEqual(self.unusable(self.run_check(base=base), ''), (1, True, ''))
+
+    # ---- cannot start: exit 2 ------------------------------------------------------------------
+
+    def test_no_base_is_a_usage_error(self):
+        self.assertEqual(self.refused(self.run_check(args=['--worktree', self.root]), '--base'), (2, True, False))
+
+    def test_a_worktree_that_is_not_a_directory_or_not_git_cannot_start(self):
+        plain = os.path.join(self.tmp, 'plain')
+        os.makedirs(plain)
+        for name, path in (('missing', os.path.join(self.tmp, 'nothing')), ('not git', plain)):
+            with self.subTest(name):
+                self.assertEqual(self.refused(self.run_check(worktree=path), 'worktree'), (2, True, False))
+
+    def test_a_subfolder_of_a_worktree_cannot_start(self):
+        done = self.run_check(worktree=os.path.join(self.root, 'stages'))
+        self.assertEqual(self.refused(done, 'top level'), (2, True, False))
+
+    def test_the_worktree_is_checked_before_the_base(self):
+        done = self.run_check(base='abc', worktree=os.path.join(self.tmp, 'nothing'))
+        self.assertEqual(self.refused(done, 'worktree'), (2, True, False))
+
+    def test_git_missing_from_the_path_cannot_start(self):
+        empty = os.path.join(self.tmp, 'empty')
+        os.makedirs(empty)
+        done = self.run_check(env={'PATH': empty})
+        self.assertEqual(self.refused(done, 'git'), (2, True, False))
+
+    def copy_gate(self, links=True):
+        gate = os.path.join(self.tmp, 'gate')
+        for source in ('pipeline/checks/icm.py', 'pipeline/profile.py') + (('_tools/links.py',) if links else ()):
+            os.makedirs(os.path.dirname(os.path.join(gate, source)), exist_ok=True)
+            shutil.copy(os.path.join(FACTORY, source), os.path.join(gate, source))
+        return gate
+
+    def test_links_missing_beside_the_gate_cannot_start(self):
+        gate = self.copy_gate(links=False)
+        done = self.run_check(script=os.path.join(gate, 'pipeline', 'checks', 'icm.py'))
+        self.assertEqual(self.refused(done, 'links.py'), (2, True, False))
+
+    # ---- trusted gate, no state ----------------------------------------------------------------
+
+    def test_a_trusted_run_with_git_dir_set_elsewhere_judges_the_fixture(self):
+        other = os.path.join(self.tmp, 'other')
+        os.makedirs(other)
+        subprocess.check_call(['git', 'init', '-q'], cwd=other)
+        env = dict(os.environ, GIT_DIR=os.path.join(other, '.git'), GIT_WORK_TREE=other)
+        gate = self.copy_gate()
+        results = []
+        for broken in (False, True):
+            if broken:
+                self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[x](gone.md)\n')
+            results.append(self.run_check(script='pipeline/checks/icm.py', cwd=gate, env=env).returncode)
+        self.assertEqual(results, [0, 1])
+
+    def test_a_run_changes_neither_the_status_nor_the_index(self):
+        self.write('CONTEXT.md', '# Context\n\n[a](stages/01-a.md)\n[b](stages/02-b.md)\n[x](gone.md)\n')
+        self.git('add', '-A')
+        self.write('loose.md', '# Loose\n')
+        before = (self.git('status', '--porcelain'), self.git('ls-files', '-s'))
+        self.run_check(add=False)
+        self.assertEqual((self.git('status', '--porcelain'), self.git('ls-files', '-s')), before)
+
+
+if __name__ == '__main__':
+    unittest.main()

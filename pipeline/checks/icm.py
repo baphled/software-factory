@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""icm.py: the documentation tree's rules, checked on the tracked files of a worktree.
+
+  icm.py --base SHA --worktree DIR
+
+The rules are the profile's `icm` table (`entry`, `stage_globs`, `headings`) read at BASE (a 40-hex commit id that is
+an ancestor of HEAD), so a change cannot loosen the rules that judge it. The pages are the files in DIR's index
+(`git ls-files`), not the folder: a page that is not staged is not tracked. Checked, in this order: every link, `@`
+import and `Inputs` path of a tracked page resolves to a tracked file and stays inside DIR (`_tools/links.py`, found
+beside this checkout's `pipeline/`, does the walk; a tracked .md symlink that points out counts as leaving the root);
+the entry page is tracked; every stage page (a tracked .md matching a `stage_globs` pattern, `fnmatch` with `*`
+crossing `/`) holds each heading as a line outside code fences (trailing spaces, tabs and CR ignored; nothing else);
+every stage page is reachable from the entry through the .md links (a visited set ends a cycle). Pages in a skipped
+folder (`node_modules`, `_archive`, `_templates`, `raw`, any dot-folder) are not checked; a stage glob matching one
+is reported. Only stage pages are checked for reachability: a stray page can still drift.
+
+Prints one JSON line `{"pages", "stage_pages", "checked", "broken", "missing_headings", "unreachable"}` when the rules
+were evaluated, and each problem on stderr. Exits: 0 pass; 1 a rule is broken, or the check cannot be made from the
+data and is never a pass (no or partial `icm` table, a glob matching no tracked page, a profile the loader refuses
+at the base, a short or unknown base, a base that is no ancestor, an unreadable tracked file), with no JSON line for
+the data cases; 2 usage or cannot start (argparse error, DIR not a directory, not a git worktree or not its top level,
+`_tools/links.py` missing, `git` not found). DIR is checked (exit 2) before BASE (exit 1). `check(root, table)` is the
+entry function the gate wraps. Writes nothing; every git call is `git -C DIR`, free of `GIT_DIR` and `GIT_WORK_TREE`,
+so a trusted run (a copy of this file, cwd the copy) judges DIR. Standard library and `git`; no home, no network.
+Not applicable: goroutines and channels (no concurrency). As a gate: `python3 -I pipeline/checks/icm.py --base
+$FACTORY_BASE_SHA --worktree $FACTORY_CANDIDATE`; `precheck.sh` commits untracked files first, so the index rule
+bites in a direct run and in CI.
+"""
+import argparse
+import fnmatch
+import importlib.util
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import profile  # noqa: E402  (the factory's loader; found beside this folder, not the standard library's)
+
+COMMIT_ID = re.compile(r'[0-9a-f]{40}')
+LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')
+
+
+class Cannot(Exception):
+    """The check cannot be made from the data: exit 1, never a pass."""
+
+
+class Start(Exception):
+    """The check cannot start: exit 2."""
+
+
+def git(worktree, *args):
+    try:
+        done = profile.git(*args, cwd=worktree)
+    except FileNotFoundError:
+        raise Start('git was not found on PATH') from None
+    return done
+
+
+def tracked_files(root):
+    done = git(root, 'ls-files', '-z', '--')
+    if done.returncode:
+        raise Cannot('git ls-files failed: %s' % profile.last_line(done.stderr))
+    return {name.decode('utf-8', 'surrogateescape') for name in done.stdout.split(b'\0') if name}
+
+
+def load_links():
+    if not os.path.isfile(LINKS):
+        raise Start('%s is missing: the gate needs a whole factory checkout' % LINKS)
+    spec = importlib.util.spec_from_file_location('icm_links', LINKS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def reachable(entry, edges):
+    seen, todo = {entry}, [entry]
+    while todo:
+        here = todo.pop()
+        for source, target in edges:
+            if source == here and target not in seen:
+                seen.add(target)
+                todo.append(target)
+    return seen
+
+
+def check(root, table):
+    """The result dict for the tracked files of the worktree `root` under the icm `table`; Cannot when unusable."""
+    entry, globs, headings = table.get('entry', ''), list(table.get('stage_globs', ())), list(table.get('headings', ()))
+    if not (entry and globs and headings):
+        raise Cannot('the icm table must set entry, stage_globs and headings: nothing to check')
+    links = load_links()
+    root = os.path.realpath(root)
+    tracked = tracked_files(root)
+    broken, inside = [], set()
+    for name in sorted(tracked):
+        if name.endswith('.md') and not os.path.realpath(os.path.join(root, name)).startswith(root + os.sep):
+            broken.append('%s (leaves the root)' % name)
+        else:
+            inside.add(name)
+
+    def skipped(name):
+        return any(part.startswith('.') or part in links.SKIP for part in name.split('/')[:-1])
+
+    stage = set()
+    for glob in globs:
+        matches = {n for n in inside if n.endswith('.md') and fnmatch.fnmatchcase(n, glob)}
+        if not matches:
+            raise Cannot('stage glob %s matches no tracked page' % glob)
+        stage |= matches
+    for name in sorted(n for n in stage if skipped(n)):
+        broken.append('%s (stage page in a skipped folder)' % name)
+    stage = sorted(n for n in stage if not skipped(n))
+    try:
+        found = links.scan(root, tracked=inside)
+        missing = []
+        for name in stage:
+            with open(os.path.join(root, name), encoding='utf-8-sig', errors='replace') as handle:
+                body = links.front_matter(handle.read())[1]
+            lines = {line.rstrip(' \t\r') for line in links.lines_outside_fences(body)}
+            missing += ['%s: %s' % (name, heading) for heading in headings if heading not in lines]
+    except OSError as error:
+        raise Cannot('a tracked file cannot be read: %s' % error) from None
+    broken += found.broken
+    if entry not in inside:
+        broken.append('%s: the entry page is not tracked' % entry)
+    seen = reachable(entry, found.edges)
+    return {'pages': len(found.files), 'stage_pages': len(stage), 'checked': found.checked, 'broken': broken,
+            'missing_headings': missing, 'unreachable': [name for name in stage if name not in seen]}
+
+
+def start(worktree):
+    if not os.path.isdir(worktree):
+        raise Start('--worktree %s is not a directory' % worktree)
+    done = git(worktree, 'rev-parse', '--show-toplevel')
+    if done.returncode:
+        raise Start('--worktree %s is not a git worktree' % worktree)
+    if os.path.realpath(done.stdout.decode('utf-8', 'surrogateescape').strip()) != os.path.realpath(worktree):
+        raise Start('--worktree %s is not the top level of its worktree' % worktree)
+    load_links()
+
+
+def table_at(worktree, base):
+    if not COMMIT_ID.fullmatch(base):
+        raise Cannot('--base: expected a 40-hex commit id')
+    if git(worktree, 'merge-base', '--is-ancestor', base, 'HEAD').returncode:
+        raise Cannot('base %s is not an ancestor of HEAD' % base[:12])
+    try:
+        values, _ = profile.load_at(worktree, base)
+    except profile.Refusal as error:
+        raise Cannot('profile at the base: %s' % error) from None
+    return values['icm']
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='icm.py', description=__doc__.splitlines()[0], allow_abbrev=False)
+    parser.add_argument('--base', required=True)
+    parser.add_argument('--worktree', required=True)
+    args = parser.parse_args(argv)
+    try:
+        start(args.worktree)
+        result = check(args.worktree, table_at(args.worktree, args.base))
+    except Start as error:
+        print('icm check cannot start: %s' % error, file=sys.stderr)
+        return 2
+    except Cannot as error:
+        print('icm check failed: %s' % error, file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    problems = result['broken'] + result['missing_headings'] + ['unreachable: ' + n for n in result['unreachable']]
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    return 1 if problems else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
