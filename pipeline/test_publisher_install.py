@@ -165,6 +165,29 @@ class Install(unittest.TestCase):
                          [False, False, True])
 
 
+class Evidence(Install):
+    def config(self, project, body):
+        installer.write_private(os.path.join(self.home, 'projects', project, 'config.json'), json.dumps(body).encode())
+
+    def unit_text(self):
+        with open(self.path('units', 'software-factory-publisher.service')) as handle:
+            return handle.read()
+
+    def test_each_projects_local_evidence_root_is_bound_in_the_unit(self):
+        root = self.path('evidence')
+        os.mkdir(root)
+        self.config('a', {'dropbox_local_path': root})
+        self.config('b', {'dropbox_read_token': 'x'})
+        self.assertEqual(self.run_install(), 0)
+        self.assertIn('BindReadOnlyPaths=%s\n' % root, self.unit_text())
+
+    def test_a_missing_evidence_root_is_refused_before_anything_is_written(self):
+        self.config('a', {'dropbox_local_path': self.path('nowhere')})
+        with self.assertRaises(installer.Refused):
+            self.run_install()
+        self.assertEqual(self.pin(), None)
+
+
 class Acknowledge(unittest.TestCase):
     def setUp(self):
         self.home = self.enterContext(tempfile.TemporaryDirectory())
@@ -176,6 +199,11 @@ class Acknowledge(unittest.TestCase):
         with open(self.config) as handle:
             self.assertEqual(json.load(handle), {'repository': 'a/b', 'policy_sha256': 'f' * 64})
         self.assertEqual(stat.S_IMODE(os.stat(self.config).st_mode), 0o600)
+
+    def test_a_running_unit_is_asked_to_restart_so_the_worker_reads_the_pin(self):
+        calls = []
+        installer.acknowledge(self.home, 'example', 'f' * 64, out=io.StringIO(), systemctl=lambda *a: calls.append(a) or 0)
+        self.assertEqual(calls, [('try-restart', 'software-factory-publisher.service')])
 
     def test_a_bad_hash_or_an_unknown_project_is_refused(self):
         for project, digest in (('example', 'abc'), ('nobody', 'f' * 64), ('../x', 'f' * 64)):
