@@ -1,0 +1,140 @@
+"""`compare`: the creator filter, the differing final states, the stricter-shadow label and the six replayed classes.
+Fakes and recorded statuses only; no network."""
+import contextlib
+import io
+import unittest
+
+from runner.admission import compare
+from runner.admission.metadata import AdmissionError
+
+OLD, NEW = "example-old[bot]", "example-new[bot]"
+LIVE, SHADOW = "example/merge-admission", "example/merge-admission-shadow"
+CONTEXTS, LOGINS = (LIVE, SHADOW), ((OLD,), (NEW,))
+HEAD, OTHER = "a" * 40, "b" * 40
+
+
+def status(state, login, context=LIVE):
+    return {"context": context, "state": state, "creator": {"login": login}}
+
+
+class Reader:
+    def __init__(self, heads, statuses, runs=()):
+        self.heads, self.statuses, self.runs = heads, statuses, list(runs)
+
+    def pages(self, path):
+        if path.startswith("/pulls"):
+            return [{"head": {"sha": sha}} for sha in self.heads]
+        return list(self.statuses.get(path.rsplit("/", 1)[1], []))
+
+    def check_runs(self, sha, page):
+        return self.runs if page == 1 else []
+
+
+def run(heads, statuses, runs=()):
+    return compare.compare(Reader(heads, statuses, runs), "next", CONTEXTS, LOGINS, ("Build", "Test"))
+
+
+def check(name, conclusion="success", sha=HEAD):
+    return {"name": name, "status": "completed", "conclusion": conclusion, "head_sha": sha}
+
+
+class CreatorFilter(unittest.TestCase):
+    def test_another_creator_is_ignored(self):
+        self.assertEqual(compare.final_state([status("success", "someone-else")], LIVE, (OLD,)), "none")
+
+    def test_lookalike_logins_are_ignored(self):
+        for login in (OLD + "x", OLD.upper(), " " + OLD, "x" + OLD, OLD[:-5], ""):
+            with self.subTest(login=login):
+                self.assertEqual(compare.final_state([status("success", login)], LIVE, (OLD,)), "none")
+
+    def test_the_newest_status_of_the_publisher_wins_past_others(self):
+        statuses = [status("success", "someone-else"), status("failure", OLD), status("success", OLD)]
+        self.assertEqual(compare.final_state(statuses, LIVE, (OLD,)), "failure")
+
+    def test_the_other_context_is_ignored(self):
+        self.assertEqual(compare.final_state([status("success", OLD, SHADOW)], LIVE, (OLD,)), "none")
+
+    def test_a_shadow_status_forged_by_the_old_app_does_not_count_for_shadow(self):
+        rows = run([HEAD], {HEAD: [status("success", OLD), status("success", OLD, SHADOW)]})
+        self.assertEqual(rows, [compare.Difference(HEAD, "success", "none", "unexplained")])
+
+
+class Differences(unittest.TestCase):
+    def test_a_differing_final_state_is_listed_and_equal_ones_are_not(self):
+        statuses = {HEAD: [status("success", OLD), status("failure", NEW, SHADOW)],
+                    OTHER: [status("success", OLD), status("success", NEW, SHADOW)]}
+        self.assertEqual(run([HEAD, OTHER], statuses, [check("Build"), check("Test")]),
+                         [compare.Difference(HEAD, "success", "failure", "unexplained")])
+
+    def test_a_head_neither_publisher_reported_is_skipped(self):
+        self.assertEqual(run([HEAD], {}), [])
+
+
+class Stricter(unittest.TestCase):
+    statuses = {HEAD: [status("success", OLD), status("pending", NEW, SHADOW)]}
+
+    def test_a_stricter_shadow_is_labelled(self):
+        rows = run([HEAD], self.statuses, [check("Build"), check("Test", "failure")])
+        self.assertEqual(rows, [compare.Difference(HEAD, "success", "pending", compare.STRICTER)])
+
+    def test_a_missing_required_check_also_explains_it(self):
+        self.assertEqual(run([HEAD], self.statuses, [check("Build")])[0].label, compare.STRICTER)
+
+    def test_a_shadow_not_success_with_every_check_green_is_unexplained(self):
+        self.assertEqual(run([HEAD], self.statuses, [check("Build"), check("Test")])[0].label, "unexplained")
+
+    def test_a_stricter_old_is_not_labelled(self):
+        statuses = {HEAD: [status("pending", OLD), status("success", NEW, SHADOW)]}
+        rows = run([HEAD], statuses, [check("Build"), check("Test", "failure")])
+        self.assertEqual(rows, [compare.Difference(HEAD, "pending", "success", "unexplained")])
+
+
+class Replay(unittest.TestCase):
+    def case(self, kind, shadow="failure"):
+        return {"class": kind, "head": HEAD, "old": [status("failure", OLD)], "shadow": [status(shadow, NEW, SHADOW)]}
+
+    def test_each_of_the_six_negative_classes_replays_clean(self):
+        cases = [self.case(kind) for kind in compare.NEGATIVE_CLASSES]
+        self.assertEqual(compare.replay(cases, CONTEXTS, LOGINS)[1:], (False, []))
+
+    def test_every_class_is_named(self):
+        self.assertEqual(compare.NEGATIVE_CLASSES, ("stale-head", "bad-signature", "expired-review", "missing-evidence",
+                                                    "drift", "protected-path"))
+
+    def test_a_negative_that_shadow_admits_fails_each_class(self):
+        for kind in compare.NEGATIVE_CLASSES:
+            with self.subTest(kind=kind):
+                self.assertTrue(compare.replay([self.case(kind, "success")], CONTEXTS, LOGINS)[1])
+
+    def test_an_admission_by_another_creator_is_not_shadow_admitting(self):
+        case = self.case("drift")
+        case["shadow"] = [status("success", "someone-else", SHADOW)]
+        self.assertFalse(compare.replay([case], CONTEXTS, LOGINS)[1])
+
+    def test_an_unknown_class_fails_and_missing_classes_are_listed(self):
+        lines, failed, uncovered = compare.replay([self.case("drift"), self.case("novel")], CONTEXTS, LOGINS)
+        self.assertEqual((failed, "novel" in lines[1]), (True, True))
+        self.assertEqual(uncovered, [kind for kind in compare.NEGATIVE_CLASSES if kind != "drift"])
+
+
+class Reporting(unittest.TestCase):
+    def test_an_unexplained_difference_exits_one_and_an_explained_one_zero(self):
+        self.assertEqual(compare.report([compare.Difference(HEAD, "a", "b", "unexplained")])[1], 1)
+        self.assertEqual(compare.report([compare.Difference(HEAD, "success", "pending", compare.STRICTER)])[1], 0)
+
+    def test_logins_must_exist_and_not_overlap(self):
+        values = {"checks": {"admission_bot_logins": [OLD]}}
+        self.assertEqual(compare.logins_of(values, {"bot_login": NEW}), ((OLD,), (NEW,)))
+        for values, config in (({"checks": {}}, {"bot_login": NEW}), (values, {}), (values, {"bot_login": OLD})):
+            with self.subTest(config=config), self.assertRaises(AdmissionError):
+                compare.logins_of(values, config)
+
+    def test_a_refused_project_exits_two_and_prints_nothing_to_stdout(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = compare.main(["--project", "x", "--home", "/nonexistent-home"], cwd="/nonexistent")
+        self.assertEqual((code, out.getvalue()), (2, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
