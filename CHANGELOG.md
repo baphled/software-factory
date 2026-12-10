@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.14.0](https://github.com/baphled/software-factory/compare/v1.13.0...v1.14.0) (2026-12-10)
+
+### Features
+
+* **profile:** give this repository an admission policy ([#78](https://github.com/baphled/software-factory/issues/78)) ([3909d93](https://github.com/baphled/software-factory/commit/3909d93021e5b23eeaba7eba7b473678058482f4))
+
 ## [1.13.0](https://github.com/baphled/software-factory/compare/v1.12.0...v1.13.0) (2026-12-10)
 
 ### Features
