@@ -1,5 +1,14 @@
 # Software Factory Changelog
 
+## [1.13.0](https://github.com/baphled/software-factory/compare/v1.12.0...v1.13.0) (2026-12-10)
+
+### Features
+
+* **checks:** add a generic pre-push reconcile gate helper ([#74](https://github.com/baphled/software-factory/issues/74)) ([67b5b50](https://github.com/baphled/software-factory/commit/67b5b50ff6a11ba2176298c3dc8d7179f18def49))
+* **checks:** add the icm gate ([#76](https://github.com/baphled/software-factory/issues/76)) ([52213a4](https://github.com/baphled/software-factory/commit/52213a4cb5efc675169ddc8debbc8cdc248a1a11))
+* **factory:** run the icm gate on the factory's own tree ([#77](https://github.com/baphled/software-factory/issues/77)) ([ed775f5](https://github.com/baphled/software-factory/commit/ed775f5fe0f0bc94548c8a108f89ee9029c0d965))
+* **pipeline:** enforce the pull request template with pr_body.py ([#75](https://github.com/baphled/software-factory/issues/75)) ([0b22079](https://github.com/baphled/software-factory/commit/0b22079caf06494bfcb3c8c289bcd7d9fa8e2aaa))
+
 ## [1.12.0](https://github.com/baphled/software-factory/compare/v1.11.0...v1.12.0) (2026-12-10)
 
 ### Features
