@@ -1,7 +1,7 @@
 #!/bin/bash
 # open-pr.sh KEY WORKTREE TITLE BUDGET_MINUTES [AGENT] : open the PR for a pushed branch and start a scoped,
 # time-boxed review. Refuses to start a review unless the branch is pushed at the worktree's HEAD and the PR exists.
-# Needs KEY-body.md and KEY-task.txt in the profile's paths.work. Writes KEY.sid, KEY.num, KEY.patch, KEY-review.txt,
+# Needs KEY-body.md (it must follow the pull request template: checks/pr_body.py, else no PR is opened) and KEY-task.txt in the profile's paths.work. Writes KEY.sid, KEY.num, KEY.patch, KEY-review.txt,
 # KEY-review.out there, and KEY-bot.txt (the bot reviewer's comments). BOT_WAIT is the seconds to wait for the bot
 # (default 120); the old name COPILOT_WAIT still reads when BOT_WAIT is unset or empty.
 # The project is the worktree's profile (profile.sh, profile.py): its repository and bot reviewer (asked about the
@@ -18,7 +18,10 @@ L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this PR's files
 cd "$WT"; BR=$(git branch --show-current); H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
 [ "$(git ls-remote "$FACTORY_REPOSITORY_REMOTE" "refs/heads/$BR" | cut -f1)" = "$H" ] || { echo "branch $BR is not pushed at $H: no review started"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "worktree is dirty: no review started"; exit 1; }
-gh pr view --json number >/dev/null 2>&1 || gh pr create --base "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" --head "$BR" --title "$TITLE" --body-file "$W/$K-body.md" | tail -1
+if ! gh pr view --json number >/dev/null 2>&1; then
+  python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/pr_body.py" --file "$W/$K-body.md" >/dev/null || { echo "the body does not follow the pull request template: no PR opened"; exit 1; }
+  gh pr create --base "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" --head "$BR" --title "$TITLE" --body-file "$W/$K-body.md" | tail -1
+fi
 N=$(gh pr view --json number --jq .number); [ -n "$N" ] || { echo "no PR: no review started"; exit 1; }
 git diff "$B" "$H" > "$W/$K.patch"
 CP="$W/$K-bot.txt"; GH_REPO=$FACTORY_REPOSITORY_SLUG BOT_REVIEWER=$FACTORY_REVIEW_BOT_REVIEWER "$L/bot_comments.sh" "$N" "$H" "${BOT_WAIT:-${COPILOT_WAIT:-120}}" > "$CP" 2>&1 || true

@@ -277,6 +277,7 @@ class Calls:
         self.helpers = {name for name in linked if name.endswith('.py')}
         self.signer_path = self.short(os.path.join(harness.tool, 'signers', 'attest.py'))
         self.loader = self.short(os.path.join(harness.tool, 'pipeline', 'profile.py'))  # as the scripts call it
+        self.pr_body = self.short(os.path.join(harness.tool, 'pipeline', 'checks', 'pr_body.py'))  # open-pr.sh's own check
         self.entries = [(('gate', index), gate['phase'], gate['argv'], gate['timeout'])
                          for index, gate in enumerate(profile['gates'])]
         self.entries += [(('command', name), None, command['argv'], 0)
@@ -342,7 +343,7 @@ class Calls:
             return  # uuid7, the JSON parses of next_red.sh, the agent file parse of pi-review.sh
         script = next((word for word in args if word.endswith('.py')), '')
         folder, name = os.path.split(script)
-        if (folder == self.links and name in self.helpers) or script == self.loader:
+        if (folder == self.links and name in self.helpers) or script in (self.loader, self.pr_body):
             return
         if script == self.signer_path:
             return self.signer_call(args)
@@ -546,7 +547,7 @@ class DeliveryTest(Case):
         h = cls.h
         cls.step('precheck', 'precheck.sh', 0, ('precheck',), h.wt, h.next_sha)
         cls.step('ship', 'ship.sh', 0, SHIP_PHASES, h.wt, SLUG, h.message, 'Pi')
-        for name, text in (('fx-body.md', '# Fixture PR\n\nThe body.\n'), ('fx-task.txt', TASK)):
+        for name, text in (('fx-body.md', '## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n'), ('fx-task.txt', TASK)):
             h._write(os.path.relpath(os.path.join(h.pipeline, name), h.home), text)
         cls.step('open-pr', 'open-pr.sh', 0, (), 'fx', h.wt, TITLE, '20', GH_COPILOT_REVIEWS='1', GH_PR_CREATE='1')
         cls.step('wait-merge', 'wait-merge.sh', 4, (), h.wt, '7', WAIT_MERGE_ITERS='1',

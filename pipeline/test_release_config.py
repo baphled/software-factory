@@ -162,7 +162,7 @@ class WorkflowTest(unittest.TestCase):
                 self.assertIsNotNone(pinned, (name, line))
 
     def test_a_pull_request_to_next_and_a_push_to_next_run_the_tests_and_only_a_push_to_main_releases(self):
-        self.assertEqual(trigger(workflow('ci.yml')), {'pull_request': {'branches': ['next']}})
+        self.assertEqual(trigger(workflow('ci.yml')), {'pull_request': {'branches': ['next'], 'types': ['opened', 'edited', 'synchronize', 'reopened']}})
         self.assertEqual(trigger(workflow('ci-next.yml')), {'push': {'branches': ['next']}})
         release = trigger(workflow('release.yml'))
         self.assertEqual(release, {'push': {'branches': ['main']}})
@@ -833,7 +833,7 @@ class ProfileTest(unittest.TestCase):
                           repository['remote']), ('baphled/software-factory', 'next', 'main', 'origin'))
         checks = profile['checks']
         self.assertEqual((checks['workflow'], checks['red_job_prefix']), ('.github/workflows/ci-next.yml', 'Test ('))
-        self.assertEqual(set(checks['required']), job_names(workflow('ci.yml')))  # the checks that gate a merge
+        self.assertEqual(set(checks['required']), job_names(workflow('ci.yml')) - {'PR body'})  # the checks that gate a merge; the body check shows red, and `land-pr.sh` waits on it
         self.assertEqual(job_names(workflow('ci-next.yml')), set(checks['required']))  # the jobs a red next has
         for name in checks['required']:
             self.assertTrue(name.startswith(checks['red_job_prefix']), name)

@@ -7,7 +7,7 @@ reviewer needs in one prompt file. Command: `pipeline/open-pr.sh KEY WORKTREE TI
 - Arguments: KEY, the prefix of this pull request's files in `paths.work` (`W`); the worktree, clean and pushed
   at its HEAD (after stage 02); the title; the budget in minutes; AGENT, a definition under
   `~/.pi/agent/agents/` (default `review.default_agent`).
-- Files in `W`: `$W/$K-body.md`, the pull request's body, written by hand (stage 05 appends its trailer);
+- Files in `W`: `$W/$K-body.md`, the pull request's body, written by hand to the pull request template (`templates/body.md`; stage 05 appends its trailer); `pipeline/checks/pr_body.py` refuses a body without every heading and its text, and no pull request is opened;
   `$W/$K-task.txt`, what the reviewer is to check.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`,
   `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (the branch the pull request targets, the remote the push is
@@ -26,7 +26,7 @@ pull requests' files, `.factory`.
 
 ## Process
 1. Loads the profile; refuses unless the branch is pushed at `HEAD` and the tree is clean (exit 1, no review).
-2. `gh pr create --base <integration branch> --body-file $W/$K-body.md` when there is no pull request yet; `N` is
+2. `pipeline/checks/pr_body.py --file $W/$K-body.md` then `gh pr create --base <integration branch> --body-file $W/$K-body.md` when there is no pull request yet; `N` is
    its number.
 3. The diff `$W/$K.patch`; the bot reviewer's comments `$W/$K-bot.txt` (`bot_comments.sh`).
 4. Builds the prompt `$W/$K-review.txt`: the profile's texts, a scope line, the task file, the bot's comments.

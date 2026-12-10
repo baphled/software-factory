@@ -55,6 +55,7 @@
 !.github/
 !.github/workflows/
 !.github/workflows/*.yml
+!.github/pull_request_template.md
 __pycache__/
 *.pyc
 node_modules/
