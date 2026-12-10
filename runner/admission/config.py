@@ -1,5 +1,6 @@
 """Load private runner configuration; never accept configuration from candidate PRs."""
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -55,6 +56,13 @@ def identifier_errors(value, slug):
         raise AdmissionError('runner configuration is for another repository than the profile names')
 
 
+def bot_login_error(value):
+    """The shadow publisher's login, when set, must be an App account `<slug>[bot]`, never a human's."""
+    if 'bot_login' in value and not (isinstance(value['bot_login'], str)
+                                     and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*\[bot\]', value['bot_login'])):
+        raise AdmissionError('bot_login must look like <app-slug>[bot]')
+
+
 def configuration(path, slug):
     """Validate required credentials/authorities before starting the polling service.
 
@@ -69,6 +77,7 @@ def configuration(path, slug):
             raise AdmissionError('missing runner configuration: ' + name)
     dropbox_source(value)
     identifier_errors(value, slug)
+    bot_login_error(value)
     for name in ('review_public_key', 'execution_public_key'):
         decode_hex(value.get(name), 32, name)
     if value['review_public_key'] == value['execution_public_key']:

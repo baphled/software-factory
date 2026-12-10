@@ -99,3 +99,25 @@ class Configuration(unittest.TestCase):
             for slug in (SLUG, '', None):
                 with self.subTest(slug=slug), self.assertRaisesRegex(AdmissionError, 'another repository'):
                     configuration(path, slug)
+
+
+    def test_bot_login_when_set_must_be_a_bot_account(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / 'key.pem'
+            key.write_bytes(pem(private_key()))
+            key.chmod(0o600)
+            path = root / 'config.json'
+            base = {'repository': SLUG, 'repository_id': 1, 'app_id': APP_ID, 'installation_id': 2,
+                    'github_read_token': 'synthetic', 'dropbox_read_token': 'synthetic', 'private_key_file': str(key),
+                    'review_public_key': 'a' * 64, 'execution_public_key': 'b' * 64}
+            for login, good in (('example-new[bot]', True), ('a human', False), ('human', False), ('[bot]', False),
+                                ('x[bot]x', False), ('', False), (7, False)):
+                path.write_text(json.dumps(dict(base, bot_login=login)))
+                path.chmod(0o600)
+                with self.subTest(login=login):
+                    if good:
+                        self.assertEqual(configuration(path, SLUG)['bot_login'], login)
+                    else:
+                        with self.assertRaisesRegex(AdmissionError, 'bot_login'):
+                            configuration(path, SLUG)
