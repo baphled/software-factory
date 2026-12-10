@@ -352,3 +352,10 @@ argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/metadata.py", "--ref-prefix",
 phase = "ci"
 job = "pr-policy"
 blocking = true
+
+[[gates]]
+name = "icm"                           # CI: the documentation tree (pipeline/checks/icm.py): links, headings, reach
+argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/icm.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "."]
+phase = "ci"
+job = "pr-policy"
+blocking = true

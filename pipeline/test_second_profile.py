@@ -224,7 +224,7 @@ class OpenPrTest(SecondTest):
         self.assertEqual(('test("second-bot";"i")' in asked[0], "copilot" in asked[0]), (True, False), run.pin())
 
     def pushed(self):
-        self.h._write(".cache/example-pipeline/fx-body.md", "# Fixture PR\n\nThe body.\n")
+        self.h._write(".cache/example-pipeline/fx-body.md", "## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n")
         self.h._write(".cache/example-pipeline/fx-task.txt", "Task: review the fixture change.\n")
         self.h.git(self.h.wt, "add", "-A")
         self.h.git(self.h.wt, "commit", "-q", "-m", "fixture: open the PR")

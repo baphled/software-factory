@@ -10,7 +10,9 @@
 
 schema = "factory-profile-v1"
 name = "software-factory"               # the project's short name, for messages
-gates = []                              # no gate: the commands below run alone
+gates = [                               # one gate: the documentation tree's rules, reported until a clean precheck run
+  { name = "icm", argv = ["python3", "-I", "pipeline/checks/icm.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/icm.py", "pipeline/profile.py", "_tools/links.py"], trusted_from = "base" },
+]
 
 [repository]
 slug = "baphled/software-factory"       # owner/name on the forge
@@ -65,6 +67,11 @@ repair_env = "SOFTWARE_FACTORY_REPAIR_NEXT"    # the variable that lets a repair
 repair_note = "next-red-repair.txt"            # under the delivery's folder: the red run it records
 size_budget = 600                              # added lines a pull request may change (deleted lines are free) (size_budget.py)
 size_moved_tests = ["runner/admission/test_*.py"]  # moved test files, which the budget does not count; new tests go in other files
+
+[icm]                                   # the documentation tree's rules (pipeline/checks/icm.py)
+entry = "AGENTS.md"                     # the page every stage page must be reachable from
+stage_globs = ["stages/*.md", "workflow/stages/*.md"]  # the stage pages
+headings = ["## Inputs", "## Process", "## Outputs", "## Check"]  # each stage page holds all four
 
 [services]
 publisher = ""                          # the admission publisher's user unit; empty means none
