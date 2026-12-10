@@ -23,7 +23,7 @@ runtime home.
 | `runner/` | The signer's shared module (`common`), and `runner/admission/`: the publisher's transport, metadata, manifest, review signature, credentials, status and the rules in `runner/admission/reconcile/` (paths, globs, protected set, drift class, disposition, config, target) (project data from the profile, never in code). |
 | `app_manifest_flow.py` | One-off flow that registers the GitHub App. |
 | `.releaserc.json`, `package.json`, `package-lock.json`, `.github/workflows/`, `Makefile`, `VERSION`, `CHANGELOG.md` | The factory's own release: `ci.yml` (pull requests to `next`), `ci-next.yml` (pushes to `next`) and `release.yml` (pushes to `main`, where semantic-release, installed by `npm ci` from the two package files that pin it and lock every package it pulls in, computes the version from conventional commits, pushes its commit with the repository secret `RELEASE_TOKEN` (the workflow's `GITHUB_TOKEN` while that secret is not set) and writes `VERSION` and `CHANGELOG.md`). `make check` runs both test commands; `make release` is the release tool, run by hand from the release worktree (`DRY_RUN=1` only prints, and any other value than empty, 0 or 1 is refused; `make release-restore RECORD=` restores a record's protection, closing a record still pending), and `release_gate.sh` runs the tool after a merge. |
-| `factory.toml` | This repository's own profile. |
+| `factory.toml`, `admission-policy.json` | This repository's own profile, and its admission policy (`[admission] policy`: the evidence type and a plan layout; the project has no plans, so the layout matches nothing yet). `pipeline/test_admission_self.py` builds the gate's rules from both. |
 
 ## The profile
 
