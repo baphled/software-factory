@@ -106,6 +106,14 @@ class Profile:
         return value
 
 
+def require_records(loaded, keys):
+    """Refuse, naming every key of `records` in KEYS the profile leaves empty and the fix; no default is supplied."""
+    missing = ['records.' + key for key in keys if not loaded['records.' + key]]
+    if missing:
+        raise Refusal("the profile names no %s: add them to the project's factory.toml (reviewed on its integration "
+                      "branch) before signing" % ', '.join(missing))
+
+
 # ---- the schema ---------------------------------------------------------------------------------
 
 STR, INT, BOOL = 'str', 'int', 'bool'

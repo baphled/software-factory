@@ -48,6 +48,7 @@ sys.path.insert(0, os.path.join(BASE, "runner"))
 import common  # noqa: E402  (the home and the profile; attest.py has imported it already)
 
 PROFILE = common.PROFILE
+common.require_records("signature_domain", "packet_type")  # plan approval loads a packet and signs: refuse at load
 EVIDENCE, RECORDS = PROFILE["evidence"], PROFILE["records"]
 KEYS = common.KEYS_DIR
 APPROVAL_KEY = os.path.join(KEYS, "plan-approval.pem")
@@ -103,17 +104,18 @@ _RECORDS_PROGRAM = r"""
 import json, sys
 root, verb = sys.argv[1], sys.argv[2]
 sys.path.insert(0, root)
-from scripts.admission_metadata import AdmissionError
-from scripts.reconcile_config import ReconcileError
-from scripts.reconcile_records import load_approval, load_packet
-from scripts.review_signature import verify_signature
+from runner.admission.metadata import AdmissionError
+from runner.admission.reconcile.config import ReconcileError
+from runner.admission.reconcile.records import RecordGrammar, load_approval, load_packet
+from runner.admission.review.signature import verify_signature
+grammar, domain = RecordGrammar.from_values(json.loads(sys.argv[-2])), sys.argv[-1]
 raw = sys.stdin.buffer.read()
 try:
     if verb == "load-packet":
-        result = {"packet": load_packet(raw, json.loads(sys.argv[3]))}
+        result = {"packet": load_packet(raw, json.loads(sys.argv[3]), grammar)}
     elif verb == "check-approval":
-        receipt = load_approval(raw, json.loads(sys.argv[3]))
-        verify_signature(receipt, sys.argv[4])
+        receipt = load_approval(raw, json.loads(sys.argv[3]), grammar)
+        verify_signature(receipt, sys.argv[4], domain)
         result = {"key_id": receipt["attestation"]["key_id"]}
     else:
         raise ReconcileError("unknown verb " + verb)
@@ -330,8 +332,11 @@ def records(root, verb, raw, *args):
     """
     if command_path():
         return command_records(root, verb, raw, *args)
-    run = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", _RECORDS_PROGRAM, root, verb, *args],
+    values = {"records": {k: RECORDS[k] for k in ("packet_type", "plan_approval_type")},
+              "evidence": {k: EVIDENCE[k] for k in ("ref_prefix", "plans", "attempts")}}
+    run = subprocess.run(  # the factory's own admission code is the only import root, never the checkout
+        [sys.executable, "-I", "-B", "-c", _RECORDS_PROGRAM, common.BASE, verb, *args, json.dumps(values),
+         RECORDS["signature_domain"]],
         input=raw, capture_output=True, cwd=root, check=False)
     if run.returncode != 0:
         raise SystemExit("refused by {0}: {1}".format(

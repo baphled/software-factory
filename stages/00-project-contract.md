@@ -68,7 +68,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` | optional | a `KEY=VALUE` budgets file; the keys' common prefix (`PREFIX_LINES`, `PREFIX_FILES`, each with a `_<TYPE>` override); `type=branchprefix` words | `gates.py` (the gate runs `pipeline/checks/budget.py` and `pipeline/checks/size.py`) |
 | `checks.real_failure`, `checks.infrastructure` | required | two regexes (`grep -aP`) | `wait-merge.sh` |
 | `checks.admission_bot_logins` | optional | GitHub logins (a `[bot]` suffix allowed) whose status counts as the publisher's; left out means none, set and empty is refused; never derived (the CI token cannot look an App up) | none yet (`profile.py` validates) |
-| `checks.size_budget`, `checks.size_moved_tests` | optional | the most lines (added plus deleted) a pull request may change, 0 for no budget; path patterns (`fnmatch`, `*` crosses `/`) of moved test files, which the budget does not count | `pipeline/checks/size_budget.py` |
+| `checks.size_budget`, `checks.size_moved_tests` | optional | the most added lines a pull request may change (deleted lines are free), 0 for no budget; path patterns (`fnmatch`, `*` crosses `/`) of moved test files, which the budget does not count | `pipeline/checks/size_budget.py` |
 | `admission.policy` | optional | a policy file in the repository (relative, plain names, no `.git`, no glob); empty means none. Setting it makes the loader refuse an empty `checks.required` and a derived shadow context (`checks.admission_context` plus `-shadow`) that equals the live context, `checks.admission_result` or a required check | none yet (`profile.py` validates) |
 | `admission.gate_cache` | optional | an absolute folder (`~` expanded) for the reconcile gate's cache; empty means a per-project folder under the user's cache. Never under the publisher's service home: hooks run the gate and agents are denied that home | none yet (`profile.py` validates) |
 | `services.publisher` | required | the publisher's user unit; empty means none | `wait-merge.sh` |
@@ -89,7 +89,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `review.review_timeout` | required | seconds a review session may run (`pi-review.sh`: when `REVIEW_TIMEOUT` is not set) | `open-pr.sh`, `pi-review.sh` |
 | `review.rebase_agent`, `review.rebase_timeout` | required | the rebase confirmation's agent (`REVIEW_AGENT` wins); seconds | `rebase-confirm.sh` |
 | `review.bot_reviewer` | required | a login matched without case, empty for none; `open-pr.sh` hands it to `bot_comments.sh` as `BOT_REVIEWER` | `open-pr.sh` |
-| `source.modules` | required | project modules the embedded fallback imports; used only while no command below is named | `signers/plan_approval.py` |
+| `source.modules` | required | project files the checkout must hold for the embedded fallback; used only while no command below is named | `signers/plan_approval.py` |
 | `source.packet_ids`, `source.load_packet`, `source.check_approval` | optional | argv lists, all three or none, empty by default: a `.py` file of the source checkout (relative, no `.` or `..`) then fixed arguments; run `-I -B`, 60 s, shapes in [00 plan approval](00-plan-approval.md) | `signers/plan_approval.py` |
 | `source.worktree` | required | an absolute checkout path, exported as `FACTORY_SOURCE_WORKTREE` | `signers/attest.py`, `signers/plan_approval.py` (the variable names the checkout the signer imports, else `trusted-src/`) |
 | `docs.columns`, `docs.citation`, `docs.pr_number` | required | width; two regexes | `docs_precheck.py` |
@@ -147,7 +147,7 @@ so a change under review cannot loosen the rules that judge it. Each check's hea
 | `pipeline/checks/branch.py` | the whole branch name (`--branch NAME` or `--current`) against one regex | `checks.branch_pattern` |
 | `pipeline/checks/budget.py` | selects the line or path budget (`--files`) for the title's change kind, the branch prefix agreeing | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` |
 | `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
-| `pipeline/checks/size_budget.py` | adds the added and deleted lines of `--base`..`--head` (a rename as both) and compares them with the profile's own budget, read from the base commit; a path matching `checks.size_moved_tests` is not counted, a new test is; no budget, a binary file or a base that is no ancestor is exit 1; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/size_budget.py --base $FACTORY_BASE_SHA --head HEAD` | `checks.size_budget`, `checks.size_moved_tests` |
+| `pipeline/checks/size_budget.py` | adds the added lines of `--base`..`--head` (deleted lines are free; a rename counts as its additions) and compares them with the profile's own budget, read from the base commit; a path matching `checks.size_moved_tests` is not counted, a new test is; no budget, a binary file or a base that is no ancestor is exit 1; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/size_budget.py --base $FACTORY_BASE_SHA --head HEAD` | `checks.size_budget`, `checks.size_moved_tests` |
 | `pipeline/checks/scan_compare.py` | two scanner reports of the same scan, the base's and the head's (gosec JSON, with an optional SARIF run as a cross-check): a finding the head has beyond the base's count is new; none is waived | the project's scanner argv (below) |
 | `pipeline/checks/metadata.py` | no run record in a blob (`--changed --base B`, `--staged`, `--tree-root`), one neutral reference per commit message (`--message-file`); also `--receipt`, `--external-record`, `--prepare-message` | `evidence.ref_prefix`, `evidence.attempts` (`$FACTORY_EVIDENCE_REF_PREFIX`, `$FACTORY_EVIDENCE_ATTEMPTS`); `records.project_metadata_type` and `evidence.required_reads` for the record modes |
 
@@ -264,12 +264,10 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   (`precheck.sh` links nothing in). What is left, each cite followed by the literal it holds:
   - `install.sh:109` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
     name, which `test_layout` allows and nothing else names.
-- F2, the plan approval still has an embedded fallback that imports the project's own modules:
-  `signers/plan_approval.py:106` (`scripts.admission_metadata`), `signers/plan_approval.py:107`
-  (`scripts.reconcile_config`), `signers/plan_approval.py:108` (`scripts.reconcile_records`) and
-  `signers/plan_approval.py:109` (`scripts.review_signature`) import the project's modules, so a project that has
-  not named the three commands must carry those module names. `source.modules` names the ones the checkout must hold
-  on that path; the imports are literals. The stage page is [00 plan approval](00-plan-approval.md); the fallback goes
-  once the project names its commands.
+- F2, closed for the imports (job 9): the plan approval's embedded fallback and the signer import the factory's own
+  `runner.admission` modules, not the project's `scripts.*`, with `records.signature_domain` and `records.packet_type`
+  from the profile (a project that signs must set both). `source.modules` still names the files the checkout must
+  hold on that path, and the fallback goes once the project names its three commands. The stage page is
+  [00 plan approval](00-plan-approval.md).
 
 Do NOT load: the scripts to learn a key (this table says who reads it), `.factory`, another project's profile.

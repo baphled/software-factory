@@ -106,7 +106,16 @@ def in_a_repository(folder):
         return False
 
 
+def require_records(*keys):
+    """Stop, before any signing work, when the profile leaves a records key the program needs empty."""
+    try:
+        profile.require_records(PROFILE, keys)
+    except profile.Refusal as error:
+        raise SystemExit("profile: %s" % error) from None
+
+
 PROJECT_HOME, PROFILE = project_profile()
+require_records("signature_domain")  # every signer signs or verifies under it; refused before the source is fetched
 PINNED_SRC = os.path.join(PROJECT_HOME, "trusted-src")  # the trusted source's worktree
 KEYS_DIR = PROFILE.keys  # the profile's paths.keys, else <home>/keys: the loader resolved and checked it
 STATE_DIR = os.path.join(PROJECT_HOME, "state")
@@ -220,13 +229,12 @@ SOURCE_COMMIT = update_trusted_source(PINNED_SRC)
 # Nothing imported from the trusted source may write bytecode into it: the worktree must be clean for the next run,
 # whatever the project's own .gitignore says.
 sys.dont_write_bytecode = True
-sys.path.insert(0, PINNED_SRC)
+sys.path.insert(0, BASE)  # the factory's own runner.admission, never the project's scripts.*
 
 
 def strict_json(content):
     """Decode unambiguous JSON without duplicate keys or non-finite numbers."""
-    sys.path.insert(0, PINNED_SRC)
-    import scripts.admission_transport as transport
+    import runner.admission.transport as transport
     return transport.strict_json(content)
 
 
@@ -258,8 +266,8 @@ class LocalEvidence:
     def __init__(self, root, sys_path_first=None):
         if sys_path_first:
             sys.path.insert(0, sys_path_first)
-        from scripts.admission_transport import strict_json as strict
-        from scripts.admission_metadata import AdmissionError
+        from runner.admission.transport import strict_json as strict
+        from runner.admission.metadata import AdmissionError
         self._strict, self._error, self.root = strict, AdmissionError, os.path.abspath(root)
         self.tree = os.path.join(self.root, TREE)
 

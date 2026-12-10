@@ -33,9 +33,9 @@ import test_attest_plan_approval as spec  # noqa: E402  (the signer fixture; the
 import attest  # noqa: E402
 import plan_approval as pa  # noqa: E402
 import profile  # noqa: E402  (the loader, on the path through runner/common.py)
-from scripts import review_signature  # noqa: E402
-from scripts.admission_metadata import AdmissionError  # noqa: E402
-from scripts.review_signature import verify_signature  # noqa: E402
+from runner.admission.review import signature as review_signature  # noqa: E402  (the factory's own)
+from runner.admission.metadata import AdmissionError  # noqa: E402
+verify_signature = spec.verify_signature
 
 TOOL = spec.BASE
 SLUG = spec.IMPORT_VALUES["repository"]["slug"]
@@ -169,6 +169,8 @@ class SignerHomeTest(unittest.TestCase):
             shutil.copy(os.path.join(TOOL, name), target)
             if name.endswith(".sh"):
                 os.chmod(target, mode(target) | stat.S_IXUSR)
+        shutil.copytree(os.path.join(TOOL, "runner", "admission"), os.path.join(self.tool, "runner", "admission"),
+                        ignore=shutil.ignore_patterns("test_*", "__pycache__"))  # the factory's own code the signer imports
         # A repository of its own, as the live checkout is: install.sh refuses to run from a folder git cannot answer for.
         subprocess.run(["git", "-C", self.tool, "init", "-q"], env=git_env(self.user_home), check=True, capture_output=True)
         self.decoys = {}
@@ -303,6 +305,43 @@ class SignerHomeTest(unittest.TestCase):
                          "review (profile.py template prints a starting file)\n" % head)
         self.assertEqual(os.path.exists(self.review_out), False)
         self.assertTrue(public)  # the keys were in place: the profile, not a key, is what was missing
+
+    def commit_profile_without(self, *keys):
+        """The project's next commit blanks these `records` keys; the home is installed at that commit and filled."""
+        self.copy_tool(decoys=False)
+        text = self.text
+        for key in keys:
+            text = spec.fixture.set_key(text, "records", key, "")
+        write(os.path.join(self.project, "factory.toml"), text.encode())
+        self.git(self.project, "add", "-A")
+        self.git(self.project, "commit", "-q", "-m", "blank records")
+        head = subprocess.run(["git", "-C", self.project, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              env=git_env(self.user_home), check=True).stdout.strip()
+        self.move_runtime_files_in(self.install_home(ref=head))
+
+    def assert_refused_at_load(self, run, *keys):
+        """Exit 1, nothing on stdout, one message naming each missing key and the fix; no record, no key read."""
+        self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+        self.assertEqual(run.stderr, "profile: the profile names no %s: add them to the project's factory.toml "
+                         "(reviewed on its integration branch) before signing\n"
+                         % ", ".join("records." + key for key in keys))
+        self.assertEqual(os.path.exists(self.review_out), False)
+
+    def test_a_profile_with_no_signature_domain_is_refused_at_load_naming_the_key_and_the_fix(self):
+        self.commit_profile_without("signature_domain")
+        self.assert_refused_at_load(self.signer(*self.review_args()), "signature_domain")
+
+    def test_plan_approval_with_neither_key_is_refused_at_load_naming_the_domain_the_common_load_checks_first(self):
+        self.commit_profile_without("signature_domain", "packet_type")
+        run = subprocess.run([sys.executable, "-B", "-c", "import plan_approval"], cwd=self.project, env=self.env(),
+                             capture_output=True, text=True, timeout=120)
+        self.assert_refused_at_load(run, "signature_domain")
+
+    def test_plan_approval_with_no_packet_type_is_refused_at_load_naming_that_key(self):
+        self.commit_profile_without("packet_type")
+        run = subprocess.run([sys.executable, "-B", "-c", "import plan_approval"], cwd=self.project, env=self.env(),
+                             capture_output=True, text=True, timeout=120)
+        self.assert_refused_at_load(run, "packet_type")
 
     def test_a_plain_checkout_whose_branch_tracks_the_home_is_refused(self):
         """A branch that tracks .factory/ could, once checked out, replace the home's files: the loader's check refuses it."""
@@ -637,9 +676,8 @@ class ImportHomeTest(unittest.TestCase):
         self.assertTrue(all(path.startswith(evidence["root"] + os.sep)
                             for path in (common.ATTEMPTS, pa.PLANS_DIR, pa.VALIDATOR, pa.PLAN_INDEX)))
 
-    def test_the_modules_the_signer_imports_came_from_the_homes_trusted_src(self):
-        home = spec.IMPORT_HOME
-        self.assertEqual(review_signature.__file__, os.path.join(home, "trusted-src", "scripts", "review_signature.py"))
+    def test_the_signature_module_is_the_factorys_own_not_the_projects_trusted_src(self):
+        self.assertEqual(review_signature.__file__, os.path.join(TOOL, "runner", "admission", "review", "signature.py"))
         self.assertEqual(attest.common.__file__, os.path.join(TOOL, "runner", "common.py"))
         self.assertEqual(profile.__file__, os.path.join(TOOL, "pipeline", "profile.py"))
         self.assertNotIn(spec.TRUSTED_SRC, sys.path)  # the live copy is read to make the home, never imported
