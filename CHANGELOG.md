@@ -1,5 +1,35 @@
 # Software Factory Changelog
 
+## [1.9.0](https://github.com/baphled/software-factory/compare/v1.8.0...v1.9.0) (2026-12-10)
+
+### Features
+
+* **publisher:** compare, the old and shadow publishers' final states per head (job 8d) ([#62](https://github.com/baphled/software-factory/issues/62)) ([b741d0b](https://github.com/baphled/software-factory/commit/b741d0b98c51c91ddb7c85e057ff1ea8818dbae0))
+* **publisher:** the installer of a hash-checked release copy, and --ack-policy ([#60](https://github.com/baphled/software-factory/issues/60)) ([5c27244](https://github.com/baphled/software-factory/commit/5c272445f8f62b5d6170a2cf5c51a6345a15f996))
+* **publisher:** the publisher's systemd user unit text, software-factory-publisher.service ([#59](https://github.com/baphled/software-factory/issues/59)) ([c0f6f7d](https://github.com/baphled/software-factory/commit/c0f6f7d27be830c3c82d2e087fbc5ba299dc4c22))
+* **runner:** move local evidence, preflight and monitor into the factory: profile-driven read roots and ACTIVE path, bot logins from the profile, offline refuses ([#51](https://github.com/baphled/software-factory/issues/51)) ([a16435d](https://github.com/baphled/software-factory/commit/a16435d3af58b2c70111a0b4b778144201701589))
+* **runner:** move the admission budget, publisher, review checks and config into the factory ([#40](https://github.com/baphled/software-factory/issues/40)) ([846b333](https://github.com/baphled/software-factory/commit/846b333dfabd372be650c34906c77d1b36b489bd))
+* **runner:** move the GitHub and Dropbox adapters and the decision order into the factory: Dropbox unreachable is pending ([#48](https://github.com/baphled/software-factory/issues/48)) ([470d616](https://github.com/baphled/software-factory/commit/470d616903c9f3d4975b319b3c776ceb509b15b5))
+* **runner:** move the local Dropbox reader into the factory: read roots from the profile, no symlink, no traversal ([#47](https://github.com/baphled/software-factory/issues/47)) ([8481b0b](https://github.com/baphled/software-factory/commit/8481b0b762cff5f309cb15ebcf00af1f650dd110))
+* **runner:** move the protected set with a generic minimum, the disposition and the target resolution ([#42](https://github.com/baphled/software-factory/issues/42)) ([acd60bc](https://github.com/baphled/software-factory/commit/acd60bc49b278dc38eba1df7c2e7634a76173b0b))
+* **runner:** move the reconcile gate and wiring into the factory: plan layout from the policy file, cache never under the service home ([#49](https://github.com/baphled/software-factory/issues/49)) ([6c18c40](https://github.com/baphled/software-factory/commit/6c18c4010f8ac7fea1d4569c7dd04dffb874e541))
+* **runner:** move the reconcile path grammar, glob, drift class and config into the factory ([#41](https://github.com/baphled/software-factory/issues/41)) ([8e06f51](https://github.com/baphled/software-factory/commit/8e06f51f07cc520297c66e43e3d2e58bf034cdb9))
+* **runner:** move the reconcile records, signed approval and sealed evidence into the factory ([#43](https://github.com/baphled/software-factory/issues/43)) ([56c46f0](https://github.com/baphled/software-factory/commit/56c46f0cbf167bf3cf2ae8590ff022814458a6a9))
+* **runner:** move the reconcile runner gate into the factory: no pairing check, service-home configuration, imports nothing from the worker ([#52](https://github.com/baphled/software-factory/issues/52)) ([8bb3248](https://github.com/baphled/software-factory/commit/8bb3248cd0cddfd87b74e1b815aa3c8f6f330b3c))
+* **runner:** move the reconcile scope and changed-path checks into the factory ([#46](https://github.com/baphled/software-factory/issues/46)) ([8b63d65](https://github.com/baphled/software-factory/commit/8b63d65b4779a1ecb9c39516d99620d393007af9))
+* **runner:** move the tip fetch into the factory: https only, 120 s, pending on failure, read by commit id ([#44](https://github.com/baphled/software-factory/issues/44)) ([ee7e09b](https://github.com/baphled/software-factory/commit/ee7e09b484243dc1bfc507b2024727cb2a11fe15))
+* **runner:** move the tree modes, changed-file binding, required checks and candidate into the factory ([#45](https://github.com/baphled/software-factory/issues/45)) ([9d354ea](https://github.com/baphled/software-factory/commit/9d354eacc47868f1251dfa0fad4b74f7877a17ff))
+* **runner:** one scan of one project: tip read by commit id, policy pin, per-PR token flow ([#54](https://github.com/baphled/software-factory/issues/54)) ([c20a0e6](https://github.com/baphled/software-factory/commit/c20a0e603d200028c749a66281877c7cd02af18b))
+* **runner:** the GitHub reader keeps the quota and GitHub's clock, tells a rate limit from a permission error ([#53](https://github.com/baphled/software-factory/issues/53)) ([ddf2eea](https://github.com/baphled/software-factory/commit/ddf2eea4edf20630aaf6a241fe8e5b7325e7df17))
+* **runner:** the per-project worker: in-memory publish records, back-off, down and up, health.json ([#55](https://github.com/baphled/software-factory/issues/55)) ([da03bde](https://github.com/baphled/software-factory/commit/da03bde1ebbb43e3aaaf7fb2a2b2357fe9c4a603))
+* **runner:** the supervisor, its heartbeat kill and restart, and the health command ([#56](https://github.com/baphled/software-factory/issues/56)) ([41b0237](https://github.com/baphled/software-factory/commit/41b0237b1bf0671d9e8426377e4aed87c722ba0b))
+
+### Bug Fixes
+
+* **publisher:** ExecStart imports from the release, venv completion marker, real tag-vs-commit spec ([#61](https://github.com/baphled/software-factory/issues/61)) ([b517ed4](https://github.com/baphled/software-factory/commit/b517ed41a6648fe36243f3b7761b25efc7d2b685))
+* **publisher:** replay needs old and shadow in the same state; live tally; bot_login shape (job 8d review) ([#63](https://github.com/baphled/software-factory/issues/63)) ([5ff7616](https://github.com/baphled/software-factory/commit/5ff7616db3722b411943faca26c28ca9c53f99c6))
+* **runner:** supervisor sd_notify (READY, WATCHDOG, STOPPING), branch check at load, -I removed ([#57](https://github.com/baphled/software-factory/issues/57)) ([6b10c38](https://github.com/baphled/software-factory/commit/6b10c386457753efd824a758e241d318fd7915f5))
+
 ## [1.8.0](https://github.com/baphled/software-factory/compare/v1.7.0...v1.8.0) (2026-12-09)
 
 ### Features
