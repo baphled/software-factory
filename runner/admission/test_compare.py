@@ -90,8 +90,33 @@ class Stricter(unittest.TestCase):
 
 
 class Replay(unittest.TestCase):
-    def case(self, kind, shadow="failure"):
-        return {"class": kind, "head": HEAD, "old": [status("failure", OLD)], "shadow": [status(shadow, NEW, SHADOW)]}
+    def case(self, kind, shadow="failure", old="failure"):
+        return {"class": kind, "head": HEAD, "old": [status(old, OLD)], "shadow": [status(shadow, NEW, SHADOW)]}
+
+    def failed(self, kind, **states):
+        return compare.replay([self.case(kind, **states)], CONTEXTS, LOGINS)[1]
+
+    def test_old_and_shadow_must_end_in_the_same_state(self):
+        for old, shadow in (("failure", "pending"), ("failure", "success"), ("success", "failure"),
+                            ("pending", "failure"), ("failure", "none")):
+            with self.subTest(old=old, shadow=shadow):
+                self.assertTrue(self.failed("drift", old=old, shadow=shadow))
+
+    def test_a_difference_is_printed(self):
+        lines = compare.replay([self.case("drift", old="success")], CONTEXTS, LOGINS)[0]
+        self.assertIn("old=success shadow=failure FAIL", lines[0])
+
+    def test_both_silent_does_not_pass(self):
+        case = {"class": "drift", "head": HEAD, "old": [], "shadow": []}
+        self.assertTrue(compare.replay([case], CONTEXTS, LOGINS)[1])
+
+    def test_both_pending_passes_only_where_the_class_is_pending(self):
+        for kind in compare.NEGATIVE_CLASSES:
+            with self.subTest(kind=kind):
+                self.assertEqual(self.failed(kind, old="pending", shadow="pending"), kind not in compare.PENDING_CLASSES)
+
+    def test_both_success_fails(self):
+        self.assertTrue(self.failed("drift", old="success", shadow="success"))
 
     def test_each_of_the_six_negative_classes_replays_clean(self):
         cases = [self.case(kind) for kind in compare.NEGATIVE_CLASSES]
@@ -108,13 +133,45 @@ class Replay(unittest.TestCase):
 
     def test_an_admission_by_another_creator_is_not_shadow_admitting(self):
         case = self.case("drift")
-        case["shadow"] = [status("success", "someone-else", SHADOW)]
+        case["shadow"] = [status("success", "someone-else", SHADOW), status("failure", NEW, SHADOW)]
         self.assertFalse(compare.replay([case], CONTEXTS, LOGINS)[1])
 
     def test_an_unknown_class_fails_and_missing_classes_are_listed(self):
         lines, failed, uncovered = compare.replay([self.case("drift"), self.case("novel")], CONTEXTS, LOGINS)
         self.assertEqual((failed, "novel" in lines[1]), (True, True))
         self.assertEqual(uncovered, [kind for kind in compare.NEGATIVE_CLASSES if kind != "drift"])
+
+
+class Tally(unittest.TestCase):
+    def dated(self, state, login, when, context=LIVE):
+        return dict(status(state, login, context), updated_at=when)
+
+    def test_equal_heads_are_counted_per_state_with_the_window(self):
+        statuses = {
+            HEAD: [self.dated("failure", OLD, "2026-12-02T00:00:00Z"), self.dated("failure", NEW, "2026-12-05T00:00:00Z", SHADOW)],
+            OTHER: [self.dated("success", OLD, "2026-12-01T00:00:00Z"), self.dated("success", NEW, "2026-12-03T00:00:00Z", SHADOW)],
+            "c" * 40: [self.dated("success", OLD, "2026-12-04T00:00:00Z"), self.dated("failure", NEW, "2026-12-04T00:00:00Z", SHADOW)],
+        }
+        tally = compare.Tally()
+        compare.compare(Reader([HEAD, OTHER, "c" * 40], statuses), "next", CONTEXTS, LOGINS, ("Build",), tally)
+        self.assertEqual((tally.heads, dict(tally.equal), tally.first, tally.last),
+                         (3, {"failure": 1, "success": 1}, "2026-12-01T00:00:00Z", "2026-12-05T00:00:00Z"))
+
+    def test_the_summary_names_each_class_the_total_and_the_window(self):
+        tally = compare.Tally()
+        tally.heads, tally.first, tally.last = 4, "A", "B"
+        tally.equal.update(["failure", "failure"])
+        line = tally.summary()
+        for part in ("heads=4", "failure=2", "pending=0", "success=0", "window A .. B"):
+            self.assertIn(part, line)
+
+    def test_a_pr_without_a_head_sha_is_skipped(self):
+        reader = Reader([None], {"None": [status("success", OLD)]})
+        self.assertEqual(compare.compare(reader, "next", CONTEXTS, LOGINS, ("Build",)), [])
+
+    def test_the_report_carries_the_summary(self):
+        tally = compare.Tally()
+        self.assertIn(tally.summary(), compare.report([], tally=tally)[0])
 
 
 class Reporting(unittest.TestCase):

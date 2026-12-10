@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from typing import NamedTuple
 from urllib.parse import quote
 
@@ -22,7 +23,27 @@ from runner.admission.metadata import AdmissionError
 NEGATIVE_CLASSES = ("stale-head", "bad-signature", "expired-review", "missing-evidence", "drift", "protected-path")
 STRICTER = "required-checks-stricter"
 NONE = "none"
+PENDING_CLASSES = ("missing-evidence",)  # classes whose recorded final state is pending, not failure
 LIMIT = 1 << 22
+STATES = ("failure", "pending", "success")
+
+
+class Tally:
+    """Heads seen live, those whose two final states agree (by that state) and the window their statuses cover."""
+
+    def __init__(self):
+        self.heads, self.equal, self.first, self.last = 0, Counter(), None, None
+
+    def window(self, statuses):
+        for status in statuses:
+            when = status.get("updated_at") or status.get("created_at")
+            if isinstance(when, str):
+                self.first = when if self.first is None else min(self.first, when)
+                self.last = when if self.last is None else max(self.last, when)
+
+    def summary(self):
+        counts = " ".join("%s=%d" % (state, self.equal[state]) for state in STATES)
+        return "heads=%d equal: %s window %s .. %s" % (self.heads, counts, self.first or "none", self.last or "none")
 
 
 class Difference(NamedTuple):
@@ -47,16 +68,24 @@ def label(old, shadow, not_green):
     return STRICTER if old == "success" and shadow != "success" and not_green else "unexplained"
 
 
-def compare(reader, branch, contexts, logins, required):
+def compare(reader, branch, contexts, logins, required, tally=None):
     """Every open head of `branch` whose old and shadow final states differ, as `Difference` rows.
-    `contexts` and `logins` are (old, shadow) pairs; `required` the profile's required check names."""
+    `contexts` and `logins` are (old, shadow) pairs; `required` the profile's required check names; a `tally`
+    collects the head count, the equal final states and the time window."""
     names = required_check_names(tuple(required))
     rows = []
     for pr in reader.pages("/pulls?state=open&base=" + quote(branch, safe="")):
         head = (pr.get("head") or {}).get("sha")
+        if not head:
+            continue
         statuses = reader.pages("/statuses/" + str(head))
+        if tally is not None:
+            tally.heads += 1
+            tally.window(statuses)
         old, shadow = (final_state(statuses, context, bots) for context, bots in zip(contexts, logins))
         if old == shadow:
+            if tally is not None and old != NONE:
+                tally.equal[old] += 1
             continue
         if old == "success" and shadow not in ("success", NONE):
             verdicts = collect_check_verdicts(reader, head, names)
@@ -69,13 +98,15 @@ def compare(reader, branch, contexts, logins, required):
 
 def replay(cases, contexts, logins):
     """Run recorded cases `{class, head, old, shadow}` through the creator filter: (lines, failed, uncovered).
-    A case fails when shadow ends `success` for a negative class or the class is not one of the six."""
+    A case passes only when old and shadow ended in the same state: failure, or pending for a pending class.
+    Any difference, a shared success or silence fails and is printed; so does a class not among the six."""
     lines, failed, seen = [], False, set()
     for case in cases:
         kind = case.get("class")
         old, shadow = (final_state(case.get(side) or [], context, bots)
                        for side, context, bots in zip(("old", "shadow"), contexts, logins))
-        bad = kind not in NEGATIVE_CLASSES or shadow == "success"
+        agreed = old == shadow and (old == "failure" or (old == "pending" and kind in PENDING_CLASSES))
+        bad = kind not in NEGATIVE_CLASSES or not agreed
         failed = failed or bad
         seen.add(kind)
         lines.append("replay %s %s old=%s shadow=%s %s" % (kind, case.get("head"), old, shadow, "FAIL" if bad else "ok"))
@@ -93,10 +124,12 @@ def logins_of(values, config):
     return old, (new,)
 
 
-def report(rows, cases=None, contexts=None, logins=None):
+def report(rows, cases=None, contexts=None, logins=None, tally=None):
     """`(lines, exit code)` for the listed differences and, with `cases`, the replay."""
     lines = ["%s old=%s shadow=%s %s" % row for row in rows] or ["no head differs"]
     code = 1 if any(row.label == "unexplained" for row in rows) else 0
+    if tally is not None:
+        lines.append(tally.summary())
     if cases is not None:
         extra, failed, uncovered = replay(cases, contexts, logins)
         lines += extra + ["classes not covered: " + (", ".join(uncovered) or "none")]
@@ -133,8 +166,9 @@ def main(argv, cwd=None, reader=None):
                 cases = json.loads(handle.read(LIMIT))
             if not isinstance(cases, list) or not all(isinstance(case, dict) for case in cases):
                 raise AdmissionError("replay file must be a list of cases")
-        rows = compare(reader, project.branch, contexts, logins, values["checks"]["required"])
-        lines, code = report(rows, cases, contexts, logins)
+        tally = Tally()
+        rows = compare(reader, project.branch, contexts, logins, values["checks"]["required"], tally)
+        lines, code = report(rows, cases, contexts, logins, tally)
     except Exception as error:  # a refusal or an unreadable input: named by its text, exit 2, never a pass
         print("compare refused: %s: %s" % (type(error).__name__, error), file=sys.stderr)
         return 2
