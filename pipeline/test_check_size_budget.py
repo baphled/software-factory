@@ -78,6 +78,13 @@ class SizeBudgetTest(unittest.TestCase):
         self.write('a.txt', 'x\n' * 6)
         self.assertEqual(self.run_check(base).returncode, 1)
 
+    def test_a_moved_test_file_with_deletions_excludes_only_its_added_lines(self):
+        self.write('tests/moved/test_big.py', 'x\n' * 30)
+        base = self.start(budget=100)
+        self.write('tests/moved/test_big.py', 'y\n' * 7)  # 30 deleted (free), 7 added
+        done = self.run_check(base)
+        self.assertEqual((self.numbers(done)['changed'], self.numbers(done)['excluded']), (0, 7))
+
     def test_a_moved_test_file_is_not_counted(self):
         base = self.start(budget=10)
         self.write('tests/moved/test_big.py', 'x = 1\n' * 500)

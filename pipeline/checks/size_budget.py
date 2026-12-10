@@ -40,7 +40,7 @@ def git(worktree, *args):
 
 
 def changed(worktree, base, head):
-    """[(path, added, deleted)] from BASE to HEAD, renames as a deletion and an addition."""
+    """[(path, added, deleted)] from BASE to HEAD, renames as a deletion and an addition (only additions are counted)."""
     rows = []
     for record in filter(None, git(worktree, 'diff', '--numstat', '-z', '--no-renames', base, head).split(b'\0')):
         added, deleted, path = record.decode('utf-8', 'surrogateescape').split('\t', 2)

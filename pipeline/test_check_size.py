@@ -113,6 +113,13 @@ class Committed(Repository):
         os.rename(os.path.join(self.root, 'before.go'), os.path.join(self.root, 'after.go'))
         self.check(0)
 
+    def test_a_replaced_binary_counts_only_its_new_bytes(self):
+        self.write('fixture.bin', b'\0' * 65536)
+        self.settle()
+        self.write('fixture.bin', b'\0\1' * 32768)
+        done = self.measure('--live', base='HEAD')
+        self.assertEqual(json.loads(done.stdout.splitlines()[0])['totals']['changed_bytes'], 65536)
+
     def test_binary_content_counts_by_bytes_at_the_boundary(self):
         self.write('fixture.bin', b'\0' * 131072)
         self.check(0)

@@ -72,7 +72,7 @@ branch_pattern = '^(feature|fix|chore|docs)/[a-z0-9]+(-[a-z0-9]+)*(-[0-9]{8})?$'
 budgets = ".env.ci"                            # optional: EXAMPLE_PR_MAX_LINES[_KIND] and EXAMPLE_PR_MAX_FILES[_KIND]
 budget_prefix = "EXAMPLE_PR_MAX"               # optional: the common prefix of those keys
 change_kinds = "feat=feature fix=fix chore=chore docs=docs"  # optional: title type and the branch prefix it needs
-size_budget = 600                              # optional: added plus deleted lines a pull request may change
+size_budget = 600                              # optional: added lines a pull request may change (deleted lines are free)
 size_moved_tests = ["tests/moved/test_*.py"]   # optional: moved test files, which the budget does not count
 admission_bot_logins = ["example-admission[bot]"]  # optional: logins whose status counts as the publisher's
 
