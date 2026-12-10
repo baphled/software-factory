@@ -84,6 +84,7 @@ gate_cache = "~/.cache/example/gate"           # an absolute folder for the gate
 entry = "AGENTS.md"                            # the page the documentation tree starts from
 stage_globs = ["stages/*.md"]                  # the stage pages, as path patterns
 headings = ["## Inputs", "## Check"]           # the heading lines each stage page holds
+indexes = ["INDEX.md"]                         # optional: index pages that must be Dataview queries, not hand-kept tables
 
 [services]
 publisher = "example-admission.service"  # the admission publisher's user unit

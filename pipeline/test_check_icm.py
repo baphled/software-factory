@@ -315,6 +315,75 @@ class IcmTest(unittest.TestCase):
         self.run_check(add=False)
         self.assertEqual((self.git('status', '--porcelain'), self.git('ls-files', '-s')), before)
 
+    # ---- index pages that must be Dataview queries ------------------------------------------------
+
+    INDEXED = ICM.replace('\n\n', '\nindexes = ["INDEX.md"]\n\n')
+    QUERY = '# Index\n\n```dataview\nTABLE status, file.name, owner AS "Who"\nFROM "stages"\n```\n'
+
+    def with_index(self, index=QUERY, icm=INDEXED):
+        for name in ('01-a', '02-b'):
+            self.write('stages/%s.md' % name, '---\nstatus: ok\nowner: me\n---\n' + STAGE)
+        self.write('AGENTS.md', '# Entry\n\n[context](CONTEXT.md)\n[i](INDEX.md)\n')
+        self.write('INDEX.md', index)
+        self.with_profile(icm)
+
+    def index_problem(self, text):
+        done = self.run_check()
+        return (done.returncode, text in done.stderr, bool(done.stdout.strip()))
+
+    def test_a_dataview_index_passes_and_reports_no_index_problem(self):
+        self.with_index()
+        done = self.run_check()
+        self.assertEqual((done.returncode, json.loads(done.stdout)['index_problems']), (0, []))
+
+    def test_a_tree_without_indexes_has_no_index_key_change(self):
+        self.assertEqual(sorted(json.loads(self.run_check().stdout)), [
+            'broken', 'checked', 'missing_headings', 'pages', 'stage_pages', 'unreachable'])
+
+    def test_a_hand_kept_table_fails(self):
+        self.with_index(self.QUERY + '\n| Plan | Status |\n|---|---|\n')
+        self.assertEqual(self.index_problem('hand-kept table'), (1, True, True))
+
+    def test_a_table_inside_a_fence_is_not_hand_kept(self):
+        self.with_index(self.QUERY + '\n```\n| a | b |\n```\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_an_index_without_a_dataview_block_fails(self):
+        self.with_index('# Index\n\nplans live in stages/\n')
+        self.assertEqual(self.index_problem('no dataview block'), (1, True, True))
+
+    def test_a_query_without_from_fails(self):
+        self.with_index('# Index\n\n```dataview\nTABLE status\n```\n')
+        self.assertEqual(self.index_problem('FROM'), (1, True, True))
+
+    def test_a_from_folder_that_holds_no_tracked_page_fails(self):
+        self.with_index(self.QUERY.replace('"stages"', '"nowhere"'))
+        self.assertEqual(self.index_problem('nowhere'), (1, True, True))
+
+    def test_a_from_folder_outside_the_root_fails(self):
+        self.with_index(self.QUERY.replace('"stages"', '"../stages"'))
+        self.assertEqual(self.index_problem('leaves the root'), (1, True, True))
+
+    def test_a_field_no_page_has_fails(self):
+        self.with_index(self.QUERY.replace('status,', 'status, revision,'))
+        self.assertEqual(self.index_problem('revision'), (1, True, True))
+
+    def test_expressions_and_file_fields_are_not_checked(self):
+        self.with_index(self.QUERY.replace('owner AS "Who"', 'length(rows) AS "n", file.link'))
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_a_block_with_a_different_language_does_not_count(self):
+        self.with_index('# Index\n\n```dataviewjs\nFROM "stages"\n```\n')
+        self.assertEqual(self.index_problem('no dataview block'), (1, True, True))
+
+    def test_indexes_without_the_other_keys_cannot_be_checked(self):
+        self.with_index(icm='[icm]\nindexes = ["INDEX.md"]\n\n')
+        self.assertEqual(self.unusable(self.run_check(), 'icm table'), (1, True, ''))
+
+    def test_an_index_glob_matching_nothing_cannot_be_checked(self):
+        self.with_index(icm=self.INDEXED.replace('INDEX.md', 'NOPE.md'))
+        self.assertEqual(self.unusable(self.run_check(), 'NOPE.md'), (1, True, ''))
+
 
 class FactoryAdoptionTest(unittest.TestCase):
     """The factory's own tree, with its own factory.toml [icm] table and gate, is the model project."""

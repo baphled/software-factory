@@ -948,15 +948,15 @@ class IcmKeysTest(unittest.TestCase):
         return ' '.join(caught.exception.lines)
 
     def test_a_profile_without_the_table_has_empty_values(self):
-        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': ()})
+        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': ()})
 
     def test_an_empty_table_validates(self):
-        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': ()})
+        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': ()})
 
     def test_a_full_table_validates(self):
         got = self.check('entry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\nheadings = ["## Inputs", "### Check"]\n')
         self.assertEqual(got['icm'], {'entry': 'AGENTS.md', 'stage_globs': ('stages/*.md',),
-                                      'headings': ('## Inputs', '### Check')})
+                                      'headings': ('## Inputs', '### Check'), 'indexes': ()})
 
     def test_a_partial_table_is_refused_naming_all_three_keys(self):
         self.assertRegex(self.refused('entry = "AGENTS.md"\n'), r'icm\.entry, icm\.stage_globs and icm\.headings')
@@ -970,6 +970,12 @@ class IcmKeysTest(unittest.TestCase):
             for line in lines:
                 with self.subTest(line=line):
                     self.assertIn(key, self.refused(re.sub(line.split(' =')[0] + ' = .*', lambda _: line, good)))
+
+    def test_indexes_are_optional_and_a_bad_glob_is_refused(self):
+        full = 'entry = "A.md"\nstage_globs = ["s/*.md"]\nheadings = ["## Inputs"]\n'
+        self.assertEqual((self.check(full)['icm']['indexes'], self.check(full + 'indexes = ["INDEX.md"]\n')['icm']['indexes']),
+                         ((), ('INDEX.md',)))
+        self.assertIn('icm.indexes', self.refused(full + 'indexes = ["../x"]\n'))
 
     def test_an_unknown_key_is_refused(self):
         self.assertIn("unknown key 'icm.x'", self.refused('x = 1\n'))
