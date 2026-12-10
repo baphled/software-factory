@@ -122,8 +122,9 @@ REL_OR_EMPTY = 'relpath-or-empty'  # a relative path, or empty for "not set"
 SCALAR = 'name'
 SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH, TRUSTED_FROM = (
     'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each', 'trusted_from')
-DOMAIN, TRAILER, LOGIN, POLICY_PATH, GLOB, SIZE = (
-    'signature domain', 'trailer name', 'login', 'policy path', 'glob path', 'size budget')
+DOMAIN, TRAILER, LOGIN, POLICY_PATH, GLOB, SIZE, HEADING = (
+    'signature domain', 'trailer name', 'login', 'policy path', 'glob path', 'size budget', 'markdown heading')
+HEADING_FORM = re.compile(r'#{1,6} [^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?')
 LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
 MAX_BUDGET = 999999
@@ -170,6 +171,7 @@ SCHEMA = {
                  'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),
                  'read_roots': Opt(List(SUB), ()),
                  'repair_hint': STR, 'read_source': STR},
+    'icm': Opt({'entry': Opt(REL_OR_EMPTY, ''), 'stage_globs': Opt(List(GLOB), ()), 'headings': Opt(List(HEADING), ())}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -318,6 +320,8 @@ def _check(value, kind, key):
         fail('empty, or a relative path of plain names (no .., no .git, no glob or leading dash)')
     if kind == GLOB and not (_relative(value) and not value.startswith('-')):
         fail('a relative path pattern inside the repository (no .., no leading dash)')
+    if kind == HEADING and not HEADING_FORM.fullmatch(value):
+        fail('a markdown heading line: one to six # signs, a space, then text with no edge space')
     if kind == TRUSTED_PATH and not safe_trusted_path(value):
         fail('a relative path of plain names (no .., no .git, no glob or leading dash)')
     return value
@@ -389,6 +393,8 @@ def validate(node, spec, where=''):
         errors += _all_or_none(out['source'])
     if not errors and where == '' and 'gates' in out:
         errors += _gate_rules(out['gates'])
+    if not errors and where == '' and 'icm' in out:
+        errors += _icm_rules(out['icm'])
     if not errors and where == '' and 'admission' in out:
         errors += _admission_rules(out, node)
     if errors:
@@ -403,6 +409,13 @@ def _all_or_none(source):
     """The three work-model commands are set together or not at all: a half-set profile is refused."""
     if 0 < sum(1 for key in COMMAND_KEYS if source[key]) < len(COMMAND_KEYS):
         return ['source.packet_ids, source.load_packet and source.check_approval: set all three or none']
+    return []
+
+
+def _icm_rules(icm):
+    """The three icm keys are set together or not at all; an absent or empty table is valid here (a gate refuses it)."""
+    if 0 < sum(1 for key in ('entry', 'stage_globs', 'headings') if icm[key]) < 3:
+        return ['icm.entry, icm.stage_globs and icm.headings: set all three or none']
     return []
 
 

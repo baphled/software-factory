@@ -931,6 +931,50 @@ echo "$FACTORY_NAME"
         self.assertEqual((result.returncode, result.stdout), (0, 'blank\n'), result.stderr)
 
 
+class IcmKeysTest(unittest.TestCase):
+    """The optional `icm` table: entry, stage_globs and headings are set together, or not at all."""
+
+    def check(self, table):
+        import tomllib
+        data = tomllib.loads(fixture_text())
+        data.pop('icm', None)  # the fixture is a full profile; each spec states the table itself
+        if table is not None:
+            data['icm'] = tomllib.loads(table)
+        return profile.validate(data, profile.SCHEMA)
+
+    def refused(self, table):
+        with self.assertRaises(profile.Bad) as caught:
+            self.check(table)
+        return ' '.join(caught.exception.lines)
+
+    def test_a_profile_without_the_table_has_empty_values(self):
+        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': ()})
+
+    def test_an_empty_table_validates(self):
+        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': ()})
+
+    def test_a_full_table_validates(self):
+        got = self.check('entry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\nheadings = ["## Inputs", "### Check"]\n')
+        self.assertEqual(got['icm'], {'entry': 'AGENTS.md', 'stage_globs': ('stages/*.md',),
+                                      'headings': ('## Inputs', '### Check')})
+
+    def test_a_partial_table_is_refused_naming_all_three_keys(self):
+        self.assertRegex(self.refused('entry = "AGENTS.md"\n'), r'icm\.entry, icm\.stage_globs and icm\.headings')
+
+    def test_each_bad_value_is_refused_naming_its_key(self):
+        good = 'entry = "A.md"\nstage_globs = ["s/*.md"]\nheadings = ["## Inputs"]\n'
+        bad = {'icm.headings': ('headings = ["Inputs"]', 'headings = ["#######  x"]', 'headings = ["##"]'),
+               'icm.stage_globs': ('stage_globs = ["../x"]', 'stage_globs = ["-x"]'),
+               'icm.entry': ('entry = "/etc/x.md"', 'entry = "../x.md"')}
+        for key, lines in bad.items():
+            for line in lines:
+                with self.subTest(line=line):
+                    self.assertIn(key, self.refused(re.sub(line.split(' =')[0] + ' = .*', lambda _: line, good)))
+
+    def test_an_unknown_key_is_refused(self):
+        self.assertIn("unknown key 'icm.x'", self.refused('x = 1\n'))
+
+
 class TrackedTest(unittest.TestCase):
     def test_the_new_files_are_tracked_and_not_ignored(self):
         for path in NEW_FILES:
