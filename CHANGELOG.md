@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.12.0](https://github.com/baphled/software-factory/compare/v1.11.0...v1.12.0) (2026-12-10)
+
+### Features
+
+* **profile:** optional icm table and importable link scan ([#73](https://github.com/baphled/software-factory/issues/73)) ([1dfc82d](https://github.com/baphled/software-factory/commit/1dfc82dd4f37ee56a0b3103be78b09c6ca9eab0d))
+
+### Bug Fixes
+
+* **publisher:** bind the notify socket and evidence roots, restart on --ack-policy, name a policy refusal, add the config tool ([#72](https://github.com/baphled/software-factory/issues/72)) ([080fa49](https://github.com/baphled/software-factory/commit/080fa496e9fb30f4b3af27f5b93baebe9ec55445))
+
 ## [1.11.0](https://github.com/baphled/software-factory/compare/v1.10.0...v1.11.0) (2026-12-10)
 
 ### Features
