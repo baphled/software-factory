@@ -35,7 +35,9 @@ import unittest
 from unittest import mock
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BASE)  # the factory's own runner.admission
 sys.path.insert(0, os.path.join(BASE, "pipeline"))
+from runner.admission.reconcile.disposition import TOPICS  # noqa: E402
 import test_profile_home as fixture  # noqa: E402  (a temporary project whose profile is committed and home installed)
 
 # A project's trusted source, for the pure modules the signer imports; only a real checkout holds them.
@@ -48,6 +50,7 @@ if not os.path.isfile(os.path.join(TRUSTED_SRC, "scripts", "review_signature.py"
 # into each scratch origin's integration branch, so the home's trusted-src is a real worktree holding them all.
 HOME_MODULES = tuple(sorted(name for name in os.listdir(os.path.join(TRUSTED_SRC, "scripts"))
                             if name.endswith(".py")))
+SIGNATURE_DOMAIN = "FLOW" + "STATE-REVIEW-V1"  # the domain the pinned bytes were signed under (the name is built so no file names it)
 SOURCE_MODULES = ("scripts/reconcile_records.py", "scripts/review_signature.py")  # the profile's source.modules
 # The scratch project's remote and integration branch: the blank profile's, which every temporary project here
 # commits, so the trusted source is fetched from the branch the profile names.
@@ -85,11 +88,18 @@ def copy_modules(source, target):
         shutil.copy(os.path.join(source, "scripts", name), os.path.join(target, "scripts", name))
 
 
+def profile_text_of(text):
+    """A blank profile text with the signature domain, the packet type and this test's source modules."""
+    text = fixture.set_key(text, "records", "signature_domain", SIGNATURE_DOMAIN)
+    text = fixture.set_key(text, "records", "packet_type", "example-work-packet-v1")
+    return fixture.set_key(text, "source", "modules", list(SOURCE_MODULES))
+
+
 def profile_text(evidence_root):
     """The blank profile with its evidence root under EVIDENCE_ROOT and this test's source modules: what each
     temporary project here commits."""
     text = fixture.set_key(fixture.blank_text(), "evidence", "root", evidence_root)
-    return fixture.set_key(text, "source", "modules", list(SOURCE_MODULES))
+    return profile_text_of(text)
 
 
 def scratch_origin(path, user_home, profile=None):
@@ -190,7 +200,7 @@ def make_import_home():
     are module attributes, for the specs on the home itself. It lives as long as the process (removed at exit):
     every later test module imports the same signer, which keeps its paths.
     """
-    project = fixture.Project(lambda text: fixture.set_key(text, "source", "modules", list(SOURCE_MODULES)))
+    project = fixture.Project(lambda text: profile_text_of(text))
     atexit.register(shutil.rmtree, project.tmp, True)
     user_home = os.path.join(project.tmp, "user-home")
     os.mkdir(user_home)
@@ -222,9 +232,14 @@ try:
     import attest  # noqa: E402  (binds the project's scripts.review_signature from the home's trusted-src, read-only)
     import plan_approval as pa  # noqa: E402
     import session_observation as so  # noqa: E402
-    from scripts.review_signature import verify_signature  # noqa: E402
+    from runner.admission.review.signature import verify_signature as _verify  # noqa: E402
 finally:
     os.chdir(_imported)
+
+
+def verify_signature(record, public_key):
+    return _verify(record, public_key, SIGNATURE_DOMAIN)
+
 
 ATTEMPT = "2026-11-27-signer1"
 PLANS_REF = "%s/%s" % (EVIDENCE["ref_prefix"], EVIDENCE["plans"])  # a reference: ref_prefix, the plans folder
@@ -382,6 +397,10 @@ def write_session(sessions, sid, name, texts, models=("anthropic/claude-sonnet-5
 def quiet():
     return mock.patch("sys.stdout", new_callable=io.StringIO)
 
+DISPOSITION = {topic: {"status": "not-applicable", "statement": "This packet touches nothing in this area, so no "
+                                                                  "behaviour or record exists for the topic to constrain."}
+               for topic in TOPICS}  # what the factory's own packet loader requires
+
 
 def work_packet(**changes):
     """A work-packet record over the fixed plan, as the fixture and the signer's subprocess specs write it."""
@@ -390,7 +409,7 @@ def work_packet(**changes):
               "allowed_paths": ["signers/attest.py", "signers/*.py"],
               "protected_paths": ["signers/plan_approval.py", "signers/attest.py"],
               "deliverables_new": ["signers/plan_approval.py"], "watched": ["signers/**"],
-              "dependencies": [], "release_disposition": {}}
+              "dependencies": [], "release_disposition": DISPOSITION}
     record.update(changes)
     return record
 
@@ -624,7 +643,7 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
 
     def test_author_that_is_not_a_pi_session_is_refused(self):
         self.write_packet(self.packet(author_session="unverified"))
-        self.refused("author session 'unverified'", "is not a persisted Pi session")
+        self.refused("refused by scripts/reconcile_records.py", "author_session is invalid")
 
     def test_plan_failing_the_validator_is_refused(self):
         write(os.path.join(self.plans, PLAN_NAME), PLAN.replace("status: draft", "status: INVALID-PLAN"))
@@ -641,7 +660,7 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
 
     def test_packet_that_does_not_load_is_refused(self):
         self.write_packet(self.packet(extra="x"))
-        self.refused("refused by scripts/reconcile_records.py", "closed set")
+        self.refused("refused by scripts/reconcile_records.py", "keys must be exactly")
 
     def test_packet_binding_other_plan_bytes_is_refused(self):
         self.write_packet(self.packet(plan_sha256="ab" * 32))

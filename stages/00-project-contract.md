@@ -89,7 +89,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `review.review_timeout` | required | seconds a review session may run (`pi-review.sh`: when `REVIEW_TIMEOUT` is not set) | `open-pr.sh`, `pi-review.sh` |
 | `review.rebase_agent`, `review.rebase_timeout` | required | the rebase confirmation's agent (`REVIEW_AGENT` wins); seconds | `rebase-confirm.sh` |
 | `review.bot_reviewer` | required | a login matched without case, empty for none; `open-pr.sh` hands it to `bot_comments.sh` as `BOT_REVIEWER` | `open-pr.sh` |
-| `source.modules` | required | project modules the embedded fallback imports; used only while no command below is named | `signers/plan_approval.py` |
+| `source.modules` | required | project files the checkout must hold for the embedded fallback; used only while no command below is named | `signers/plan_approval.py` |
 | `source.packet_ids`, `source.load_packet`, `source.check_approval` | optional | argv lists, all three or none, empty by default: a `.py` file of the source checkout (relative, no `.` or `..`) then fixed arguments; run `-I -B`, 60 s, shapes in [00 plan approval](00-plan-approval.md) | `signers/plan_approval.py` |
 | `source.worktree` | required | an absolute checkout path, exported as `FACTORY_SOURCE_WORKTREE` | `signers/attest.py`, `signers/plan_approval.py` (the variable names the checkout the signer imports, else `trusted-src/`) |
 | `docs.columns`, `docs.citation`, `docs.pr_number` | required | width; two regexes | `docs_precheck.py` |
@@ -264,12 +264,10 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   (`precheck.sh` links nothing in). What is left, each cite followed by the literal it holds:
   - `install.sh:109` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
     name, which `test_layout` allows and nothing else names.
-- F2, the plan approval still has an embedded fallback that imports the project's own modules:
-  `signers/plan_approval.py:106` (`scripts.admission_metadata`), `signers/plan_approval.py:107`
-  (`scripts.reconcile_config`), `signers/plan_approval.py:108` (`scripts.reconcile_records`) and
-  `signers/plan_approval.py:109` (`scripts.review_signature`) import the project's modules, so a project that has
-  not named the three commands must carry those module names. `source.modules` names the ones the checkout must hold
-  on that path; the imports are literals. The stage page is [00 plan approval](00-plan-approval.md); the fallback goes
-  once the project names its commands.
+- F2, closed for the imports (job 9): the plan approval's embedded fallback and the signer import the factory's own
+  `runner.admission` modules, not the project's `scripts.*`, with `records.signature_domain` and `records.packet_type`
+  from the profile (a project that signs must set both). `source.modules` still names the files the checkout must
+  hold on that path, and the fallback goes once the project names its three commands. The stage page is
+  [00 plan approval](00-plan-approval.md).
 
 Do NOT load: the scripts to learn a key (this table says who reads it), `.factory`, another project's profile.

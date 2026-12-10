@@ -7,22 +7,29 @@ after a stop.
 ## Inputs
 - Arguments: the worktree, its HEAD the head the checks and the status are read for; the pull request number.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_LINKS`,
-  `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about), `FACTORY_CHECKS_ADMISSION_{CONTEXT,RESULT}`,
+  `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about; `software-factory-publisher.service`: the factory's
+  own publisher, judged by its unit and by `health`; any other name: the old status service), `FACTORY_NAME`,
+  `FACTORY_CHECKS_ADMISSION_{CONTEXT,RESULT}`,
   `FACTORY_CHECKS_{REQUIRED,REAL_FAILURE,INFRASTRUCTURE}`: the check names that gate the merge, and the two log
   patterns (Perl-compatible, as `grep -P` reads them; a leading `(?i)` means any case).
 - The profile's merge command, `commands.merge`, run by `gates.py` with `$FACTORY_PR` and `$FACTORY_HEAD_SHA`; when
   empty, the built-in `gh pr merge PR --merge`.
-- Environment: `WAIT_MERGE_POLL` (15 s), `WAIT_MERGE_ITERS` (90): about 22 minutes.
+- Environment: `WAIT_MERGE_POLL` (15 s), `WAIT_MERGE_ITERS` (90): about 22 minutes; `FACTORY_PUBLISHER_HOME`
+  (default `~/.local/share/software-factory/publisher`), the publisher's home that `health` reads.
 
 Do NOT load: the CI logs by hand (the script prints the failing lines), `.factory`.
 
 ## Process
-1. Loads the profile; a named publisher unit not active: one restart, 8 s, then exit 3 when still down.
+1. Loads the profile. The factory's own unit named: masked, not active, or `python -B -m runner.admission.health
+   NAME --home HOME` not exit 0 (down, a silent worker, an unknown project, `policy_unacknowledged: pinned <a> tip
+   <b>`): exit 3 at once, the reason printed, never exit 4; that unit is never started here. Another named unit (the
+   old status service) not active: one restart, 8 s, then exit 3 when still down. No unit named: none is asked about.
 2. Each poll: `gh pr checks PR` (only the checks in `checks.required` gate the merge; any failed check other than
    the admission ones is read at once); the admission status of HEAD (its state and its description).
 3. A failed check: the failed runs' logs are read at once. A real failure in them, no infrastructure line, or a
    second failure: exit 2 with the failing lines; infrastructure trouble alone earns one rerun.
-4. Checks green: `review_threads.sh PR` (an open conversation: exit 6); the publisher alive (else exit 3).
+4. Checks green: `review_threads.sh PR` (an open conversation: exit 6); the publisher alive
+   (the same check as step 1; else exit 3).
 5. Admission `failure` for 20 polls with the checks green: exit 5. `success`: the merge command runs, and
    `MERGED` ends the wait.
 6. Prints `admission=<state> <description>`, then `<state> <merge commit>`.
@@ -32,8 +39,9 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
 
 ## Check
 Exit 0 and the last line `MERGED <merge commit>`: stage 05 goes on to the delivery note. Exit 2: a real check
-failure: fix it (stage 02 in `amend` mode, then stage 03 again). Exit 3: the admission publisher is down
-(`systemctl --user status <unit>`, then run again). Exit 4, two meanings: the script's own, not merged in
+failure: fix it (stage 02 in `amend` mode, then stage 03 again). Exit 3: the admission publisher is down, masked,
+failing or `policy_unacknowledged` (the line names why; `systemctl --user status <unit>`, `health NAME`, then run
+again). Exit 4, two meanings: the script's own, not merged in
 time (run again); or no profile, said before any poll (a worktree with no profile: the loader's refusal).
 Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review
 conversations open: fix or reply, resolve them, run again.
