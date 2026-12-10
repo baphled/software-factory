@@ -64,12 +64,12 @@ class SizeBudgetTest(unittest.TestCase):
     def numbers(self, done):
         return json.loads(done.stdout)
 
-    def test_added_and_deleted_lines_are_summed(self):
+    def test_only_added_lines_are_counted(self):
         self.write('a.txt', 'x\n' * 10)
         base = self.start(budget=100)
-        self.write('a.txt', 'y\n' * 7)  # 10 deleted, 7 added
+        self.write('a.txt', 'y\n' * 7)  # 10 deleted (free), 7 added
         done = self.run_check(base)
-        self.assertEqual((done.returncode, self.numbers(done)['changed']), (0, 17))
+        self.assertEqual((done.returncode, self.numbers(done)['changed']), (0, 7))
 
     def test_a_change_at_the_limit_passes_and_one_line_over_fails(self):
         base = self.start(budget=5)
@@ -92,12 +92,12 @@ class SizeBudgetTest(unittest.TestCase):
         done = self.run_check(base)
         self.assertEqual((done.returncode, self.numbers(done)['changed']), (1, 50))
 
-    def test_a_rename_counts_as_a_deletion_and_an_addition(self):
+    def test_a_rename_counts_only_its_additions(self):
         self.write('old.txt', 'x\n' * 20)
         base = self.start(budget=100)
         self.git('mv', 'old.txt', 'new.txt')
         done = self.run_check(base)
-        self.assertEqual(self.numbers(done)['changed'], 40)
+        self.assertEqual(self.numbers(done)['changed'], 20)
 
     def test_the_budget_is_read_from_the_base_so_the_change_cannot_loosen_it(self):
         base = self.start(budget=5)
