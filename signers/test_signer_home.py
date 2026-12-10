@@ -33,9 +33,9 @@ import test_attest_plan_approval as spec  # noqa: E402  (the signer fixture; the
 import attest  # noqa: E402
 import plan_approval as pa  # noqa: E402
 import profile  # noqa: E402  (the loader, on the path through runner/common.py)
-from scripts import review_signature  # noqa: E402
-from scripts.admission_metadata import AdmissionError  # noqa: E402
-from scripts.review_signature import verify_signature  # noqa: E402
+from runner.admission.review import signature as review_signature  # noqa: E402  (the factory's own)
+from runner.admission.metadata import AdmissionError  # noqa: E402
+verify_signature = spec.verify_signature
 
 TOOL = spec.BASE
 SLUG = spec.IMPORT_VALUES["repository"]["slug"]
@@ -169,6 +169,8 @@ class SignerHomeTest(unittest.TestCase):
             shutil.copy(os.path.join(TOOL, name), target)
             if name.endswith(".sh"):
                 os.chmod(target, mode(target) | stat.S_IXUSR)
+        shutil.copytree(os.path.join(TOOL, "runner", "admission"), os.path.join(self.tool, "runner", "admission"),
+                        ignore=shutil.ignore_patterns("test_*", "__pycache__"))  # the factory's own code the signer imports
         # A repository of its own, as the live checkout is: install.sh refuses to run from a folder git cannot answer for.
         subprocess.run(["git", "-C", self.tool, "init", "-q"], env=git_env(self.user_home), check=True, capture_output=True)
         self.decoys = {}
@@ -637,9 +639,8 @@ class ImportHomeTest(unittest.TestCase):
         self.assertTrue(all(path.startswith(evidence["root"] + os.sep)
                             for path in (common.ATTEMPTS, pa.PLANS_DIR, pa.VALIDATOR, pa.PLAN_INDEX)))
 
-    def test_the_modules_the_signer_imports_came_from_the_homes_trusted_src(self):
-        home = spec.IMPORT_HOME
-        self.assertEqual(review_signature.__file__, os.path.join(home, "trusted-src", "scripts", "review_signature.py"))
+    def test_the_signature_module_is_the_factorys_own_not_the_projects_trusted_src(self):
+        self.assertEqual(review_signature.__file__, os.path.join(TOOL, "runner", "admission", "review", "signature.py"))
         self.assertEqual(attest.common.__file__, os.path.join(TOOL, "runner", "common.py"))
         self.assertEqual(profile.__file__, os.path.join(TOOL, "pipeline", "profile.py"))
         self.assertNotIn(spec.TRUSTED_SRC, sys.path)  # the live copy is read to make the home, never imported

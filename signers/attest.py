@@ -42,8 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import common  # noqa: E402  (finds the home and its profile, moves trusted-src to the integration tip, or stops)
 import session_observation  # noqa: E402
-from scripts.review_signature import canonical_payload  # noqa: E402
-from scripts.review_signature import verify_signature  # noqa: E402
+from runner.admission.review import signature  # noqa: E402  (the factory's own, not the project's scripts.*)
 
 REVIEW_KEY = os.path.join(common.KEYS_DIR, "review-attestor.pem")
 EXECUTION_KEY = os.path.join(common.KEYS_DIR, "execution-authority.pem")
@@ -51,6 +50,15 @@ ATTEMPTS = common.ATTEMPTS  # <evidence root>/<tree>/<attempts>: the only tree r
 REVIEW_TYPE = common.PROFILE["records.agent_review_type"]
 EXECUTION_TYPE = common.PROFILE["records.review_execution_type"]
 RECORD_BOUND = 131072  # the bound of a record, in bytes, as the admission code reads it
+SIGNATURE_DOMAIN = common.PROFILE["records.signature_domain"]  # empty: nothing is signed or verified
+
+
+def canonical_payload(record):
+    return signature.canonical_payload(record, SIGNATURE_DOMAIN)
+
+
+def verify_signature(record, public_key):
+    return signature.verify_signature(record, public_key, SIGNATURE_DOMAIN)
 
 
 def ed25519_sign(record, key_path):

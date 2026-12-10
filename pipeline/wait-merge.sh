@@ -2,6 +2,12 @@
 # wait-merge.sh WORKTREE PR : wait for the required checks and merge admission on HEAD, then merge.
 # Exits: 0 merged, 2 real check failure, 3 admission publisher down, 4 not merged in time, 5 persistent admission
 # failure, 6 unresolved review conversations.
+# The publisher unit decides how the service is asked. services.publisher naming the factory's own unit
+# (software-factory-publisher.service): the unit's state is read (masked, or not active: exit 3) and then
+# `python -B -m runner.admission.health <project name>`; every health failure (down, a failing project, an unknown
+# project, `policy_unacknowledged: pinned <a> tip <b>`) is exit 3 at once with its reason printed, never exit 4,
+# which stays "not merged in time". That unit is never started here (its own Restart= does that). Any other
+# unit is the old status service: one restart attempt, as before. A unit the profile does not name is never started.
 # The worktree's profile (profile.sh, profile.py) names the repository, the checks that gate the merge
 # (checks.required), the admission status's context and its mirroring check, the log patterns that tell a real
 # failure from an infrastructure one (checks.real_failure, checks.infrastructure: Perl-compatible regular
@@ -22,7 +28,25 @@ cd "$wt"; H=$(git rev-parse HEAD)
 # nothing will ever arrive, so check it first and try one restart rather than
 # polling into a timeout (2026-11-21: it had been dead for five hours). A project
 # whose profile names no publisher has no service to ask.
-publisher_ok() { [[ -z $publisher ]] || [[ $(systemctl --user is-active "$publisher" 2>/dev/null) == active ]]; }
+NEW_UNIT=software-factory-publisher.service
+FACTORY_BASE=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+publisher_home=${FACTORY_PUBLISHER_HOME:-$HOME/.local/share/software-factory/publisher}
+# The new unit: its reason on stdout and a non-zero status when masked, not active, or health says anything but up.
+new_publisher_check() {
+  local state; state=$(systemctl --user is-enabled "$publisher" 2>/dev/null)
+  if [[ $state == masked* ]]; then echo "unit $publisher is masked"; return 1; fi
+  if [[ $(systemctl --user is-active "$publisher" 2>/dev/null) != active ]]; then
+    echo "unit $publisher is not active: $(journalctl --user -u "$publisher" --no-pager -n 3 2>/dev/null | tail -1)"; return 1
+  fi
+  (cd "$FACTORY_BASE" && python3 -B -m runner.admission.health "$FACTORY_NAME" --home "$publisher_home" 2>&1 | head -n 3)
+  [[ ${PIPESTATUS[0]} == 0 ]]
+}
+if [[ $publisher == "$NEW_UNIT" ]]; then
+  publisher_ok() { reason=$(new_publisher_check); }
+  if ! publisher_ok; then echo "ADMISSION PUBLISHER DOWN: $reason" >&2; exit 3; fi
+else
+  publisher_ok() { [[ -z $publisher ]] || [[ $(systemctl --user is-active "$publisher" 2>/dev/null) == active ]]; }
+fi
 if ! publisher_ok; then
   echo "admission publisher is not running; attempting one restart" >&2
   systemctl --user reset-failed "$publisher" 2>/dev/null
@@ -70,7 +94,7 @@ for i in $(seq "$ITERS"); do
   if [[ $P == 0 ]] && ! threads=$("$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" 2>&1); then
     printf '%s\n' "$threads" >&2; echo "REVIEW CONVERSATIONS OPEN: resolve them, then run the merge wait again" >&2; exit 6
   fi
-  publisher_ok || { echo "ADMISSION PUBLISHER DIED while waiting: $(journalctl --user -u "$publisher" --no-pager -n 3 2>/dev/null | tail -1)" >&2; exit 3; }
+  publisher_ok || { echo "ADMISSION PUBLISHER DIED while waiting: ${reason:-$(journalctl --user -u "$publisher" --no-pager -n 3 2>/dev/null | tail -1)}" >&2; exit 3; }
   [[ $P == 0 && $S != success* && $i -gt 20 && -z ${warned:-} ]] && { echo "checks are green but admission has said '$S' for 5 minutes" >&2; warned=1; }
   # A failed admission status is normal for a few polls while the publisher rescans; only a persistent one
   # (20 consecutive polls with the required checks green) ends the wait.

@@ -32,8 +32,8 @@ import test_signer_home as home_spec  # noqa: E402  (test keys, the signer's rev
 import attest  # noqa: E402
 import common  # noqa: E402  (runner/common.py: the function under test)
 import plan_approval as pa  # noqa: E402
-from scripts import review_signature  # noqa: E402
-from scripts.review_signature import verify_signature  # noqa: E402
+from runner.admission.review import signature as review_signature  # noqa: E402  (the factory's own)
+verify_signature = spec.verify_signature
 
 TOOL = spec.BASE
 PROGRAM = r"""
@@ -457,7 +457,7 @@ class DefaultSourceTest(unittest.TestCase):
         git = lambda cwd, *args: spec.git(cwd, *args, env=spec.git_env(spec.IMPORT_USER_HOME))
         self.assertEqual(attest.common.SOURCE_COMMIT, git(project, "rev-parse", spec.REF))
         self.assertEqual(attest.common.SOURCE_COMMIT, git(os.path.join(home, "trusted-src"), "rev-parse", "HEAD"))
-        self.assertEqual(review_signature.__file__, os.path.join(home, "trusted-src", "scripts", "review_signature.py"))
+        self.assertEqual(review_signature.__file__, os.path.join(TOOL, "runner", "admission", "review", "signature.py"))
 
     def test_the_retired_pin_is_read_by_nothing(self):
         for name in ("pinned_source", "REPO_ROOT"):
