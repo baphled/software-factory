@@ -3,7 +3,7 @@
 Ported from the behaviour of the first project's checker (its specs, translated, on real git repositories). The limits
 are given, never defaulted or read from the environment (the project's budget is its data: checks.budgets, selected by
 budget.py). What the specs fix: every changed path counts (renames count their additions, empty files, gitlinks,
-unusual names), added and removed lines are summed whatever the path or attributes say, binary and minified content
+unusual names), added lines are counted (removed lines are free) whatever the path or attributes say, binary and minified content
 counts by bytes, a blob over 1 MiB fails closed, a base that is not an ancestor or not a commit fails closed, and a
 base given as an option cannot inject one.
 """
