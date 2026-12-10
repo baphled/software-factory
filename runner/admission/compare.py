@@ -5,8 +5,8 @@
 A head's final state per context is the newest status of that context whose creator login is exactly one of that
 publisher's logins (old: the profile's `checks.admission_bot_logins`; shadow: the project config's `bot_login`), so the
 two publishers' results are never mixed and a lookalike login counts for nothing. Every head whose two final states
-differ is listed. A difference is `required-checks-stricter` only when the old publisher said `success`, shadow reported another state (not silence)
-and a required check is not green on that head (plan section 1); the reverse, or any other difference, is
+differ is listed. A difference is `required-checks-stricter` only when the old publisher said `success`, shadow
+reported another state (not silence) and a required check is not green on that head (plan section 1); the reverse, or any other difference, is
 `unexplained`. `--replay` runs recorded cases of the six negative classes through the same filter. Exit 0 nothing
 unexplained, 1 an unexplained difference or a recorded negative that shadow admitted, 2 a refusal."""
 import argparse
@@ -23,7 +23,8 @@ from runner.admission.metadata import AdmissionError
 NEGATIVE_CLASSES = ("stale-head", "bad-signature", "expired-review", "missing-evidence", "drift", "protected-path")
 STRICTER = "required-checks-stricter"
 NONE = "none"
-PENDING_CLASSES = ("missing-evidence",)  # classes whose recorded final state is pending, not failure
+# The frozen publisher leaves only an absent review line pending; the five other classes fail.
+PENDING_CLASSES = ("missing-evidence",)
 LIMIT = 1 << 22
 STATES = ("failure", "pending", "success")
 
