@@ -5,7 +5,7 @@ of its integration branch into a temporary folder, and run next to the factory's
 includes adversarial inputs. For each input the exit status, stdout and stderr must be equal; where the factory
 differs on purpose, the spec says so and shows both sides (the list is in the job's change.md). The project is named
 only as the sources are located: the spec skips when the repository or the ref is absent (CI of the factory has none).
-Override: SOURCES_REPO (a git directory) and SOURCES_REF.
+Override: SOURCES_REPO (a git directory) and SOURCES_REF (the default is a frozen commit).
 """
 import json
 import os
@@ -23,16 +23,28 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHECKS = os.path.join(HERE, 'checks')
 FIRST = 'flow' + 'state'
 REPO = os.environ.get('SOURCES_REPO') or os.path.expanduser('~/Projects/%s.git' % (FIRST[:4].title() + FIRST[4:].title()))
-REF = os.environ.get('SOURCES_REF') or 'origin/next'
+# Frozen: the originals at the commit these checks were ported and verified against, so a later change to the
+# first project's own copies (it is deleting them) cannot turn this suite red. Override with SOURCES_REF.
+FROZEN = '44a78ef996bddd64b3329b2c1af0d3491b1e4020'
+REF = os.environ.get('SOURCES_REF') or FROZEN
 WANTED = ('scripts/check_commit_subject.py', 'scripts/pr_size.py', 'scripts/pr_review_budget.py', '.commitlintrc.json',
           '.env.ci', '.github/workflows/pr-validation.yml', 'scripts/security_gate.py')
 KINDS = 'feat=feature fix=fix chore=chore docs=docs refactor=refactor test=test perf=perf revert=revert'
 PREFIX = FIRST.upper() + '_PR_MAX'
 
 
+SOURCES = WANTED + ('scripts/project_metadata.py', 'scripts/project_metadata')
+
+
+def missing():
+    """The source paths absent at REF in REPO (all of them when the repository or the ref is absent)."""
+    return [path for path in SOURCES
+            if subprocess.run(['git', '-C', REPO, 'cat-file', '-e', '%s:%s' % (REF, path)],
+                              capture_output=True).returncode]
+
+
 def available():
-    done = subprocess.run(['git', '-C', REPO, 'cat-file', '-e', '%s:scripts/pr_size.py' % REF], capture_output=True)
-    return done.returncode == 0
+    return not missing()
 
 
 def run(argv, cwd, env=None):
@@ -40,7 +52,7 @@ def run(argv, cwd, env=None):
     return done.returncode, done.stdout, done.stderr
 
 
-@unittest.skipUnless(available(), 'the originals are not at %s %s' % (REPO, REF))
+@unittest.skipUnless(available(), 'the originals are not at %s %s (missing: %s)' % (REPO, REF, ', '.join(missing()[:3])))
 class Differential(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -477,7 +489,7 @@ def side(found, **more):
     return one(report([issue(ROOT, **item) for item in found]), found, **more)
 
 
-@unittest.skipUnless(available(), 'the originals are not at %s %s' % (REPO, REF))
+@unittest.skipUnless(available(), 'the originals are not at %s %s (missing: %s)' % (REPO, REF, ', '.join(missing()[:3])))
 class ScanCompare(Differential):
     """The base-versus-head comparison of the original gate (which runs the scanner) on canned reports: the original
     runs a stand-in scanner that writes the scenario's reports; the factory command reads the same reports."""
@@ -1031,6 +1043,38 @@ class Metadata(Differential):
                     '--message-file', path], case.root)
         self.assertEqual(mine[0], 1)
         self.assertIn('missing on the evidence mirror', mine[2])
+
+
+class FrozenSources(unittest.TestCase):
+    """The default ref is frozen and a source missing at the ref skips the differential, naming the file."""
+
+    def run_suite(self, repo, ref):
+        env = dict(os.environ, SOURCES_REPO=repo, SOURCES_REF=ref)
+        return subprocess.run([sys.executable, '-B', '-m', 'unittest', 'test_check_differential.Size', '-v'], cwd=HERE,
+                              env=env, capture_output=True, text=True)
+
+    def test_the_default_ref_is_the_frozen_commit(self):
+        self.assertEqual(FROZEN, '44a78ef996bddd64b3329b2c1af0d3491b1e4020')
+        self.assertRegex(FROZEN, r'^[0-9a-f]{40}$')
+
+    def test_a_ref_lacking_a_source_skips_and_names_it(self):
+        with tempfile.TemporaryDirectory() as repo:
+            for command in (['init', '-q'], ['config', 'user.email', 'a@b.c'], ['config', 'user.name', 'a']):
+                subprocess.run(['git', '-C', repo, *command], check=True)
+            os.makedirs(os.path.join(repo, 'scripts'))
+            with open(os.path.join(repo, 'scripts', 'pr_size.py'), 'w') as handle:
+                handle.write('x = 1\n')
+            subprocess.run(['git', '-C', repo, 'add', '-A'], check=True)
+            subprocess.run(['git', '-C', repo, 'commit', '-qm', 'x'], check=True)
+            done = self.run_suite(repo, 'HEAD')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('skipped', done.stderr)
+        self.assertIn('scripts/check_commit_subject.py', done.stderr)
+
+    def test_a_missing_repository_skips(self):
+        done = self.run_suite('/nonexistent/repository', 'HEAD')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('skipped', done.stderr)
 
 
 if __name__ == '__main__':
