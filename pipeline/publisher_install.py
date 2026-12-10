@@ -13,11 +13,12 @@ HEAD is not the commit; a tag that is not the commit; a commit that is not on `m
 Then it writes `releases/<commit>.partial/`, a sha256 list, renames it to `releases/<commit>/` read-only, builds
 `venv/<commit>/`, writes the unit and last the pin (`service.toml`, replaced atomically) and restarts the unit. An
 interruption before the pin leaves the old pin and its release as they were; a leftover `.partial` is deleted by the
-next run. The pin moves by this command only. `--ack-policy` sets `policy_sha256` in `projects/<name>/config.json`, which
-the scan re-reads each time. Exit 0 done, 1 refused or failed, 2 usage. Standard library and git; never calls systemctl
+next run. The pin moves by this command only. `--ack-policy` sets `policy_sha256` in `projects/<name>/config.json` and restarts a running unit (`try-restart`),
+because the worker reads the pin once, at its start. The unit binds each project's `dropbox_local_path` in, read-only. Exit 0 done, 1 refused or failed, 2 usage. Standard library and git; never calls systemctl
 itself in a test (it is passed in).
 """
 import argparse
+import glob
 import hashlib
 import importlib.util
 import json
@@ -89,6 +90,25 @@ def deny_rules(home, files):
             raise Refused('no deny rule: %s cannot be read' % name) from None
         if home not in text and home.replace(os.path.expanduser('~'), '~', 1) not in text:
             raise Refused('no deny rule: %s does not name %s' % (name, home))
+
+
+def evidence_roots(home):
+    """The `dropbox_local_path` of each project's service config, as absolute paths that exist (the unit binds them in)."""
+    roots = []
+    for config in sorted(glob.glob(os.path.join(home, 'projects', '*', 'config.json'))):
+        try:
+            with open(config, encoding='utf-8') as handle:
+                value = json.load(handle).get('dropbox_local_path')
+        except (OSError, ValueError, AttributeError):
+            raise Refused('%s is missing or not a JSON object' % config) from None
+        if value is None:
+            continue
+        path = os.path.realpath(os.path.expanduser(str(value)))
+        if not os.path.isdir(path):
+            raise Refused('the evidence root of %s does not exist' % os.path.basename(os.path.dirname(config)))
+        if path not in roots:
+            roots.append(path)
+    return roots
 
 
 def checkout_state(checkout, commit):
@@ -179,6 +199,7 @@ def install(args, systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a
     checkout_state(args.checkout, args.commit)
     source = args.source or git(args.checkout, 'remote', 'get-url', 'origin')[1]
     mirror = fetch(home, source, args.release, args.commit)
+    roots = evidence_roots(home)
     files = changed(mirror, pinned(home), args.commit)
     print('changed since the current pin (%d):' % len(files), file=out)
     for name in files:
@@ -203,7 +224,7 @@ def install(args, systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a
         write_private(complete, b'')
     unit = sibling('publisher_unit')
     unit_path = os.path.join(os.path.expanduser(args.unit_dir), unit.NAME)
-    write_private(unit_path, unit.render(home, args.commit).encode())
+    write_private(unit_path, unit.render(home, args.commit, roots).encode())
     write_private(os.path.join(home, 'service.toml'), ('release = "%s"\ncommit = "%s"\n' % (args.release, args.commit)).encode())
     for step in (('daemon-reload',), ('restart', unit.NAME)):
         if systemctl(*step):
@@ -212,8 +233,9 @@ def install(args, systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a
     return 0
 
 
-def acknowledge(home, project, digest, out=sys.stdout):
-    """Store `digest` as the project's policy pin, keeping the rest of its config."""
+def acknowledge(home, project, digest, out=sys.stdout, systemctl=None):
+    """Store `digest` as the project's policy pin, keeping the rest of its config; `systemctl` (when given) asks a running
+    unit to restart, because a worker reads the pin once, at its start."""
     if not NAME.fullmatch(project) or not DIGEST.fullmatch(digest):
         raise Refused('a project name and a 64-hex sha256 are required')
     path = os.path.join(os.path.expanduser(home), 'projects', project, 'config.json')
@@ -227,6 +249,9 @@ def acknowledge(home, project, digest, out=sys.stdout):
     config['policy_sha256'] = digest
     write_private(path, json.dumps(config).encode())
     print('policy of %s acknowledged: %s' % (project, digest), file=out)
+    if systemctl:
+        unit_name = sibling('publisher_unit').NAME
+        print('asked %s to restart' % unit_name if not systemctl('try-restart', unit_name) else 'restart %s by hand' % unit_name, file=out)
     return 0
 
 
@@ -252,7 +277,8 @@ def main(argv=None):
         if args.ack_policy:
             if not args.sha256 or args.release or args.commit:
                 parser().error('--ack-policy takes --sha256 and nothing else of the install')
-            return acknowledge(args.home, args.ack_policy, args.sha256)
+            return acknowledge(args.home, args.ack_policy, args.sha256,
+                               systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a]).returncode)
         if not args.release or not args.commit or not COMMIT_ID.fullmatch(args.commit) or not RELEASE.fullmatch(args.release) or args.sha256:
             parser().error('--release and --commit (40 hex) are required')
         return install(args)

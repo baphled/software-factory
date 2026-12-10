@@ -77,6 +77,11 @@ size_moved_tests = []                 # optional: path patterns of moved test fi
 policy = ""                           # a policy file in the repository (relative path); empty means none
 gate_cache = ""                       # an absolute folder for the gate's cache; empty means the factory's per-project default
 
+[icm]                                 # optional table: set entry, stage_globs and headings together, or leave it out
+entry = ""                            # the page the documentation tree starts from (relative path); empty means none
+stage_globs = []                      # the stage pages, as path patterns
+headings = []                         # the heading lines each stage page holds, such as "## Inputs"
+
 [services]
 publisher = ""                        # the admission publisher's user unit; empty means none
 

@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 
 from runner.admission.metadata import AdmissionPending
-from runner.admission.scan import ClockSkew, scan
+from runner.admission.reconcile.config import ReconcileError
+from runner.admission.scan import ClockSkew, reason, scan
 from runner.admission.publish import PublishedRecords
 from runner.admission.service.fakes import DIGEST, HEAD, OTHER_HEAD, POLICY, PROFILE, TIP, FakeDeps, project, scratch, write_pin
 
@@ -56,6 +57,15 @@ class Scan(unittest.TestCase):
         deps.files["factory.toml"] = PROFILE.replace(b"example/project", b"example/other")
         with self.assertRaisesRegex(Exception, "another repository"):
             self.run_scan(deps)
+
+
+class Reason(unittest.TestCase):
+    def test_a_reconcile_error_names_its_message_which_never_holds_a_secret(self):
+        self.assertEqual(reason(ReconcileError("the policy file names no evidence_type")),
+                         "policy refused: the policy file names no evidence_type")
+
+    def test_any_other_exception_is_named_by_its_type_only(self):
+        self.assertEqual(reason(KeyError("secret")), "internal admission error: KeyError")
 
 
 class Token(unittest.TestCase):
