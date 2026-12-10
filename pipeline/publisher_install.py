@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""publisher_install.py: put a checked copy of a factory release into the publisher's service home, or acknowledge a policy.
+
+  publisher_install.py --release vX.Y.Z --commit <40-hex> [--home DIR] [--checkout DIR] [--source URL]
+                       [--settings FILE]... [--unit-dir DIR] [--go]
+  publisher_install.py --ack-policy PROJECT --sha256 <64-hex> [--home DIR]
+
+Run by the owner only (plan step 3). Without --go it stops after the checks and the list of changed files, so the owner
+reads them first. Refused (exit 1, nothing changed), in this order: a harness settings file (the three defaults, or each
+--settings) that does not exist or does not name the service home (the deny rule); a checkout that is not clean or whose
+HEAD is not the commit; a tag that is not the commit; a commit that is not on `main` of the fetched mirror; a file of
+`runner/` or the profile loader whose git objects do not hash (trusted_base.py reads them); requirements without hashes.
+Then it writes `releases/<commit>.partial/`, a sha256 list, renames it to `releases/<commit>/` read-only, builds
+`venv/<commit>/`, writes the unit and last the pin (`service.toml`, replaced atomically) and restarts the unit. An
+interruption before the pin leaves the old pin and its release as they were; a leftover `.partial` is deleted by the
+next run. The pin moves by this command only. `--ack-policy` sets `policy_sha256` in `projects/<name>/config.json`, which
+the scan re-reads each time. Exit 0 done, 1 refused or failed, 2 usage. Standard library and git; never calls systemctl
+itself in a test (it is passed in).
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOME = os.path.expanduser('~/.local/share/software-factory/publisher')
+SETTINGS = ('~/.claude/settings.json', '~/.config/opencode/opencode.json', '~/.pi/agent/settings.json')
+UNIT_DIR = '~/.config/systemd/user'
+PATHS = ['runner', 'pipeline/profile.py']
+REQUIREMENTS = 'runner/requirements-admission.txt'
+RELEASE = re.compile(r'v?[0-9][0-9A-Za-z._-]*')
+COMMIT_ID, DIGEST, NAME = re.compile(r'[0-9a-f]{40}'), re.compile(r'[0-9a-f]{64}'), re.compile(r'[a-z0-9][a-z0-9_-]*')
+
+
+class Refused(Exception):
+    """A precondition is not met; nothing was changed."""
+
+
+MODULES = {}
+
+
+def sibling(name):
+    if name in MODULES:
+        return MODULES[name]
+    found = importlib.util.spec_from_file_location('factory_' + name, os.path.join(HERE, name + '.py'))
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    MODULES[name] = module
+    return module
+
+
+def git(folder, *args, check=True):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    done = subprocess.run(['git', '-C', folder, *args], capture_output=True, env=dict(env, GIT_NO_REPLACE_OBJECTS='1'))
+    if check and done.returncode:
+        raise Refused('git %s failed: %s' % (args[0], done.stderr.decode(errors='replace').strip()[:200]))
+    return done.returncode, done.stdout.decode(errors='replace').strip()
+
+
+def write_private(path, data):
+    """Replace `path` atomically with a 0600 file holding `data`."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    descriptor, temp = tempfile.mkstemp(dir=folder, prefix='.new-')
+    try:
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(data)
+        os.chmod(temp, 0o600)
+        os.replace(temp, path)
+    except BaseException:
+        os.unlink(temp)
+        raise
+
+
+def deny_rules(home, files):
+    """Every harness settings file exists and names the service home (the deny rule of plan section 2)."""
+    for name in files:
+        path = os.path.expanduser(name)
+        try:
+            with open(path, encoding='utf-8') as handle:
+                text = handle.read()
+        except OSError:
+            raise Refused('no deny rule: %s cannot be read' % name) from None
+        if home not in text and home.replace(os.path.expanduser('~'), '~', 1) not in text:
+            raise Refused('no deny rule: %s does not name %s' % (name, home))
+
+
+def checkout_state(checkout, commit):
+    if git(checkout, 'status', '--porcelain', '--ignored=no')[1]:
+        raise Refused('the release checkout is not clean')
+    if git(checkout, 'rev-parse', 'HEAD')[1] != commit:
+        raise Refused('the release checkout is not at %s' % commit)
+
+
+def fetch(home, source, release, commit):
+    """Fetch `main` and the tags of `source` into the mirror; the tag must be the commit and the commit on main."""
+    mirror = os.path.join(home, 'mirror.git')
+    if not os.path.isdir(mirror):
+        os.makedirs(home, mode=0o700, exist_ok=True)
+        git(home, 'init', '--bare', '-q', mirror)
+    git(mirror, 'fetch', '-q', '--no-tags', source, '+refs/heads/main:refs/heads/main', '+refs/tags/*:refs/tags/*')
+    tag = git(mirror, 'rev-parse', '--verify', '-q', 'refs/tags/%s^{commit}' % release, check=False)[1]
+    if tag != commit:
+        raise Refused('tag %s is %s, not %s' % (release, tag or 'missing', commit))
+    if git(mirror, 'merge-base', '--is-ancestor', commit, 'refs/heads/main', check=False)[0]:
+        raise Refused('%s is not on main' % commit)
+    return mirror
+
+
+def pinned(home):
+    """The commit of the current pin, or None."""
+    try:
+        with open(os.path.join(home, 'service.toml'), encoding='utf-8') as handle:
+            found = re.search(r'^commit = "([0-9a-f]{40})"$', handle.read(), re.M)
+    except OSError:
+        return None
+    return found.group(1) if found else None
+
+
+def changed(mirror, old, commit):
+    """The files under runner/ and the loader that differ from the current pin (all of them without a pin)."""
+    if old is None or git(mirror, 'cat-file', '-e', old + '^{commit}', check=False)[0]:
+        return git(mirror, 'ls-tree', '-r', '--name-only', commit, '--', *PATHS)[1].splitlines()
+    return git(mirror, 'diff', '--name-only', old, commit, '--', *PATHS)[1].splitlines()
+
+
+def seal(partial, final):
+    """Write the sha256 list, make every file and folder read-only and rename `partial` to `final`."""
+    rows = []
+    for folder, _dirs, names in sorted(os.walk(partial)):
+        for name in sorted(names):
+            path = os.path.join(folder, name)
+            with open(path, 'rb') as handle:
+                rows.append('%s  %s' % (hashlib.sha256(handle.read()).hexdigest(), os.path.relpath(path, partial)))
+    with open(os.path.join(partial, 'SHA256SUMS'), 'w', encoding='utf-8') as handle:
+        handle.write('\n'.join(rows) + '\n')
+    for folder, _dirs, names in os.walk(partial, topdown=False):
+        for name in names:
+            os.chmod(os.path.join(folder, name), 0o444)
+        os.chmod(folder, 0o555)
+    os.rename(partial, final)
+
+
+def remove(path):
+    for folder, _dirs, _names in os.walk(path):
+        os.chmod(folder, 0o700)
+    shutil.rmtree(path)
+
+
+def hashed(requirements):
+    """True when the requirements name at least one package and each carries a --hash."""
+    lines = [line for line in requirements.replace('\\\n', ' ').splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    return bool(lines) and all('--hash=sha256:' in line for line in lines)
+
+
+def make_venv(home, commit):
+    """Build venv/<commit>/ from the release's own requirements with --require-hashes."""
+    release = os.path.join(home, 'releases', commit)
+    with open(os.path.join(release, REQUIREMENTS), encoding='utf-8') as handle:
+        if not hashed(handle.read()):
+            raise Refused('%s has a requirement without a hash' % REQUIREMENTS)
+    target = os.path.join(home, 'venv', commit)
+    subprocess.run([sys.executable, '-m', 'venv', target], check=True)
+    subprocess.run([os.path.join(target, 'bin', 'python'), '-m', 'pip', 'install', '--require-hashes', '-r',
+                    os.path.join(release, REQUIREMENTS)], check=True)
+
+
+def install(args, systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a]).returncode, venv=make_venv,
+            out=sys.stdout):
+    """The whole install; `systemctl` and `venv` are passed in so a test calls neither. Returns the exit code."""
+    home = os.path.realpath(os.path.expanduser(args.home))
+    deny_rules(home, args.settings)
+    checkout_state(args.checkout, args.commit)
+    source = args.source or git(args.checkout, 'remote', 'get-url', 'origin')[1]
+    mirror = fetch(home, source, args.release, args.commit)
+    files = changed(mirror, pinned(home), args.commit)
+    print('changed since the current pin (%d):' % len(files), file=out)
+    for name in files:
+        print('  ' + name, file=out)
+    if not args.go:
+        print('nothing installed; read the list, then run again with --go', file=out)
+        return 0
+    releases = os.path.join(home, 'releases')
+    os.makedirs(releases, mode=0o700, exist_ok=True)
+    partial, final = os.path.join(releases, args.commit + '.partial'), os.path.join(releases, args.commit)
+    if os.path.lexists(partial):
+        remove(partial)
+    if not os.path.isdir(final):
+        sibling('trusted_base').materialise(mirror, args.commit, PATHS, partial)
+        seal(partial, final)
+    complete = os.path.join(home, 'venv', args.commit, 'COMPLETE')
+    if not os.path.exists(complete):
+        if os.path.lexists(os.path.dirname(complete)):
+            remove(os.path.dirname(complete))
+        venv(home, args.commit)
+        os.makedirs(os.path.dirname(complete), mode=0o700, exist_ok=True)
+        write_private(complete, b'')
+    unit = sibling('publisher_unit')
+    unit_path = os.path.join(os.path.expanduser(args.unit_dir), unit.NAME)
+    write_private(unit_path, unit.render(home, args.commit).encode())
+    write_private(os.path.join(home, 'service.toml'), ('release = "%s"\ncommit = "%s"\n' % (args.release, args.commit)).encode())
+    for step in (('daemon-reload',), ('restart', unit.NAME)):
+        if systemctl(*step):
+            raise Refused('systemctl --user %s failed; the pin is written, restart the unit by hand' % ' '.join(step))
+    print('installed %s (%s)' % (args.release, args.commit), file=out)
+    return 0
+
+
+def acknowledge(home, project, digest, out=sys.stdout):
+    """Store `digest` as the project's policy pin, keeping the rest of its config."""
+    if not NAME.fullmatch(project) or not DIGEST.fullmatch(digest):
+        raise Refused('a project name and a 64-hex sha256 are required')
+    path = os.path.join(os.path.expanduser(home), 'projects', project, 'config.json')
+    try:
+        with open(path, encoding='utf-8') as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        raise Refused('%s is missing or not JSON' % path) from None
+    if not isinstance(config, dict):
+        raise Refused('%s is not a JSON object' % path)
+    config['policy_sha256'] = digest
+    write_private(path, json.dumps(config).encode())
+    print('policy of %s acknowledged: %s' % (project, digest), file=out)
+    return 0
+
+
+def parser():
+    found = argparse.ArgumentParser(description='Install a checked factory release for the publisher, or acknowledge a policy.')
+    found.add_argument('--release')
+    found.add_argument('--commit')
+    found.add_argument('--ack-policy', metavar='PROJECT')
+    found.add_argument('--sha256')
+    found.add_argument('--home', default=HOME)
+    found.add_argument('--checkout', default=os.getcwd())
+    found.add_argument('--source')
+    found.add_argument('--settings', action='append')
+    found.add_argument('--unit-dir', default=UNIT_DIR)
+    found.add_argument('--go', action='store_true')
+    return found
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    args.settings = args.settings or list(SETTINGS)
+    try:
+        if args.ack_policy:
+            if not args.sha256 or args.release or args.commit:
+                parser().error('--ack-policy takes --sha256 and nothing else of the install')
+            return acknowledge(args.home, args.ack_policy, args.sha256)
+        if not args.release or not args.commit or not COMMIT_ID.fullmatch(args.commit) or not RELEASE.fullmatch(args.release) or args.sha256:
+            parser().error('--release and --commit (40 hex) are required')
+        return install(args)
+    except (Refused, sibling('trusted_base').Refused) as error:
+        print('refused: %s' % error, file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -26,6 +26,10 @@
 !runner/admission/*.py
 !runner/admission/review/
 !runner/admission/review/*.py
+!runner/admission/reconcile/
+!runner/admission/reconcile/*.py
+!runner/admission/service/
+!runner/admission/service/*.py
 !app_manifest_flow.py
 !pipeline/
 !pipeline/*.sh

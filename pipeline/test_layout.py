@@ -33,7 +33,7 @@ SLUG_OWNER = re.compile(rb'^slug\s*=\s*"([^"/\s]+)/', re.M)
 ACTOR = re.compile(rb'\buser[.:]([A-Za-z0-9_-]+)[.:]')
 # The folders the tool's source lives in, each with the patterns of the files it holds (the .gitignore allowlist's
 # own), and the files it ships at the root. Anything tracked beyond these is stray.
-SOURCE = {'signers': ('*.py',), 'runner': ('*.py',), 'runner/admission': ('*.py',), 'runner/admission/review': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/checks': ('*.py',),
+SOURCE = {'signers': ('*.py',), 'runner': ('*.py',), 'runner/admission': ('*.py',), 'runner/admission/review': ('*.py',), 'runner/admission/reconcile': ('*.py',), 'runner/admission/service': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/checks': ('*.py',),
           'pipeline/testdata': ('*.toml',), 'stages': ('*.md',), 'workflow': ('*.md',), 'workflow/stages': ('*.md',), 'workflow/templates': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json'), '.github/workflows': ('*.yml',)}
 ROOT_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'Makefile', 'factory.toml', '.releaserc.json', 'package.json',
               'package-lock.json', '.gitignore', 'VERSION', 'CHANGELOG.md', 'app_manifest_flow.py')
