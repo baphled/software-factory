@@ -452,6 +452,8 @@ class Harness:
         scripts = os.path.join(self.tool, "pipeline")
         os.makedirs(scripts)
         shutil.copytree(os.path.join(HERE, "testdata"), os.path.join(scripts, "testdata"))
+        shutil.copytree(os.path.join(HERE, "checks"), os.path.join(scripts, "checks"),
+                        ignore=shutil.ignore_patterns("test_*", "__pycache__"))
         shutil.copytree(os.path.join(os.path.dirname(HERE), "templates"), os.path.join(self.tool, "templates"))
         shutil.copytree(os.path.join(os.path.dirname(HERE), "signers"), os.path.join(self.tool, "signers"),
                         ignore=shutil.ignore_patterns("test_*", "__pycache__"))

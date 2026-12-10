@@ -148,7 +148,8 @@ gh pr view --json number --jq .number
 """, ARGV=ARGV, LOOKUP="\n".join(LOOKUP))
 
 CREATED = NORMAL.replace("--- stdout\n", "--- stdout\nhttps://github.com/example/project/pull/7\n").replace(
-    "gh pr view --json number\n", "gh pr view --json number\ngh pr create --base next --head feature/x --title "
+    "gh pr view --json number\n", "gh pr view --json number\npython3 -I ~/Projects/software-factory/pipeline/checks/pr_body.py "
+    "--file ~/.cache/example-pipeline/fx-body.md\ngh pr create --base next --head feature/x --title "
     + TITLE + " --body-file ~/.cache/example-pipeline/fx-body.md\n")
 UNREVIEWED = NORMAL.replace(COPILOT_REVIEWS + "\n" + COPILOT_COMMENTS + "\n",
                             "\n".join([COPILOT_REVIEWS, "sleep 20"] * 6 + [COPILOT_REVIEWS]) + "\n")
@@ -167,7 +168,7 @@ class OpenPrTest(HarnessTest):
     def setUp(self):
         super().setUp()
         self.p = self.h.pipeline
-        self.h._write(".cache/example-pipeline/fx-body.md", "# Fixture PR\n\nThe body.\n")
+        self.h._write(".cache/example-pipeline/fx-body.md", "## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n")
         self.h._write(".cache/example-pipeline/fx-task.txt", TASK)
 
     def pushed(self):
