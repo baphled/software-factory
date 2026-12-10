@@ -20,6 +20,10 @@ esac
 exit 0
 '''
 JOURNALCTL = '#!/bin/bash\necho "Dec 10 unit failed: boom"\n'
+CHATTY_PYTHON = r'''#!/bin/bash
+if [[ "$*" == *runner.admission.health* ]]; then exec seq 1 20000; fi
+exec /usr/bin/python3 "$@"
+'''
 PINNED, TIP = 'a' * 64, 'b' * 64
 
 
@@ -66,6 +70,11 @@ class NewUnitTest(PublisherUnitTest):
         result = self.run_script()
         self.assertEqual(result.returncode, 0)
         self.assertEqual([c for c in self.systemctl_calls() if ' start ' in c or 'reset-failed' in c], [])
+
+    def test_a_healthy_health_that_prints_many_lines_is_still_up_not_sigpipe(self):
+        base.write_executable(os.path.join(self.bindir, 'python3'), CHATTY_PYTHON)
+        result = self.run_script()
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
 
     def test_a_down_project_is_exit_three_with_the_reason(self):
         self.health({'status': 'down', 'reason': 'scan failed 20 times'})

@@ -38,8 +38,12 @@ new_publisher_check() {
   if [[ $(systemctl --user is-active "$publisher" 2>/dev/null) != active ]]; then
     echo "unit $publisher is not active: $(journalctl --user -u "$publisher" --no-pager -n 3 2>/dev/null | tail -1)"; return 1
   fi
-  (cd "$FACTORY_BASE" && python3 -B -m runner.admission.health "$FACTORY_NAME" --home "$publisher_home" 2>&1 | head -n 3)
-  [[ ${PIPESTATUS[0]} == 0 ]]
+  # Captured whole, then trimmed: `| head -n 3` would SIGPIPE health under pipefail when it prints more.
+  local out status
+  out=$(cd "$FACTORY_BASE" && python3 -B -m runner.admission.health "$FACTORY_NAME" --home "$publisher_home" 2>&1)
+  status=$?
+  head -n 3 <<<"$out"
+  return "$status"
 }
 if [[ $publisher == "$NEW_UNIT" ]]; then
   publisher_ok() { reason=$(new_publisher_check); }
