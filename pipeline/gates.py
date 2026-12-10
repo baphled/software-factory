@@ -17,7 +17,8 @@ shell. A program that has not called factory_load has no FACTORY_RUN_JSON: exit 
 With --base SHA (a 40-hex commit id) `run` is the entry of a git hook or a CI job and needs no home, no
 FACTORY_RUN_JSON and no network: the profile is the `factory.toml` of that commit (profile.py load_at), the
 integration tip or the pull request's base, never the working tree and never the change under review; SHA is also
-$FACTORY_BASE_SHA. Giving both --base and FACTORY_RUN_JSON is exit 2. A profile that is missing, invalid or at a
+$FACTORY_BASE_SHA. With --base the commit's profile wins: an inherited FACTORY_RUN_JSON (a hook run by a script that
+loaded the profile) is dropped and no gate sees it. A profile that is missing, invalid or at a
 commit the repository lacks is exit 4: nothing runs and nothing passes. --job JOB (phase ci only) runs the ci gates
 whose `job` is JOB; a job no gate names is exit 2. --msgfile FILE (and only for commit-msg) is bound as
 $FACTORY_MSGFILE, made absolute. A gate with `each = "commit"` runs once per commit of SHA..HEAD, oldest first,
@@ -225,8 +226,7 @@ def committed(args):
     """The gates of the profile at --base, and the profile's own bindings put in the environment as profile.sh does."""
     if not COMMIT_ID.fullmatch(args.base):
         raise Stop(USAGE, '--base %r: expected a 40-hex commit id' % args.base)
-    if 'FACTORY_RUN_JSON' in os.environ:
-        raise Stop(USAGE, '--base reads the profile from that commit; FACTORY_RUN_JSON is set too: use one')
+    os.environ.pop('FACTORY_RUN_JSON', None)  # a nested run under a factory run: the commit's profile wins
     module = profile_module()
     try:
         values, _sha = module.load_at(args.worktree, args.base)

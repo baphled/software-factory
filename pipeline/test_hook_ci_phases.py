@@ -281,10 +281,29 @@ class ProfileSourceTest(Stub):
                 run = self.run_gates('--phase', 'pre-push', '--base', base)
                 self.assertEqual((run.returncode, self.logged()), (4, []), run.stderr)
 
-    def test_a_profile_given_by_the_environment_and_a_base_are_not_mixed(self):
+    def test_the_commits_profile_wins_over_an_inherited_run_profile(self):
         base = self.commit('chore(config): profile', self.profile(recorder('good', 'pre-push')))
         run = self.run_gates('--phase', 'pre-push', '--base', base,
                              env={'FACTORY_RUN_JSON': json.dumps({'gates': [], 'commands': {}})})
+        self.assertEqual((run.returncode, self.logged()), (0, ['good']), run.stderr)
+
+    def test_a_garbage_inherited_run_profile_is_never_read_with_a_base(self):
+        base = self.commit('chore(config): profile', self.profile(recorder('good', 'pre-push')))
+        run = self.run_gates('--phase', 'pre-push', '--base', base, env={'FACTORY_RUN_JSON': 'not json'})
+        self.assertEqual((run.returncode, self.logged()), (0, ['good']), run.stderr)
+
+    def test_a_gate_never_sees_the_inherited_run_profile(self):
+        probe = [sys.executable, '-c', 'import os, sys; sys.exit(7 if "FACTORY_RUN_JSON" in os.environ else 0)']
+        base = self.commit('chore(config): profile', self.profile(toml_gate('probe', probe, 'pre-push')))
+        run = self.run_gates('--phase', 'pre-push', '--base', base, env={'FACTORY_RUN_JSON': '{}'})
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_an_invalid_base_with_an_inherited_run_profile_is_still_refused(self):
+        run = self.run_gates('--phase', 'pre-push', '--base', 'HEAD', env={'FACTORY_RUN_JSON': '{}'})
+        self.assertEqual((run.returncode, self.logged()), (2, []))
+
+    def test_no_base_and_no_run_profile_is_still_refused(self):
+        run = self.run_gates('--phase', 'pre-push')
         self.assertEqual((run.returncode, self.logged()), (2, []))
 
     def test_a_gate_is_never_skipped_because_its_tool_is_missing(self):
