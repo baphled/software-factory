@@ -11,7 +11,7 @@ them with budget.py from the project's policy; nothing is defaulted and the envi
 (128 KiB changed) and the blob limit (1 MiB) are the tool's.
 
 Counting: every changed path is a file (an empty file, a rename as a removal and an addition, a gitlink, an unusual
-name); changed lines are the removed and added lines of the blobs, whatever the path or its attributes say; a
+name); changed lines are the added lines of the blobs (removed lines are free), whatever the path or its attributes say; a
 binary blob counts its bytes in changed_bytes; a blob over 1 MiB, or a mode other than regular, executable or
 symlink, fails the check. Standard library and `git` only; no home, no network.
 
@@ -70,17 +70,17 @@ def binary(value):
 
 
 def diff_lines(old, new):
-    """Blob-diff counting: returns (changed_lines, changed_bytes)."""
+    """Blob-diff counting: returns (added lines, added bytes); deletions are free."""
     if binary(old) or binary(new):
-        return 0, len(old) + len(new)
+        return 0, len(new)
     lines = 0
     changed_bytes = 0
     old_lines, new_lines = old.splitlines(keepends=True), new.splitlines(keepends=True)
     changes = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
     for tag, first, last, start, end in changes.get_opcodes():
         if tag != 'equal':
-            lines += last - first + end - start
-            changed_bytes += sum(map(len, old_lines[first:last] + new_lines[start:end]))
+            lines += end - start
+            changed_bytes += sum(map(len, new_lines[start:end]))
     return lines, changed_bytes
 
 

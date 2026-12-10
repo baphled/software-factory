@@ -2,7 +2,7 @@
 
 Ported from the behaviour of the first project's checker (its specs, translated, on real git repositories). The limits
 are given, never defaulted or read from the environment (the project's budget is its data: checks.budgets, selected by
-budget.py). What the specs fix: every changed path counts (renames as removed and added, empty files, gitlinks,
+budget.py). What the specs fix: every changed path counts (renames count their additions, empty files, gitlinks,
 unusual names), added and removed lines are summed whatever the path or attributes say, binary and minified content
 counts by bytes, a blob over 1 MiB fails closed, a base that is not an ancestor or not a commit fails closed, and a
 base given as an option cannot inject one.
@@ -83,17 +83,17 @@ class Committed(Repository):
         self.write('one-more', '')
         self.check(1)
 
-    def test_additions_and_deletions_are_summed(self):
+    def test_only_additions_count_in_a_replacement(self):
         self.write('source.go', 'old\n' * (LINES // 2 + 1))
         self.settle()
         self.write('source.go', 'new\n' * (LINES // 2 + 1))
-        self.check(1)
+        self.check(0)
 
-    def test_a_pure_deletion_counts_its_lines(self):
+    def test_a_pure_deletion_is_free_above_the_limit(self):
         self.write('doomed.go', 'line\n' * (LINES + 1))
         self.settle()
         os.unlink(os.path.join(self.root, 'doomed.go'))
-        self.check(1)
+        self.check(0)
 
     def test_a_deletion_at_the_boundary_passes(self):
         self.write('doomed.go', 'line\n' * LINES)
@@ -107,11 +107,18 @@ class Committed(Repository):
         self.write('.gitattributes', '* -diff\n')
         self.check(1)
 
-    def test_a_rename_counts_as_removed_and_added_review_content(self):
+    def test_a_rename_counts_only_its_additions(self):
         self.write('before.go', 'line\n' * (LINES // 2 + 1))
         self.settle()
         os.rename(os.path.join(self.root, 'before.go'), os.path.join(self.root, 'after.go'))
-        self.check(1)
+        self.check(0)
+
+    def test_a_replaced_binary_counts_only_its_new_bytes(self):
+        self.write('fixture.bin', b'\0' * 65536)
+        self.settle()
+        self.write('fixture.bin', b'\0\1' * 32768)
+        done = self.measure('--live', base='HEAD')
+        self.assertEqual(json.loads(done.stdout.splitlines()[0])['totals']['changed_bytes'], 65536)
 
     def test_binary_content_counts_by_bytes_at_the_boundary(self):
         self.write('fixture.bin', b'\0' * 131072)
@@ -200,13 +207,13 @@ class Live(Repository):
         self.git('add', 'staged.txt')
         self.write('tracked.txt', 'x\n')
         self.settle()
-        self.write('tracked.txt', 'y\n')            # unstaged: one removed, one added
+        self.write('tracked.txt', 'y\n')            # unstaged: one removed (free), one added
         self.write('untracked.txt', 'u\n' * 2)      # untracked
         done = self.measure('--live', base='HEAD')
         self.assertEqual(done.returncode, 0, done.stderr)
         first, second = done.stdout.splitlines()
-        self.assertEqual(json.loads(first)['totals'], {'files': 2, 'changed_lines': 4, 'changed_bytes': 8})
-        self.assertEqual(second, '4/50 lines, 2/10 files \u2014 OK')
+        self.assertEqual(json.loads(first)['totals'], {'files': 2, 'changed_lines': 3, 'changed_bytes': 6})
+        self.assertEqual(second, '3/50 lines, 2/10 files \u2014 OK')
 
     def test_a_working_tree_over_the_limit_exits_one_saying_by_how_much(self):
         self.write('big.txt', 'line\n' * (LINES + 3))

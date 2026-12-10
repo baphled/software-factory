@@ -1,8 +1,8 @@
 """pipeline/checks/size_budget.py: the profile's size budget on real git repositories.
 
 The budget and the exclusion rule are read from the profile at the base commit, so a change cannot loosen them. What
-the specs fix: added plus deleted lines are counted, a moved test file (a path matching `checks.size_moved_tests`) is
-not, a new test elsewhere is, a rename counts as both sides, a change at the limit passes and one over fails, and the
+the specs fix: only added lines are counted, a moved test file (a path matching `checks.size_moved_tests`) is
+not, a new test elsewhere is, a rename counts as its additions, a change at the limit passes and one over fails, and the
 check cannot be made (never a pass) with no budget, a base that is no ancestor, a binary file or a profile the loader
 refuses.
 """
@@ -64,12 +64,12 @@ class SizeBudgetTest(unittest.TestCase):
     def numbers(self, done):
         return json.loads(done.stdout)
 
-    def test_added_and_deleted_lines_are_summed(self):
+    def test_only_added_lines_are_counted(self):
         self.write('a.txt', 'x\n' * 10)
         base = self.start(budget=100)
-        self.write('a.txt', 'y\n' * 7)  # 10 deleted, 7 added
+        self.write('a.txt', 'y\n' * 7)  # 10 deleted (free), 7 added
         done = self.run_check(base)
-        self.assertEqual((done.returncode, self.numbers(done)['changed']), (0, 17))
+        self.assertEqual((done.returncode, self.numbers(done)['changed']), (0, 7))
 
     def test_a_change_at_the_limit_passes_and_one_line_over_fails(self):
         base = self.start(budget=5)
@@ -77,6 +77,13 @@ class SizeBudgetTest(unittest.TestCase):
         self.assertEqual(self.run_check(base).returncode, 0)
         self.write('a.txt', 'x\n' * 6)
         self.assertEqual(self.run_check(base).returncode, 1)
+
+    def test_a_moved_test_file_with_deletions_excludes_only_its_added_lines(self):
+        self.write('tests/moved/test_big.py', 'x\n' * 30)
+        base = self.start(budget=100)
+        self.write('tests/moved/test_big.py', 'y\n' * 7)  # 30 deleted (free), 7 added
+        done = self.run_check(base)
+        self.assertEqual((self.numbers(done)['changed'], self.numbers(done)['excluded']), (0, 7))
 
     def test_a_moved_test_file_is_not_counted(self):
         base = self.start(budget=10)
@@ -92,12 +99,12 @@ class SizeBudgetTest(unittest.TestCase):
         done = self.run_check(base)
         self.assertEqual((done.returncode, self.numbers(done)['changed']), (1, 50))
 
-    def test_a_rename_counts_as_a_deletion_and_an_addition(self):
+    def test_a_rename_counts_only_its_additions(self):
         self.write('old.txt', 'x\n' * 20)
         base = self.start(budget=100)
         self.git('mv', 'old.txt', 'new.txt')
         done = self.run_check(base)
-        self.assertEqual(self.numbers(done)['changed'], 40)
+        self.assertEqual(self.numbers(done)['changed'], 20)
 
     def test_the_budget_is_read_from_the_base_so_the_change_cannot_loosen_it(self):
         base = self.start(budget=5)

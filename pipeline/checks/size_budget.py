@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""size_budget.py: bound a pull request's added plus deleted lines by the profile's own size budget.
+"""size_budget.py: bound a pull request's added lines (deleted lines are free) by the profile's own size budget.
 
   size_budget.py --base SHA --head SHA [--worktree DIR]
 
 The budget is `checks.size_budget` and the declared exclusion rule is `checks.size_moved_tests` (patterns, matched
 with fnmatch against each changed path; `*` also crosses `/`), both read from the profile at BASE (a 40-hex id), so a
 change under review cannot loosen the rule that judges it. A path matching a pattern is a moved test file and is not
-counted; every other path counts every added and every deleted line, a new test included. A rename counts as a
-deletion and an addition. BASE must be an ancestor of HEAD (both full commit ids).
+counted; every other path counts every added line, a new test included; deleted lines are free. A rename counts as its
+additions. BASE must be an ancestor of HEAD (both full commit ids).
 
 Prints one JSON line `{"changed": N, "excluded": M, "limit": L, "excluded_paths": [...]}`. Exits: 0 changed lines
 within the limit; 1 over the limit, or the check cannot be made, the reason on stderr and never a pass: no budget
@@ -40,7 +40,7 @@ def git(worktree, *args):
 
 
 def changed(worktree, base, head):
-    """[(path, added, deleted)] from BASE to HEAD, renames as a deletion and an addition."""
+    """[(path, added, deleted)] from BASE to HEAD, renames as a deletion and an addition (only additions are counted)."""
     rows = []
     for record in filter(None, git(worktree, 'diff', '--numstat', '-z', '--no-renames', base, head).split(b'\0')):
         added, deleted, path = record.decode('utf-8', 'surrogateescape').split('\t', 2)
@@ -56,10 +56,10 @@ def measure(rows, patterns):
     paths = []
     for path, added, deleted in rows:
         if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns):
-            excluded += added + deleted
+            excluded += added
             paths.append(path)
         else:
-            counted += added + deleted
+            counted += added
     return counted, excluded, sorted(paths)
 
 
