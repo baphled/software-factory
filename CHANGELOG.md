@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.11.0](https://github.com/baphled/software-factory/compare/v1.10.0...v1.11.0) (2026-12-10)
+
+### Features
+
+* **runner:** pin the admission publisher's dependencies with hashes ([#70](https://github.com/baphled/software-factory/issues/70)) ([6a3c76d](https://github.com/baphled/software-factory/commit/6a3c76db877b9ad9917e3813cb08d14e47d8df0c))
+
 ## [1.10.0](https://github.com/baphled/software-factory/compare/v1.9.0...v1.10.0) (2026-12-10)
 
 ### Features
