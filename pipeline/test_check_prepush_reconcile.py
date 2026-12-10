@@ -17,6 +17,7 @@ STUBS = {
     'gate-tool': ('#!/bin/sh\n{ echo "GATE $*"; env; echo END; } >> "$LOG"\ncat > /dev/null\n'
                   '[ -z "${GATE_SAY:-}" ] || echo "$GATE_SAY"\n'
                   '[ -z "${GATE_EXIT:-}" ] || { echo "FAIL: target did not resolve" >&2; exit "$GATE_EXIT"; }\n'),
+    'gate-kill': '#!/bin/sh\nkill -9 $$\n',
     'then-tool': '#!/bin/sh\n{ echo "THEN $*"; env; echo END; } >> "$LOG"\nexit "${THEN_EXIT:-0}"\n',
     'gh': '#!/bin/sh\n[ -z "${GH_FAIL:-}" ] || exit 1\necho "${GH_STUB_TOKEN:-stub-gh-token}"\n',
 }
@@ -123,7 +124,7 @@ class PrepushReconcileTest(unittest.TestCase):
         self.assertIn('FAIL: target did not resolve', done.stderr)
 
     def test_a_packet_that_is_not_one_id_binds_unbound(self):
-        for packet in ('GROUP-1/A --config x', 'GROUP-1/A\nGROUP-1/B', '--x', 'A1;touch PWNED', '', 'no-slash'):
+        for packet in ('-rf/x', 'GROUP-1/A --config x', 'GROUP-1/A\nGROUP-1/B', '--x', 'A1;touch PWNED', '', 'no-slash'):
             with self.subTest(packet=packet):
                 if os.path.exists(self.rig.log):
                     os.unlink(self.rig.log)
@@ -149,6 +150,40 @@ class PrepushReconcileTest(unittest.TestCase):
         words = ('--base', BASE, '--gate-cmd', json.dumps(['gate-tool', 'a b-{head}-{nope}']))
         self.rig.run(*words, GH_TOKEN='t0')
         self.assertEqual(self.rig.calls('GATE')[0][0], 'a b-%s-{nope}' % self.rig.head)
+
+    def test_a_gate_a_signal_killed_gives_the_shell_status(self):
+        done = self.rig.run('--base', BASE, '--gate-cmd', json.dumps(['gate-kill']), '--then-cmd', json.dumps(['then-tool']),
+                            GH_TOKEN='t0')
+        self.assertEqual((done.returncode, self.rig.calls('THEN')), (137, []))
+        self.assertIn('exit 137', done.stderr)
+
+    def test_a_venv_bin_outside_home_is_a_usage_error(self):
+        for bad in ('/abs/bin', '../x', 'a/../x'):
+            with self.subTest(bad=bad):
+                done = self.rig.run('--base', BASE, '--needs', 'fakemod', '--venv-bin', bad, *CMDS, GH_TOKEN='t0')
+                self.assertEqual((done.returncode, self.rig.calls('GATE')), (2, []))
+
+    def test_a_missing_home_never_names_a_folder_of_the_checkout(self):
+        venv = os.path.join(self.rig.work, '.v', 'bin')
+        os.makedirs(venv)
+        self.rig.install(venv, {'python3': STUBS['python3'].replace('[ -z "${IMPORT_FAIL:-}" ]; exit $?', 'exit 0')})
+        env = {k: v for k, v in os.environ.items() if k not in TOKENS and k != 'HOME'}
+        env.update(PATH=self.rig.bin + os.pathsep + os.environ['PATH'], LOG=self.rig.log, GH_TOKEN='t0', IMPORT_FAIL='1')
+        done = subprocess.run([sys.executable, '-B', SCRIPT, '--base', BASE, '--needs', 'fakemod', '--venv-bin', '.v/bin', *CMDS],
+                              cwd=self.rig.work, env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        self.assertEqual((done.returncode, self.rig.calls('GATE')), (1, []))
+
+    def test_a_packet_with_trailing_whitespace_beyond_newlines_binds_unbound(self):
+        done = self.rig.run(GH_TOKEN='t0', RIG_PACKET='GROUP-1/A \n')
+        self.assertEqual(self.rig.packets(), ['unbound'])
+
+    def test_stdin_is_closed_for_every_child(self):
+        env = {k: v for k, v in os.environ.items() if k not in TOKENS}
+        env.update(PATH=self.rig.bin + os.pathsep + os.environ['PATH'], HOME=self.rig.home, LOG=self.rig.log, GH_TOKEN='t0')
+        held = subprocess.Popen([sys.executable, '-B', SCRIPT, '--base', BASE, *CMDS], cwd=self.rig.work, env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(held.kill)
+        self.assertEqual(held.wait(timeout=30), 0)  # a gate that inherited the open pipe would block in `cat`
 
     def test_a_missing_needed_module_exits_1_and_runs_nothing(self):
         done = self.rig.run('--base', BASE, '--needs', 'fakemod', *CMDS, GH_TOKEN='t0', IMPORT_FAIL='1')

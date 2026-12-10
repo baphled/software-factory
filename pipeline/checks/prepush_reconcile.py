@@ -29,10 +29,15 @@ import subprocess
 import sys
 
 UNBOUND = 'unbound'
-DEFAULT_PACKET = r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+'
+DEFAULT_PACKET = r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+'  # never starts with a dash
 SHA = re.compile(r'[0-9a-f]{40}')
 MODULE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*')
 TOKENS = ('GITHUB_TOKEN', 'GH_TOKEN')
+
+
+def code_of(done):
+    """The exit status a shell would show: 128 plus the signal number for a child a signal killed."""
+    return 128 - done.returncode if done.returncode < 0 else done.returncode
 
 
 def say(text):
@@ -65,8 +70,9 @@ def choose_path(module, venv_bin, env):
     caller = env.get('PATH', os.defpath)
     if module is None:
         return caller
-    if venv_bin:
-        venv = os.path.join(env.get('HOME', ''), venv_bin)
+    home = env.get('HOME', '')
+    if venv_bin and os.path.isabs(home):  # a missing or relative HOME must never name a folder of the checkout
+        venv = os.path.join(home, venv_bin)
         python = os.path.join(venv, 'python3')
         if os.path.isfile(python) and os.access(python, os.X_OK) and imports(python, module, env):
             return venv + os.pathsep + caller
@@ -170,8 +176,8 @@ def main(argv=None, environ=None):
         say('prepush: the gate command %r cannot be started' % options.gate[0])
         return 1
     if done.returncode != 0:
-        say('prepush: the gate stopped HEAD (%s), exit %d; nothing was pushed' % (head, done.returncode))
-        return done.returncode
+        say('prepush: the gate stopped HEAD (%s), exit %d; nothing was pushed' % (head, code_of(done)))
+        return code_of(done)
     if options.then is None:
         return 0
     clean = {key: value for key, value in env.items() if key not in TOKENS}
@@ -179,7 +185,7 @@ def main(argv=None, environ=None):
     if done is None:
         say('prepush: the follow-up command %r cannot be started' % options.then[0])
         return 1
-    return done.returncode
+    return code_of(done)
 
 
 if __name__ == '__main__':
