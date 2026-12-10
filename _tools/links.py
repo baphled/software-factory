@@ -26,13 +26,10 @@ import os
 import re
 import sys
 import urllib.parse
+from collections import namedtuple
 from pathlib import Path
 
-try:
-    sys.stdout.reconfigure(encoding="utf-8")
-except Exception:
-    pass
-
+Scan = namedtuple("Scan", "files checked broken nodes edges")
 SKIP = {"node_modules", "_archive", "_templates", "raw"}
 LINK = re.compile(r"\[[^\]]*\]\((<[^>]+>|[^)\s]+)\)")
 TICK = re.compile(r"`([^`\s]+)`")
@@ -82,21 +79,39 @@ def looks_like_path(s):
     return "/" in s or bool(re.search(r"\.\w{1,5}$", s))
 
 
-def main():
-    args, skip, graph_out = sys.argv[1:], set(SKIP), None
-    while "--skip" in args:
-        i = args.index("--skip")
-        skip.add(args[i + 1])
-        del args[i:i + 2]
-    if "--graph" in args:
-        i = args.index("--graph")
-        graph_out = Path(args[i + 1]).resolve()
-        del args[i:i + 2]
-    root = Path(args[0]).resolve() if args else Path(__file__).resolve().parent.parent
+def scan(root, skip=(), tracked=None):
+    """Walk the .md files under root and return Scan(files, checked, broken, nodes, edges); prints nothing.
 
-    files = sorted(f for f in root.rglob("*.md")
-                   if not any(p.startswith(".") or p in skip for p in f.relative_to(root).parts[:-1]))
+    tracked=None reads the folder as the command line always has. With tracked (a set of root-relative POSIX paths,
+    as `git ls-files` lists them) the pages are the tracked .md files; a target exists only if it is tracked or is a
+    folder holding a tracked file; one that resolves outside root is broken "(leaves the root)" and an existing but
+    untracked one "(not tracked)"; `@/x.md` and `@~/x.md` imports are checked, not skipped.
+    """
+    root, skip = Path(root).resolve(), set(SKIP) | set(skip)
+
+    def skipped(parts):
+        return any(p.startswith(".") or p in skip for p in parts[:-1])
+
+    if tracked is None:
+        found = [f for f in root.rglob("*.md") if not skipped(f.relative_to(root).parts)]
+    else:
+        found = [root / t for t in tracked if t.endswith(".md") and not skipped(Path(t).parts)]
+    files = sorted(found)
     broken, nodes, edges, checked = [], [], [], 0
+
+    def where(path):
+        """The root-relative POSIX path of path, or None when it is outside root."""
+        try:
+            return path.relative_to(root).as_posix()
+        except ValueError:
+            return None
+
+    def present(rel, folder_ok=False):
+        """Tracked mode: rel is tracked, or a folder holding a tracked file (folder_ok: or its folder does)."""
+        if rel == "." or rel in tracked or any(t.startswith(rel + "/") for t in tracked):
+            return True
+        return folder_ok and (lambda d: d in (".", "") or any(t.startswith(d + "/") for t in tracked))(
+            rel.rpartition("/")[0] or ".")
 
     def link(f, rel, target):
         nonlocal checked
@@ -104,8 +119,16 @@ def main():
             return  # web link, anchor, or a template's {placeholder} or $VAR
         checked += 1
         path = (f.parent / urllib.parse.unquote(target.split("#")[0])).resolve()
-        if not path.exists():
-            broken.append(f"{rel}: {target}")
+        if tracked is None:
+            exists, inside = path.exists(), True
+        else:
+            inside = where(path)
+            exists = inside is not None and present(inside)
+        if not exists:
+            note = ""
+            if tracked is not None:
+                note = " (leaves the root)" if inside is None else " (not tracked)" if path.exists() else ""
+            broken.append(f"{rel}: {target}{note}")
         elif path.suffix == ".md" and path != f.resolve():
             try:
                 edges.append((rel, Path(os.path.relpath(path, root)).as_posix()))
@@ -127,7 +150,10 @@ def main():
                 title = title or (h.group(2) if h.group(1) == "#" else "")
                 continue
             imp = IMPORT.match(line.strip())
-            if imp and not re.match(r"^(~|/|[A-Za-z]:)", imp.group(1)):  # home or absolute paths aren't the tree's
+            if imp and tracked is not None and re.match(r"^(~|/|[A-Za-z]:)", imp.group(1)):
+                checked += 1
+                broken.append(f"{rel}: {imp.group(1)} (leaves the root)")
+            elif imp and not re.match(r"^(~|/|[A-Za-z]:)", imp.group(1)):  # home or absolute paths aren't the tree's
                 link(f, rel, imp.group(1))
             for m in LINK.finditer(line):
                 link(f, rel, m.group(1)[1:-1] if m.group(1).startswith("<") else m.group(1))
@@ -139,11 +165,34 @@ def main():
                         continue
                     checked += 1
                     hits = [(f.parent / p).resolve(), (root / p).resolve()]
-                    if not any(h.exists() or (not strict and h.parent.is_dir()) for h in hits):
-                        broken.append(f"{rel}: input `{p}`")
+                    if tracked is None:
+                        if not any(h.exists() or (not strict and h.parent.is_dir()) for h in hits):
+                            broken.append(f"{rel}: input `{p}`")
+                    elif not any(where(h) is not None and present(where(h), not strict) for h in hits):
+                        out = " (leaves the root)" if all(where(h) is None for h in hits) else ""
+                        broken.append(f"{rel}: input `{p}`{out}")
         nodes.append({"node": rel, "type": field(front, "type"), "title": title or f.stem,
                       "description": field(front, "description"), "tags": field(front, "tags")})
 
+    return Scan([f.relative_to(root).as_posix() for f in files], checked, broken, nodes, edges)
+
+
+def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    args, skip, graph_out = sys.argv[1:], set(), None
+    while "--skip" in args:
+        i = args.index("--skip")
+        skip.add(args[i + 1])
+        del args[i:i + 2]
+    if "--graph" in args:
+        i = args.index("--graph")
+        graph_out = Path(args[i + 1]).resolve()
+        del args[i:i + 2]
+    root = Path(args[0]).resolve() if args else Path(__file__).resolve().parent.parent
+    files, checked, broken, nodes, edges = scan(root, skip)
     if graph_out:
         try:
             where = Path(os.path.relpath(root, graph_out.parent)).as_posix()
