@@ -1,8 +1,8 @@
 """pipeline/checks/size_budget.py: the profile's size budget on real git repositories.
 
 The budget and the exclusion rule are read from the profile at the base commit, so a change cannot loosen them. What
-the specs fix: added plus deleted lines are counted, a moved test file (a path matching `checks.size_moved_tests`) is
-not, a new test elsewhere is, a rename counts as both sides, a change at the limit passes and one over fails, and the
+the specs fix: only added lines are counted, a moved test file (a path matching `checks.size_moved_tests`) is
+not, a new test elsewhere is, a rename counts as its additions, a change at the limit passes and one over fails, and the
 check cannot be made (never a pass) with no budget, a base that is no ancestor, a binary file or a profile the loader
 refuses.
 """
