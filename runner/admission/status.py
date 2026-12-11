@@ -73,7 +73,11 @@ def protection_view(protection, rules):
     classic = listed(required.get('checks'), 'required status checks')
     contexts = listed(required.get('contexts'), 'required status contexts')
     extra, stricts = ruleset_checks(rules)
-    checks = classic + extra + [{'context': name, 'app_id': None} for name in contexts if isinstance(name, str)]
+    # Classic protection comes back two ways: `checks` with the App id, and the legacy `contexts` without. A context
+    # both lists name is one requirement (the pinned one); a context only the legacy list names is an unpinned source.
+    pinned = {item.get('context') for item in classic if isinstance(item, dict)}
+    legacy = [{'context': name, 'app_id': None} for name in contexts if isinstance(name, str) and name not in pinned]
+    checks = classic + extra + legacy
     return required, checks, required.get('strict') is True or any(stricts), classic
 
 

@@ -177,6 +177,23 @@ class ShadowTests(Fixture, unittest.TestCase):
             self.issuer.status(SHA, 'success', 'verified')
         self.assertEqual(self.credentials.request.call_count, 1)
 
+    def test_the_legacy_contexts_list_repeating_the_checks_is_not_a_second_source(self):
+        # GitHub returns classic protection both ways: `checks` with the App id and the legacy `contexts` without.
+        self.policy['required_status_checks']['contexts'] = ['Build', CONTEXT]
+        self.issuer.status(SHA, 'success', 'verified')
+        self.assertEqual(self.credentials.request.call_count, 1)
+
+    def test_a_context_only_in_the_legacy_list_is_still_an_unpinned_source(self):
+        self.policy['required_status_checks']['contexts'] = ['Build', CONTEXT, 'Extra']
+        with self.assertRaises(AdmissionError):
+            self.issuer.status(SHA, 'success', 'verified')
+
+    def test_a_context_named_only_in_the_legacy_list_and_not_pinned_is_refused(self):
+        self.policy['required_status_checks']['checks'] = [{'context': 'Build', 'app_id': 15368}]
+        self.policy['required_status_checks']['contexts'] = [CONTEXT]
+        with self.assertRaises(AdmissionError):
+            self.issuer.status(SHA, 'success', 'verified')
+
     def test_ruleset_other_app_beside_classic_pin_is_refused(self):
         self.rules = ruleset((CONTEXT, 99))
         with self.assertRaises(AdmissionError):
