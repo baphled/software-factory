@@ -7,6 +7,9 @@ Subcommands (exit 0; 4 for every refusal; 2 for a usage error):
   check     [--worktree DIR] [--home DIR]   print the commit id, the blob's sha256 and the resolved paths
             --home-only                     the home, source.toml, the fetch and the ref; no profile is read
             --file PATH                     validate one profile file (no home, no repository)
+  python    [--worktree DIR] [--home DIR]   print the `[python]` declaration as `key=value` lines for install.sh and
+            [--requirements-to FILE]        new-project.sh --check (declared, sha256, requirement, import); the
+                                            requirements file is read from the profile's commit, never the worktree
   template                                  print the commented blank profile (pipeline/testdata/blank-profile.toml)
 
 How a profile is found:
@@ -34,8 +37,8 @@ no profile, no values.
 read-only mappings and lists as tuples, and `profile['repository.slug']` reads one. A program with no worktree
 (the services) gives a home and the repository is looked for beside it. `env` prints scalars as
 FACTORY_<SECTION>_<KEY> and lists of scalars as shell arrays, every value quoted with shlex; lists of tables
-(`gates`) stay in Python: `gates` and `commands` also go, as one JSON text, in FACTORY_RUN_JSON, for pipeline/gates.py,
-and FACTORY_PYTHON is the interpreter that read the profile. Standard library only; Python 3.14 (tomllib).
+(`gates`) stay in Python: `gates`, `commands` and `python` also go, as one JSON text, in FACTORY_RUN_JSON, for
+pipeline/gates.py, and FACTORY_PYTHON is the interpreter that read the profile. Standard library only; Python 3.14 (tomllib).
 """
 import argparse
 import hashlib
@@ -122,9 +125,10 @@ REL_OR_EMPTY = 'relpath-or-empty'  # a relative path, or empty for "not set"
 SCALAR = 'name'
 SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH, TRUSTED_FROM = (
     'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each', 'trusted_from')
-DOMAIN, TRAILER, LOGIN, POLICY_PATH, GLOB, SIZE, HEADING, LINE_PREFIX = (
+DOMAIN, TRAILER, LOGIN, POLICY_PATH, GLOB, SIZE, HEADING, LINE_PREFIX, MODULE = (
     'signature domain', 'trailer name', 'login', 'policy path', 'glob path', 'size budget', 'markdown heading',
-    'line prefix')
+    'line prefix', 'module name')
+MODULE_FORM = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*')
 HEADING_FORM = re.compile(r'#{1,6} [^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?')
 LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
@@ -177,6 +181,9 @@ SCHEMA = {
                      'entry_max_lines': Opt(SIZE, 0), 'pointers': Opt(List(TRUSTED_PATH), ()),
                      'title_globs': Opt(List(GLOB), ()), 'stage_lines': Opt(List(LINE_PREFIX), ()),
                      'step_max_bytes': Opt(SIZE, 0), 'numbered': Opt(List(GLOB), ()), 'check_globs': Opt(List(GLOB), ())}, {}),
+    # Optional, and absent from the blank profile, the example and this repository's own profile: a project that does
+    # not declare it is valid for every loader, older ones included, which refuse an unknown table by name.
+    'python': Opt({'requirements': Opt(POLICY_PATH, ''), 'imports': Opt(List(MODULE), ())}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -321,6 +328,8 @@ def _check(value, kind, key):
         fail('empty, or a trailer name of letters, digits and hyphens')
     if kind == LOGIN and not LOGIN_FORM.fullmatch(value):
         fail('a GitHub login (letters, digits, hyphens; a [bot] suffix)')
+    if kind == MODULE and not MODULE_FORM.fullmatch(value):
+        fail('a module name: identifiers joined by dots')
     if kind == POLICY_PATH and value and not safe_trusted_path(value):
         fail('empty, or a relative path of plain names (no .., no .git, no glob or leading dash)')
     if kind == GLOB and not (_relative(value) and not value.startswith('-')):
@@ -806,8 +815,8 @@ def thaw(value):
 
 def run_json(profile):
     """The gates and commands as one JSON text, for pipeline/gates.py (lists of tables cannot be shell arrays)."""
-    text = json.dumps({'gates': thaw(profile.values['gates']), 'commands': thaw(profile.values['commands'])},
-                      sort_keys=True, separators=(',', ':'))
+    text = json.dumps({'gates': thaw(profile.values['gates']), 'commands': thaw(profile.values['commands']),
+                       'python': thaw(profile.values['python'])}, sort_keys=True, separators=(',', ':'))
     if len(text.encode()) > MAX_RUN_JSON:
         raise Refusal('the profile\'s gates and commands hold %d bytes: more than the %d that FACTORY_RUN_JSON may '
                       'hold; shorten them' % (len(text.encode()), MAX_RUN_JSON))
@@ -899,6 +908,39 @@ def cmd_check(args):
     return 0
 
 
+def requirement_specs(text):
+    """The requirement of each line of a pip requirements file (`name==1.0`), without its options (`--hash=...`) and
+    comments, joined continuation lines included: what install.sh names when a package cannot be installed."""
+    specs = []
+    for line in text.replace('\\\n', ' ').splitlines():
+        line = line.strip()
+        if line and not line.startswith(('#', '-')):
+            specs.append(re.split(r'\s+--|\s+#|\s*;', line)[0].strip())
+    return specs
+
+
+def cmd_python(args):
+    loaded = load(args.worktree, args.home)
+    table = loaded.values['python']
+    path, sha, specs = table['requirements'], '-', []
+    if path:
+        blob = read_blob(loaded.common, loaded.commit, path, project_name(loaded.root))
+        sha = hashlib.sha256(blob).hexdigest()
+        specs = requirement_specs(blob.decode('utf-8', 'replace'))
+        if args.requirements_to:
+            temporary = args.requirements_to + '.new'
+            with open(temporary, 'wb') as handle:
+                handle.write(blob)
+            os.replace(temporary, args.requirements_to)
+    print('declared=%s' % ('yes' if path or table['imports'] else 'no'))
+    print('sha256=%s' % sha)
+    for spec in specs:
+        print('requirement=%s' % spec)
+    for name in table['imports']:
+        print('import=%s' % name)
+    return 0
+
+
 def cmd_template(_args):
     with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), FIXTURE), 'rb') as handle:
         sys.stdout.buffer.write(handle.read())
@@ -909,6 +951,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='profile.py', description=__doc__.splitlines()[0], allow_abbrev=False)
     sub = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
     for name, text in (('home', 'print the home path'), ('env', 'print shell assignments for eval'),
+                       ('python', 'print the [python] declaration'),
                        ('check', 'print the commit, the sha256 and the resolved paths'),
                        ('template', 'print the commented blank profile')):
         command = sub.add_parser(name, help=text, description=text, allow_abbrev=False)
@@ -918,9 +961,12 @@ def main(argv=None):
         if name == 'check':
             command.add_argument('--home-only', action='store_true', help='no profile is read')
             command.add_argument('--file', help='validate this profile file alone')
+        if name == 'python':
+            command.add_argument('--requirements-to', help="write the commit's requirements file here")
     args = parser.parse_args(argv)
     try:
-        return {'home': cmd_home, 'env': cmd_env, 'check': cmd_check, 'template': cmd_template}[args.command](args)
+        return {'home': cmd_home, 'env': cmd_env, 'check': cmd_check, 'python': cmd_python,
+                 'template': cmd_template}[args.command](args)
     except (Refusal, OSError) as error:
         print('profile: %s' % error, file=sys.stderr)
         return REFUSED
