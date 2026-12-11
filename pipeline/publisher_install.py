@@ -17,10 +17,13 @@ interruption before the pin leaves the old pin and its release as they were; a l
 next run. The pin moves by this command only. `--ack-policy` sets `policy_sha256` in `projects/<name>/config.json` and restarts a running unit (`try-restart`),
 because the worker reads the pin once, at its start. `--gate-cache` sets `gate_cache` the same way, after the checks
 `gate_cache_roots` makes (an existing folder, absolute, no symbolic link, clear of the service home) and a pin, then
-re-renders the unit and restarts it; a refusal leaves the config as it was. The unit binds each project's `dropbox_local_path` and, when the folder exists, its `gate_cache` (the hooks' cache) in, read-only. Exit 0 done, 1 refused or failed, 2 usage. Standard library and git; never calls systemctl
+re-renders the unit and restarts it; a refusal leaves the config as it was. The unit binds each project's `dropbox_local_path` and, when the folder exists, its `gate_cache` (the hooks' cache) in, read-only. Exit 0 done, 1 refused or failed, 2 usage. `main` holds an exclusive `flock` on `<home>/.install.lock` for the whole of each
+verb (a second one is refused: "another install is running"); the kernel drops the lock with the process, so a leftover file never blocks. Standard library and git; never calls systemctl
 itself in a test (it is passed in).
 """
 import argparse
+import contextlib
+import fcntl
 import glob
 import hashlib
 import importlib.util
@@ -66,6 +69,23 @@ def git(folder, *args, check=True):
     if check and done.returncode:
         raise Refused('git %s failed: %s' % (args[0], done.stderr.decode(errors='replace').strip()[:200]))
     return done.returncode, done.stdout.decode(errors='replace').strip()
+
+
+@contextlib.contextmanager
+def lock(home):
+    """Hold an exclusive flock on `<home>/.install.lock` for the block; Refused when another process holds it. flock
+    keeps no pid, and a file left behind without a holder does not block."""
+    home = os.path.expanduser(home)
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    descriptor = os.open(os.path.join(home, '.install.lock'), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused('another install is running') from None
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def write_private(path, data):
@@ -369,22 +389,28 @@ def main(argv=None):
     args = parser().parse_args(argv)
     args.settings = args.settings or list(SETTINGS)
     try:
-        if args.ack_policy:
-            if not args.sha256 or args.release or args.commit:
-                parser().error('--ack-policy takes --sha256 and nothing else of the install')
-            return acknowledge(args.home, args.ack_policy, args.sha256,
-                               systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a]).returncode)
-        if args.gate_cache:
-            if not args.path or args.release or args.commit or args.sha256 or args.ack_policy:
-                parser().error('--gate-cache takes --path (and --home, --unit-dir) and nothing else of the install')
-            return set_gate_cache(args.home, args.unit_dir, args.gate_cache, args.path,
-                                  systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a]).returncode)
-        if args.path or not args.release or not args.commit or not COMMIT_ID.fullmatch(args.commit) or not RELEASE.fullmatch(args.release) or args.sha256:
-            parser().error('--release and --commit (40 hex) are required')
-        return install(args)
+        with lock(args.home):
+            return verb(args)
     except (Refused, sibling('trusted_base').Refused) as error:
         print('refused: %s' % error, file=sys.stderr)
         return 1
+
+
+def verb(args):
+    """The one verb the arguments name; `main` holds the lock around it."""
+    if args.ack_policy:
+        if not args.sha256 or args.release or args.commit:
+            parser().error('--ack-policy takes --sha256 and nothing else of the install')
+        return acknowledge(args.home, args.ack_policy, args.sha256,
+                           systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a]).returncode)
+    if args.gate_cache:
+        if not args.path or args.release or args.commit or args.sha256 or args.ack_policy:
+            parser().error('--gate-cache takes --path (and --home, --unit-dir) and nothing else of the install')
+        return set_gate_cache(args.home, args.unit_dir, args.gate_cache, args.path,
+                              systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a]).returncode)
+    if args.path or not args.release or not args.commit or not COMMIT_ID.fullmatch(args.commit) or not RELEASE.fullmatch(args.release) or args.sha256:
+        parser().error('--release and --commit (40 hex) are required')
+    return install(args)
 
 
 if __name__ == '__main__':

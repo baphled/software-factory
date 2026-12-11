@@ -109,14 +109,16 @@ def onboard(fact, args, out=sys.stdout, configure=publisher_config.main, systemc
     old = old_config(fact, args.token_from, args.service)
     if old['repository'] != fact['slug']:
         raise publisher_install.Refused('the home\'s config.json is for another repository')
-    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=True) as handle:
-        os.chmod(handle.name, 0o600)
-        json.dump(old, handle)
-        handle.flush()
-        configure(fact['name'], fact['slug'], handle.name, service=args.service, home=args.app_home, branch=fact['branch'])
-    publisher_install.rebind(args.service, args.unit_dir, out=out, systemctl=systemctl)
+    with publisher_install.lock(args.service):
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=True) as handle:
+            os.chmod(handle.name, 0o600)
+            json.dump(old, handle)
+            handle.flush()
+            configure(fact['name'], fact['slug'], handle.name, service=args.service, home=args.app_home, branch=fact['branch'])
+        publisher_install.rebind(args.service, args.unit_dir, out=out, systemctl=systemctl)
     digest = hashlib.sha256(fact['policy']).hexdigest()
-    return publisher_install.acknowledge(args.service, fact['name'], digest, out=out, systemctl=systemctl)
+    with publisher_install.lock(args.service):
+        return publisher_install.acknowledge(args.service, fact['name'], digest, out=out, systemctl=systemctl)
 
 
 def app_slug(app_home):
@@ -336,7 +338,8 @@ def go_live(values, args, gh, out=sys.stdout, systemctl=None):
     if sha is None:
         raise publisher_install.Refused('no shadow status of %s on a pull request head yet: open one, wait, run again'
                                         % ', '.join(tuple(values['checks']['admission_bot_logins']) + ((own,) if own else ())))
-    publisher_install.write_private(projects_path(args), set_mode(text, slug, 'live').encode())
+    with publisher_install.lock(args.service):
+        publisher_install.write_private(projects_path(args), set_mode(text, slug, 'live').encode())
     print('%s is live (shadow status seen on %s)' % (name, sha[:12]), file=out)
     unit = publisher_install.sibling('publisher_unit').NAME
     if systemctl:

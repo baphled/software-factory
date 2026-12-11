@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -319,6 +320,45 @@ class GateCache(unittest.TestCase):
             installer.main(['--gate-cache', 'example'])
         with self.assertRaises(SystemExit):
             installer.main(['--gate-cache', 'example', '--path', self.cache, '--sha256', 'f' * 64])
+
+
+class Lock(unittest.TestCase):
+    def setUp(self):
+        self.home = self.enterContext(tempfile.TemporaryDirectory())
+
+    def other(self):
+        """Try the lock from a second process: its exit code is 0 when taken, 1 when refused."""
+        code = 'import sys; sys.path.insert(0, %r); import publisher_install as i\n' \
+               'try:\n    with i.lock(%r): pass\nexcept i.Refused as e:\n    print(e); sys.exit(1)' % (installer.HERE, self.home)
+        return subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+
+    def test_a_second_taker_is_refused_with_nothing_written_to_the_pin(self):
+        with installer.lock(self.home):
+            done = self.other()
+            self.assertEqual((done.returncode, done.stdout.strip()), (1, 'another install is running'))
+        self.assertEqual(os.listdir(self.home), ['.install.lock'])
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.home, '.install.lock')).st_mode), 0o600)
+
+    def test_it_is_released_on_success_on_refusal_and_on_an_exception(self):
+        with installer.lock(self.home):
+            pass
+        self.assertEqual(self.other().returncode, 0)
+        with self.assertRaises(installer.Refused), installer.lock(self.home):
+            raise installer.Refused('x')
+        self.assertEqual(self.other().returncode, 0)
+        with self.assertRaises(ZeroDivisionError), installer.lock(self.home):
+            1 / 0
+        self.assertEqual(self.other().returncode, 0)
+
+    def test_a_leftover_file_with_no_holder_does_not_block(self):
+        with open(os.path.join(self.home, '.install.lock'), 'w') as handle:
+            handle.write('12345')
+        with installer.lock(self.home):
+            pass
+
+    def test_main_reports_a_held_lock_as_a_refusal(self):
+        with installer.lock(self.home):
+            self.assertEqual(installer.main(['--ack-policy', 'p', '--sha256', 'f' * 64, '--home', self.home]), 1)
 
 
 if __name__ == '__main__':
