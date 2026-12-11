@@ -10,8 +10,9 @@
 
 schema = "factory-profile-v1"
 name = "software-factory"               # the project's short name, for messages
-gates = [                               # one gate: the documentation tree's rules, reported until a clean precheck run
+gates = [                               # reported, not required: the documentation tree's rules; then the weakened tests and CI steps
   { name = "icm", argv = ["python3", "-I", "pipeline/checks/icm.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/icm.py", "pipeline/profile.py", "_tools/links.py"], trusted_from = "base" },
+  { name = "gate-integrity", argv = ["python3", "-I", "pipeline/checks/gate_integrity.py", "--base", "$FACTORY_BASE_SHA", "--head", "HEAD", "--paths", "test_*.py,.github/workflows/*"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/gate_integrity.py"], trusted_from = "base" },
 ]
 
 [repository]
@@ -121,8 +122,8 @@ bot_reviewer = ""                       # the bot reviewer's login, matched with
 bot_intro = ""                          # the line printed before the bot's comments; empty means none
 rules = "READ-ONLY: change nothing in the worktree, and commit, push or stash nothing. Make your own scratch folder with `export TMPDIR=$(mktemp -d ~/.cache/software-factory-scratch/review.XXXXXX)` and use only $TMPDIR. Run every command in the foreground under `timeout 600`."
 bar = "P0-P2 block the merge; P2 is a false claim, a broken gate or a broken stated contract; wording is P3. One pull request at a time."
-hunt = "Defect hunt: read every changed function line by line and name file:line for each hit: (1) a value used after a lookup that failed; (2) an error branch reached after partial output; (3) state that is set and never cleared; (4) a path that leaves its root. Confirm a defect with a command that fails without it."
-report = "Report: verdict APPROVE or REJECT first; findings with severity, file:line, evidence and a fix. Separate what you ran from what you inferred. End by restating the PR number and the head SHA."
+hunt = "Defect hunt: read every changed function line by line and name file:line for each hit: (1) a value used after a lookup that failed; (2) an error branch reached after partial output; (3) state that is set and never cleared; (4) a path that leaves its root. Confirm a defect with a command that fails without it. Prove it works: run the shipped artifact itself (the script, the command, the profile) and show its output; a passing test of a stand-in is not evidence. For each spec the change adds, remove or break the line it guards in a copy under $TMPDIR and show the spec fails."
+report = "Report: verdict APPROVE or REJECT first; findings with severity, file:line, evidence and a fix. Separate what you ran from what you inferred. For a defect that could recur, name the test, lint or check that would catch it next time. End by restating the PR number and the head SHA."
 rebase = "Confirm the rebased head {head} on base {base}."
 
 [source]

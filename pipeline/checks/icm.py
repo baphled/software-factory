@@ -14,6 +14,14 @@ every stage page is reachable from the entry through the .md links (a visited se
 folder (`node_modules`, `_archive`, `_templates`, `raw`, any dot-folder) are not checked; a stage glob matching one
 is reported. Only stage pages are checked for reachability: a stray page can still drift.
 
+`indexes` (optional globs, same matching as `stage_globs`) names index pages that must be generated, not kept by
+hand: each holds no table line (`|` outside fences), has a fenced `dataview` block, every block has `FROM "folder"`
+with a tracked .md under that folder inside the root, and each plain field it selects (`TABLE`/`LIST`; `AS "x"` is
+dropped; `file.*` and anything holding a parenthesis, quote or operator is skipped) is a front-matter key of a
+tracked .md there. Not checked, because only Obsidian renders Dataview: the query is not run, `WHERE`/`SORT` and
+expressions are not read, and an agent reading the raw file sees the query, not the rows. Problems go to
+`index_problems` (exit 1); `indexes` without the three keys, or a glob matching nothing, is exit 1 with no JSON line.
+
 Prints one JSON line `{"pages", "stage_pages", "checked", "broken", "missing_headings", "unreachable"}` when the rules
 were evaluated, and each problem on stderr. Exits: 0 pass; 1 a rule is broken, or the check cannot be made from the
 data and is never a pass (no or partial `icm` table, a glob matching no tracked page, a profile the loader refuses
@@ -37,6 +45,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import profile  # noqa: E402  (the factory's loader; found beside this folder, not the standard library's)
 
+COMMENT = re.compile(r'<!--.*?-->', re.S)
+FROM = re.compile(r'"(?:[^"\\\n]|\\.)*"|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted label is skipped whole
+QUOTED = re.compile(r'"(?:[^"\\\n]|\\.)*"')  # a Dataview string; \" does not end it
+SELECT = re.compile(r'\s*(?:TABLE|LIST)(?:\s+WITHOUT\s+ID)?(?:\s+(.*))?', re.I)
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')
 
@@ -84,6 +96,70 @@ def reachable(entry, edges):
     return seen
 
 
+def dataview_blocks(text):
+    """The bodies of the top-level ```dataview fences of `text` (an unclosed one is dropped; HTML comments are removed)."""
+    blocks, fence, body = [], None, None
+    for line in COMMENT.sub('', text).splitlines():
+        s = line.strip()
+        if fence is None and s[:3] in ('```', '~~~'):
+            fence, body = s[:3], [] if s == '```dataview' else None
+        elif fence is not None and s == fence:
+            blocks += [body] if body is not None else []
+            fence = body = None
+        elif body is not None:
+            body.append(line)
+    return ['\n'.join(block) for block in blocks]
+
+
+def selected(block):
+    """The select list of a TABLE or LIST query, labels blanked to "": the text after the keyword up to FROM."""
+    out, started = [], False
+    for line in block.splitlines():
+        if not started:
+            match = SELECT.fullmatch(line)
+            if not match:
+                continue
+            started, line = True, match.group(1) or ''
+        line = QUOTED.sub('""', line)  # a label's commas and words are not the query's
+        cut = re.search(r'\bFROM\b', line, re.I)
+        out.append(line[:cut.start()] if cut else line)
+        if cut:
+            break
+    return ','.join(out)
+
+
+def index_problems(root, name, links, inside):
+    """The Dataview rules for the index page `name`: a list of problems, empty when it is a generated view."""
+    with open(os.path.join(root, name), encoding='utf-8-sig', errors='replace') as handle:
+        text = handle.read()
+    problems = []
+    if any(line.lstrip().startswith('|') for line in links.lines_outside_fences(text)):
+        problems.append('%s: a hand-kept table line (use a dataview query)' % name)
+    blocks = dataview_blocks(text)
+    if not blocks:
+        problems.append('%s: no dataview block' % name)
+    for block in blocks:
+        folder = next((m for m in FROM.finditer(block) if m.group(1) is not None), None)
+        if not folder:
+            problems.append('%s: a dataview block without FROM "folder"' % name)
+            continue
+        where = os.path.normpath(folder.group(1)).strip('/')
+        pages = [n for n in inside if n.endswith('.md') and n.startswith(where + '/')]
+        if where.startswith('..') or not pages:
+            reason = 'leaves the root' if where.startswith('..') else 'holds no tracked page'
+            problems.append('%s: FROM "%s" %s' % (name, folder.group(1), reason))
+            continue
+        keys = set()
+        for page in pages:
+            with open(os.path.join(root, page), encoding='utf-8-sig', errors='replace') as handle:
+                keys |= set(re.findall(r'^([A-Za-z_][\w-]*):', links.front_matter(handle.read())[0], re.M))
+        for item in selected(block).split(','):
+            item = re.sub(r'\s+AS\s+"[^"]*"\s*$', '', item.strip())
+            if re.fullmatch(r'[A-Za-z_][\w-]*', item) and item not in keys:
+                problems.append('%s: field %s is in no front matter under %s' % (name, item, where))
+    return problems
+
+
 def check(root, table):
     """The result dict for the tracked files of the worktree `root` under the icm `table`; Cannot when unusable."""
     entry, globs, headings = table.get('entry', ''), list(table.get('stage_globs', ())), list(table.get('headings', ()))
@@ -125,8 +201,20 @@ def check(root, table):
     if entry not in inside:
         broken.append('%s: the entry page is not tracked' % entry)
     seen = reachable(entry, found.edges)
-    return {'pages': len(found.files), 'stage_pages': len(stage), 'checked': found.checked, 'broken': broken,
+    result = {'pages': len(found.files), 'stage_pages': len(stage), 'checked': found.checked, 'broken': broken,
             'missing_headings': missing, 'unreachable': [name for name in stage if name not in seen]}
+    if table.get('indexes'):
+        pages = set()
+        for glob in table['indexes']:
+            matches = {n for n in inside if n.endswith('.md') and fnmatch.fnmatchcase(n, glob)}
+            if not matches:
+                raise Cannot('index glob %s matches no tracked page' % glob)
+            pages |= matches
+        try:
+            result['index_problems'] = [p for name in sorted(pages) for p in index_problems(root, name, links, inside)]
+        except OSError as error:
+            raise Cannot('a tracked file cannot be read: %s' % error) from None
+    return result
 
 
 def start(worktree):
@@ -167,7 +255,8 @@ def main(argv=None):
         print('icm check failed: %s' % error, file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
-    problems = result['broken'] + result['missing_headings'] + ['unreachable: ' + n for n in result['unreachable']]
+    problems = result['broken'] + result['missing_headings'] + ['unreachable: ' + n for n in result['unreachable']] \
+        + result.get('index_problems', [])
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0

@@ -220,5 +220,34 @@ class LoadConfigTest(unittest.TestCase):
             load_config("/nonexistent/reconcile.json")
 
 
+POLICY = os.path.join(os.path.dirname(__file__), "..", "..", "..", "admission-policy.json")
+
+
+class PolicyKeysTest(unittest.TestCase):
+    def merged(self, **changes):
+        with open(POLICY, encoding="utf-8") as handle:
+            data = dict(FULL, **json.load(handle))
+        data.update(changes)
+        return data
+
+    def test_real_policy_file_loads_through_parse_config(self):
+        self.assertEqual(parse_config(self.merged()).repo, "acme/widget")
+
+    def test_real_policy_file_loads_through_load_config(self):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(os.unlink, handle.name)
+        with handle:
+            json.dump(self.merged(), handle)
+        self.assertEqual(load_config(handle.name).repo, "acme/widget")
+
+    def test_non_string_evidence_type_raises(self):
+        with self.assertRaises(ReconcileError):
+            parse_config(self.merged(evidence_type=3))
+
+    def test_non_object_plan_raises(self):
+        with self.assertRaises(ReconcileError):
+            parse_config(self.merged(plan=["x"]))
+
+
 if __name__ == "__main__":
     unittest.main()

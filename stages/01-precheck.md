@@ -25,6 +25,8 @@ Do NOT load: `ship.sh` (the next step commits), the gate scripts' bodies, the ru
 3. `gates.py run --phase precheck`: each gate in the order the profile lists them, printed as `== <name>` (a gate
    with `blocking = false` as `== <name> (reported, not required)`) with the lines its `filter` and `output` keep.
    A blocking gate that fails adds `FAILED (exit N)`; a gate that does not block never fails the run.
+   A profile may list `pipeline/checks/gate_integrity.py` here (`blocking = false`): it tags removed or disabled tests, loosened
+   lint rules and weakened CI steps (RH-1 to RH-3) in the globs the profile gives, for the reviewer; it never fails.
 
 ## Outputs
 - Nothing kept: the scratch folder is removed on exit. The lines it printed.

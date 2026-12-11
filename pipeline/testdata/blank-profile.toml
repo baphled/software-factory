@@ -81,6 +81,7 @@ gate_cache = ""                       # an absolute folder for the gate's cache;
 entry = ""                            # the page the documentation tree starts from (relative path); empty means none
 stage_globs = []                      # the stage pages, as path patterns
 headings = []                         # the heading lines each stage page holds, such as "## Inputs"
+indexes = []                          # optional: index pages that must be Dataview queries, not hand-kept tables
 
 [services]
 publisher = ""                        # the admission publisher's user unit; empty means none
