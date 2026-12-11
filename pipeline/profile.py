@@ -176,7 +176,7 @@ SCHEMA = {
                      'indexes': Opt(List(GLOB), ()), 'skill_dir': Opt(POLICY_PATH, ''),
                      'entry_max_lines': Opt(SIZE, 0), 'pointers': Opt(List(TRUSTED_PATH), ()),
                      'title_globs': Opt(List(GLOB), ()), 'stage_lines': Opt(List(LINE_PREFIX), ()),
-                     'step_max_bytes': Opt(SIZE, 0)}, {}),
+                     'step_max_bytes': Opt(SIZE, 0), 'numbered': Opt(List(GLOB), ()), 'check_globs': Opt(List(GLOB), ())}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -420,7 +420,7 @@ def _all_or_none(source):
 
 
 # The icm keys that ride on the full table: set without `entry`, `stage_globs` and `headings`, a profile is refused.
-ICM_EXTRAS = ('entry_max_lines', 'pointers', 'title_globs', 'stage_lines', 'step_max_bytes')
+ICM_EXTRAS = ('entry_max_lines', 'pointers', 'title_globs', 'stage_lines', 'step_max_bytes', 'numbered', 'check_globs')
 
 
 def _icm_rules(icm):

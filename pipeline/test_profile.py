@@ -948,15 +948,15 @@ class IcmKeysTest(unittest.TestCase):
         return ' '.join(caught.exception.lines)
 
     def test_a_profile_without_the_table_has_empty_values(self):
-        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0})
+        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0, 'numbered': (), 'check_globs': ()})
 
     def test_an_empty_table_validates(self):
-        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0})
+        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0, 'numbered': (), 'check_globs': ()})
 
     def test_a_full_table_validates(self):
         got = self.check('entry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\nheadings = ["## Inputs", "### Check"]\n')
         self.assertEqual(got['icm'], {'entry': 'AGENTS.md', 'stage_globs': ('stages/*.md',),
-                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0})
+                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0, 'numbered': (), 'check_globs': ()})
 
     def test_a_partial_table_is_refused_naming_all_three_keys(self):
         self.assertRegex(self.refused('entry = "AGENTS.md"\n'), r'icm\.entry, icm\.stage_globs and icm\.headings')
@@ -1031,6 +1031,18 @@ class IcmKeysTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIn('icm.step_max_bytes', self.refused(full + line + '\n'))
         self.assertIn('icm.step_max_bytes', self.refused('step_max_bytes = 32000\n'))
+
+    def test_the_name_keys_are_extras_of_the_full_table(self):
+        full = 'entry = "AGENTS.md"\nstage_globs = ["s/*.md"]\nheadings = ["## Inputs"]\n'
+        got = self.check(full + 'numbered = ["s/*.md"]\ncheck_globs = ["runs/*/check.md"]\n')['icm']
+        self.assertEqual((got['numbered'], got['check_globs']), (('s/*.md',), ('runs/*/check.md',)))
+        for key, line in (('icm.numbered', 'numbered = ["../x"]'), ('icm.numbered', 'numbered = [""]'),
+                          ('icm.check_globs', 'check_globs = ["-x"]'), ('icm.check_globs', 'check_globs = [3]')):
+            with self.subTest(line=line):
+                self.assertIn(key, self.refused(full + line + '\n'))
+        for table in ('numbered = ["s/*.md"]\n', 'check_globs = ["a/*"]\n', 'skill_dir = ".agents/skills"\nnumbered = ["a/*"]\n'):
+            with self.subTest(table=table):
+                self.assertIn('icm.', self.refused(table))
 
     def test_an_unknown_key_is_refused(self):
         self.assertIn("unknown key 'icm.x'", self.refused('x = 1\n'))
