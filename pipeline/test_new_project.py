@@ -19,14 +19,15 @@ def read(path):
         return handle.read()
 
 
-class NewProjectTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = os.path.join(self.tmp.name, "projects")
         os.mkdir(self.root)
         self.env = {"PATH": os.environ["PATH"], "HOME": self.tmp.name, "GIT_CONFIG_GLOBAL": os.devnull,
-                    "GIT_CONFIG_SYSTEM": os.devnull, "USER": "ada"}
+                    "GIT_CONFIG_SYSTEM": os.devnull, "USER": "ada",
+                    "PIPELINE_DIR": os.path.join(self.tmp.name, "pipeline-dir")}  # install.sh refuses a linked worktree without it
         self.bare = os.path.join(self.root, "demo.git")
 
     def run_it(self, *args):
@@ -40,6 +41,8 @@ class NewProjectTest(unittest.TestCase):
         self.assertEqual((run.returncode, run.stderr), (0, ""))
         return run
 
+
+class NewProjectTest(Base):
     def test_it_makes_a_bare_repository_with_main_and_next_one_commit_each(self):
         self.make()
         self.assertEqual(self.git("rev-parse", "--is-bare-repository").strip(), "true")
@@ -72,7 +75,7 @@ class NewProjectTest(unittest.TestCase):
         self.make()
         text = read(os.path.join(self.bare, "next", "AGENTS.md"))
         self.assertIn("Never work in the bare directory", text)
-        self.assertIn("git -C <bare> worktree add -b feat/<slug> wt-<slug> next", text)
+        self.assertIn("git -C <bare> worktree add -b <type>/<slug> wt-<slug> next", text)
         self.assertIn("Never commit to `main` or `next`", text)
 
     def test_the_worktree_command_the_generated_files_give_works_in_the_new_project(self):
@@ -217,6 +220,211 @@ class NewProjectTest(unittest.TestCase):
         run = subprocess.run(["bash", SCRIPT, "demo", "--root", self.root], capture_output=True, text=True,
                              env=dict(self.env, PATH=shim + os.pathsep + self.env["PATH"]))
         self.assertEqual((run.returncode, os.listdir(self.root)), (1, ["other.git"]))
+
+
+IDENTITY = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@localhost", "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@localhost"}
+
+
+class OriginTest(Base):
+    """`--origin URL`: the same project with a remote, a runtime home and hooks. The origin is a local bare repository."""
+
+    def make_origin(self, name="origin.git", branches=()):
+        origin = os.path.join(self.tmp.name, name)
+        subprocess.run(["git", "init", "-q", "--bare", origin], check=True, env=self.env)
+        for branch in branches:
+            work = os.path.join(self.tmp.name, "seed-%s-%s" % (name, branch))
+            subprocess.run(["git", "clone", "-q", origin, work], check=True, capture_output=True, env=self.env)
+            subprocess.run(["git", "-C", work, "commit", "-q", "--allow-empty", "-m", "chore: seed"], check=True,
+                           env=dict(self.env, **IDENTITY))
+            subprocess.run(["git", "-C", work, "push", "-q", "origin", "HEAD:refs/heads/" + branch], check=True,
+                           env=self.env)
+        return origin
+
+    def refs(self, repo):
+        return self.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", cwd=repo)
+
+    def make_with_origin(self, origin=None, *extra):
+        origin = origin or self.make_origin()
+        run = self.run_it("demo", "--root", self.root, "--origin", origin, *extra)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        return origin, run
+
+    def test_it_pushes_main_and_next_and_the_remote_branches_equal_the_local_ones(self):
+        origin, _ = self.make_with_origin()
+        self.assertEqual(self.refs(origin), self.refs(self.bare))
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)", "refs/remotes/origin").split(),
+                         ["refs/remotes/origin/main", "refs/remotes/origin/next"])
+        self.assertEqual(self.git("rev-parse", "origin/next").strip(), self.git("rev-parse", "next").strip())
+
+    def test_the_upstreams_are_set_and_the_remote_is_origin(self):
+        origin, _ = self.make_with_origin()
+        self.assertEqual(self.git("config", "remote.origin.url").strip(), origin)
+        for branch in ("main", "next"):
+            self.assertEqual(self.git("rev-parse", "--abbrev-ref", branch + "@{upstream}").strip(), "origin/" + branch)
+
+    def test_the_runtime_home_is_found_by_the_profile_is_private_and_names_the_remote_ref(self):
+        self.make_with_origin()
+        home = subprocess.run([sys.executable, "-I", os.path.join(HERE, "profile.py"), "home", "--worktree",
+                               os.path.join(self.bare, "next")], capture_output=True, text=True, env=self.env)
+        self.assertEqual((home.returncode, home.stdout.strip()), (0, os.path.join(self.bare, ".factory")))
+        self.assertEqual(oct(os.stat(home.stdout.strip()).st_mode & 0o777), "0o700")
+        self.assertEqual(read(os.path.join(self.bare, ".factory", "source.toml")), 'ref = "refs/remotes/origin/next"\n')
+
+    def test_the_three_hooks_exist_and_the_hooks_path_is_set(self):
+        self.make_with_origin()
+        folder = self.git("config", "--local", "core.hooksPath").strip()
+        self.assertEqual(folder, os.path.join(self.bare, "factory-hooks"))
+        self.assertEqual(sorted(os.listdir(folder)), ["commit-msg", "pre-commit", "pre-push"])
+
+    def test_the_project_the_run_leaves_is_one_the_factory_accepts(self):
+        self.make_with_origin()
+        check = subprocess.run([sys.executable, "-I", os.path.join(HERE, "profile.py"), "check", "--worktree",
+                                os.path.join(self.bare, "next"), "--home-only"], capture_output=True, text=True,
+                               env=self.env)
+        self.assertEqual((check.returncode, check.stderr), (0, ""))
+
+    def command_from(self, name):
+        import re
+        found = re.search(r"`(git -C <bare> fetch origin && [^`]+)`", read(os.path.join(self.bare, "next", name)))
+        self.assertIsNotNone(found, name)
+        return found.group(1).replace("<bare>", self.bare).replace("<type>", "feat").replace("<slug>", "one")
+
+    def test_the_documented_command_starts_a_branch_from_the_fetched_origin_next(self):
+        origin, _ = self.make_with_origin()
+        for name in ("AGENTS.md", "CONTRIBUTING.md"):
+            self.assertIn("wt-<slug> origin/next", read(os.path.join(self.bare, "next", name)), name)
+            self.assertIn("never from `main`", read(os.path.join(self.bare, "next", name)).replace("Never", "never"), name)
+        seed = os.path.join(self.tmp.name, "seed")  # another clone moves origin/next after the project was made
+        subprocess.run(["git", "clone", "-q", "-b", "next", origin, seed], check=True, capture_output=True, env=self.env)
+        subprocess.run(["git", "-C", seed, "commit", "-q", "--allow-empty", "-m", "chore: later"], check=True,
+                       env=dict(self.env, **IDENTITY))
+        subprocess.run(["git", "-C", seed, "push", "-q", "origin", "next"], check=True, env=self.env)
+        tip = self.git("rev-parse", "next", cwd=seed).strip()
+        run = subprocess.run(["bash", "-c", self.command_from("AGENTS.md")], capture_output=True, text=True, env=self.env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=os.path.join(self.bare, "wt-one")).strip(), tip)
+        self.assertEqual(self.command_from("AGENTS.md"), self.command_from("CONTRIBUTING.md"))
+
+    def test_a_commit_in_a_feature_worktree_runs_the_hooks_and_they_need_the_remote_next_ref(self):
+        self.make_with_origin()
+        subprocess.run(["bash", "-c", self.command_from("AGENTS.md")], check=True, capture_output=True, env=self.env)
+        wt = os.path.join(self.bare, "wt-one")
+        with open(os.path.join(wt, "f.txt"), "w") as handle:
+            handle.write("x")
+        self.git("add", "f.txt", cwd=wt)
+        env = dict(self.env, **IDENTITY)
+        ref = self.git("rev-parse", "refs/remotes/origin/next").strip()
+        self.git("update-ref", "-d", "refs/remotes/origin/next")
+        bad = subprocess.run(["git", "commit", "-q", "-m", "feat: one"], cwd=wt, capture_output=True, text=True, env=env)
+        self.git("update-ref", "refs/remotes/origin/next", ref)
+        good = subprocess.run(["git", "commit", "-q", "-m", "feat: one"], cwd=wt, capture_output=True, text=True, env=env)
+        self.assertEqual((bad.returncode != 0, "does not resolve" in bad.stderr, good.returncode, good.stderr),
+                         (True, True, 0, ""))
+
+    def test_without_origin_the_files_keep_next_and_the_closing_output_gives_the_follow_up(self):
+        run = self.make()
+        self.assertIn("wt-<slug> next`", read(os.path.join(self.bare, "next", "AGENTS.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.bare, ".factory")))
+        for part in ("remote add origin <URL>", "push", "fetch origin", "install.sh --project", "--profile-ref refs/remotes/origin/next",
+                     "install_hooks.py", "--tip refs/remotes/origin/next"):
+            self.assertIn(part, run.stdout)
+
+    def test_the_follow_up_commands_run_as_printed_bring_the_project_to_the_origin_state(self):
+        origin = self.make_origin()
+        lines = [line[2:] for line in self.make().stdout.splitlines() if line.startswith("  ")]
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            run = subprocess.run(["bash", "-c", line.replace("<URL>", origin)], capture_output=True, text=True, env=self.env)
+            self.assertEqual((run.returncode, line), (0, line), run.stderr)
+        self.assertEqual(self.refs(origin), self.refs(self.bare))
+        self.assertTrue(os.path.isfile(os.path.join(self.bare, ".factory", "source.toml")))
+        hooks = self.git("config", "core.hooksPath").strip()
+        self.assertEqual(sorted(os.listdir(hooks)), ["commit-msg", "pre-commit", "pre-push"])
+
+    def test_an_option_given_as_the_origin_with_an_equals_sign_is_refused(self):
+        for url in ("-x", "--upload-pack=touch x"):
+            with self.subTest(url=url):
+                root = os.path.join(self.root, "o%d" % len(url))
+                run = self.run_it("demo", "--root", root, "--origin=" + url)
+                self.assertEqual((run.returncode, os.path.exists(root)), (2, False))
+                self.assertIn("--origin must be", run.stderr)
+
+    def test_a_relative_origin_is_the_repository_it_names_from_where_the_script_is_run(self):
+        origin = self.make_origin()
+        run = subprocess.run(["bash", SCRIPT, "demo", "--root", self.root, "--origin", os.path.basename(origin)],
+                             capture_output=True, text=True, env=self.env, cwd=os.path.dirname(origin))
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual((self.refs(origin), self.git("config", "remote.origin.url").strip()), (self.refs(self.bare), origin))
+
+    def test_a_remote_url_that_would_be_misread_is_refused_before_anything_is_made(self):
+        for url in ("-x", "--upload-pack=x", 'a"b', "a'b", "a\nb", "a\\b", "", "a\x7fb"):
+            with self.subTest(url=url):
+                root = os.path.join(self.root, "u%d" % abs(hash(url)))
+                run = self.run_it("demo", "--root", root, "--origin", url)
+                self.assertEqual((run.returncode, os.path.exists(root), "Traceback" in run.stderr), (2, False, False))
+
+    def test_a_root_the_home_cannot_live_under_is_refused_up_front_with_an_origin(self):
+        origin = self.make_origin()
+        before = self.refs(origin)
+        for bit in ("my projects", "a:b"):
+            with self.subTest(bit=bit):
+                root = os.path.join(self.root, bit)
+                run = self.run_it("demo", "--root", root, "--origin", origin)
+                self.assertEqual((run.returncode, os.path.exists(root), "Traceback" in run.stderr), (2, False, False))
+                self.assertIn("home", run.stderr)
+        self.assertEqual(self.refs(origin), before)
+
+    def test_an_unreachable_origin_leaves_nothing(self):
+        run = self.run_it("demo", "--root", self.root, "--origin", os.path.join(self.tmp.name, "nowhere.git"))
+        self.assertEqual((run.returncode, os.listdir(self.root), "Traceback" in run.stderr), (1, [], False))
+
+    def test_an_origin_that_already_has_next_or_main_is_refused_and_not_touched(self):
+        for branches in (["next"], ["main"], ["main", "next"]):
+            with self.subTest(branches=branches):
+                origin = self.make_origin("o-" + "-".join(branches) + ".git", branches)
+                before = self.refs(origin)
+                root = os.path.join(self.root, "r-" + "-".join(branches))
+                run = self.run_it("demo", "--root", root, "--origin", origin)
+                self.assertEqual((run.returncode, os.listdir(root) if os.path.isdir(root) else [], self.refs(origin)),
+                                 (1, [], before))
+                self.assertIn("already has", run.stderr)
+
+    def test_a_refused_push_removes_the_local_repository_and_the_origin_stays_empty(self):
+        origin = self.make_origin()
+        hook = os.path.join(origin, "hooks", "pre-receive")
+        with open(hook, "w") as handle:
+            handle.write("#!/bin/sh\nexit 1\n")
+        os.chmod(hook, 0o755)
+        run = self.run_it("demo", "--root", self.root, "--origin", origin)
+        self.assertEqual((run.returncode, os.listdir(self.root), self.refs(origin)), (1, [], ""))
+        self.assertNotIn("Traceback", run.stderr)
+
+    def run_patched(self, origin, patch):
+        code = ("import sys, new_project as n; %s; "
+                "sys.exit(n.main(['demo', '--root', sys.argv[1], '--origin', sys.argv[2]]))" % patch)
+        return subprocess.run([sys.executable, "-c", code, self.root, origin], capture_output=True, text=True,
+                              env=dict(self.env, PYTHONPATH=HERE))
+
+    def test_a_refusal_by_the_home_script_leaves_the_origin_untouched_and_nothing_local(self):
+        origin = self.make_origin()
+        run = self.run_patched(origin, "n.INSTALL = '/nonexistent/install.sh'")
+        self.assertEqual((run.returncode, os.listdir(self.root), self.refs(origin), "pushed" in run.stderr),
+                         (1, [], "", False))
+
+    def test_a_failure_after_the_push_removes_the_local_repository_and_says_what_was_pushed(self):
+        origin = self.make_origin()
+        run = self.run_patched(origin, "n.INSTALL_HOOKS = '/nonexistent/install_hooks.py'")
+        self.assertEqual((run.returncode, os.listdir(self.root)), (1, []))
+        self.assertIn("pushed", run.stderr)
+        self.assertIn("--delete main next", run.stderr)
+        self.assertEqual(sorted(l.split()[0] for l in self.refs(origin).splitlines()),
+                         ["refs/heads/main", "refs/heads/next"])
+
+    def test_dry_run_with_an_origin_makes_nothing_and_does_not_touch_the_origin(self):
+        origin = self.make_origin()
+        run = self.run_it("demo", "--root", self.root, "--origin", origin, "--dry-run")
+        self.assertEqual((run.returncode, os.listdir(self.root), self.refs(origin)), (0, [], ""))
 
 
 if __name__ == "__main__":

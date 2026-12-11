@@ -6,11 +6,12 @@ Entry file for every agent (Claude Code, Pi, OpenCode, Gemini, others). Read it 
 
 - Never work in the bare directory (`{name}.git`) or on `main` or `next`: they are checkouts that others read.
 - Make a worktree first, from the bare directory, then work only in it:
-  `git -C <bare> worktree add -b feat/<slug> wt-<slug> next` (`fix/<slug>` for a fix).
+  `{fetch}git -C <bare> worktree add -b <type>/<slug> wt-<slug> {base}`
+  (`<type>` is a conventional type: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`).
 
 ## Gitflow
 
-- `main` holds what is released; `next` is integration; feature and fix branches start from `next`.
+- `main` holds what is released; `next` is integration; every branch starts from `{base}`, never from `main`.
 - Never commit to `main` or `next`. Changes reach `next` by pull request; a release is `make release`, nothing by hand.
 - Never edit `CHANGELOG.md` or `VERSION`, never tag by hand, never merge `main` into `next`.
 - Commit subjects are conventional (`type(scope): subject`).
