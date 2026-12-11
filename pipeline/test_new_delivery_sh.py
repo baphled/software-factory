@@ -18,8 +18,9 @@ def read(path):
 
 
 class TemplatesTest(unittest.TestCase):
-    def test_the_repository_holds_exactly_the_four_templates(self):
-        self.assertEqual(sorted(n for n in os.listdir(TEMPLATES) if os.path.isfile(os.path.join(TEMPLATES, n))), sorted(NAMES))
+    def test_the_repository_holds_exactly_the_four_templates_and_the_admission_caller(self):
+        self.assertEqual(sorted(n for n in os.listdir(TEMPLATES) if os.path.isfile(os.path.join(TEMPLATES, n))),
+                         sorted(NAMES + ('merge-admission-result-caller.yml',)))
 
     def test_the_findings_template_is_the_empty_list_the_signer_takes(self):
         self.assertEqual(json.loads(read(os.path.join(TEMPLATES, "findings.json"))), [])

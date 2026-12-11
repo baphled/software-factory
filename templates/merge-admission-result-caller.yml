@@ -1,0 +1,12 @@
+# Copy this job into the project's pull-request workflow (the job name is checks.admission_result in factory.toml).
+# Replace vX.Y.Z with a released tag of baphled/software-factory.
+jobs:
+  admission:
+    name: Merge Admission Result
+    if: ${{ !github.event.pull_request.draft }}
+    permissions:
+      contents: read
+      statuses: read
+    uses: baphled/software-factory/.github/workflows/merge-admission-result.yml@vX.Y.Z
+    with:
+      factory-ref: vX.Y.Z

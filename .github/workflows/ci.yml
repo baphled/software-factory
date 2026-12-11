@@ -56,20 +56,10 @@ jobs:
     name: Merge Admission Result
     needs: [signers, pipeline]
     if: ${{ always() && !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 4
     permissions:
       contents: read
       statuses: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14'
-      - run: python3 -m pip install --require-hashes -r runner/requirements-admission.txt
-      - env:
-          GITHUB_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 -B -E -s -m runner.admission.monitor --watch "$HEAD_SHA"
+    uses: ./.github/workflows/merge-admission-result.yml
+    with:
+      factory-repository: ${{ github.repository }}
+      factory-ref: ${{ github.event.pull_request.head.sha }}
