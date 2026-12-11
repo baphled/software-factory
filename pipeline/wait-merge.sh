@@ -1,5 +1,7 @@
 #!/bin/bash
 # wait-merge.sh WORKTREE PR : wait for the required checks and merge admission on HEAD, then merge.
+# Any failing check stops the wait at once (exit 2), except the admission status's mirroring check and the
+# shadow context (the admission context plus `-shadow`, from profile.py), which is advisory.
 # Exits: 0 merged, 2 real check failure, 3 admission publisher down, 4 not merged in time, 5 persistent admission
 # failure, 6 unresolved review conversations.
 # The publisher unit decides how the service is asked. services.publisher naming the factory's own unit
@@ -70,7 +72,12 @@ for i in $(seq "$ITERS"); do
   P=$(printf '%s\n' "$checks" | awk -F'\t' 'BEGIN { n = split(ENVIRON["FACTORY_REQUIRED_LIST"], r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") need[r[i]] = 1 } $2!="pass" && ($1 in need)' | wc -l)
   # The context and the mirroring check are read from the environment the profile was loaded into (no awk -v: it
   # would read escape sequences into them).
-  F=$(printf '%s\n' "$checks" | awk -F'\t' '$2=="fail" && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_RESULT"] && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_CONTEXT"]{print $1}' | paste -sd, -)
+  F=$(printf '%s\n' "$checks" | awk -F'\t' '$2=="fail" && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_RESULT"] && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_CONTEXT"] && $1!=ENVIRON["FACTORY_CHECKS_ADMISSION_SHADOW_CONTEXT"]{print $1}' | paste -sd, -)
+  # The trial publisher's context is advisory: named once on stderr, never a reason to stop.
+  if [[ -n $FACTORY_CHECKS_ADMISSION_SHADOW_CONTEXT && -z ${shadow_said:-} ]] \
+     && printf '%s\n' "$checks" | awk -F'\t' '$2=="fail" && $1==ENVIRON["FACTORY_CHECKS_ADMISSION_SHADOW_CONTEXT"]{f=1} END{exit !f}'; then
+    echo "advisory: $FACTORY_CHECKS_ADMISSION_SHADOW_CONTEXT is failing (the trial publisher disagrees); not gating the merge" >&2; shadow_said=1
+  fi
   # State and description are fetched separately: the description is free text and must not be parsed with the state.
   SS=$(gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].state // \"unknown\"" 2>/dev/null || echo unknown)
   SD=$(gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].description // \"\"" 2>/dev/null || true)
