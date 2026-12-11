@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.24.1](https://github.com/baphled/software-factory/compare/v1.24.0...v1.24.1) (2026-12-11)
+
+### Bug Fixes
+
+* **publisher:** one install at a time holds a lock on the service home ([#124](https://github.com/baphled/software-factory/issues/124)) ([7391a42](https://github.com/baphled/software-factory/commit/7391a42c8f354af5c8f1f70b7fc0c4906efb4285))
+* **publisher:** projects.toml is validated before every write, and --projects-repair fixes a bad project name ([#125](https://github.com/baphled/software-factory/issues/125)) ([0711542](https://github.com/baphled/software-factory/commit/071154279b3415bb8bc589fa51c2e757881b4f1c))
+
 ## [1.24.0](https://github.com/baphled/software-factory/compare/v1.23.0...v1.24.0) (2026-12-11)
 
 ### Features
