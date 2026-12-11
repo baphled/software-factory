@@ -29,6 +29,11 @@ class Scan(unittest.TestCase):
             self.run_scan(deps)
         self.assertEqual([post[3] for post in deps.posts], ["pending", "failure"])
 
+    def test_the_gate_is_given_the_projects_own_folder(self):
+        deps = FakeDeps()
+        self.run_scan(deps)
+        self.assertEqual(deps.gate_homes, [self.folder])
+
     def test_a_failed_mirror_fetch_publishes_nothing_and_mints_nothing(self):
         deps = FakeDeps()
         deps.fail_fetch = True
@@ -133,3 +138,13 @@ class PolicyPin(unittest.TestCase):
         digest = __import__("hashlib").sha256(self.deps.files["admission-policy.json"]).hexdigest()
         with self.assertRaisesRegex(Exception, "another repository or branch"):
             scan(project(self.folder, pin=digest), self.published, self.deps)
+
+
+class DepsGateTest(unittest.TestCase):
+    def test_the_gate_caches_under_the_project_home_whatever_the_profile_names(self):
+        from unittest import mock
+        from runner.admission.scan import Deps
+        values = {"admission": {"gate_cache": "/nonexistent/readonly"}, "repository": {"slug": "example/x"}}
+        with mock.patch("runner.admission.reconcile.runner.gate") as built:
+            Deps().gate("rules", values, "/policy", "/service/projects/x")
+        self.assertEqual(built.call_args.args, ("rules", values, "/policy", os.path.join("/service/projects/x", "gate-cache")))

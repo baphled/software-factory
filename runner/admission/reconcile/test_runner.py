@@ -148,7 +148,7 @@ class GateTest(unittest.TestCase):
                             "refused connection": ConnectionRefusedError(), "timeout": TimeoutError()}.items():
             with self.subTest(name=name):
                 api = Api(faults=[("/compare/", error)])
-                self.assertEqual(self.refused(api), "reconcile refused: ReconcileError")
+                self.assertEqual(self.refused(api), "reconcile refused: changed_paths failed: " + type(error).__name__)
                 self.assertEqual(api.faults, [])  # the adapter met the outage
                 if isinstance(error, HTTPError):
                     error.close()
@@ -166,7 +166,7 @@ class GateTest(unittest.TestCase):
         Path(self.home, "reconcile.json").write_bytes(reconcile_json())
         self.assertEqual(self.refused(Api(), SimpleNamespace(record=lambda reference: {})), NO_ROOT)
         Path(self.home, "reconcile.json").unlink()
-        self.assertEqual(self.refused(Api()), "reconcile refused: ReconcileError")
+        self.assertEqual(self.refused(Api()), "reconcile refused: cannot read reconcile config")
 
     def test_a_head_that_binds_no_packet_reaches_the_gate_as_unbound_and_only_an_activation_record_allows_it(self):
         unbound = {key: value for key, value in admission().items() if key != "packet_id"}
@@ -184,6 +184,24 @@ class GateTest(unittest.TestCase):
     def test_a_change_outside_the_packet_is_refused(self):
         rogue = "internal/app/rogue.go"
         self.assertTrue(self.refused(Api(rows=[rogue])).startswith("reconcile "))
+
+    def test_a_read_only_cache_is_refused_naming_the_cause(self):
+        os.mkdir(self.cache, 0o500)
+        self.addCleanup(os.chmod, self.cache, 0o700)
+        if os.access(self.cache, os.W_OK):
+            self.skipTest("the cache stays writable (running as root)")
+        self.assertEqual(self.refused(Api()), "reconcile refused: decide failed: PermissionError")
+
+    def test_the_services_gate_admits_with_a_read_only_profile_cache_and_caches_in_the_project_folder(self):
+        from runner.admission.scan import Deps
+        os.mkdir(self.cache, 0o500)
+        self.addCleanup(os.chmod, self.cache, 0o700)
+        project = os.path.join(os.path.dirname(self.home), "project")
+        os.mkdir(project)
+        values = dict(LIVE, admission={"gate_cache": self.cache})
+        checks = Deps().gate(RULES, values, self.home, project)
+        self.assertEqual(checks(HEAD, Api(), self.reader()), TIP)
+        self.assertTrue(Path(project, "gate-cache", "pre-merge-" + HEAD + ".json").is_file())
 
     def test_a_cache_under_the_service_home_is_refused_when_the_gate_is_built(self):
         with self.assertRaises(ReconcileError):

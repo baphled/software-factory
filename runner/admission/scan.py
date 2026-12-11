@@ -116,10 +116,11 @@ class Deps:
         from runner.admission.reconcile.gate import Rules
         return Rules.from_values(values, policy, PROFILE)
 
-    def gate(self, rules, values, policy_home, home):
-        from runner.admission.reconcile.gate import cache_folder
+    def gate(self, rules, values, policy_home, project_home):
+        """The gate caching in the project's own folder of the service home, the one place the unit may write; the
+        profile's `admission.gate_cache` is for hooks and is not used here."""
         from runner.admission.reconcile.runner import gate
-        return gate(rules, values, policy_home, cache_folder(values, home, os.environ))
+        return gate(rules, values, policy_home, os.path.join(project_home, "gate-cache"))
 
     def trust(self, config, values):
         from runner.admission.decide import Trust
@@ -254,7 +255,7 @@ def deciding(project, deps, reader, values, policy, tip):
     if not isinstance(decoded, dict) or (decoded.get("repo"), decoded.get("integration_branch")) != (config["repository"], project.branch):
         raise AdmissionError("the policy names another repository or branch than the service config")
     rules = deps.rules(values, decoded)
-    extra = deps.gate(rules, values, publish_policy(project, policy), project.home)
+    extra = deps.gate(rules, values, publish_policy(project, policy), project.folder)
     trust, dropbox = deps.trust(config, values), deps.dropbox(config, values)
 
     def pinned_tip(head, github, evidence):

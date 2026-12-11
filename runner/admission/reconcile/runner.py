@@ -7,8 +7,9 @@ candidate is bound to its packet with `wiring.packet_id` over the runner's Dropb
 `pre-merge` over `ApiSource` facts and the head's read evidence is checked against the live files with
 `preflight.verify_live`. One resolution serves the evaluation: every check and the success description name the tip
 the gate resolved. The adapter publishes nothing; every status goes through the caller's publisher. A blocked record is
-an `AdmissionError` naming the outcome; any other exception (`ReconcileError`, `KeyError` and timeouts included)
-becomes an `AdmissionError` naming only its type, so no record, path or token reaches a description; an interrupt
+an `AdmissionError` naming the outcome; a `ReconcileError` becomes one carrying its fixed text (a rule, or
+`decide failed: <Type>`; none holds a record, path or token); any other exception (`KeyError` and timeouts included)
+becomes one naming only its type; an interrupt
 passes through. The project's facts are the profile's `values` and the gate's `rules`; nothing here names a project.
 """
 import os
@@ -18,7 +19,7 @@ from urllib.parse import quote
 from runner.admission.metadata import AdmissionError, metadata_reference
 from runner.admission.preflight import verify_live
 from runner.admission.reconcile.changes import ApiSource
-from runner.admission.reconcile.config import load_config
+from runner.admission.reconcile.config import ReconcileError, load_config
 from runner.admission.reconcile.gate import ALLOWED, World, cache_folder, decide
 from runner.admission.reconcile.wiring import packet_id
 from runner.admission.transport import strict_json
@@ -70,6 +71,8 @@ def gate(rules, values, home, cache=None):
             return evaluate(head, github, dropbox, rules, values, home, cache)
         except AdmissionError:
             raise
-        except Exception as error:  # ReconcileError, KeyError, a timeout: the type alone is safe to publish
+        except ReconcileError as error:  # its texts are fixed: a rule, or "decide failed: <Type>"; none holds a secret
+            raise AdmissionError("reconcile refused: " + str(error)) from None
+        except Exception as error:  # KeyError, a timeout: the type alone is safe to publish
             raise AdmissionError("reconcile refused: " + type(error).__name__) from None
     return extra_checks
