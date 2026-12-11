@@ -481,6 +481,20 @@ class IcmTest(unittest.TestCase):
         self.git('add', '-A', '-f')
         self.assertEqual(self.skill_problem('not a regular tracked file'), (1, True))
 
+    def test_a_folder_named_skill_md_is_not_the_skill(self):
+        self.with_skill(text=None)
+        self.write(self.SKILL_PATH + '/SKILL.md', self.SKILL)
+        self.write(self.SKILL_PATH + '/x.md', self.SKILL)
+        self.git('add', '-A', '-f')
+        self.assertEqual(self.skill_problem('not tracked'), (1, True))
+
+    def test_a_git_call_that_fails_is_exit_1_without_a_traceback(self):
+        self.with_skill()
+        with open(os.path.join(self.root, '.git', 'index'), 'wb') as handle:
+            handle.write(b'not an index')
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, 'Traceback' in done.stderr), (1, False))
+
     def test_a_skill_folder_that_is_a_gitlink_fails(self):
         self.with_skill(text=None)
         self.git('update-index', '--add', '--cacheinfo', '160000,%s,.agents/skills/icm-architect' % self.base)

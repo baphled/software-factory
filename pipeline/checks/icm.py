@@ -174,7 +174,7 @@ def skill_problems(root, skill_dir, links):
     if done.returncode:
         raise Cannot('git ls-files failed: %s' % profile.last_line(done.stderr))
     rows = [name.decode('utf-8', 'surrogateescape') for name in done.stdout.split(b'\0') if name]
-    entries = [row.split('\t', 1)[0].split(' ') for row in rows]
+    entries = [row.split('\t', 1)[0].split(' ') for row in rows if row.split('\t', 1)[1] == path]  # not a folder's files
     if not entries:
         return ['%s: the icm-architect skill is not tracked (include it under icm.skill_dir)' % path]
     if any(stage != '0' for _mode, _blob, stage in entries):
