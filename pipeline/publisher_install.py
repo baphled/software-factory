@@ -4,6 +4,7 @@
   publisher_install.py --release vX.Y.Z --commit <40-hex> [--home DIR] [--checkout DIR] [--source URL]
                        [--settings FILE]... [--unit-dir DIR] [--go]
   publisher_install.py --ack-policy PROJECT --sha256 <64-hex> [--home DIR]
+  publisher_install.py --gate-cache PROJECT --path DIR [--home DIR] [--unit-dir DIR]
 
 Run by the owner only (plan step 3). Without --go it stops after the checks and the list of changed files, so the owner
 reads them first. Refused (exit 1, nothing changed), in this order: a harness settings file (the three defaults, or each
@@ -14,13 +15,16 @@ Then it writes `releases/<commit>.partial/`, a sha256 list, renames it to `relea
 `venv/<commit>/`, writes the unit and last the pin (`service.toml`, replaced atomically) and restarts the unit. An
 interruption before the pin leaves the old pin and its release as they were; a leftover `.partial` is deleted by the
 next run. The pin moves by this command only. `--ack-policy` sets `policy_sha256` in `projects/<name>/config.json` and restarts a running unit (`try-restart`),
-because the worker reads the pin once, at its start. The unit binds each project's `dropbox_local_path` and, when the folder exists, its `gate_cache` (the hooks' cache) in, read-only. Exit 0 done, 1 refused or failed, 2 usage. Standard library and git; never calls systemctl
+because the worker reads the pin once, at its start. `--gate-cache` sets `gate_cache` the same way, after the checks
+`gate_cache_roots` makes (an existing folder, absolute, no symbolic link, clear of the service home) and a pin, then
+re-renders the unit and restarts it; a refusal leaves the config as it was. The unit binds each project's `dropbox_local_path` and, when the folder exists, its `gate_cache` (the hooks' cache) in, read-only. Exit 0 done, 1 refused or failed, 2 usage. Standard library and git; never calls systemctl
 itself in a test (it is passed in).
 """
 import argparse
 import glob
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -111,6 +115,25 @@ def evidence_roots(home):
     return roots
 
 
+def cache_path(home, name, value):
+    """The checked absolute path of project `name`'s `gate_cache` `value`, or None when no such folder exists. Refused:
+    not a string, not absolute, through a symbolic link, or overlapping the service home. The one copy of the rules."""
+    if not isinstance(value, str):
+        raise Refused('the gate_cache of %s is not a string' % name)
+    given = os.path.normpath(os.path.expanduser(value))
+    if not os.path.isabs(given):
+        raise Refused('the gate_cache of %s is not an absolute path' % name)
+    if not os.path.isdir(given):
+        return None
+    path = os.path.realpath(given)
+    if path != given:
+        raise Refused('the gate_cache of %s goes through a symbolic link' % name)
+    inside = os.path.realpath(home)
+    if path == inside or path.startswith(inside + os.sep) or inside.startswith(path + os.sep):
+        raise Refused('the gate_cache of %s overlaps the service home' % name)
+    return path
+
+
 def gate_cache_roots(home):
     """The `gate_cache` of each project's service config (the hooks' cache folder), as absolute paths that exist; one
     that does not is skipped. The unit binds them in read-only: the gate reads them and never writes there."""
@@ -123,21 +146,8 @@ def gate_cache_roots(home):
             raise Refused('%s is missing or not a JSON object' % config) from None
         if not value:
             continue
-        name = os.path.basename(os.path.dirname(config))
-        if not isinstance(value, str):
-            raise Refused('the gate_cache of %s is not a string' % name)
-        given = os.path.normpath(os.path.expanduser(value))
-        if not os.path.isabs(given):
-            raise Refused('the gate_cache of %s is not an absolute path' % name)
-        if not os.path.isdir(given):
-            continue
-        path = os.path.realpath(given)
-        if path != given:
-            raise Refused('the gate_cache of %s goes through a symbolic link' % name)
-        inside = os.path.realpath(home)
-        if path == inside or path.startswith(inside + os.sep) or inside.startswith(path + os.sep):
-            raise Refused('the gate_cache of %s overlaps the service home' % name)
-        if path not in roots:
+        path = cache_path(home, os.path.basename(os.path.dirname(config)), value)
+        if path and path not in roots:
             roots.append(path)
     return roots
 
@@ -301,12 +311,51 @@ def acknowledge(home, project, digest, out=sys.stdout, systemctl=None):
     return 0
 
 
+def set_gate_cache(home, unit_dir, project, path, out=sys.stdout, systemctl=None):
+    """Store `path` as the project's `gate_cache` (checked as `gate_cache_roots` checks it, and it must exist), keeping the
+    rest of its config, re-render the unit for the current pin and ask a running unit to restart. Refused with the config
+    as it was: unknown project, a failed check, nothing pinned, or a unit that cannot be rendered."""
+    if not NAME.fullmatch(project):
+        raise Refused('a project name is required')
+    home = os.path.expanduser(home)
+    config_path = os.path.join(home, 'projects', project, 'config.json')
+    try:
+        with open(config_path, 'rb') as handle:
+            before = handle.read()
+        config = json.loads(before)
+    except (OSError, ValueError):
+        raise Refused('%s is missing or not JSON' % config_path) from None
+    if not isinstance(config, dict):
+        raise Refused('%s is not a JSON object' % config_path)
+    checked = cache_path(home, project, path)
+    if checked is None:
+        raise Refused('the gate_cache of %s is not an existing folder' % project)
+    if pinned(os.path.realpath(home)) is None:
+        raise Refused('no release is pinned in %s: install one first (--release, --commit)' % home)
+    config['gate_cache'] = checked
+    write_private(config_path, json.dumps(config).encode())
+    try:
+        rebind(home, unit_dir, out=io.StringIO())
+    except BaseException:
+        write_private(config_path, before)
+        raise
+    print('gate_cache of %s set to %s; unit re-rendered' % (project, checked), file=out)
+    if systemctl:
+        unit_name = sibling('publisher_unit').NAME
+        if systemctl('daemon-reload') or systemctl('try-restart', unit_name):
+            raise Refused('systemctl --user failed; the config and unit are written, restart %s by hand' % unit_name)
+        print('asked %s to restart' % unit_name, file=out)
+    return 0
+
+
 def parser():
     found = argparse.ArgumentParser(description='Install a checked factory release for the publisher, or acknowledge a policy.')
     found.add_argument('--release')
     found.add_argument('--commit')
     found.add_argument('--ack-policy', metavar='PROJECT')
     found.add_argument('--sha256')
+    found.add_argument('--gate-cache', metavar='PROJECT')
+    found.add_argument('--path')
     found.add_argument('--home', default=HOME)
     found.add_argument('--checkout', default=os.getcwd())
     found.add_argument('--source')
@@ -325,7 +374,12 @@ def main(argv=None):
                 parser().error('--ack-policy takes --sha256 and nothing else of the install')
             return acknowledge(args.home, args.ack_policy, args.sha256,
                                systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a]).returncode)
-        if not args.release or not args.commit or not COMMIT_ID.fullmatch(args.commit) or not RELEASE.fullmatch(args.release) or args.sha256:
+        if args.gate_cache:
+            if not args.path or args.release or args.commit or args.sha256 or args.ack_policy:
+                parser().error('--gate-cache takes --path (and --home, --unit-dir) and nothing else of the install')
+            return set_gate_cache(args.home, args.unit_dir, args.gate_cache, args.path,
+                                  systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a]).returncode)
+        if args.path or not args.release or not args.commit or not COMMIT_ID.fullmatch(args.commit) or not RELEASE.fullmatch(args.release) or args.sha256:
             parser().error('--release and --commit (40 hex) are required')
         return install(args)
     except (Refused, sibling('trusted_base').Refused) as error:
