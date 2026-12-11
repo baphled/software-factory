@@ -191,7 +191,7 @@ class Usage(unittest.TestCase):
 
 
 VALUES = {'name': 'p', 'repository': {'slug': 'o/r', 'integration_branch': 'main'}, 'services': {'publisher': 'software-factory-publisher.service'},
-          'admission': {'policy': 'policy.json'}, 'records': {}, 'evidence': {'read_roots': ['/p/Metadata']},
+          'admission': {'policy': 'policy.json'}, 'records': {}, 'evidence': {'read_roots': ['/p/Metadata'], 'tree': 'p', 'attempts': 'Metadata/attempts', 'ref_prefix': 'local:/p'},
           'checks': {'required': ['Test'], 'admission_context': 'p/admission', 'admission_result': 'Result',
                      'admission_bot_logins': ['bot[bot]'], 'commit_policy': ''}}
 PROTECTION = '/repos/o/r/branches/main/protection/required_status_checks'
@@ -262,6 +262,17 @@ class Check(unittest.TestCase):
         values = json.loads(json.dumps(VALUES))
         values['evidence']['read_roots'] = []
         self.assertTrue(any(l.startswith('missing profile') and 'evidence.read_roots' in l for l in self.gaps(values=values)))
+
+    def test_a_reference_the_read_roots_do_not_cover_is_missing(self):
+        for key, value in (('ref_prefix', 'local:/other'), ('read_roots', ['/p/Dev']), ('ref_prefix', 'nocolon')):
+            with self.subTest(key=key, value=value):
+                values = json.loads(json.dumps(VALUES))
+                values['evidence'][key] = value
+                self.assertTrue(any(l.startswith('missing profile') and 'outside evidence.read_roots' in l
+                                    for l in self.gaps(values=values)))
+
+    def test_a_reference_under_a_read_root_is_not_reported(self):
+        self.assertFalse(any('outside evidence.read_roots' in l for l in self.gaps()))
 
     def test_a_policy_the_rules_refuse_is_missing(self):
         def refuse():

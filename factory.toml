@@ -27,8 +27,8 @@ remote = "origin"                       # the remote the integration branch is f
 root = "~/.local/share/software-factory"  # the local folder that holds the project's records
 tree = "evidence"                       # the project's folder under root
 attempts = "Metadata/attempts"          # under tree: one folder per delivery
-ref_prefix = "local:/software-factory"  # a reference is ref_prefix + "/" + a path under tree
-ref_pattern = 'local:/software-factory/.*\.json$'  # the references the admission runner accepts (a regex)
+ref_prefix = "local:/evidence"         # a reference is ref_prefix + "/" + a path under tree; its path names the tree, as the reader opens it under root
+ref_pattern = 'local:/evidence/.*\.json$'  # the references the admission runner accepts (a regex)
 plans = "Knowledge/Plans"               # under tree
 plan_validator = "validate_plan.py"     # under plans: the plan validator the signer runs (pinned by the index)
 plan_index = "PLAN-INDEX.md"            # under plans: the table that pins the validator's digest
@@ -41,7 +41,7 @@ active = "Metadata/ACTIVE.json"         # under tree: names the sealed pack's di
 required_reads = []                     # paths under root (leading slash) read before every record: none
 repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
 read_source = "local-folder"            # the record's label for where the reads came from
-read_roots = ["/evidence/Dev", "/evidence/Metadata"]  # folders under root the admission publisher may read; with none its worker fails every scan
+read_roots = ["/evidence/Metadata"]     # folders under root the admission publisher may read (the delivery records and ACTIVE); with none its worker fails every scan
 
 [records]
 project_metadata_type = "software-factory-project-metadata-v1"
