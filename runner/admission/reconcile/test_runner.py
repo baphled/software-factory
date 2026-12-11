@@ -48,7 +48,8 @@ class Api:
     """The runner's GitHub reader over one repository: `tips` is read once per resolution and repeats TIP, `diffs` maps
     a compare range to its changed paths and `faults` holds `(path prefix, exception)` pairs the next match raises."""
 
-    def __init__(self, tips=None, message=None, diffs=None, rows=(PATH,), faults=()):
+    def __init__(self, tips=None, message=None, diffs=None, rows=(PATH,), faults=(), diverged=()):
+        self.diverged = set(diverged)
         self.tips = itertools.repeat(TIP) if tips is None else iter(tips)
         self.message = "feat: x\n\nExample-Metadata: " + ADMISSION if message is None else message
         self.diffs, self.rows, self.faults, self.paths = {(TIP, HEAD): list(rows), **(diffs or {})}, list(rows), list(faults), []
@@ -65,6 +66,8 @@ class Api:
             return {"commit": {"sha": next(self.tips)}}
         if name.startswith("/compare/"):
             base, head = name[len("/compare/"):].split("...")
+            if (base, head) in self.diverged:
+                return {"status": "diverged", "files": []}
             return {"status": "ahead", "files": [{"filename": p, "status": "modified"} for p in self.diffs.get((base, head), [])]}
         if name.startswith("/git/trees/"):
             tree = name[len("/git/trees/"):]  # the head's tree holds the change, the target's none
@@ -128,6 +131,23 @@ class GateTest(unittest.TestCase):
         api.tips = itertools.repeat(MOVED)
         self.assertEqual(self.check(api, reader), MOVED)
         self.assertEqual((self.cached()["outcome"], self.cached()["upstream_paths"]), ("non_material", ["docs/other.md"]))
+
+    def test_a_record_only_in_the_hook_cache_sets_the_baseline_and_the_publisher_never_writes_there(self):
+        # #685: no record of its own, the hook's record holds the tip at push time, and the tip has since moved
+        reader, hooks = self.reader(), os.path.join(os.path.dirname(self.cache), "hooks")
+        self.check(Api(), reader)
+        os.mkdir(hooks)
+        name = "pre-merge-" + HEAD + ".json"
+        os.rename(os.path.join(self.cache, name), os.path.join(hooks, name))
+        api = Api(tips=itertools.repeat(MOVED), diffs={(TIP, MOVED): ["docs/other.md"]}, diverged=[(MOVED, HEAD)])
+        before = Path(hooks, name).read_bytes()
+        self.assertEqual(self.check(api, reader, fallback=hooks), MOVED)
+        self.assertEqual((Path(hooks, name).read_bytes(), os.listdir(hooks)), (before, [name]))
+        self.assertEqual(self.cached()["previous_sha"], TIP)  # its own copy, from then on
+        os.remove(os.path.join(self.cache, name))
+        os.remove(os.path.join(hooks, name))  # without the hook's record it is refused as before
+        api = Api(tips=itertools.repeat(MOVED), diverged=[(MOVED, HEAD)])
+        self.assertEqual(self.refused(api, reader), "reconcile refused: ReconcileError")
 
     def test_a_tip_that_moves_between_the_two_resolutions_of_every_try_is_refused(self):
         self.assertTrue(self.refused(Api(tips=[TIP, MOVED, TIP, MOVED])).startswith("reconcile refused: "))

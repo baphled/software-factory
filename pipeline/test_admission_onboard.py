@@ -69,6 +69,11 @@ class Onboard(Fixture):
             'repository': 'o/r', 'repository_id': 7, 'github_read_token': 'tok', 'review_public_key': '11' * 32,
             'execution_public_key': '22' * 32, 'dropbox_local_path': self.root}))
 
+    def test_the_config_carries_the_profiles_hook_cache_when_it_names_one(self):
+        self.fact['gate_cache'] = os.path.join(self.root, 'hooks')
+        self.run_onboard()
+        self.assertEqual(self.calls[0][3].get('gate_cache'), self.fact['gate_cache'])
+
     def test_the_unit_binds_the_new_evidence_root(self):
         self.run_onboard()
         self.assertIn('BindReadOnlyPaths=%s\n' % os.path.realpath(self.root), self.read(self.units, 'software-factory-publisher.service'))

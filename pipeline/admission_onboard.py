@@ -59,6 +59,7 @@ def facts(loaded):
         raise publisher_install.Refused(str(error)) from None
     fact = {'name': values['name'], 'slug': values['repository']['slug'],
             'branch': values['repository']['integration_branch'], 'root': os.path.expanduser(values['evidence']['root']),
+            'gate_cache': os.path.expanduser(values['admission'].get('gate_cache', '')),
             'policy': blob, 'home': loaded.home}
     consumer_rules(fact['name'], fact['branch'])
     return fact
@@ -94,7 +95,7 @@ def old_config(fact, token_from, service):
             token = json.load(handle)['github_read_token']
         return {'repository': home['repository'], 'repository_id': home['repository_id'], 'github_read_token': token,
                 'review_public_key': home['review_key'], 'execution_public_key': home['execution_key'],
-                'dropbox_local_path': fact['root']}
+                'dropbox_local_path': fact['root'], **({'gate_cache': fact['gate_cache']} if fact.get('gate_cache') else {})}
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise publisher_install.Refused('a config is missing or lacks a field: %s' % type(error).__name__) from None
 

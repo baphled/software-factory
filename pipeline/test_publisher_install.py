@@ -181,6 +181,28 @@ class Evidence(Install):
         self.assertEqual(self.run_install(), 0)
         self.assertIn('BindReadOnlyPaths=%s\n' % root, self.unit_text())
 
+    def test_each_projects_hook_cache_is_bound_in_and_a_missing_one_is_skipped(self):
+        cache = self.path('hooks')
+        os.mkdir(cache)
+        self.config('a', {'dropbox_read_token': 'x', 'gate_cache': cache})
+        self.config('b', {'dropbox_read_token': 'x', 'gate_cache': self.path('nowhere')})
+        self.assertEqual(self.run_install(), 0)
+        text = self.unit_text()
+        self.assertIn('BindReadOnlyPaths=%s\n' % cache, text)
+        self.assertNotIn('nowhere', text)
+
+    def test_an_unsafe_hook_cache_is_refused_before_anything_is_written(self):
+        real = self.path('real')
+        os.mkdir(real)
+        link = self.path('link')
+        os.symlink(real, link)
+        for value in ('relative/cache', link, self.home, 7):
+            with self.subTest(value=value):
+                self.config('a', {'dropbox_read_token': 'x', 'gate_cache': value})
+                with self.assertRaises(installer.Refused):
+                    self.run_install()
+                self.assertEqual(self.pin(), None)
+
     def test_a_missing_evidence_root_is_refused_before_anything_is_written(self):
         self.config('a', {'dropbox_local_path': self.path('nowhere')})
         with self.assertRaises(installer.Refused):
