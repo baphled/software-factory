@@ -768,6 +768,151 @@ class IcmTest(unittest.TestCase):
                 self.with_profile(icm)
                 self.assertEqual(self.unusable(self.run_check())[0::2], (1, ''))
 
+    # ---- the step budget --------------------------------------------------------------------------
+
+    def with_budget(self, cap, files):
+        """Set step_max_bytes, write `files` ({path: text or bytes}), stage everything; the stage pages are 01 and 02."""
+        for name, text in files.items():
+            self.write(name, text)
+        self.with_profile(ICM.replace('\n\n', '\nstep_max_bytes = %d\n\n' % cap, 1))
+        self.git('add', '-A', '-f')
+
+    def budget_of(self, page_text, inputs=None, cap=900000, other_page='# Stage\n\n## Inputs\n\n## Process\n\n## Check\n'):
+        """The budget_problems of the fixture with stages/01-a.md holding `page_text`; `inputs` are extra files."""
+        files = dict(inputs or {})
+        files['stages/01-a.md'] = page_text
+        files['stages/02-b.md'] = other_page
+        self.with_budget(cap, files)
+        return json.loads(self.run_check(add=False).stdout)['budget_problems']
+
+    def page(self, bullets, tail=''):
+        return '# Stage\n\n## Inputs\n\n' + bullets + '\n\n## Process\n\n## Check\n' + tail
+
+    def step(self, page_text, inputs=None):
+        """The exact step size the fixture should give stages/01-a.md: entry + page + each distinct input, in bytes."""
+        entry = open(os.path.join(self.root, 'AGENTS.md'), 'rb').read()
+        return len(entry) + len(page_text.encode()) + sum(len(v if isinstance(v, bytes) else v.encode()) for v in (inputs or {}).values())
+
+    def test_a_step_at_the_cap_passes_and_one_byte_over_fails_naming_both_numbers(self):
+        page = self.page('- Working: `../data/a.txt`')
+        inputs = {'data/a.txt': 'x' * 500}
+        total = self.step(page, inputs)
+        at = self.budget_of(page, inputs, cap=total)
+        over = self.budget_of(page, inputs, cap=total - 1)
+        self.assertEqual((at, over), ([], ['stages/01-a.md: %d bytes (entry, page, inputs), over icm.step_max_bytes %d'
+                                           % (total, total - 1)]))
+
+    def test_the_entry_and_a_file_named_twice_or_through_its_folder_count_once(self):
+        page = self.page('- `../data/a.txt`\n- `../data/a.txt`\n- `../data/`\n- `../AGENTS.md`')
+        inputs = {'data/a.txt': 'x' * 300}
+        self.assertEqual(self.budget_of(page, inputs, cap=self.step(page, inputs)), [])
+
+    def test_a_folder_input_counts_every_file_below_it(self):
+        page = self.page('- `../data/`')
+        inputs = {'data/a.txt': 'x' * 100, 'data/sub/b.txt': 'y' * 200}
+        self.assertEqual(self.budget_of(page, inputs, cap=self.step(page, inputs)), [])
+        self.assertEqual(len(self.budget_of(page, inputs, cap=self.step(page, inputs) - 1)), 1)
+
+    def test_a_path_on_a_continuation_line_counts_and_one_on_a_do_not_load_line_does_not(self):
+        page = self.page('- Working (this run):\n  `../data/a.txt` and more\n\nDo NOT load: `../data/big.txt`.')
+        inputs = {'data/a.txt': 'x' * 100, 'data/big.txt': 'z' * 5000}
+        self.assertEqual(self.budget_of(page, inputs, cap=self.step(page, {'data/a.txt': inputs['data/a.txt']})), [])
+
+    def test_an_input_that_is_missing_untracked_a_link_or_outside_the_root_adds_nothing(self):
+        page = self.page('- `../data/missing.txt`\n- `../data/loose.txt`\n- `../data/link.txt`\n- `../../outside.txt`\n- `/etc/hostname`')
+        os.makedirs(os.path.join(self.root, 'data'), exist_ok=True)
+        os.symlink('/etc/hostname', os.path.join(self.root, 'data', 'link.txt'))
+        self.with_budget(self.step(page), {'stages/01-a.md': page})
+        self.write('data/loose.txt', 'q' * 400)  # written after staging: untracked
+        self.assertEqual(json.loads(self.run_check(add=False).stdout)['budget_problems'], [])
+
+    def test_a_bullet_without_backticks_and_a_prose_path_add_nothing(self):
+        page = self.page('- Working: ../data/a.txt\nThe file ../data/a.txt is nice.')
+        self.assertEqual(self.budget_of(page, {'data/a.txt': 'x' * 900}, cap=self.step(page)), [])
+
+    def test_a_root_relative_path_resolves_when_the_page_relative_one_does_not_and_never_twice(self):
+        page = self.page('- `data/a.txt`\n- `stages/data/a.txt`')
+        inputs = {'data/a.txt': 'r' * 100, 'stages/data/a.txt': 's' * 300}
+        self.assertEqual(self.budget_of(page, inputs, cap=self.step(page, inputs)), [])
+
+    def test_a_dot_input_counts_the_whole_repository(self):
+        page = self.page('- `./`')
+        got = self.budget_of(page, {'data/a.txt': 'x' * 2000}, cap=1500)
+        self.assertEqual(len(got), 1)
+
+    def test_a_path_that_becomes_the_root_after_the_page_folder_counts_the_whole_repository(self):
+        for path in ('../', 'x/../../'):  # a bare .. is not a path to links.looks_like_path
+            with self.subTest(path=path):
+                page = self.page('- `%s`' % path)
+                self.assertEqual(len(self.budget_of(page, {'data/a.txt': 'x' * 2000}, cap=1500)), 1)
+
+    def test_the_page_folder_wins_when_both_resolutions_exist(self):
+        page = self.page('- `data/a.txt`')
+        inputs = {'data/a.txt': 'r' * 100, 'stages/data/a.txt': 's' * 300}
+        wanted = self.step(page, {'stages/data/a.txt': inputs['stages/data/a.txt']})
+        self.assertEqual((self.budget_of(page, inputs, cap=wanted), len(self.budget_of(page, inputs, cap=wanted - 1))), ([], 1))
+
+    def test_a_gitlink_an_unmerged_file_and_a_linked_folder_add_nothing(self):
+        page = self.page('- `../mod`\n- `../data/u.txt`\n- `../linked/`')
+        self.with_budget(self.step(page), {'stages/01-a.md': page, 'data/u.txt': 'u' * 500})
+        self.git('update-index', '--add', '--cacheinfo', '160000,%s,mod' % self.base)
+        blob = self.git('hash-object', '-w', 'data/u.txt')
+        self.git('rm', '-q', '--cached', '-f', 'data/u.txt')
+        subprocess.run(['git', 'update-index', '--index-info'], cwd=self.root, text=True, check=True,
+                       input='100644 %s 2\tdata/u.txt\n' % blob)
+        os.symlink('data', os.path.join(self.root, 'linked'))
+        self.git('add', '-f', 'linked')
+        self.assertEqual(json.loads(self.run_check(add=False).stdout)['budget_problems'], [])
+
+    def test_a_stage_page_that_is_a_symbolic_link_cannot_be_sized(self):
+        self.with_budget(1000, {'stages/02-b.md': '# Stage\n\n## Inputs\n\n## Process\n\n## Check\n'})
+        self.git('rm', '-q', '--cached', '-f', 'stages/01-a.md')
+        os.remove(os.path.join(self.root, 'stages', '01-a.md'))
+        os.symlink('02-b.md', os.path.join(self.root, 'stages', '01-a.md'))
+        self.git('add', '-f', 'stages/01-a.md')
+        got = json.loads(self.run_check(add=False).stdout)['budget_problems']
+        self.assertEqual(got, ['stages/01-a.md: not a regular tracked file (cannot size its step)'])
+
+    def test_a_cap_of_zero_checks_nothing_and_adds_no_key(self):
+        self.with_budget(0, {'data/a.txt': 'x' * 5000})
+        self.assertNotIn('budget_problems', json.loads(self.run_check(add=False).stdout))
+
+    def test_a_five_megabyte_non_utf8_input_is_sized_in_bytes_without_hanging(self):
+        page = self.page('- `../data/big.bin`')
+        started = time.monotonic()
+        got = self.budget_of(page, {'data/big.bin': b'\xff' * 5000000}, cap=900000)
+        self.assertEqual((len(got), int(got[0].split(': ')[1].split()[0]) > 5000000, time.monotonic() - started < 20),
+                         (1, True, True))
+
+    def test_the_sizes_are_the_worktree_s_even_when_git_dir_points_elsewhere(self):
+        other = os.path.join(self.tmp, 'other')
+        os.makedirs(other)
+        subprocess.check_call(['git', 'init', '-q'], cwd=other)
+        page = self.page('- `../data/a.txt`')
+        self.with_budget(900000, {'stages/01-a.md': page, 'data/a.txt': 'x' * 700})
+        env = dict(os.environ, GIT_DIR=os.path.join(other, '.git'), GIT_WORK_TREE=other)
+        self.assertEqual(json.loads(self.run_check(add=False, env=env).stdout)['budget_problems'], [])
+
+    def test_the_budget_is_read_at_the_base_and_an_over_budget_step_exits_1_with_its_line_on_stderr(self):
+        self.with_budget(10, {})
+        self.base = self.commit('cap 10')
+        self.write('factory.toml', profile_text())
+        done = self.run_check(base=self.base)
+        self.assertEqual((done.returncode, 'over icm.step_max_bytes 10' in done.stderr), (1, True))
+
+    def test_a_failed_git_call_under_the_budget_is_exit_1_without_a_traceback(self):
+        self.with_budget(100000, {})
+        with open(os.path.join(self.root, '.git', 'index'), 'wb') as handle:
+            handle.write(b'not an index')
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, 'Traceback' in done.stderr), (1, False))
+
+    def test_the_budget_key_without_the_full_table_cannot_be_checked(self):
+        for icm in ('[icm]\nstep_max_bytes = 100\n\n', '[icm]\nskill_dir = ".agents/skills"\nstep_max_bytes = 100\n\n'):
+            with self.subTest(icm=icm[:30]):
+                self.with_profile(icm)
+                self.assertEqual(self.unusable(self.run_check())[0::2], (1, ''))
+
 
 class FactoryAdoptionTest(unittest.TestCase):
     """The factory's own tree, with its own factory.toml [icm] table and gate, is the model project."""
@@ -792,6 +937,13 @@ class FactoryAdoptionTest(unittest.TestCase):
 
     def test_the_factorys_own_entry_and_pointers_pass_their_rules(self):
         self.assertEqual(self.icm.check(FACTORY, self.values['icm'])['entry_problems'], [])
+
+    def test_the_factory_sets_no_budget_and_two_stage_pages_are_over_upstream_s_32000_bytes(self):
+        """The recorded gap (stages/00-project-contract.md, 'Known gaps'): a cap tuned to pass is not a budget, so the
+        factory sets none. When these pages are split, this spec fails: set `step_max_bytes = 32000` and drop it."""
+        self.assertEqual(self.values['icm']['step_max_bytes'], 0)
+        over = self.icm.check(FACTORY, dict(self.values['icm'], step_max_bytes=32000))['budget_problems']
+        self.assertEqual(sorted(line.split(':')[0] for line in over), ['stages/00-project-contract.md', 'stages/05-attest.md'])
 
     def test_the_pages_start_with_a_heading_and_every_stage_page_holds_the_two_lines(self):
         table = self.values['icm']

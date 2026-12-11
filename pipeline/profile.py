@@ -175,7 +175,8 @@ SCHEMA = {
     'icm': Opt({'entry': Opt(REL_OR_EMPTY, ''), 'stage_globs': Opt(List(GLOB), ()), 'headings': Opt(List(HEADING), ()),
                      'indexes': Opt(List(GLOB), ()), 'skill_dir': Opt(POLICY_PATH, ''),
                      'entry_max_lines': Opt(SIZE, 0), 'pointers': Opt(List(TRUSTED_PATH), ()),
-                     'title_globs': Opt(List(GLOB), ()), 'stage_lines': Opt(List(LINE_PREFIX), ())}, {}),
+                     'title_globs': Opt(List(GLOB), ()), 'stage_lines': Opt(List(LINE_PREFIX), ()),
+                     'step_max_bytes': Opt(SIZE, 0)}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -419,7 +420,7 @@ def _all_or_none(source):
 
 
 # The icm keys that ride on the full table: set without `entry`, `stage_globs` and `headings`, a profile is refused.
-ICM_EXTRAS = ('entry_max_lines', 'pointers', 'title_globs', 'stage_lines')
+ICM_EXTRAS = ('entry_max_lines', 'pointers', 'title_globs', 'stage_lines', 'step_max_bytes')
 
 
 def _icm_rules(icm):
@@ -491,12 +492,12 @@ def freeze(value):
 
 # ---- git and the home ---------------------------------------------------------------------------
 
-def git(*args, cwd=None):
-    """Run git without the caller's GIT_DIR-family redirects (they would send every call elsewhere)."""
+def git(*args, cwd=None, input=None):
+    """Run git without the caller's GIT_DIR-family redirects (they would send every call elsewhere); `input` is stdin."""
     env = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECTS}
     env['GIT_TERMINAL_PROMPT'] = '0'
     env['GIT_NO_REPLACE_OBJECTS'] = '1'  # a replace ref in the repository must not change what a commit holds
-    return subprocess.run(['git'] + (['-C', cwd] if cwd else []) + list(args), capture_output=True, env=env)
+    return subprocess.run(['git'] + (['-C', cwd] if cwd else []) + list(args), capture_output=True, env=env, input=input)
 
 
 def last_line(text):

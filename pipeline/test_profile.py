@@ -948,15 +948,15 @@ class IcmKeysTest(unittest.TestCase):
         return ' '.join(caught.exception.lines)
 
     def test_a_profile_without_the_table_has_empty_values(self):
-        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': ()})
+        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0})
 
     def test_an_empty_table_validates(self):
-        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': ()})
+        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0})
 
     def test_a_full_table_validates(self):
         got = self.check('entry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\nheadings = ["## Inputs", "### Check"]\n')
         self.assertEqual(got['icm'], {'entry': 'AGENTS.md', 'stage_globs': ('stages/*.md',),
-                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': ()})
+                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': (), 'step_max_bytes': 0})
 
     def test_a_partial_table_is_refused_naming_all_three_keys(self):
         self.assertRegex(self.refused('entry = "AGENTS.md"\n'), r'icm\.entry, icm\.stage_globs and icm\.headings')
@@ -1023,6 +1023,14 @@ class IcmKeysTest(unittest.TestCase):
                       'skill_dir = ".agents/skills"\nstage_lines = ["One job:"]\n'):
             with self.subTest(table=table):
                 self.assertIn('icm.', self.refused(table))
+
+    def test_the_step_budget_is_an_extra_of_the_full_table_and_refuses_a_negative(self):
+        full = 'entry = "AGENTS.md"\nstage_globs = ["s/*.md"]\nheadings = ["## Inputs"]\n'
+        self.assertEqual(self.check(full + 'step_max_bytes = 32000\n')['icm']['step_max_bytes'], 32000)
+        for line in ('step_max_bytes = -1', 'step_max_bytes = "32000"', 'step_max_bytes = 1000000'):
+            with self.subTest(line=line):
+                self.assertIn('icm.step_max_bytes', self.refused(full + line + '\n'))
+        self.assertIn('icm.step_max_bytes', self.refused('step_max_bytes = 32000\n'))
 
     def test_an_unknown_key_is_refused(self):
         self.assertIn("unknown key 'icm.x'", self.refused('x = 1\n'))
