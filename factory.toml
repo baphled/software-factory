@@ -65,6 +65,7 @@ metadata_trailer = "Software-Factory-Metadata"  # the commit trailer that names 
 required = ["Test (signers)", "Test (pipeline)"]  # the check names that gate a merge: ci.yml's jobs
 admission_context = "software-factory/merge-admission"  # the status the admission publisher writes
 admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
+admission_bot_logins = ["software-factory-merge-admission[bot]"]  # whose status counts: set, the result job passes only once the bot has reported on the head and fails when it is silent
 workflow = ".github/workflows/ci-next.yml"     # the integration branch's push workflow
 red_job_prefix = "Test ("                      # its jobs whose failure stop new deliveries
 real_failure = '^(FAIL|ERROR): |^FAILED \('    # log lines that mean a real failure (unittest's; a Python regex)
@@ -88,7 +89,7 @@ numbered = ["stages/*.md", "workflow/stages/*.md"]  # stage pages are named 00-n
 policy = "admission-policy.json"        # the reconcile gate's policy file: evidence type and plan layout
 
 [services]
-publisher = ""                          # the admission publisher's user unit; empty means none
+publisher = "software-factory-publisher.service"  # the admission publisher's user unit; empty means none
 
 [paths]
 links = "~/.cache/software-factory"     # where the scripts are linked (the README's default when none is named)

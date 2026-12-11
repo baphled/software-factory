@@ -14,9 +14,11 @@ HEAD, LOGIN, CONTEXT = '3' * 40, 'example-admission[bot]', 'software-factory/mer
 
 
 def project(logins):
-    """A folder holding this repository's profile, with `admission_bot_logins` set when `logins` is given."""
+    """A folder holding this repository's profile with `admission_bot_logins` set to `logins` (no line when falsy), so
+    the specs do not depend on whether this repository itself has a publisher."""
     with open(os.path.join(ROOT, 'factory.toml'), encoding='utf-8') as handle:
         text = handle.read()
+    text = re.sub(r'^admission_bot_logins = .*\n', '', text, flags=re.M)
     if logins:
         text = re.sub(r'^(admission_context = .*)$', lambda m: m.group(1) + '\nadmission_bot_logins = ' + repr(logins).replace("'", '"'),
                       text, count=1, flags=re.M)
