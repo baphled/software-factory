@@ -25,7 +25,7 @@ TEMPLATES = os.path.join(TOOL, "templates", "project")
 # A template that is stored under a name a repository would otherwise treat as its own: stored name, made name.
 RENAMED = {"gitignore": ".gitignore", "editorconfig": ".editorconfig"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-OWNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")  # what the profile takes as a slug's owner
+OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")  # what the profile takes as a slug's owner
 STACK = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 IDENTITY = {"GIT_AUTHOR_NAME": "software-factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
             "GIT_COMMITTER_NAME": "software-factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
@@ -106,7 +106,7 @@ def main(argv=None):
     if not NAME.match(args.name):
         parser.error("NAME must be lower-case letters, digits and hyphens, not starting with a hyphen")
     if not OWNER.match(owner):
-        parser.error("OWNER must be letters, digits and hyphens, not starting with a hyphen")
+        parser.error("OWNER must be letters, digits and hyphens, not starting or ending with a hyphen")
     for stack in filter(None, args.stack.split(",")):
         if not STACK.match(stack) or not os.path.isfile(os.path.join(TOOL, "templates", "stacks", stack, "pack.toml")):
             parser.error("unknown stack %s (no templates/stacks/%s/pack.toml)" % (stack, stack))
@@ -126,7 +126,7 @@ def main(argv=None):
         build(bare, files)
     except (OSError, subprocess.CalledProcessError) as error:
         shutil.rmtree(bare, ignore_errors=True)  # only what this run made: the target did not exist
-        print("new-project: failed (%s); %s removed" % (getattr(error, "stderr", None) or error, bare), file=sys.stderr)
+        print("new-project: failed (%s); nothing is left at %s" % (getattr(error, "stderr", None) or error, bare), file=sys.stderr)
         return 1
     print("made %s (main, next); worktrees %s and %s" % (bare, os.path.join(bare, "main"), os.path.join(bare, "next")))
     print("next: work in a worktree off next: git -C %s worktree add -b feat/<slug> wt-<slug> next" % shlex.quote(bare))

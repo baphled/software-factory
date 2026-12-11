@@ -83,10 +83,20 @@ class NewProjectTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.bare, "wt-one", "AGENTS.md")))
 
     def test_it_refuses_an_owner_the_profile_would_refuse(self):
-        for owner in ("o.w", "o_w", "-o", "o w", "o/w"):
+        for owner in ("o.w", "o_w", "-o", "o w", "o/w", "o-", "ab-"):
             with self.subTest(owner=owner):
                 run = self.run_it("demo", "--root", self.root, "--owner", owner)
                 self.assertEqual((run.returncode, os.listdir(self.root)), (2, []))
+
+    def test_every_owner_it_accepts_gives_a_profile_that_validates(self):
+        for owner in ("a", "1", "A-b", "a--b"):
+            with self.subTest(owner=owner):
+                root = os.path.join(self.root, owner)
+                self.assertEqual(self.run_it("demo", "--root", root, "--owner", owner).returncode, 0)
+                check = subprocess.run([sys.executable, os.path.join(HERE, "profile.py"), "check", "--file",
+                                        os.path.join(root, "demo.git", "next", "factory.toml")],
+                                       capture_output=True, text=True, env=self.env)
+                self.assertEqual((check.returncode, check.stderr), (0, ""))
 
     def test_it_refuses_a_root_that_cannot_be_written_into_the_profile_as_it_is(self):
         for root in (os.path.join(self.root, 'qu"ote'), os.path.join(self.root, "back\\slash")):
