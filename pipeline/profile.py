@@ -122,8 +122,9 @@ REL_OR_EMPTY = 'relpath-or-empty'  # a relative path, or empty for "not set"
 SCALAR = 'name'
 SLUG, BRANCH, REMOTE_NAME, VARIABLE_NAME, REGEX, OUTPUT_FORM, PHASE, FILE, EACH, TRUSTED_FROM = (
     'slug', 'branch', 'remote', 'variable', 'regex', 'output', 'phase', 'file', 'each', 'trusted_from')
-DOMAIN, TRAILER, LOGIN, POLICY_PATH, GLOB, SIZE, HEADING = (
-    'signature domain', 'trailer name', 'login', 'policy path', 'glob path', 'size budget', 'markdown heading')
+DOMAIN, TRAILER, LOGIN, POLICY_PATH, GLOB, SIZE, HEADING, LINE_PREFIX = (
+    'signature domain', 'trailer name', 'login', 'policy path', 'glob path', 'size budget', 'markdown heading',
+    'line prefix')
 HEADING_FORM = re.compile(r'#{1,6} [^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?')
 LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
@@ -173,7 +174,8 @@ SCHEMA = {
                  'repair_hint': STR, 'read_source': STR},
     'icm': Opt({'entry': Opt(REL_OR_EMPTY, ''), 'stage_globs': Opt(List(GLOB), ()), 'headings': Opt(List(HEADING), ()),
                      'indexes': Opt(List(GLOB), ()), 'skill_dir': Opt(POLICY_PATH, ''),
-                     'entry_max_lines': Opt(SIZE, 0), 'pointers': Opt(List(TRUSTED_PATH), ())}, {}),
+                     'entry_max_lines': Opt(SIZE, 0), 'pointers': Opt(List(TRUSTED_PATH), ()),
+                     'title_globs': Opt(List(GLOB), ()), 'stage_lines': Opt(List(LINE_PREFIX), ())}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -324,6 +326,8 @@ def _check(value, kind, key):
         fail('a relative path pattern inside the repository (no .., no leading dash)')
     if kind == HEADING and not HEADING_FORM.fullmatch(value):
         fail('a markdown heading line: one to six # signs, a space, then text with no edge space')
+    if kind == LINE_PREFIX and not (value and value == value.strip() and '\n' not in value and '\r' not in value):
+        fail('a non-blank single line with no space at either edge')
     if kind == TRUSTED_PATH and not safe_trusted_path(value):
         fail('a relative path of plain names (no .., no .git, no glob or leading dash)')
     return value
@@ -414,12 +418,17 @@ def _all_or_none(source):
     return []
 
 
+# The icm keys that ride on the full table: set without `entry`, `stage_globs` and `headings`, a profile is refused.
+ICM_EXTRAS = ('entry_max_lines', 'pointers', 'title_globs', 'stage_lines')
+
+
 def _icm_rules(icm):
     """The three icm keys are set together or not at all; an absent or empty table is valid here (a gate refuses it)."""
     if 0 < sum(1 for key in ('entry', 'stage_globs', 'headings') if icm[key]) < 3:
         return ['icm.entry, icm.stage_globs and icm.headings: set all three or none']
-    if (icm['entry_max_lines'] or icm['pointers']) and not (icm['entry'] and icm['stage_globs'] and icm['headings']):
-        return ['icm.entry_max_lines and icm.pointers: set icm.entry, icm.stage_globs and icm.headings too']
+    for key in ICM_EXTRAS:
+        if icm[key] and not (icm['entry'] and icm['stage_globs'] and icm['headings']):
+            return ['icm.%s: set icm.entry, icm.stage_globs and icm.headings too' % key]
     if icm['skill_dir'] and not icm['skill_dir'].startswith('.'):  # a dot-folder is skipped by the link walk
         return ['icm.skill_dir: expected a folder whose first name starts with a dot, such as .agents/skills']
     return []

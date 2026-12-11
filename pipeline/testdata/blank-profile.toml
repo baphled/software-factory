@@ -85,6 +85,8 @@ indexes = []                          # optional: index pages that must be Datav
 skill_dir = ""                        # optional: a dot-folder that must hold icm-architect/SKILL.md; empty means none
 entry_max_lines = 0                   # optional: a cap on the entry file's lines; 0 means none
 pointers = []                         # optional: files that must be one line naming the entry
+title_globs = []                      # optional: pages whose first line must be a # heading
+stage_lines = []                       # optional: line prefixes every stage page holds
 
 [services]
 publisher = ""                        # the admission publisher's user unit; empty means none

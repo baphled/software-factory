@@ -88,6 +88,8 @@ indexes = ["INDEX.md"]                         # optional: index pages that must
 skill_dir = ".agents/skills"                   # optional: the project tracks the icm-architect skill under this dot-folder
 entry_max_lines = 60                           # optional: the entry file has at most this many lines; 0 means no cap
 pointers = ["CLAUDE.md"]                      # optional: other agents' files; each one line naming the entry
+title_globs = ["stages/*.md"]               # optional: pages whose first line must be a # heading
+stage_lines = ["One job:", "Do NOT load"]     # optional: line prefixes every stage page holds
 
 [services]
 publisher = "example-admission.service"  # the admission publisher's user unit
