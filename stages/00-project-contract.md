@@ -60,7 +60,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `records.metadata_trailer` | optional | the commit trailer that names the project metadata (letters, digits, hyphens); empty when none | none yet (`profile.py` validates) |
 | `checks.required` | required | the check names that gate a merge | `wait-merge.sh`, `release_cut.py` |
 | `checks.admission_context` | required | the status the publisher writes | `wait-merge.sh`, `release_cut.py`, `runner/common.py` |
-| `checks.admission_result` | required | the check that mirrors it | `wait-merge.sh` |
+| `checks.admission_result` | required | the check that mirrors it; `ci.yml` defines it and runs `python3 -m runner.admission.monitor --watch HEAD` (passes with a notice while no `admission_bot_logins` are set) | `wait-merge.sh` |
 | `checks.repair_env`, `checks.repair_note` | required | a variable name; a file name | `ship.sh` (it passes the variable's name on to the next-red check) |
 | `checks.workflow`, `checks.red_job_prefix` | required | a workflow path; a job prefix | `next_red.sh` |
 | `checks.commit_policy` | optional | a commitlint-style JSON file in the repository, empty for none; bound as `$FACTORY_CHECKS_COMMIT_POLICY` | `gates.py` (the gate runs `pipeline/checks/subject.py`) |
