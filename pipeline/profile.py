@@ -839,6 +839,8 @@ def assignments(profile):
             ('FACTORY_RUN_JSON', run_json(profile))]
     body = [line for line in lines(SCHEMA, profile.values, 'FACTORY') if not line.startswith('FACTORY_PATHS_KEYS=')]
     body.append('FACTORY_PATHS_KEYS=%s' % shlex.quote(profile.keys))  # resolved, never empty
+    live = profile.values['checks']['admission_context']  # the shadow publisher's context; empty when there is none
+    body.append('FACTORY_CHECKS_ADMISSION_SHADOW_CONTEXT=%s' % shlex.quote(shadow_context(live) if live else ''))
     return ['%s=%s' % (name, shlex.quote(value)) for name, value in head] + body
 
 
