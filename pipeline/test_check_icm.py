@@ -658,6 +658,116 @@ class IcmTest(unittest.TestCase):
                 self.with_profile(icm)
                 self.assertEqual(self.unusable(self.run_check())[0::2], (1, ''))
 
+    # ---- page titles and stage lines --------------------------------------------------------------
+
+    def with_pages(self, titles=None, lines=None, files=None, add=True):
+        """Set title_globs and stage_lines in the profile, write `files` ({path: text or bytes}), stage everything."""
+        extra = ('title_globs = [%s]\n' % ', '.join('"%s"' % g for g in titles) if titles is not None else '') + (
+            'stage_lines = [%s]\n' % ', '.join('"%s"' % x for x in lines) if lines is not None else '')
+        for name, text in (files or {}).items():
+            self.write(name, text)
+        self.with_profile(ICM.replace('\n\n', '\n' + extra + '\n', 1))
+        if add:
+            self.git('add', '-A', '-f')
+
+    def page_problem(self, text=''):
+        done = self.run_check(add=False)
+        problems = json.loads(done.stdout).get('page_problems') if done.stdout.strip() else None
+        return (done.returncode, text in ' '.join(problems or []) or text in done.stderr, 'Traceback' in done.stderr)
+
+    def title_of(self, text):
+        self.with_pages(titles=['notes/*.md'], files={'notes/x.md': text})
+        return self.page_problem('first line is not a # heading')
+
+    def test_a_page_that_starts_with_a_heading_passes(self):
+        for text in ('# T\n', '\n\n# T\n', '\ufeff# T\n', '# T\r\n', '---\ntitle: x\n---\n# T\n', '---\nid: x\n---\n\n# T\n'):
+            with self.subTest(text=repr(text)):
+                self.assertEqual(self.title_of(text), (0, False, False))
+
+    def test_a_page_that_does_not_start_with_a_heading_fails(self):
+        for text in ('## T\n', '#T\n', '#!x\n', '# \n', '#\tT\n', ' # T\n', 'prose\n# T\n', '```\n# T\n```\n',
+                     'Title\n=====\n', '<!-- c -->\n# T\n', '---\ntitle: T\n---\n', '', '\n\n',
+                     '---\ntitle: T\n---\nprose\n', b'\xff\xfe'):
+            with self.subTest(text=repr(text)):
+                self.assertEqual(self.title_of(text), (1, True, False))
+
+    def test_a_page_that_is_a_link_or_a_gitlink_or_unmerged_is_a_problem(self):
+        for kind in ('link', 'gitlink', 'unmerged'):
+            with self.subTest(kind=kind):
+                self.with_pages(titles=['notes/*.md'], files={'notes/x.md': '# T\n', 'notes/y.md': '# U\n'})
+                self.git('rm', '-q', '--cached', '-f', 'notes/y.md')
+                if kind == 'link':
+                    os.remove(os.path.join(self.root, 'notes', 'y.md'))
+                    os.symlink('x.md', os.path.join(self.root, 'notes', 'y.md'))
+                    self.git('add', '-f', 'notes/y.md')
+                elif kind == 'gitlink':
+                    self.git('update-index', '--add', '--cacheinfo', '160000,%s,notes/y.md' % self.base)
+                else:
+                    blob = self.git('hash-object', '-w', 'notes/x.md')
+                    subprocess.run(['git', 'update-index', '--index-info'], cwd=self.root, text=True, check=True,
+                                   input='100644 %s 2\tnotes/y.md\n' % blob)
+                self.assertEqual(self.page_problem('notes/y.md')[:2], (1, True))
+                self.git('reset', '-q', '--hard')
+
+    def test_a_title_glob_that_matches_no_page_cannot_be_checked(self):
+        self.with_pages(titles=['nowhere/*.md'])
+        self.assertEqual(self.unusable(self.run_check(add=False), 'nowhere')[0::2], (1, ''))
+
+    def test_a_title_page_deleted_from_the_worktree_is_exit_1_without_a_traceback(self):
+        self.with_pages(titles=['notes/*.md'], files={'notes/x.md': '# T\n'})
+        os.remove(os.path.join(self.root, 'notes', 'x.md'))
+        self.assertEqual(self.page_problem()[0::2], (1, False))
+
+    STAGE_LINES = '# Stage\n\nOne job: x.\n\n## Inputs\n\nDo NOT load: y.\n\n## Process\n\n## Check\n'
+
+    def stage_pages(self, text):
+        self.with_pages(lines=['One job:', 'Do NOT load'], files={'stages/01-a.md': text, 'stages/02-b.md': self.STAGE_LINES})
+
+    def test_a_stage_page_holding_every_line_prefix_passes(self):
+        self.stage_pages(self.STAGE_LINES)
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, json.loads(done.stdout)['page_problems']), (0, []))
+
+    def test_a_stage_page_missing_a_prefix_fails_naming_it(self):
+        self.stage_pages(self.STAGE_LINES.replace('One job:', 'The job:'))
+        self.assertEqual(self.page_problem('stages/01-a.md: no line starting "One job:"')[:2], (1, True))
+
+    def test_a_prefix_inside_a_fence_does_not_count_and_an_indented_one_does(self):
+        self.stage_pages(self.STAGE_LINES.replace('One job: x.', '```\nOne job: x.\n```'))
+        fenced = self.page_problem('One job:')
+        self.stage_pages(self.STAGE_LINES.replace('One job: x.', '   One job: x.'))
+        self.assertEqual((fenced[:2], self.page_problem()[0]), ((1, True), 0))
+
+    def test_a_stage_page_that_is_not_a_regular_file_is_a_problem(self):
+        self.stage_pages(self.STAGE_LINES)
+        self.git('rm', '-q', '--cached', '-f', 'stages/01-a.md')
+        os.remove(os.path.join(self.root, 'stages', '01-a.md'))
+        os.symlink('02-b.md', os.path.join(self.root, 'stages', '01-a.md'))
+        self.git('add', '-f', 'stages/01-a.md')
+        self.assertEqual(self.page_problem('stages/01-a.md')[:2], (1, True))
+
+    def test_the_page_keys_are_read_at_the_base_not_at_the_head(self):
+        self.with_pages(titles=['notes/*.md'], files={'notes/x.md': 'prose\n'})
+        self.base = self.commit('keys set')
+        self.write('factory.toml', profile_text())
+        self.assertEqual(self.run_check(base=self.base).returncode, 1)
+
+    def test_a_tree_without_the_page_keys_prints_no_page_key(self):
+        self.assertNotIn('page_problems', json.loads(self.run_check().stdout))
+
+    def test_a_failed_git_call_under_the_page_rules_is_exit_1_without_a_traceback(self):
+        self.with_pages(titles=['notes/*.md'], files={'notes/x.md': '# T\n'})
+        with open(os.path.join(self.root, '.git', 'index'), 'wb') as handle:
+            handle.write(b'not an index')
+        self.assertEqual(self.page_problem()[0::2], (1, False))
+
+    def test_the_page_keys_without_the_full_table_cannot_be_checked(self):
+        for icm in ('[icm]\ntitle_globs = ["*.md"]\n\n', '[icm]\nstage_lines = ["One job:"]\n\n',
+                    '[icm]\nskill_dir = ".agents/skills"\ntitle_globs = ["*.md"]\n\n'):
+            with self.subTest(icm=icm[:30]):
+                self.with_profile(icm)
+                self.assertEqual(self.unusable(self.run_check())[0::2], (1, ''))
+
 
 class FactoryAdoptionTest(unittest.TestCase):
     """The factory's own tree, with its own factory.toml [icm] table and gate, is the model project."""
@@ -682,6 +792,12 @@ class FactoryAdoptionTest(unittest.TestCase):
 
     def test_the_factorys_own_entry_and_pointers_pass_their_rules(self):
         self.assertEqual(self.icm.check(FACTORY, self.values['icm'])['entry_problems'], [])
+
+    def test_the_pages_start_with_a_heading_and_every_stage_page_holds_the_two_lines(self):
+        table = self.values['icm']
+        self.assertEqual((list(table['title_globs']), list(table['stage_lines'])), (
+            ['stages/*.md', 'workflow/CONTEXT.md', 'workflow/stages/*.md'], ['One job:', 'Do NOT load']))
+        self.assertEqual(self.icm.check(FACTORY, table)['page_problems'], [])
 
     def test_the_factorys_own_tree_passes_its_own_rules(self):
         result = self.icm.check(FACTORY, self.values['icm'])

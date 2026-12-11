@@ -247,5 +247,42 @@ class EscapedContextTest(WaitMergeTest):
         self.assertEqual(self.run_script().returncode, 0)
 
 
+class ShadowAdvisoryTest(WaitMergeTest):
+    """The trial publisher's context (the admission context plus `-shadow`) is advisory: it never stops the wait."""
+
+    SHADOW = 'blank/admission-shadow'
+    ADVISORY = 'advisory: %s is failing' % SHADOW
+
+    def test_a_failing_shadow_context_is_named_once_and_the_merge_goes_ahead(self):
+        result = self.run_script(CHECKS='unit\tpass\n%s\tfail\n' % self.SHADOW)
+        self.assertEqual((result.returncode, result.stderr.count(self.ADVISORY)), (0, 1))
+
+    def test_the_advisory_is_said_once_over_several_polls(self):
+        result = self.run_script(state='pending', iters=3, CHECKS='unit\tpass\n%s\tfail\n' % self.SHADOW)
+        self.assertEqual((result.returncode, result.stderr.count(self.ADVISORY)), (4, 1))
+
+    def test_another_failing_check_still_stops_with_two_naming_only_that_check(self):
+        result = self.run_script(CHECKS='%s\tfail\nlint\tfail\n' % self.SHADOW, RUN_LOG='x')
+        self.assertEqual((result.returncode, result.stdout.splitlines()[0]),
+                         (2, 'CI FAILED FAST (lint): not rerunning. Failing lines:'))
+
+    def test_a_check_that_only_ends_in_shadow_still_stops_with_two(self):
+        result = self.run_script(CHECKS='other-shadow\tfail\n', RUN_LOG='x')
+        self.assertEqual((result.returncode, result.stdout.splitlines()[0]),
+                         (2, 'CI FAILED FAST (other-shadow): not rerunning. Failing lines:'))
+
+
+class EmptyContextShadowTest(WaitMergeTest):
+    """No admission context: the rule is as it was, so a check named `-shadow` is an ordinary failing check."""
+
+    PROFILE_TEXT = profile_text().replace('admission_context = "blank/admission"', 'admission_context = ""')
+    CONTEXT = ''
+
+    def test_a_check_named_as_the_bare_suffix_still_stops_with_two(self):
+        result = self.run_script(CHECKS='-shadow\tfail\n', RUN_LOG='x')
+        self.assertEqual((result.returncode, result.stdout.splitlines()[0]),
+                         (2, 'CI FAILED FAST (-shadow): not rerunning. Failing lines:'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -64,6 +64,7 @@ factory_gates --phase pre-commit --worktree . "${vars[@]}" || { echo "ship: a ga
 factory_command commit --worktree . "${vars[@]}" || true  # whether it committed is read from HEAD below
 HEAD=$(git rev-parse HEAD); [[ $HEAD != "$BASE" ]] || { echo "commit failed" >&2; exit 1; }
 python3 "$L/build_record.py" "$wt" "$HEAD" "$BASE" "$REF" "$A" "$source" "$W/$slug-records.json"
+export "$FACTORY_COMMANDS_RECORDS_ENV=$W/$slug-records.json"  # the profile's variable names the records file for the pre-push gates and the push
 # The profile's pre-push gates, in order: the blocking ones stop here, the advisory ones (the security scan, the
 # dependency audit) are reported. CI enforces the repository's own policy on pull requests.
 factory_gates --phase pre-push --worktree . "${vars[@]}" || { echo "ship: a gate failed; not pushing" >&2; exit 1; }
@@ -73,7 +74,6 @@ push_log=$(mktemp "$TMPDIR/push.XXXXXX")
 # GitHub closed the idle connection and the push died with SIGPIPE after the hook passed (2026-11-26).
 # Keep the connection alive for the hook's duration, keeping any command the caller set.
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ServerAliveInterval=30 -o ServerAliveCountMax=40"
-export "$FACTORY_COMMANDS_RECORDS_ENV=$W/$slug-records.json"  # the profile's variable names the records file for the push
 push_rc=0; PATH="$VENV/bin:$PATH" factory_command push --worktree . "${vars[@]}" --capture "$push_log" || push_rc=$?
 [[ $push_rc -eq 0 ]] || { echo "push failed (exit $push_rc); full output in $push_log" >&2; exit 1; }
 [[ $(git ls-remote "$remote" "refs/heads/$branch" | cut -f1) == "$HEAD" ]] || { echo "push reported success but the remote branch is not at $HEAD" >&2; exit 1; }

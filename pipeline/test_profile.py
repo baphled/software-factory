@@ -948,15 +948,15 @@ class IcmKeysTest(unittest.TestCase):
         return ' '.join(caught.exception.lines)
 
     def test_a_profile_without_the_table_has_empty_values(self):
-        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': ()})
+        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': ()})
 
     def test_an_empty_table_validates(self):
-        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': ()})
+        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': ()})
 
     def test_a_full_table_validates(self):
         got = self.check('entry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\nheadings = ["## Inputs", "### Check"]\n')
         self.assertEqual(got['icm'], {'entry': 'AGENTS.md', 'stage_globs': ('stages/*.md',),
-                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': ()})
+                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': (), 'title_globs': (), 'stage_lines': ()})
 
     def test_a_partial_table_is_refused_naming_all_three_keys(self):
         self.assertRegex(self.refused('entry = "AGENTS.md"\n'), r'icm\.entry, icm\.stage_globs and icm\.headings')
@@ -1002,6 +1002,25 @@ class IcmKeysTest(unittest.TestCase):
     def test_either_extra_without_the_full_table_is_refused(self):
         for table in ('entry_max_lines = 60\n', 'pointers = ["CLAUDE.md"]\n', 'entry = "A.md"\npointers = ["C.md"]\n',
                       'skill_dir = ".agents/skills"\nentry_max_lines = 60\n'):
+            with self.subTest(table=table):
+                self.assertIn('icm.', self.refused(table))
+
+    def test_the_page_keys_are_extras_of_the_full_table(self):
+        full = 'entry = "AGENTS.md"\nstage_globs = ["s/*.md"]\nheadings = ["## Inputs"]\n'
+        got = self.check(full + 'title_globs = ["s/*.md"]\nstage_lines = ["One job:", "Do NOT load"]\n')['icm']
+        self.assertEqual((got['title_globs'], got['stage_lines']), (('s/*.md',), ('One job:', 'Do NOT load')))
+
+    def test_a_bad_title_glob_or_stage_line_is_refused_naming_its_key(self):
+        full = 'entry = "AGENTS.md"\nstage_globs = ["s/*.md"]\nheadings = ["## Inputs"]\n'
+        for key, line in (('icm.title_globs', 'title_globs = ["../x"]'), ('icm.title_globs', 'title_globs = [""]'),
+                          ('icm.stage_lines', 'stage_lines = [""]'), ('icm.stage_lines', 'stage_lines = [" One job:"]'),
+                          ('icm.stage_lines', 'stage_lines = ["One job: "]'), ('icm.stage_lines', 'stage_lines = ["a\\nb"]')):
+            with self.subTest(line=line):
+                self.assertIn(key, self.refused(full + line + '\n'))
+
+    def test_either_page_key_without_the_full_table_is_refused(self):
+        for table in ('title_globs = ["s/*.md"]\n', 'stage_lines = ["One job:"]\n', 'entry = "A.md"\ntitle_globs = ["s/*.md"]\n',
+                      'skill_dir = ".agents/skills"\nstage_lines = ["One job:"]\n'):
             with self.subTest(table=table):
                 self.assertIn('icm.', self.refused(table))
 
