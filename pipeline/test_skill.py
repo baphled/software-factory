@@ -118,6 +118,13 @@ class SkillTest(unittest.TestCase):
         got = (self.install(script=script), self.check(script=script))
         self.assertEqual([(d.returncode, 'x.pyc' in d.stderr) for d in got], [(2, True)] * 2)
 
+    def test_a_lock_that_is_not_text_stops_the_command_without_a_traceback(self):
+        root, script = self.factory()
+        with open(os.path.join(root, 'pipeline', 'icm-architect.lock'), 'wb') as handle:
+            handle.write(b'\xff')
+        done = self.install(script=script)
+        self.assertEqual((done.returncode, 'Traceback' in done.stderr), (2, False))
+
     def test_a_private_factory_with_a_clean_source_installs(self):
         _root, script = self.factory()
         self.assertEqual(self.install(script=script).returncode, 0)
@@ -227,6 +234,15 @@ class SkillTest(unittest.TestCase):
         self.install()
         self.write('.agents/skills/icm-architect/mine.md', 'mine\n')
         self.assertEqual(self.problems(self.check()), (1, ['mine.md: not in the skill']))
+
+    def test_check_fails_on_an_unmerged_entry(self):
+        self.install()
+        self.git('add', '-A', '-f')
+        entry = self.git('ls-files', '-s', '.agents/skills/icm-architect/LICENSE').split()
+        self.git('update-index', '--force-remove', '.agents/skills/icm-architect/LICENSE')
+        subprocess.run(['git', 'update-index', '--index-info'], cwd=self.root, text=True, check=True,
+                       input='%s %s 2\t.agents/skills/icm-architect/LICENSE\n' % (entry[0], entry[1]))
+        self.assertEqual(self.problems(self.check(add=False)), (1, ['LICENSE: unmerged']))
 
     def test_check_reads_the_index_not_the_folder(self):
         self.install()

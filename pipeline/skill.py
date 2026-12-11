@@ -70,15 +70,15 @@ def names(output):
 
 
 def staged(worktree, folder):
-    """{path below folder: (mode, object id)} of the index of `worktree`."""
+    """{path below folder: (mode, object id)} of the index of `worktree`; an unmerged path has no object id."""
     done = git(worktree, 'ls-files', '-s', '-z', '--', folder + '/')
     if done.returncode:
         raise Start('git ls-files failed in %s: %s' % (worktree, profile.last_line(done.stderr)))
     found = {}
     for entry in names(done.stdout):
         meta, name = entry.split('\t', 1)
-        mode, blob, _stage = meta.split(' ')
-        found[name[len(folder) + 1:]] = (mode, blob)
+        mode, blob, stage = meta.split(' ')
+        found[name[len(folder) + 1:]] = (mode, blob if stage == '0' else '')
     return found
 
 
@@ -115,7 +115,7 @@ def source():
         if found != pinned:
             raise Start('the factory\'s copy of the skill does not match its lock (%s)' % LOCK)
         return [(mode, name, read(name)) for mode, name in files]
-    except (OSError, IndexError) as error:
+    except (OSError, ValueError, IndexError) as error:
         raise Start('the factory\'s copy of the skill or its lock cannot be read: %s' % error) from None
 
 
@@ -216,6 +216,8 @@ def check(worktree, base):
     for mode, name, data in files:
         if name not in held:
             problems.append('%s: missing' % name)
+        elif not held[name][1]:
+            problems.append('%s: unmerged' % name)
         elif held[name][1] != object_id(data, len(held[name][1])):
             problems.append('%s: differs' % name)
         elif held[name][0] != mode:
