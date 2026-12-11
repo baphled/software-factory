@@ -59,6 +59,42 @@ class CreatorFilter(unittest.TestCase):
         self.assertEqual(rows, [compare.Difference(HEAD, "success", "none", "unexplained")])
 
 
+RECORDED = (  # (created_at, state, context, login) of a real head, names made generic, newest first
+    ('2026-12-11T13:33:18Z', 'failure', SHADOW, NEW),
+    ('2026-12-11T13:33:09Z', 'success', LIVE, OLD),
+    ('2026-12-11T13:30:54Z', 'pending', LIVE, OLD),
+    ('2026-12-11T13:30:48Z', 'pending', LIVE, OLD),
+    ('2026-12-11T13:30:13Z', 'pending', SHADOW, NEW),
+    ('2026-12-11T13:22:09Z', 'pending', SHADOW, NEW),
+    ('2026-12-11T13:21:10Z', 'pending', SHADOW, NEW),
+    ('2026-12-11T13:20:47Z', 'pending', LIVE, OLD),
+    ('2026-12-11T13:20:13Z', 'failure', SHADOW, NEW),
+    ('2026-12-11T13:20:13Z', 'failure', LIVE, OLD),
+    ('2026-12-11T13:20:10Z', 'pending', SHADOW, NEW),
+    ('2026-12-11T13:20:09Z', 'pending', LIVE, OLD),
+)
+
+
+def recorded():
+    return [dict(status(state, login, context), created_at=when) for when, state, context, login in RECORDED]
+
+
+class RecordedHead(unittest.TestCase):
+    def rows(self, statuses):
+        reader = Reader([HEAD], {HEAD: statuses})
+        return compare.compare(reader, "next", CONTEXTS, LOGINS, ("Build",))
+
+    def test_old_success_and_shadow_failure_is_listed(self):
+        self.assertEqual(self.rows(recorded()), [compare.Difference(HEAD, "success", "failure", compare.STRICTER)])
+
+    def test_the_order_of_the_list_does_not_decide_the_newest(self):
+        self.assertEqual(self.rows(recorded()[::-1]), self.rows(recorded()))
+
+    def test_the_same_timestamp_keeps_the_listed_order(self):
+        both = [dict(status("success", OLD), created_at="t"), dict(status("failure", OLD), created_at="t")]
+        self.assertEqual(compare.final_state(both, LIVE, (OLD,)), "success")
+
+
 class Differences(unittest.TestCase):
     def test_a_differing_final_state_is_listed_and_equal_ones_are_not(self):
         statuses = {HEAD: [status("success", OLD), status("failure", NEW, SHADOW)],

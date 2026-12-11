@@ -55,13 +55,18 @@ class Difference(NamedTuple):
 
 
 def final_state(statuses, context, logins):
-    """The state of the newest `context` status created by exactly one of `logins` (newest first, as GitHub lists
-    them); `none` when that publisher has not reported. Any other creator is ignored."""
+    """The state of the newest `context` status created by exactly one of `logins`; `none` when that publisher has
+    not reported. Newest is by `created_at` (ISO UTC, so text order is time order), the listed order breaking a tie
+    or a missing time: the list's own order is not trusted. Any other creator is ignored."""
+    best, state = None, NONE
     for status in statuses:
         creator = status.get("creator")
         if status.get("context") == context and isinstance(creator, dict) and creator.get("login") in logins:
-            return str(status.get("state"))
-    return NONE
+            when = status.get("created_at")
+            when = when if isinstance(when, str) else ""
+            if best is None or when > best:
+                best, state = when, str(status.get("state"))
+    return state
 
 
 def label(old, shadow, not_green):
