@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.17.0](https://github.com/baphled/software-factory/compare/v1.16.0...v1.17.0) (2026-12-11)
+
+### Features
+
+* **checks:** cap the entry file's lines and require one-line pointer files (icm.entry_max_lines, icm.pointers) ([#91](https://github.com/baphled/software-factory/issues/91)) ([286da98](https://github.com/baphled/software-factory/commit/286da98d2ebdc0f0ee9632b6a602af7ee3585573))
+* **pipeline:** add admission_onboard.py to put a project under admission ([#86](https://github.com/baphled/software-factory/issues/86)) ([f0f5fd5](https://github.com/baphled/software-factory/commit/f0f5fd5e5fe2e5dd441697baf638721f5f7ec311))
+* **pipeline:** new-project.sh makes a project offline, the factory's way (core) ([#89](https://github.com/baphled/software-factory/issues/89)) ([5c0cd65](https://github.com/baphled/software-factory/commit/5c0cd654a0aa6c7be4a0e51da79bf1cd965fa142))
+
+### Bug Fixes
+
+* **admission:** give the policy file the reconcile keys it needs ([1bfbd6d](https://github.com/baphled/software-factory/commit/1bfbd6dbd689c19e50bf830385b4f205a2da37b4))
+
 ## [1.16.0](https://github.com/baphled/software-factory/compare/v1.15.0...v1.16.0) (2026-12-11)
 
 ### Features
