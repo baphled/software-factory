@@ -19,10 +19,12 @@ SCRIPT = os.path.join(HERE, 'checks', 'size_budget.py')
 EXAMPLE = os.path.join(HERE, 'testdata', 'example-profile.toml')
 
 
-def profile_text(budget=600, moved='["tests/moved/test_*.py"]'):
+def profile_text(budget=600, moved='["tests/moved/test_*.py"]', kinds=None):
     with open(EXAMPLE, encoding='utf-8') as handle:
         text = handle.read()
     text = text.replace('size_budget = 600', 'size_budget = %d' % budget)
+    if kinds:
+        text = text.replace('# size_budget_kinds = { feat = 1200 }', 'size_budget_kinds = %s  #' % kinds)
     return text.replace('size_moved_tests = ["tests/moved/test_*.py"]', 'size_moved_tests = %s' % moved)
 
 
@@ -55,11 +57,24 @@ class SizeBudgetTest(unittest.TestCase):
         self.write('factory.toml', profile_text(**profile_args))
         return self.commit('base')
 
-    def run_check(self, base, head=None):
+    def run_check(self, base, head=None, *extra):
         head = head or self.commit('change')
-        done = subprocess.run([sys.executable, '-B', SCRIPT, '--base', base, '--head', head, '--worktree', self.root],
-                              capture_output=True, text=True)
+        done = subprocess.run([sys.executable, '-B', SCRIPT, '--base', base, '--head', head, '--worktree', self.root,
+                               *extra], capture_output=True, text=True)
         return done
+
+    def kind_check(self, lines, branch=None, title=None, **profile_args):
+        """Exit code and limit of a change of `lines` added lines under the kinds table { feat = 1200 }."""
+        shutil.rmtree(self.root)  # a fresh repository per call
+        os.makedirs(self.root)
+        for args in (('init', '-q'), ('config', 'user.name', 'Synthetic Fixture'),
+                     ('config', 'user.email', 'fixture@example.invalid'), ('config', 'commit.gpgsign', 'false')):
+            self.git(*args)
+        base = self.start(kinds='{ feat = 1200 }', **profile_args)
+        self.write('a.txt', 'x\n' * lines)
+        extra = (['--branch', branch] if branch else []) + (['--title', title] if title else [])
+        done = self.run_check(base, None, *extra)
+        return done.returncode, self.numbers(done)['limit'] if done.stdout else None
 
     def numbers(self, done):
         return json.loads(done.stdout)
@@ -152,6 +167,37 @@ class SizeBudgetTest(unittest.TestCase):
         base = self.start()
         done = self.run_check(base[:10], base)
         self.assertEqual((done.returncode, '40-hex' in done.stderr), (1, True))
+
+    def test_a_feat_branch_with_a_feat_title_may_add_1200_lines_and_not_1201(self):
+        self.assertEqual(self.kind_check(1200, 'feat/x', 'feat(a): b'), (0, 1200))
+        self.assertEqual(self.kind_check(1201, 'feat/x', 'feat: b'), (1, 1200))
+
+    def test_a_fix_branch_or_a_fix_title_stays_at_the_flat_limit(self):
+        self.assertEqual(self.kind_check(601, 'fix/x', 'fix: b'), (1, 600))
+        self.assertEqual(self.kind_check(601, 'fix/x', 'feat: b'), (1, 600))
+        self.assertEqual(self.kind_check(601, 'feat/x', 'fix: b'), (1, 600))
+        self.assertEqual(self.kind_check(600, 'feat/x', 'fix: b'), (0, 600))
+
+    def test_without_a_branch_or_a_title_the_flat_limit_applies(self):
+        self.assertEqual(self.kind_check(601), (1, 600))
+        self.assertEqual(self.kind_check(601, branch='feat/x'), (1, 600))
+        self.assertEqual(self.kind_check(601, title='feat: b'), (1, 600))
+
+    def test_a_kind_without_a_title_type_in_the_table_is_the_flat_limit(self):
+        self.assertEqual(self.kind_check(601, 'docs/x', 'docs: b'), (1, 600))
+
+    def test_the_key_absent_behaves_as_before(self):
+        base = self.start()
+        self.write('a.txt', 'x\n' * 601)
+        done = self.run_check(base, None, '--branch', 'feat/x', '--title', 'feat: b')
+        self.assertEqual((done.returncode, self.numbers(done)['limit']), (1, 600))
+
+    def test_the_kinds_table_is_read_from_the_base_not_the_head(self):
+        base = self.start()
+        self.write('factory.toml', profile_text(kinds='{ feat = 1200 }'))
+        self.write('a.txt', 'x\n' * 601)
+        done = self.run_check(base, None, '--branch', 'feat/x', '--title', 'feat: b')
+        self.assertEqual((done.returncode, self.numbers(done)['limit']), (1, 600))
 
 
 if __name__ == '__main__':
