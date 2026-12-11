@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.24.0](https://github.com/baphled/software-factory/compare/v1.23.0...v1.24.0) (2026-12-11)
+
+### Features
+
+* **factory:** name the work-model commands in this repository's profile ([#119](https://github.com/baphled/software-factory/issues/119)) ([bf0a5ae](https://github.com/baphled/software-factory/commit/bf0a5aee2625752e89379d0d2ae1324ac8d580fc))
+
+### Bug Fixes
+
+* **admission:** a required check listed in both checks and contexts is one source ([#121](https://github.com/baphled/software-factory/issues/121)) ([6648ad3](https://github.com/baphled/software-factory/commit/6648ad3db68d9ebb73ef276945d584939926d955))
+
 ## [1.23.0](https://github.com/baphled/software-factory/compare/v1.22.0...v1.23.0) (2026-12-11)
 
 ### Features
