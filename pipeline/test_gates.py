@@ -149,6 +149,29 @@ class ExpansionTest(GatesTest):
         self.assertEqual((run.returncode, 'gate probe failed (exit 127)' in run.stderr), (1, True))
 
 
+class RepositoryVariablesTest(GatesTest):
+    """git exports GIT_DIR and GIT_PREFIX to a hook; a gate must not inherit them, or a test that runs git in its own
+    temporary folder acts on the repository the hook runs for (2026-12-11: a fixture identity written into a real
+    repository's config)."""
+
+    LEAKED = {'GIT_DIR': '/elsewhere/.git', 'GIT_WORK_TREE': '/elsewhere', 'GIT_INDEX_FILE': '/elsewhere/index',
+              'GIT_PREFIX': 'sub/', 'GIT_COMMON_DIR': '/elsewhere/.git', 'GIT_OBJECT_DIRECTORY': '/elsewhere/objects'}
+
+    def test_a_gate_sees_none_of_git_s_repository_variables(self):
+        run = self.one(gate('probe', shell('env | grep -E "^GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR|'
+                                           'OBJECT_DIRECTORY)=" || echo none')), env=self.LEAKED)
+        self.assertEqual(run.stdout, 'none\n')
+
+    def test_a_gate_still_finds_the_repository_from_its_folder(self):
+        self.git('init', '-q')
+        run = self.one(gate('probe', shell('git rev-parse --show-toplevel')), env=self.LEAKED)
+        self.assertEqual(run.stdout.strip(), os.path.realpath(self.wt))
+
+    def test_other_git_variables_are_kept(self):
+        run = self.one(gate('probe', shell('echo "$GIT_SSH_COMMAND"')), env=dict(self.LEAKED, GIT_SSH_COMMAND='ssh -v'))
+        self.assertEqual(run.stdout, 'ssh -v\n')
+
+
 class MalformedSpecTest(GatesTest):
     """The spec comes from the environment: what the loader never writes is still no traceback."""
 

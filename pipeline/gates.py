@@ -249,6 +249,19 @@ def private(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW, 0o666)
 
 
+# git exports these to a hook (GIT_DIR and GIT_PREFIX at least; in a worktree GIT_DIR is .git/worktrees/<name>). A gate
+# that inherited them would run every git command, its tests' own temporary repositories included, against the
+# repository the hook runs for. Each gate finds its repository from its own working directory instead.
+REPOSITORY_VARIABLES = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR',
+                        'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_GRAFT_FILE',
+                        'GIT_SHALLOW_FILE', 'GIT_CONFIG')
+
+
+def without_repository_variables(env):
+    """env without git's repository-locating variables, so a program finds its repository from its own folder."""
+    return {key: value for key, value in env.items() if key not in REPOSITORY_VARIABLES}
+
+
 def execute(step, cwd, env=None):
     """(status, a file holding the program's whole output, rewound): the output is also written to the step's log.
     The output lives in a temporary file, so a program that prints a great deal costs no memory here."""
@@ -258,7 +271,10 @@ def execute(step, cwd, env=None):
             sink = stack.enter_context(open(step.log, 'wb', opener=private)) if step.log else None
             command = (['timeout', str(step.timeout)] if step.timeout else []) + step.argv
             try:
-                done = subprocess.run(command, cwd=cwd, env=dict(os.environ, **step.env) if env is None else env, stdin=subprocess.DEVNULL,
+                # The inherited environment loses git's repository variables; an env the caller built (a trusted
+                # gate's private one, which names its candidate on purpose) is used exactly as given.
+                given = without_repository_variables(dict(os.environ, **step.env)) if env is None else env
+                done = subprocess.run(command, cwd=cwd, env=given, stdin=subprocess.DEVNULL,
                                       stdout=out, stderr=subprocess.STDOUT, check=False)
                 status = done.returncode if done.returncode >= 0 else 128 - done.returncode
             except (OSError, ValueError) as error:
