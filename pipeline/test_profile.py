@@ -948,15 +948,15 @@ class IcmKeysTest(unittest.TestCase):
         return ' '.join(caught.exception.lines)
 
     def test_a_profile_without_the_table_has_empty_values(self):
-        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': ''})
+        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': ()})
 
     def test_an_empty_table_validates(self):
-        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': ''})
+        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': ()})
 
     def test_a_full_table_validates(self):
         got = self.check('entry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\nheadings = ["## Inputs", "### Check"]\n')
         self.assertEqual(got['icm'], {'entry': 'AGENTS.md', 'stage_globs': ('stages/*.md',),
-                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': ''})
+                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': '', 'entry_max_lines': 0, 'pointers': ()})
 
     def test_a_partial_table_is_refused_naming_all_three_keys(self):
         self.assertRegex(self.refused('entry = "AGENTS.md"\n'), r'icm\.entry, icm\.stage_globs and icm\.headings')
@@ -985,6 +985,25 @@ class IcmKeysTest(unittest.TestCase):
         for name in ('skills', '.git/hooks', '../x', '.agents/../x', '/etc/skills', '.a/*'):
             with self.subTest(name=name):
                 self.assertIn('icm.skill_dir', self.refused('skill_dir = "%s"\n' % name))
+
+    def test_the_entry_cap_and_pointers_are_extras_of_the_full_table(self):
+        full = 'entry = "AGENTS.md"\nstage_globs = ["s/*.md"]\nheadings = ["## Inputs"]\n'
+        got = self.check(full + 'entry_max_lines = 60\npointers = ["CLAUDE.md", ".github/copilot-instructions.md"]\n')['icm']
+        self.assertEqual((got['entry_max_lines'], got['pointers']), (60, ('CLAUDE.md', '.github/copilot-instructions.md')))
+
+    def test_a_bad_cap_or_pointer_is_refused_naming_its_key(self):
+        full = 'entry = "AGENTS.md"\nstage_globs = ["s/*.md"]\nheadings = ["## Inputs"]\n'
+        for key, line in (('icm.entry_max_lines', 'entry_max_lines = -1'), ('icm.entry_max_lines', 'entry_max_lines = "60"'),
+                          ('icm.pointers', 'pointers = [""]'), ('icm.pointers', 'pointers = ["../x"]'),
+                          ('icm.pointers', 'pointers = [".git/hooks/x"]')):
+            with self.subTest(line=line):
+                self.assertIn(key, self.refused(full + line + '\n'))
+
+    def test_either_extra_without_the_full_table_is_refused(self):
+        for table in ('entry_max_lines = 60\n', 'pointers = ["CLAUDE.md"]\n', 'entry = "A.md"\npointers = ["C.md"]\n',
+                      'skill_dir = ".agents/skills"\nentry_max_lines = 60\n'):
+            with self.subTest(table=table):
+                self.assertIn('icm.', self.refused(table))
 
     def test_an_unknown_key_is_refused(self):
         self.assertIn("unknown key 'icm.x'", self.refused('x = 1\n'))
