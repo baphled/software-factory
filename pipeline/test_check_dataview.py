@@ -24,6 +24,7 @@ NOTES = {
     'notes/sub/c.md': '---\nstatus: open\nowner: you\ntags:\n  - p\n  - q\n---\n',
 }
 PATHS = sorted(NOTES)
+BS = chr(92)  # a backslash, spelled once: markdown escapes are built from it, never hand-counted
 
 class DataviewTest(unittest.TestCase):
     def setUp(self):
@@ -46,13 +47,13 @@ class DataviewTest(unittest.TestCase):
         with open(target, 'wb') as handle:
             handle.write(data if isinstance(data, bytes) else data.encode())
 
-    def run_dv(self, query=None, page='INDEX.md', text=None, add=True, script=SCRIPT, root=None, cwd=None):
+    def run_dv(self, query=None, page='INDEX.md', text=None, add=True, script=SCRIPT, root=None, cwd=None, fmt=None):
         if query is not None or text is not None:
             self.write(page, text if text is not None else '# Index\n\n```dataview\n%s\n```\n' % query)
         if add:
             self.git('add', '-A', '-f')
         argv = [sys.executable, '-I', '-B', script, '--worktree', root or self.root, '--file', page]
-        return subprocess.run(argv, capture_output=True, text=True, timeout=60, cwd=cwd)
+        return subprocess.run(argv + (['--format', fmt] if fmt else []), capture_output=True, text=True, timeout=60, cwd=cwd)
 
     def result(self, query, **kwargs):
         done = self.run_dv(query, **kwargs)
@@ -277,6 +278,57 @@ class DataviewTest(unittest.TestCase):
         started = time.monotonic()
         done = self.run_dv('TABLE status AS "x' + '\\"' * 50000 + '\nFROM "notes"')
         self.assertEqual((done.returncode in (0, 1), 'Traceback' in done.stderr, time.monotonic() - started < 10), (True, False, True))
+
+    def md(self, query, files=None, raw=False):
+        """The markdown output of `query` (a string, or a list of blocks) over `files` under `t/`: text, or raw bytes."""
+        for name, body in (files or {}).items():
+            self.write('t/%s.md' % name, body if raw else '---\n%s\n---\n' % body)
+        blocks = query if isinstance(query, list) else [query]
+        self.write('INDEX.md', '# I\n\n' + ''.join('```dataview\n%s\n```\n\n' % block for block in blocks))
+        self.git('add', '-A', '-f')
+        done = subprocess.run([sys.executable, '-I', '-B', SCRIPT, '--worktree', self.root, '--file', 'INDEX.md', '--format', 'md'],
+                              capture_output=True, timeout=60)
+        self.assertEqual((done.returncode, b'Traceback' in done.stderr), (0, False), done.stderr)
+        return done.stdout if raw else done.stdout.decode()
+
+    def test_a_table_and_a_list_with_and_without_a_field_print_as_markdown_tables(self):
+        self.assertEqual(self.md('TABLE status FROM "notes" LIMIT 2'),
+                         '| File | status |\n| --- | --- |\n| notes/a.md | open |\n| notes/b.md | done |\n')
+        self.assertEqual(self.md('LIST status FROM "notes" LIMIT 1'), '| status |\n| --- |\n| open |\n')
+        self.assertEqual(self.md('LIST FROM "notes" LIMIT 1'), '| File |\n| --- |\n| notes/a.md |\n')
+
+    def test_cells_escape_backslashes_then_pipes_and_turn_a_newline_into_a_space(self):
+        files = {'a': 'pipe: "a|b"\nboth: "a\\\\|b"\nline: "x\\ny"\nback: "a\\\\b"',
+                 'b': 'v: [x, y]\nflag: true\nmissing: null', 'c': 'k: " spaced "', 'd': 'v: [1, "a, b"]'}
+
+        def row(name, fields):
+            return self.md('TABLE WITHOUT ID %s FROM "t" WHERE file.name = "%s"' % (fields, name), files).splitlines()[2]
+        # a pipe, a backslash then a pipe, a newline, a backslash: each as markdown escapes it
+        self.assertEqual(row('a', 'pipe, both, line, back'), '| a' + BS + '|b | a' + 3 * BS + '|b | x y | a' + 2 * BS + 'b |')
+        self.assertEqual(row('b', 'v, flag, missing'), '| x, y | true |  |')
+        self.assertEqual(row('c', 'k'), '|  spaced  |')  # YAML strips the quotes; the edge spaces stay
+        self.assertEqual(row('d', 'v'), '| 1, a, b |')
+
+    def test_a_label_holding_a_pipe_zero_columns_and_zero_rows(self):
+        self.assertEqual((self.md('TABLE status AS "a|b" FROM "notes" LIMIT 1').splitlines()[0],
+                          self.md('TABLE WITHOUT ID FROM "notes"'), self.md('TABLE status FROM "notes" WHERE status = "no"')),
+                         ('| File | a' + BS + '|b |', '|  |\n| --- |\n', '| File | status |\n| --- | --- |\n'))
+
+    def test_two_blocks_are_separated_by_one_blank_line(self):
+        self.assertEqual(self.md(['LIST FROM "notes" LIMIT 1', 'TABLE status FROM "notes" LIMIT 1']).count('\n\n'), 1)
+
+    def test_a_non_utf8_path_name_never_raises_in_markdown(self):
+        fd = os.open(os.path.join(os.fsencode(self.root), b'notes', b'\xff.md'), os.O_CREAT | os.O_WRONLY)
+        os.write(fd, b'---\nstatus: open\n---\n')
+        os.close(fd)
+        rows = self.md('TABLE status FROM "notes"', raw=True).splitlines()
+        self.assertIn(rb'| notes/\udcff.md | open |', rows)  # the name git reports as a surrogate escape, escaped once more
+
+    def test_markdown_output_is_built_before_it_is_written_and_the_format_is_checked(self):
+        late = self.run_dv(None, text='# I\n\n```dataview\nLIST FROM "notes"\n```\n\n```dataview\nLIST FROM "notes" GROUP BY status\n```\n', fmt='md')
+        bad = self.run_dv('LIST FROM "notes"', fmt='table')
+        self.assertEqual((late.returncode, late.stdout, 'Traceback' in late.stderr, bad.returncode, 'Traceback' in bad.stderr),
+                         (1, '', False, 2, False))
 
     def test_the_run_changes_neither_the_status_nor_the_index(self):
         self.run_dv('LIST\nFROM "notes"')
