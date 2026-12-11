@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.20.1](https://github.com/baphled/software-factory/compare/v1.20.0...v1.20.1) (2026-12-11)
+
+### Bug Fixes
+
+* **pipeline:** the onboarding check runs on FlowState; the admission monitor accepts live or shadow ([#103](https://github.com/baphled/software-factory/issues/103)) ([fa63009](https://github.com/baphled/software-factory/commit/fa63009bc8669b7ef62691a13c6cfcc99efa895c))
+
 ## [1.20.0](https://github.com/baphled/software-factory/compare/v1.19.0...v1.20.0) (2026-12-11)
 
 ### Features
