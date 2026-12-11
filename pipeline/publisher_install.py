@@ -121,8 +121,23 @@ def gate_cache_roots(home):
                 value = json.load(handle).get('gate_cache')
         except (OSError, ValueError, AttributeError):
             raise Refused('%s is missing or not a JSON object' % config) from None
-        path = os.path.realpath(os.path.expanduser(str(value))) if value else ''
-        if path and os.path.isdir(path) and path not in roots:
+        if not value:
+            continue
+        name = os.path.basename(os.path.dirname(config))
+        if not isinstance(value, str):
+            raise Refused('the gate_cache of %s is not a string' % name)
+        given = os.path.normpath(os.path.expanduser(value))
+        if not os.path.isabs(given):
+            raise Refused('the gate_cache of %s is not an absolute path' % name)
+        if not os.path.isdir(given):
+            continue
+        path = os.path.realpath(given)
+        if path != given:
+            raise Refused('the gate_cache of %s goes through a symbolic link' % name)
+        inside = os.path.realpath(home)
+        if path == inside or path.startswith(inside + os.sep) or inside.startswith(path + os.sep):
+            raise Refused('the gate_cache of %s overlaps the service home' % name)
+        if path not in roots:
             roots.append(path)
     return roots
 
