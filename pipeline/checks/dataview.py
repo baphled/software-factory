@@ -43,6 +43,7 @@ except ImportError as error:
     print('dataview cannot start: icm.py (and the loader it imports) must sit beside this file: %s' % error, file=sys.stderr)
     sys.exit(2)
 
+MAX_BYTES = 64 << 20  # the most page bytes under one FROM folder that one query reads
 KEYWORD = re.compile(r'(?<![\w.-])(TABLE|LIST|FROM|WHERE|SORT|LIMIT)(?![\w-])', re.I)  # not a dashed or dotted field
 FIELD = re.compile(r'[A-Za-z_][A-Za-z0-9_-]*|file\.(?:name|path|folder|link)')
 LITERAL = r'"(?:[^"\\]|\\.)*"|[0-9]{1,30}(?:\.[0-9]{1,30})?|true|false|null'
@@ -55,9 +56,16 @@ class Unsupported(Exception):
     """A clause outside the subset: exit 1."""
 
 
+def closed(string):
+    """True when a match of `icm.QUOTED` ends with its own unescaped closing quote (an unclosed one runs to line end)."""
+    body = string[:-1]
+    return len(string) > 1 and string.endswith('"') and (len(body) - len(body.rstrip('\\'))) % 2 == 0
+
+
 def blank(text):
     """`text` with each quoted string made of underscores of the same length, so offsets still index the original."""
-    return icm.QUOTED.sub(lambda match: '"' + '_' * (len(match.group(0)) - 2) + '"', text)
+    return icm.QUOTED.sub(lambda match: '"' + '_' * (len(match.group(0)) - (2 if closed(match.group(0)) else 1)) + (
+        '"' if closed(match.group(0)) else ''), text)
 
 
 def split_on(text, masked, pattern):
@@ -78,7 +86,7 @@ def literal(text):
 
 def parse(block):
     """The query as {'kind', 'id', 'fields', 'folder', 'terms', 'sort', 'limit'}; Unsupported for anything else."""
-    block = re.sub(r'("(?:[^"\\\n]|\\.)*")|\s+', lambda match: match.group(1) or ' ', block)  # one space per run, quotes kept
+    block = re.sub('(%s)|\\s+' % icm.QUOTED.pattern, lambda match: match.group(1) or ' ', block)  # one space per run, quotes kept
     masked = blank(block)
     if re.search(r'\b(GROUP\s+BY|FLATTEN)\b', masked, re.I):
         raise Unsupported(re.search(r'\b(GROUP\s+BY|FLATTEN)\b', masked, re.I).group(1).upper())
@@ -297,6 +305,10 @@ def evaluate(root, page):
                        and not any(part.startswith('.') or part in links.SKIP for part in name.split('/')[:-1]))
         if not names:
             raise icm.Cannot('FROM "%s" holds no tracked page' % query['folder'])
+        sizes = icm.object_sizes(root, [regular[name] for name in names])
+        if sum(sizes[regular[name]] for name in names) > MAX_BYTES:
+            raise icm.Cannot('FROM "%s" holds more page bytes than the %d the evaluator reads: it is over the limit' % (
+                query['folder'], MAX_BYTES))
         blobs = read_blobs(root, [regular[name] for name in names])
         pages = [(name, front(blobs[regular[name]].decode('utf-8-sig', 'replace'), links)) for name in names]
         out.append(rows_of(query, pages, links))
