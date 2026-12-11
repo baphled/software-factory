@@ -88,6 +88,8 @@ pointers = []                         # optional: files that must be one line na
 title_globs = []                      # optional: pages whose first line must be a # heading
 stage_lines = []                       # optional: line prefixes every stage page holds
 step_max_bytes = 0                    # optional: a cap on a stage page's step in bytes (about 4 per token); 0 means none
+numbered = []                         # optional: globs of files or folders that must start with NN_ or NN-
+check_globs = []                      # optional: globs of verdict files whose first line is pass or fail: <why>
 
 [services]
 publisher = ""                        # the admission publisher's user unit; empty means none

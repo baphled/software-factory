@@ -60,6 +60,17 @@ does a bare name that resolves nowhere: an undercount. Page links and `consumes:
 for upstream's tokens (about 4 bytes of English prose each, so 32000 for its 8,000); this is not a tokenizer.
 Problems go to `budget_problems`, present only when the key is set.
 
+`numbered` (globs) and `check_globs` (globs) are extras of the full table too. For each `numbered` glob the tested path
+component is the one at the glob's first wildcard component (`*`, `?` or `[`): `stages/*.md` tests the file name,
+`stages/*/CONTEXT.md` the folder; a glob with no wildcard tests its last component and one that starts with a wildcard
+the top-level name. It must start with two or more ASCII digits and then `-` or `_` (`01_a`, `00-x.md`, `100_a`;
+not `1_a`, `01a`, `01.x`, `01`), reported once per component. Duplicates and gaps in the numbers are not checked, and
+a glob that matches no tracked file cannot be checked (exit 1, no JSON). Each tracked file a `check_globs` glob
+matches is judged by its first line, from the index, after a BOM and a trailing CR: exactly `pass`, or `fail: ` and a
+non-blank reason; the format only, so a committed `fail:` passes this gate. A `check_globs` glob matching nothing is
+not an error (the files appear per run), so a mistyped glob passes forever. Skipped folders are skipped by both. The
+keys print `name_problems` and `verdict_problems`, each only when its own key is set.
+
 Prints one JSON line `{"pages", "stage_pages", "checked", "broken", "missing_headings", "unreachable"}` when the rules
 were evaluated, and each problem on stderr. Exits: 0 pass; 1 a rule is broken, or the check cannot be made from the
 data and is never a pass (no or partial `icm` table, a glob matching no tracked page, a profile the loader refuses
@@ -89,7 +100,8 @@ FROM = re.compile(r'"(?:[^"\\\n]|\\.)*"|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted
 QUOTED = re.compile(r'"(?:[^"\\\n]|\\.)*"')  # a Dataview string; \" does not end it
 SELECT = re.compile(r'\s*(?:TABLE|LIST)(?:\s+WITHOUT\s+ID)?(?:\s+(.*))?', re.I)
 # The result lists whose entries each count as a problem (the unreachable pages are named with a prefix).
-PROBLEM_KEYS = ('broken', 'missing_headings', 'index_problems', 'skill_problems', 'entry_problems', 'page_problems', 'budget_problems')
+PROBLEM_KEYS = ('broken', 'missing_headings', 'index_problems', 'skill_problems', 'entry_problems', 'page_problems', 'budget_problems',
+                'name_problems', 'verdict_problems')
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')
 
@@ -366,6 +378,37 @@ def budget_problems(root, entry, cap, stage, links):
     return problems
 
 
+def name_problems(globs, tracked, skipped):
+    """One problem per path component that a `numbered` glob tests and that is not numbered; Cannot for no match."""
+    problems = set()
+    for glob in globs:
+        parts = glob.split('/')
+        index = next((i for i, part in enumerate(parts) if re.search(r'[*?\[]', part)), len(parts) - 1)
+        matches = [name for name in tracked if fnmatch.fnmatchcase(name, glob) and not skipped(name)]
+        if not matches:
+            raise Cannot('numbered glob %s matches no tracked file' % glob)
+        for name in matches:
+            pieces = name.split('/')
+            at = min(index, len(pieces) - 1)
+            if not re.match(r'[0-9]{2,}[-_]', pieces[at]):
+                problems.add('%s: expected a numbered name such as 01_name' % '/'.join(pieces[:at + 1]))
+    return sorted(problems)
+
+
+def verdict_problems(root, globs, tracked, skipped):
+    """The check-verdict files whose first line is not `pass` or `fail: <why>`, read from the index."""
+    problems = []
+    for name in sorted({n for n in tracked for glob in globs if fnmatch.fnmatchcase(n, glob) and not skipped(n)}):
+        reason, data = tracked_blob(root, name)
+        if reason:
+            problems.append('%s: %s' % (name, REASONS[reason] or 'not tracked'))
+            continue
+        line = data.decode('utf-8-sig', 'replace').split('\n')[0].rstrip('\r')
+        if not (line == 'pass' or (line.startswith('fail: ') and line[6:].strip())):
+            problems.append('%s: the first line is not pass or fail: <why>' % name)
+    return problems
+
+
 def page_problems(root, titles, prefixes, stage, links):
     """The title and stage-line problems of the pages, read from the index; Cannot when git fails."""
     problems = []
@@ -442,6 +485,10 @@ def check(root, table):
             result['index_problems'] = [p for name in sorted(pages) for p in index_problems(root, name, links, inside)]
         except OSError as error:
             raise Cannot('a tracked file cannot be read: %s' % error) from None
+    if table.get('numbered'):
+        result['name_problems'] = name_problems(list(table['numbered']), tracked, skipped)
+    if table.get('check_globs'):
+        result['verdict_problems'] = verdict_problems(root, list(table['check_globs']), tracked, skipped)
     if table.get('step_max_bytes'):
         result['budget_problems'] = budget_problems(root, entry, table['step_max_bytes'], stage, links)
     if table.get('title_globs') or table.get('stage_lines'):

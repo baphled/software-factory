@@ -913,6 +913,121 @@ class IcmTest(unittest.TestCase):
                 self.with_profile(icm)
                 self.assertEqual(self.unusable(self.run_check())[0::2], (1, ''))
 
+    # ---- numbered stages and check verdicts -------------------------------------------------------
+
+    def with_names(self, numbered=None, check_globs=None, files=None, add=True):
+        """Set numbered and check_globs in the profile, write `files` ({path: text or bytes}), stage everything."""
+        extra = ('numbered = [%s]\n' % ', '.join('"%s"' % g for g in numbered) if numbered is not None else '') + (
+            'check_globs = [%s]\n' % ', '.join('"%s"' % g for g in check_globs) if check_globs is not None else '')
+        for name, text in (files or {}).items():
+            self.write(name, text)
+        self.with_profile(ICM.replace('\n\n', '\n' + extra + '\n', 1))
+        if add:
+            self.git('add', '-A', '-f')
+
+    def name_problems_of(self, folder, name, glob=None, numbered_glob=None):
+        self.with_names(numbered=[numbered_glob or folder + '/*.md'], files={'%s/%s' % (folder, name): '# x\n'})
+        done = self.run_check(add=False)
+        return json.loads(done.stdout)['name_problems'] if done.stdout.strip() else None
+
+    def test_numbered_file_names_pass_and_the_others_fail(self):
+        for index, (name, ok) in enumerate((('01_a.md', 1), ('00-x.md', 1), ('100_a.md', 1), ('1_a.md', 0), ('a01.md', 0),
+                                           ('01a.md', 0), ('01.md', 0), ('01.x.md', 0), ('\u0661_a.md', 0))):
+            with self.subTest(name=name):
+                got = self.name_problems_of('d%d' % index, name)
+                self.assertEqual(got, [] if ok else ['d%d/%s: expected a numbered name such as 01_name' % (index, name)])
+
+    def test_a_glob_with_a_folder_wildcard_tests_the_folder_and_reports_it_once(self):
+        self.with_names(numbered=['runs/*/CONTEXT.md'], files={
+            'runs/01_research/CONTEXT.md': '# x\n', 'runs/research/CONTEXT.md': '# x\n', 'runs/research/more/CONTEXT.md': '# x\n'})
+        self.assertEqual(json.loads(self.run_check(add=False).stdout)['name_problems'],
+                         ['runs/research: expected a numbered name such as 01_name'])
+
+    def test_a_glob_with_no_wildcard_tests_its_last_component_and_one_starting_with_a_wildcard_the_top_name(self):
+        self.with_names(numbered=['top/plain.md', '*/01_x.md'], files={'top/plain.md': '# x\n', 'a/01_x.md': '# x\n'})
+        self.assertEqual(sorted(p.split(':')[0] for p in json.loads(self.run_check(add=False).stdout)['name_problems']),
+                         ['a', 'top/plain.md'])
+
+    def test_a_skipped_folder_is_not_tested(self):
+        self.with_names(numbered=['items/*.md'], files={'items/01_a.md': '# x\n', 'items/_archive/zzz.md': '# x\n',
+                                                         'items/.hidden/zzz.md': '# x\n'})
+        self.assertEqual(json.loads(self.run_check(add=False).stdout)['name_problems'], [])
+
+    def test_a_numbered_glob_that_matches_nothing_cannot_be_checked(self):
+        self.with_names(numbered=['nowhere/*.md'])
+        self.assertEqual(self.unusable(self.run_check(add=False), 'nowhere')[0::2], (1, ''))
+
+    def verdict_of(self, index, text):
+        self.with_names(check_globs=['r%d/*/check.md' % index], files={'r%d/01/check.md' % index: text})
+        done = self.run_check(add=False)
+        return (done.returncode, json.loads(done.stdout)['verdict_problems'] if done.stdout.strip() else None,
+                'Traceback' in done.stderr)
+
+    def test_a_first_line_of_pass_or_fail_with_a_reason_passes(self):
+        for index, text in enumerate(('pass', 'pass\n', 'pass\r\n', '\ufeffpass\n', 'fail: why', 'fail: why\nmore\n',
+                                      'pass\n' + 'x' * 1000000)):
+            with self.subTest(text=repr(text[:20])):
+                self.assertEqual(self.verdict_of(index, text), (0, [], False))
+
+    def test_any_other_first_line_fails_naming_the_file(self):
+        for index, text in enumerate(('Pass\n', 'pass.\n', 'fail\n', 'fail:\n', 'fail:   \n', 'fail:why\n', 'FAIL: x\n',
+                                      'pass \n', ' pass\n', '', '\n', '# Check\n', b'\xff\xfe')):
+            with self.subTest(text=repr(text)):
+                got = self.verdict_of(index, text)
+                self.assertEqual((got[0], got[1], got[2]),
+                                 (1, ['r%d/01/check.md: the first line is not pass or fail: <why>' % index], False))
+
+    def test_a_verdict_file_that_is_a_link_or_unmerged_is_a_problem(self):
+        for kind in ('link', 'unmerged'):
+            with self.subTest(kind=kind):
+                self.with_names(check_globs=['v/*/check.md'], files={'v/01/check.md': 'pass\n', 'v/02/check.md': 'pass\n'})
+                self.git('rm', '-q', '--cached', '-f', 'v/02/check.md')
+                if kind == 'link':
+                    os.remove(os.path.join(self.root, 'v', '02', 'check.md'))
+                    os.symlink('../01/check.md', os.path.join(self.root, 'v', '02', 'check.md'))
+                    self.git('add', '-f', 'v/02/check.md')
+                else:
+                    blob = self.git('hash-object', '-w', 'v/01/check.md')
+                    subprocess.run(['git', 'update-index', '--index-info'], cwd=self.root, text=True, check=True,
+                                   input='100644 %s 2\tv/02/check.md\n' % blob)
+                self.assertEqual(json.loads(self.run_check(add=False).stdout)['verdict_problems'],
+                                 ['v/02/check.md: not a regular tracked file' if kind == 'link' else 'v/02/check.md: the entry is unmerged'])
+                self.git('reset', '-q', '--hard')
+
+    def test_a_check_glob_that_matches_nothing_is_not_an_error_yet_prints_the_key(self):
+        self.with_names(check_globs=['runs/*/check.md'])
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, json.loads(done.stdout)['verdict_problems']), (0, []))
+
+    def test_the_name_keys_print_only_when_set_and_each_alone(self):
+        self.with_names(numbered=['stages/*.md'])
+        only_names = json.loads(self.run_check(add=False).stdout)
+        self.with_names(check_globs=['nothing/*'])
+        only_verdicts = json.loads(self.run_check(add=False).stdout)
+        self.assertEqual(('name_problems' in only_names, 'verdict_problems' in only_names,
+                          'name_problems' in only_verdicts, 'verdict_problems' in only_verdicts), (True, False, False, True))
+
+    def test_the_name_keys_are_read_at_the_base_and_main_exits_1_with_the_line_on_stderr(self):
+        self.with_names(numbered=['bad/*.md'], files={'bad/x.md': '# x\n'})
+        self.base = self.commit('keys set')
+        self.write('factory.toml', profile_text())
+        done = self.run_check(base=self.base)
+        self.assertEqual((done.returncode, 'bad/x.md: expected a numbered name' in done.stderr), (1, True))
+
+    def test_a_failed_git_call_under_the_name_rules_is_exit_1_without_a_traceback(self):
+        self.with_names(check_globs=['r/*/check.md'], files={'r/01/check.md': 'pass\n'})
+        with open(os.path.join(self.root, '.git', 'index'), 'wb') as handle:
+            handle.write(b'not an index')
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, 'Traceback' in done.stderr), (1, False))
+
+    def test_the_name_keys_without_the_full_table_cannot_be_checked(self):
+        for icm in ('[icm]\nnumbered = ["a/*.md"]\n\n', '[icm]\ncheck_globs = ["a/*.md"]\n\n',
+                    '[icm]\nskill_dir = ".agents/skills"\nnumbered = ["a/*.md"]\n\n'):
+            with self.subTest(icm=icm[:30]):
+                self.with_profile(icm)
+                self.assertEqual(self.unusable(self.run_check())[0::2], (1, ''))
+
 
 class FactoryAdoptionTest(unittest.TestCase):
     """The factory's own tree, with its own factory.toml [icm] table and gate, is the model project."""
@@ -937,6 +1052,11 @@ class FactoryAdoptionTest(unittest.TestCase):
 
     def test_the_factorys_own_entry_and_pointers_pass_their_rules(self):
         self.assertEqual(self.icm.check(FACTORY, self.values['icm'])['entry_problems'], [])
+
+    def test_the_stage_pages_are_numbered_and_the_factory_keeps_its_break_of_invariant_6(self):
+        table = self.values['icm']
+        self.assertEqual((list(table['numbered']), list(table['check_globs'])), (['stages/*.md', 'workflow/stages/*.md'], []))
+        self.assertEqual(self.icm.check(FACTORY, table)['name_problems'], [])
 
     def test_the_factory_sets_no_budget_and_two_stage_pages_are_over_upstream_s_32000_bytes(self):
         """The recorded gap (stages/00-project-contract.md, 'Known gaps'): a cap tuned to pass is not a budget, so the
