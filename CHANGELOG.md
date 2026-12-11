@@ -1,5 +1,20 @@
 # Software Factory Changelog
 
+## [1.18.0](https://github.com/baphled/software-factory/compare/v1.17.0...v1.18.0) (2026-12-11)
+
+### Features
+
+* **admission:** add workmodel.py, the three work-model commands ([#90](https://github.com/baphled/software-factory/issues/90)) ([3e9e799](https://github.com/baphled/software-factory/commit/3e9e7992c3a32a3bbbe658148cdbd07308a15d45))
+* **checks:** cap a stage page's step in bytes (icm.step_max_bytes) ([#97](https://github.com/baphled/software-factory/issues/97)) ([093fb39](https://github.com/baphled/software-factory/commit/093fb39d5a80c908a63334bf2ba8aab69558b93a))
+* **checks:** pages start with a heading and stage pages hold set lines (icm.title_globs, icm.stage_lines) ([#94](https://github.com/baphled/software-factory/issues/94)) ([52deb2b](https://github.com/baphled/software-factory/commit/52deb2bcddda89fff9b57651e2db8088c157d9ba))
+* **ci:** run the merge admission result check through the factory's monitor ([#98](https://github.com/baphled/software-factory/issues/98)) ([bb7d983](https://github.com/baphled/software-factory/commit/bb7d98300947ff2d69572ea6cfdfb438222596ef))
+
+### Bug Fixes
+
+* **pipeline:** export the records variable before the pre-push gates ([#93](https://github.com/baphled/software-factory/issues/93)) ([692c9ab](https://github.com/baphled/software-factory/commit/692c9ab5acfe3ee54ebecbc3894446e2d0751368))
+* **pipeline:** treat the shadow admission context as advisory in wait-merge ([#92](https://github.com/baphled/software-factory/issues/92)) ([7cbfdc8](https://github.com/baphled/software-factory/commit/7cbfdc8b495cde817bd919d55c6f0e4492077934))
+* **publisher:** cache the reconcile gate in the service home and name a refusal's cause ([#95](https://github.com/baphled/software-factory/issues/95)) ([0c28665](https://github.com/baphled/software-factory/commit/0c28665e031a7fec500039dcb7165c321e20f5cb))
+
 ## [1.17.0](https://github.com/baphled/software-factory/compare/v1.16.0...v1.17.0) (2026-12-11)
 
 ### Features
