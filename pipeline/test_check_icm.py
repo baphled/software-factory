@@ -537,6 +537,127 @@ class IcmTest(unittest.TestCase):
         self.assertEqual(self.run_check(base=self.base).returncode, 1)
 
 
+    # ---- the entry file's size and its pointer files ----------------------------------------------
+
+    def with_entry(self, cap=None, pointers=None, files=None):
+        """Set entry_max_lines and pointers in the profile, write `files` ({path: text}), and stage everything."""
+        extra = ('entry_max_lines = %d\n' % cap if cap is not None else '') + (
+            'pointers = [%s]\n' % ', '.join('"%s"' % name for name in pointers) if pointers is not None else '')
+        for name, text in (files or {}).items():
+            self.write(name, text)
+        self.with_profile(ICM.replace('\n\n', '\n' + extra + '\n', 1))
+        self.git('add', '-A', '-f')
+
+    def entry_problem(self, text=''):
+        done = self.run_check(add=False)
+        problems = json.loads(done.stdout).get('entry_problems') if done.stdout.strip() else None
+        return (done.returncode, text in ' '.join(problems or []) or text in done.stderr)
+
+    def test_an_entry_at_the_cap_passes_and_one_line_over_fails_naming_both_numbers(self):
+        self.with_entry(cap=3, files={'AGENTS.md': '# Entry\n\n[context](CONTEXT.md)\n'})
+        at = self.run_check(add=False)
+        self.with_entry(cap=3, files={'AGENTS.md': '# Entry\n\n[context](CONTEXT.md)\nx\n'})
+        self.assertEqual((at.returncode, self.entry_problem('4 lines, over icm.entry_max_lines 3')), (0, (1, True)))
+
+    def test_a_cap_of_zero_or_no_key_checks_nothing_and_adds_no_key(self):
+        self.with_entry(cap=0, files={'AGENTS.md': '# Entry\n' + 'x\n' * 500 + '[c](CONTEXT.md)\n'})
+        self.assertEqual((self.run_check(add=False).returncode, 'entry_problems' in json.loads(self.run_check().stdout)),
+                         (0, False))
+
+    def entry_problems_of(self, text, cap):
+        self.with_entry(cap=cap, files={'AGENTS.md': text})
+        return json.loads(self.run_check(add=False).stdout)['entry_problems']
+
+    def test_the_count_is_the_lines_not_the_terminators(self):
+        counts = {'a\nb': 2, 'a\nb\n': 2, 'a\r\nb\r\n': 2, '': 0, '\n': 1, 'a\n\nb\n': 3, '---\nx: y\n---\n': 3}
+        for text, lines in counts.items():
+            with self.subTest(text=repr(text)):
+                self.assertEqual((self.entry_problems_of(text, max(lines, 1)), bool(self.entry_problems_of(text, lines - 1))
+                                  if lines > 1 else False), ([], lines > 1))
+
+    def test_an_entry_that_is_a_symbolic_link_a_gitlink_or_unmerged_fails_under_a_cap(self):
+        for kind in ('link', 'gitlink', 'unmerged'):
+            with self.subTest(kind=kind):
+                self.with_entry(cap=60)
+                self.git('rm', '-q', '--cached', '-f', 'AGENTS.md')
+                if kind == 'link':
+                    os.remove(os.path.join(self.root, 'AGENTS.md'))
+                    os.symlink('CONTEXT.md', os.path.join(self.root, 'AGENTS.md'))
+                    self.git('add', '-f', 'AGENTS.md')
+                elif kind == 'gitlink':
+                    self.git('update-index', '--add', '--cacheinfo', '160000,%s,AGENTS.md' % self.base)
+                else:
+                    blob = self.git('hash-object', '-w', 'CONTEXT.md')
+                    subprocess.run(['git', 'update-index', '--index-info'], cwd=self.root, text=True, check=True,
+                                   input='100644 %s 2\tAGENTS.md\n' % blob)
+                self.assertEqual(self.entry_problem('AGENTS.md')[0], 1)
+                self.git('reset', '-q', '--hard')
+
+    def test_an_untracked_entry_is_reported_once_by_the_existing_rule(self):
+        self.with_entry(cap=60)
+        self.git('rm', '-q', '--cached', '-f', 'AGENTS.md')
+        self.assertEqual(json.loads(self.run_check(add=False).stdout)['entry_problems'], [])
+
+    def test_pointers_naming_the_entry_pass(self):
+        for text in ('@AGENTS.md\n', '@./AGENTS.md\n', 'Read AGENTS.md first.\n', '`AGENTS.md`\n', '@AGENTS.md,\n',
+                     'AGENTS.md.\n', 'see (AGENTS.md)\n', '(AGENTS.md)\n', '\ufeff@AGENTS.md\n', '@AGENTS.md\r\n', '\n@AGENTS.md\n\n'):
+            with self.subTest(text=repr(text)):
+                self.with_entry(pointers=['CLAUDE.md'], files={'CLAUDE.md': text})
+                self.assertEqual(self.entry_problem(), (0, True))
+
+    def test_pointers_that_do_not_name_the_entry_as_one_line_fail(self):
+        for text in ('@README.md\n', '@docs/AGENTS.md\n', '@../AGENTS.md\n', 'AGENTS.md.bak\n', 'NOT-AGENTS.md\n',
+                     '@agents.md\n', '@AGENTS.md\n@AGENTS.md\n', '@AGENTS.md\nand more\n', '', '\n\n', '\xff\xfe',
+                     '# Entry\n\n[context](CONTEXT.md)\n'):
+            with self.subTest(text=repr(text)):
+                self.with_entry(pointers=['CLAUDE.md'], files={'CLAUDE.md': text})
+                self.assertEqual(self.entry_problem('CLAUDE.md'), (1, True))
+
+    def test_a_pointer_that_is_not_a_tracked_regular_file_fails(self):
+        for kind in ('missing', 'untracked', 'link', 'gitlink', 'unmerged'):
+            with self.subTest(kind=kind):
+                self.with_entry(pointers=['CLAUDE.md'], files={'CLAUDE.md': '@AGENTS.md\n'})
+                if kind != 'missing':
+                    self.git('rm', '-q', '--cached', '-f', 'CLAUDE.md')
+                if kind in ('missing', 'link'):
+                    os.remove(os.path.join(self.root, 'CLAUDE.md'))
+                if kind == 'link':
+                    os.symlink('AGENTS.md', os.path.join(self.root, 'CLAUDE.md'))
+                    self.git('add', '-f', 'CLAUDE.md')
+                if kind == 'gitlink':
+                    self.git('update-index', '--add', '--cacheinfo', '160000,%s,CLAUDE.md' % self.base)
+                if kind == 'unmerged':
+                    blob = self.git('hash-object', '-w', 'AGENTS.md')
+                    subprocess.run(['git', 'update-index', '--index-info'], cwd=self.root, text=True, check=True,
+                                   input='100644 %s 2\tCLAUDE.md\n' % blob)
+                self.assertEqual(self.entry_problem('CLAUDE.md')[0], 1)
+                self.git('reset', '-q', '--hard')
+
+    def test_the_entry_itself_and_a_duplicate_are_not_pointers(self):
+        self.with_entry(pointers=['AGENTS.md', 'CLAUDE.md', 'CLAUDE.md'], files={'CLAUDE.md': '@AGENTS.md\n'})
+        problems = json.loads(self.run_check(add=False).stdout)['entry_problems']
+        self.assertEqual(sorted(p.split(':')[0] for p in problems), ['AGENTS.md', 'CLAUDE.md'])
+
+    def test_the_entry_keys_are_read_at_the_base_not_at_the_head(self):
+        self.with_entry(cap=1)
+        self.base = self.commit('cap set')
+        self.write('factory.toml', profile_text())
+        self.assertEqual(self.run_check(base=self.base).returncode, 1)
+
+    def test_a_failed_git_call_under_the_entry_rules_is_exit_1_without_a_traceback(self):
+        self.with_entry(cap=60)
+        with open(os.path.join(self.root, '.git', 'index'), 'wb') as handle:
+            handle.write(b'not an index')
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, 'Traceback' in done.stderr), (1, False))
+
+    def test_the_entry_keys_without_the_full_table_cannot_be_checked(self):
+        for icm in ('[icm]\nentry_max_lines = 60\n\n', '[icm]\npointers = ["CLAUDE.md"]\n\n',
+                    '[icm]\nskill_dir = ".agents/skills"\npointers = ["CLAUDE.md"]\n\n'):
+            with self.subTest(icm=icm[:30]):
+                self.with_profile(icm)
+                self.assertEqual(self.unusable(self.run_check())[0::2], (1, ''))
+
 
 class FactoryAdoptionTest(unittest.TestCase):
     """The factory's own tree, with its own factory.toml [icm] table and gate, is the model project."""
@@ -554,6 +675,13 @@ class FactoryAdoptionTest(unittest.TestCase):
         table = self.values['icm']
         self.assertEqual((table['entry'], list(table['stage_globs']), list(table['headings'])), (
             'AGENTS.md', ['stages/*.md', 'workflow/stages/*.md'], ['## Inputs', '## Process', '## Outputs', '## Check']))
+
+    def test_the_entry_is_capped_at_sixty_lines_and_the_other_agents_files_point_at_it(self):
+        table = self.values['icm']
+        self.assertEqual((table['entry_max_lines'], list(table['pointers'])), (60, ['CLAUDE.md', 'GEMINI.md']))
+
+    def test_the_factorys_own_entry_and_pointers_pass_their_rules(self):
+        self.assertEqual(self.icm.check(FACTORY, self.values['icm'])['entry_problems'], [])
 
     def test_the_factorys_own_tree_passes_its_own_rules(self):
         result = self.icm.check(FACTORY, self.values['icm'])

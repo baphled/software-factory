@@ -22,6 +22,17 @@ tracked .md there. Not checked, because only Obsidian renders Dataview: the quer
 expressions are not read, and an agent reading the raw file sees the query, not the rows. Problems go to
 `index_problems` (exit 1); `indexes` without the three keys, or a glob matching nothing, is exit 1 with no JSON line.
 
+`entry_max_lines` (a cap on the entry's lines; 0 means none) and `pointers` (the files other agents read instead of the
+entry) are extras of the full table. The entry is counted as its bytes split on newline, one trailing empty piece
+dropped, so blank lines and front matter count and a last line without a newline counts; it must be a regular tracked
+stage-0 file when a cap is set (an untracked one is reported once, by the entry rule above). Each pointer is a
+regular tracked file of exactly one non-blank line holding a whitespace-separated token that is the entry's path
+after the token's ends are stripped repeatedly of backticks, brackets and `.,;:` and one leading `@` and one leading
+`./` are dropped (case-sensitive; `@docs/AGENTS.md` and `AGENTS.md.bak` do not name it, an entry path with a space
+never matches); the entry itself or a path listed twice is not a pointer. Problems go to `entry_problems`, present
+only when either key is set. Only the length and the shape are checked: not that the entry routes rather than holds
+content, nor that a pointer's syntax works in a given tool.
+
 `skill_dir` (optional, alone or with the other keys) makes the icm-architect skill a dependency of the project: the
 index must track `<skill_dir>/icm-architect/SKILL.md` as a regular file (mode 100644 or 100755, stage 0) whose front
 matter `name` is `icm-architect`; a problem goes to `skill_problems`. A table of `skill_dir` alone gets only that rule
@@ -167,25 +178,82 @@ def index_problems(root, name, links, inside):
     return problems
 
 
-def skill_problems(root, skill_dir, links):
-    """The problems of the icm-architect skill under `skill_dir`, read from the index; Cannot when git fails."""
-    path = '%s/icm-architect/SKILL.md' % skill_dir
+REASONS = {'missing': None, 'unmerged': 'the entry is unmerged', 'irregular': 'not a regular tracked file'}
+
+
+def tracked_blob(root, path):
+    """(reason, bytes) of the file `path` in the index of `root`: reason is '' for a regular stage-0 file, else
+    'missing', 'unmerged' or 'irregular' (a link, a gitlink, a folder's files do not count); Cannot when git fails."""
     done = git(root, 'ls-files', '-s', '-z', '--', path)
     if done.returncode:
         raise Cannot('git ls-files failed: %s' % profile.last_line(done.stderr))
     rows = [name.decode('utf-8', 'surrogateescape') for name in done.stdout.split(b'\0') if name]
     entries = [row.split('\t', 1)[0].split(' ') for row in rows if row.split('\t', 1)[1] == path]  # not a folder's files
     if not entries:
-        return ['%s: the icm-architect skill is not tracked (include it under icm.skill_dir)' % path]
+        return 'missing', b''
     if any(stage != '0' for _mode, _blob, stage in entries):
-        return ['%s: the entry is unmerged' % path]
+        return 'unmerged', b''
     mode, blob, _stage = entries[0]
     if mode not in ('100644', '100755'):
-        return ['%s: not a regular tracked file' % path]
+        return 'irregular', b''
     done = git(root, 'cat-file', 'blob', blob)
     if done.returncode:
         raise Cannot('git cat-file failed: %s' % profile.last_line(done.stderr))
-    front = links.front_matter(done.stdout.decode('utf-8-sig', 'replace'))[0]
+    return '', done.stdout
+
+
+def names_entry(line, entry):
+    """True when a whitespace-separated token of `line` is the path `entry` once decoration is stripped."""
+    for token in line.split():
+        before = None
+        while before != token:
+            before, token = token, token.lstrip('`([').rstrip('`)].,;:')
+        token = token[1:] if token.startswith('@') else token
+        token = token[2:] if token.startswith('./') else token
+        if token == entry:
+            return True
+    return False
+
+
+def entry_problems(root, entry, cap, pointers):
+    """The problems of the entry's size (when `cap` > 0) and of each pointer file, read from the index."""
+    problems = []
+    if cap > 0:
+        reason, data = tracked_blob(root, entry)
+        if reason in ('unmerged', 'irregular'):
+            problems.append('%s: %s' % (entry, REASONS[reason]))
+        elif not reason:
+            lines = data.split(b'\n')
+            count = len(lines) - (1 if lines[-1] == b'' else 0)
+            if count > cap:
+                problems.append('%s: %d lines, over icm.entry_max_lines %d' % (entry, count, cap))
+    seen = set()
+    for pointer in pointers:
+        if pointer == entry or pointer in seen:
+            problems.append('%s: %s' % (pointer, 'is the entry itself' if pointer == entry else 'is listed twice'))
+            continue
+        seen.add(pointer)
+        reason, data = tracked_blob(root, pointer)
+        if reason:
+            problems.append('%s: %s' % (pointer, REASONS[reason] or 'not tracked (a pointer to %s must be a file)' % entry))
+            continue
+        lines = [line.strip() for line in data.decode('utf-8-sig', 'replace').split('\n') if line.strip()]
+        if len(lines) != 1:
+            problems.append('%s: expected one line naming %s, found %d' % (pointer, entry, len(lines)))
+        elif not names_entry(lines[0], entry):
+            problems.append('%s: its line does not name %s' % (pointer, entry))
+    return problems
+
+
+def skill_problems(root, skill_dir, links):
+    """The problems of the icm-architect skill under `skill_dir`, read from the index; Cannot when git fails."""
+    path = '%s/icm-architect/SKILL.md' % skill_dir
+    reason, data = tracked_blob(root, path)
+    if reason == 'missing':
+        return ['%s: the icm-architect skill is not tracked (include it under icm.skill_dir)' % path]
+    if reason:
+        return ['%s: %s' % (path, REASONS[reason])]
+    front = links.front_matter(data.decode('utf-8-sig', 'replace'))[0]
     if links.field(front, 'name') != 'icm-architect':
         return ['%s: its front matter name is not icm-architect' % path]
     return []
@@ -195,7 +263,8 @@ def check(root, table):
     """The result dict for the tracked files of the worktree `root` under the icm `table`; Cannot when unusable."""
     entry, globs, headings = table.get('entry', ''), list(table.get('stage_globs', ())), list(table.get('headings', ()))
     skill = table.get('skill_dir', '')
-    if skill and not (entry or globs or headings or table.get('indexes')):
+    if skill and not (entry or globs or headings or table.get('indexes') or table.get('pointers')
+                      or table.get('entry_max_lines')):
         return {'skill_problems': skill_problems(os.path.realpath(root), skill, load_links())}
     if not (entry and globs and headings):
         raise Cannot('the icm table must set entry, stage_globs and headings: nothing to check')
@@ -248,6 +317,8 @@ def check(root, table):
             result['index_problems'] = [p for name in sorted(pages) for p in index_problems(root, name, links, inside)]
         except OSError as error:
             raise Cannot('a tracked file cannot be read: %s' % error) from None
+    if table.get('entry_max_lines') or table.get('pointers'):
+        result['entry_problems'] = entry_problems(root, entry, table.get('entry_max_lines', 0), list(table.get('pointers', ())))
     if skill:
         result['skill_problems'] = skill_problems(root, skill, links)
     return result
@@ -293,7 +364,7 @@ def main(argv=None):
     print(json.dumps(result, sort_keys=True))
     problems = result.get('broken', []) + result.get('missing_headings', []) \
         + ['unreachable: ' + n for n in result.get('unreachable', [])] + result.get('index_problems', []) \
-        + result.get('skill_problems', [])
+        + result.get('skill_problems', []) + result.get('entry_problems', [])
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0
