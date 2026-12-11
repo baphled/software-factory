@@ -6,7 +6,7 @@ Entry file for every agent (Claude Code, Pi, OpenCode, Gemini, others). Read it 
 
 - Never work in the bare directory (`{name}.git`) or on `main` or `next`: they are checkouts that others read.
 - Make a worktree first, from the bare directory, then work only in it:
-  `git -C <bare> worktree add -b feat/<slug> wt-<slug> origin/next` (`fix/<slug>` for a fix).
+  `git -C <bare> worktree add -b feat/<slug> wt-<slug> next` (`fix/<slug>` for a fix).
 
 ## Gitflow
 

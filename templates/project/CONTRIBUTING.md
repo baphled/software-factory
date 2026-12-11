@@ -3,7 +3,7 @@
 ## Branches
 
 - `main`: released. `next`: integration. Both are protected; nobody commits to them.
-- Work in a worktree off `next`: `git -C <bare> worktree add -b feat/<slug> wt-<slug> origin/next`.
+- Work in a worktree off `next`: `git -C <bare> worktree add -b feat/<slug> wt-<slug> next`.
 - Name branches `feat/<slug>`, `fix/<slug>`, `docs/<slug>` or `chore/<slug>`.
 
 ## Commits and pull requests

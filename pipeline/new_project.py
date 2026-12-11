@@ -8,12 +8,13 @@ and a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core fi
 out for the project. A stack (`--stack`) must have `templates/stacks/<id>/pack.toml`; packs come in a later step, so
 none is applied yet. `--public` and `--private` are read for that later step. `--root` defaults to ~/Projects and
 `--owner` to the user name. Never overwrites: an existing target is refused (exit 1, nothing written), and a failure
-part way removes only what this run made. Exit 2: bad arguments or an unknown stack.
+part way removes only what this run made. Exit 2: bad arguments (a NAME, OWNER or root the profile could not hold) or an unknown stack.
 """
 import argparse
 import getpass
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ TEMPLATES = os.path.join(TOOL, "templates", "project")
 # A template that is stored under a name a repository would otherwise treat as its own: stored name, made name.
 RENAMED = {"gitignore": ".gitignore", "editorconfig": ".editorconfig"}
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-OWNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+OWNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")  # what the profile takes as a slug's owner
 STACK = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 IDENTITY = {"GIT_AUTHOR_NAME": "software-factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
             "GIT_COMMITTER_NAME": "software-factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
@@ -105,11 +106,13 @@ def main(argv=None):
     if not NAME.match(args.name):
         parser.error("NAME must be lower-case letters, digits and hyphens, not starting with a hyphen")
     if not OWNER.match(owner):
-        parser.error("OWNER must be letters, digits, . _ - and not start with a symbol")
+        parser.error("OWNER must be letters, digits and hyphens, not starting with a hyphen")
     for stack in filter(None, args.stack.split(",")):
         if not STACK.match(stack) or not os.path.isfile(os.path.join(TOOL, "templates", "stacks", stack, "pack.toml")):
             parser.error("unknown stack %s (no templates/stacks/%s/pack.toml)" % (stack, stack))
     bare = os.path.join(os.path.abspath(os.path.expanduser(args.root)), args.name + ".git")
+    if re.search(r'["\\\x00-\x1f]', bare):
+        parser.error("--root must hold no quote, backslash or control character: it is written into factory.toml")
     values = {"name": args.name, "owner": owner, "slug": owner + "/" + args.name}
     if os.path.lexists(bare):
         print("new-project: %s exists; nothing written" % bare, file=sys.stderr)
@@ -118,15 +121,15 @@ def main(argv=None):
     if args.dry_run:
         print("would make %s with worktrees main and next; files in next: %s" % (bare, ", ".join(files)))
         return 0
-    os.makedirs(os.path.dirname(bare), exist_ok=True)
     try:
+        os.makedirs(os.path.dirname(bare), exist_ok=True)
         build(bare, files)
     except (OSError, subprocess.CalledProcessError) as error:
         shutil.rmtree(bare, ignore_errors=True)  # only what this run made: the target did not exist
         print("new-project: failed (%s); %s removed" % (getattr(error, "stderr", None) or error, bare), file=sys.stderr)
         return 1
     print("made %s (main, next); worktrees %s and %s" % (bare, os.path.join(bare, "main"), os.path.join(bare, "next")))
-    print("next: work in a worktree off next: git -C %s worktree add -b feat/<slug> wt-<slug> next" % bare)
+    print("next: work in a worktree off next: git -C %s worktree add -b feat/<slug> wt-<slug> next" % shlex.quote(bare))
     return 0
 
 

@@ -72,8 +72,39 @@ class NewProjectTest(unittest.TestCase):
         self.make()
         text = read(os.path.join(self.bare, "next", "AGENTS.md"))
         self.assertIn("Never work in the bare directory", text)
-        self.assertIn("git -C <bare> worktree add -b feat/<slug> wt-<slug> origin/next", text)
+        self.assertIn("git -C <bare> worktree add -b feat/<slug> wt-<slug> next", text)
         self.assertIn("Never commit to `main` or `next`", text)
+
+    def test_the_worktree_command_the_generated_files_give_works_in_the_new_project(self):
+        self.make()
+        for name in ("AGENTS.md", "CONTRIBUTING.md"):
+            self.assertNotIn("origin/next", read(os.path.join(self.bare, "next", name)), name)
+        self.git("-C", self.bare, "worktree", "add", "-q", "-b", "feat/one", "wt-one", "next")
+        self.assertTrue(os.path.isfile(os.path.join(self.bare, "wt-one", "AGENTS.md")))
+
+    def test_it_refuses_an_owner_the_profile_would_refuse(self):
+        for owner in ("o.w", "o_w", "-o", "o w", "o/w"):
+            with self.subTest(owner=owner):
+                run = self.run_it("demo", "--root", self.root, "--owner", owner)
+                self.assertEqual((run.returncode, os.listdir(self.root)), (2, []))
+
+    def test_it_refuses_a_root_that_cannot_be_written_into_the_profile_as_it_is(self):
+        for root in (os.path.join(self.root, 'qu"ote'), os.path.join(self.root, "back\\slash")):
+            with self.subTest(root=root):
+                run = self.run_it("demo", "--root", root)
+                self.assertEqual((run.returncode, os.listdir(self.root)), (2, []))
+
+    def test_a_root_that_is_a_file_is_refused_without_a_traceback(self):
+        path = os.path.join(self.root, "afile")
+        with open(path, "w") as handle:
+            handle.write("x")
+        run = self.run_it("demo", "--root", path)
+        self.assertEqual((run.returncode, "Traceback" in run.stderr, read(path)), (1, False, "x"))
+
+    def test_the_closing_hint_quotes_a_root_with_a_space(self):
+        root = os.path.join(self.root, "my projects")
+        run = self.run_it("demo", "--root", root)
+        self.assertIn("git -C '%s' worktree add" % os.path.join(root, "demo.git"), run.stdout)
 
     def test_the_other_agents_files_only_point_at_the_entry_file(self):
         self.make()
@@ -137,6 +168,18 @@ class NewProjectTest(unittest.TestCase):
         run = subprocess.run([sys.executable, os.path.join(HERE, "new_project.py"), "demo", "--root", self.root],
                              capture_output=True, text=True, env=env)
         self.assertEqual((run.returncode != 0, os.listdir(self.root)), (True, []))
+
+    def test_a_failure_after_the_repository_is_made_removes_it_and_nothing_else(self):
+        shim = os.path.join(self.tmp.name, "shim")
+        os.mkdir(shim)
+        with open(os.path.join(shim, "git"), "w") as handle:
+            handle.write('#!/bin/bash\n[[ " $* " == *" commit "* ]] && exit 9\nPATH=%s exec git "$@"\n' % self.env["PATH"])
+        os.chmod(os.path.join(shim, "git"), 0o755)
+        keep = os.path.join(self.root, "other.git")
+        os.mkdir(keep)
+        run = subprocess.run(["bash", SCRIPT, "demo", "--root", self.root], capture_output=True, text=True,
+                             env=dict(self.env, PATH=shim + os.pathsep + self.env["PATH"]))
+        self.assertEqual((run.returncode, os.listdir(self.root)), (1, ["other.git"]))
 
 
 if __name__ == "__main__":
