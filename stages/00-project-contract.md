@@ -119,7 +119,11 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 4. A project with no plans or packets sets `evidence.required_reads`, `evidence.pack_exempt` and `source.modules` to
    `[]` and still delivers; every other key stays set, because the schema has no way to drop one. Its plan approval
    is off: the signer refuses "this project's profile names no work-model commands" and writes nothing. A project
-   with plans names the three commands under `source` (stage [00 plan approval](00-plan-approval.md)).
+   with plans names the three commands under `source` (stage [00 plan approval](00-plan-approval.md)). This
+   repository is one of them: its `[source]` names `runner/admission/reconcile/workmodel.py` with the verbs `ids`,
+   `load` and `check`, and `--source-worktree` (or `FACTORY_SOURCE_WORKTREE`) makes the signer run those commands
+   in that worktree. The signer itself still reads the profile from the fetched tip; the command reads that
+   worktree's `factory.toml` and policy file, so the two must agree.
 
 ## Outputs
 - A loaded profile: `FACTORY_<SECTION>_<KEY>` variables for scripts (`profile.sh`), a frozen `Profile` for Python.
