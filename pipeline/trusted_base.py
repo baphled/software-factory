@@ -299,9 +299,10 @@ def copy(worktree, commit, paths):
             remove(dest)
 
 
-def environment(worktree, dest, extra):
+def environment(worktree, dest, extra, venv_bin=''):
     """The environment of the checker: the caller's cleaned, then the gate's own, then what makes it read the
-    change's objects and run the base's code (those win)."""
+    change's objects and run the base's code (those win). `venv_bin`, the project's `<home>/venv/bin` when it has one,
+    goes first on PATH last of all, so neither the caller's PATH nor the gate's own env can put another Python ahead."""
     status, out = git(worktree, 'rev-parse', '--absolute-git-dir')
     if status or not out.strip():
         raise Refused('%s is not in a git repository' % worktree)

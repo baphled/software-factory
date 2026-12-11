@@ -12,7 +12,13 @@
 # install.sh --project DIR --profile-ref REF [--profile-path PATH] : make the project's runtime home instead of
 # linking anything: <project>/.factory (mode 0700) with a .gitignore holding * and a source.toml naming REF (and
 # PATH, else factory.toml). DIR is a repository, a checkout or a worktree of it; profile.py home says where the home
-# is. Nothing else is made: keys/, config.json, trusted-src/ and state/ come with the move or from attest.py keygen.
+# is. Then the home's virtualenv: <home>/venv from the profile's [python] declaration (profile.py python), pip run by
+# the venv's own python with --require-hashes, never the system python; what is installed is recorded in
+# <home>/venv-installed.txt (its first line names the requirements file's sha256); a second run that finds the
+# record, the venv and every declared import in place changes nothing; a package that cannot be installed or imported
+# is a refusal (exit 1) naming the declared requirements. A profile not readable yet (no ref to fetch, as in
+# new-project.sh before its push) leaves a venv with no package and says "skipped". Nothing else is made: keys/,
+# config.json, trusted-src/ and state/ come with the move or from attest.py keygen.
 # Idempotent: an existing home and its files are left alone, and a source.toml that differs is refused, never
 # overwritten. The home, its .gitignore and its source.toml must be regular paths, never symbolic links; an existing
 # home must be mode 0700 and owned by the current user; an existing .gitignore must hold exactly *.
@@ -99,6 +105,64 @@ if [[ -n $project ]]; then
   else
     printf '%s\n' "$wanted" > "$source"
     echo "wrote     $source"
+  fi
+  # The home's virtualenv: <home>/venv, built from the profile's [python] declaration with --require-hashes (the
+  # requirements file is read from the profile's commit, never the worktree). The system python is never touched:
+  # only venv/bin/python runs pip. A profile that cannot be read yet (new-project.sh runs this before it pushes, so
+  # its ref does not resolve) leaves the venv with no packages and says so; the gates refuse a missing package.
+  venv=$home/venv
+  installed=$home/venv-installed.txt
+  reqfile=$home/venv-requirements.txt
+  sha=-
+  requirements=()
+  imports=()
+  if declaration=$(python3 -I "$SRC/profile.py" python --worktree "$project" --requirements-to "$reqfile" 2>&1); then
+    while IFS== read -r key value; do
+      case $key in
+        sha256) sha=$value;;
+        requirement) requirements+=("$value");;
+        import) imports+=("$value");;
+      esac
+    done <<<"$declaration"
+  else
+    echo "skipped   venv packages: profile not read (${declaration%%$'\n'*})"
+  fi
+  venv_imports_ok() {
+    local name
+    for name in "${imports[@]}"; do
+      "$venv/bin/python" -I -c 'import importlib, sys; importlib.import_module(sys.argv[1])' "$name" >/dev/null 2>&1 \
+        || { missing=$name; return 1; }
+    done
+  }
+  missing=
+  if [[ -L $venv ]]; then
+    refuse "$venv is a symbolic link: the venv is a folder of its own"
+  elif [[ -x $venv/bin/python && $(head -n 1 "$installed" 2>/dev/null || true) == "requirements-sha256 $sha" ]] \
+       && venv_imports_ok; then
+    echo "ok        venv $venv"
+  else
+    if [[ ! -x $venv/bin/python ]]; then
+      # `--without-pip` is wrong when a requirements file is declared; with none, pip is added below the day one is.
+      nopip=(--without-pip)
+      [[ ${#requirements[@]} -eq 0 ]] || nopip=()
+      python3 -m venv "${nopip[@]}" "$venv" || refuse "cannot create the venv $venv"
+    fi
+    if [[ ${#requirements[@]} -gt 0 ]]; then
+      "$venv/bin/python" -m pip --version >/dev/null 2>&1 || "$venv/bin/python" -m ensurepip --upgrade >/dev/null 2>&1 \
+        || refuse "cannot add pip to the venv $venv (python3 -m ensurepip failed)"
+      if ! pip_out=$("$venv/bin/python" -m pip install --require-hashes --disable-pip-version-check --no-input \
+                       -r "$reqfile" 2>&1); then
+        printf '%s\n' "$pip_out" | tail -n 15 >&2
+        refuse "cannot install the Python packages declared in the profile (${requirements[*]}): see pip's output above"
+      fi
+    fi
+    venv_imports_ok || refuse "the venv $venv cannot import $missing, which the profile declares in python.imports"
+    # The record is written last and whole: a freeze that fails stops the script before a line of it exists.
+    frozen=
+    if [[ ${#requirements[@]} -gt 0 ]]; then frozen=$("$venv/bin/python" -m pip freeze --disable-pip-version-check); fi
+    [[ ! -L $installed ]] || refuse "$installed is a symbolic link: the home holds regular files only"
+    printf 'requirements-sha256 %s\n%s' "$sha" "${frozen:+$frozen$'\n'}" >| "$installed"
+    echo "installed venv $venv (${requirements[*]:-no packages})"
   fi
   exit 0
 fi

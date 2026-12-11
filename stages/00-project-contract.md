@@ -84,6 +84,8 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `pipeline/checks/prepush_reconcile.py` | runs a project's pre-push gate for HEAD, then a follow-up command; the project passes every command as a JSON argv in its gate (`--packet-cmd`, `--gate-cmd`, `--then-cmd`, `--needs`, `--venv-bin`); the token reaches the gate's environment alone; the gate's exit code is the check's | the gate's own arguments |
 |  `admission.policy` | optional | a policy file in the repository (relative, plain names, no `.git`, no glob); empty means none. Setting it makes the loader refuse an empty `checks.required` and a derived shadow context (`checks.admission_context` plus `-shadow`) that equals the live context, `checks.admission_result` or a required check This repository sets it (`admission-policy.json`) with `records.signature_domain`, `records.packet_type` and `records.metadata_trailer`; the gate refuses a profile without them, and `pipeline/test_admission_self.py` builds `Rules.from_values` from both files. | none yet (`profile.py` validates) |
 | `admission.gate_cache` | optional | an absolute folder (`~` expanded) for the reconcile gate's cache; empty means a per-project folder under the user's cache. Never under the publisher's service home: hooks run the gate and agents are denied that home | none yet (`profile.py` validates) |
+| `python.requirements` | optional | a hash-pinned pip requirements file in the repository (relative, plain names; `pip install --require-hashes`), read from the profile's commit; empty means none. Set it, or `python.imports`, and the venv is required: `install.sh --project` builds `<home>/venv` from it and `gates.py run` refuses to start without it | `profile.py` (`profile.py python`, the reader the installer and the conformance check call), `gates.py` (`FACTORY_RUN_JSON`) |
+| `python.imports` | optional | module names (identifiers joined by dots) the venv must import: `install.sh` checks them after the install and `gates.py run` before the first gate; empty means none | `profile.py` (`profile.py python`, the reader the installer and the conformance check call), `gates.py` (`FACTORY_RUN_JSON`) |
 | `services.publisher` | required | the publisher's user unit; empty means none; `--check` wants `software-factory-publisher.service` | `wait-merge.sh` |
 | `paths.links` | required | absolute folder: the linked scripts | `attest.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `release_gate.sh`, `ship.sh`, `wait-merge.sh` |
 | `paths.work` | required | absolute folder: per-delivery state | `attest.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `ship.sh`, `new-delivery.sh`, `review-status.sh`, `delivery_status.py` |
@@ -232,6 +234,32 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
   exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
   profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
 
+### The project's virtualenv
+
+A project whose gates or scripts import packages declares them in an optional `[python]` table: `requirements`, a
+hash-pinned requirements file in the repository, and `imports`, the modules the check below imports. A project with
+neither declares nothing and no venv is required of it. Left out of the blank profile and the example, so a project
+that does not use it stays valid for every loader.
+- Built: `install.sh --project DIR --profile-ref REF` makes `<home>/venv` (`python3 -m venv`, never the system
+  python), reads the requirements file from the profile's commit (`profile.py python`), runs the venv's own
+  `python -m pip install --require-hashes -r`, imports each declared module, and records the installed set in
+  `<home>/venv-installed.txt` (its first line holds the requirements file's sha256). A package that cannot be
+  installed (no such distribution, a hash that does not match) or a module that does not import is exit 1 naming the
+  declared requirements. A second run that finds the record, the venv and every import in place changes nothing. A
+  profile that cannot be read yet (`new-project.sh` installs before it pushes) leaves a venv with no package and
+  prints `skipped`; with no `[python]` table the venv holds no package and no pip.
+- Used: `gates.py` (every phase, `command`, a hook or CI job through `--base`, a trusted gate's private environment)
+  puts `<home>/venv/bin` first on `PATH` after any `PATH` the caller or a gate's `env` gave. The home is
+  `FACTORY_HOME`, or for `run --base` the working folder's own. A home with no venv changes nothing.
+- Checked: when `[python]` is declared, `gates.py run` first confirms the venv exists and each declared module
+  imports with its python; if not it runs no gate and exits 4 with one line, `software-factory: run install.sh
+  --project <dir> (the reason)`: no gate runs, or skips a check, on a Python that lacks a declared package. `command`
+  makes no such check. `new-project.sh --check DIR` lists a missing venv, a module that does not import and a venv
+  installed from another version of the requirements file as gaps, one per line (exit 1), and edits nothing.
+- Why a profile key is safe to add: a profile without the table is valid for every loader, and a loader that
+  predates it refuses a profile that has one (`unknown key 'python'`). So this repository's profile, the blank profile
+  and the example do not hold it; a project adds it only after the release that carries it is the one its loaders run.
+
 ### Making a new project
 
 `pipeline/new-project.sh NAME [--root DIR] [--owner OWNER] [--stack a,b] [--origin URL] [--public|--private] [--dry-run]`
@@ -260,6 +288,8 @@ failure removes the local project (exit 1) and, if the push had happened, names 
 from the origin; the script never deletes there. `install.sh` must run from the live checkout (it refuses a linked
 worktree). Without `--origin` the project keeps `next` in its entry files and the closing output lists the commands
 to run once a remote exists.
+`new-project.sh --check DIR` is the conformance report of an existing project: it lists each gap, one line each, exit 1 when
+there is one, and edits nothing (the venv rules are the only ones so far, above).
 
 ### Trusted gates
 
@@ -320,7 +350,7 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   are read by `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh` and `bot_comments.sh`; the security gate's log
   name is the gate's own `log`, read by `delivery_status.py`; a dependency step is a gate of its phase
   (`precheck.sh` links nothing in). What is left, each cite followed by the literal it holds:
-  - `install.sh:109` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
+  - `install.sh:173` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
     name, which `test_layout` allows and nothing else names.
 - F2, closed for the imports (job 9): the plan approval's embedded fallback and the signer import the factory's own
   `runner.admission` modules, not the project's `scripts.*`, with `records.signature_domain` and `records.packet_type`

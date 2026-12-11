@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """new_project.py NAME [--root DIR] [--owner OWNER] [--stack a,b] [--origin URL] [--public|--private] [--dry-run]: make
 a project the factory's way. Offline unless --origin names a remote (no gh, ever).
+new_project.py --check DIR: list what an existing project lacks, one gap per line, and edit nothing. Exit 0 when there
+is none, 1 when there is. So far it knows one conformance rule, the home's virtualenv: a home or profile that cannot be
+read, a missing `<home>/venv`, a declared module the venv cannot import, and a venv installed from another version of
+the profile's requirements file (the record `<home>/venv-installed.txt` names its sha256) are each a gap.
 
 Makes `<root>/NAME.git`, a bare repository with `main` (released) and `next` (integration), one initial commit each,
 and a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core files of `templates/project/` go into
@@ -76,6 +80,54 @@ def origin_refusal(url):
         return "origin %s already has %s; it is never touched" % (
             url, " and ".join(sorted(line.split("refs/heads/")[1] for line in run.stdout.splitlines())))
     return ""
+
+
+def python_declaration(project):
+    """(the `key=value` lines of `profile.py python --worktree PROJECT`, the home) or a refusal text as (None, text)."""
+    run = subprocess.run([sys.executable, "-I", os.path.join(HERE, "profile.py"), "python", "--worktree", project],
+                         capture_output=True, text=True)
+    if run.returncode:
+        return None, (run.stderr.strip().splitlines() or ["exit %d" % run.returncode])[0]
+    home = subprocess.run([sys.executable, "-I", os.path.join(HERE, "profile.py"), "home", "--worktree", project],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    return run.stdout, home
+
+
+def venv_gaps(project):
+    """The gaps in a project's virtualenv, one text each; empty when it conforms."""
+    declaration, home = python_declaration(project)
+    if declaration is None:
+        return ["venv: the project's profile cannot be read, so its venv cannot be checked (%s)" % home]
+    fields = dict(line.partition("=")[::2] for line in declaration.splitlines())
+    imports = [line[len("import="):] for line in declaration.splitlines() if line.startswith("import=")]
+    fix = "run install.sh --project %s" % shlex.quote(project)
+    python = os.path.join(home, "venv", "bin", "python")
+    if not os.access(python, os.X_OK):
+        return ["venv: %s is missing: %s" % (os.path.join(home, "venv"), fix)]
+    gaps = []
+    for name in imports:
+        if subprocess.run([python, "-I", "-c", "import importlib, sys; importlib.import_module(sys.argv[1])", name],
+                          capture_output=True).returncode:
+            gaps.append("venv: it cannot import %s, which the profile declares: %s" % (name, fix))
+    try:
+        with open(os.path.join(home, "venv-installed.txt"), encoding="utf-8") as handle:
+            recorded = handle.readline().strip()
+    except OSError:
+        recorded = ""
+    if recorded != "requirements-sha256 " + fields.get("sha256", "-"):
+        gaps.append("venv: it was installed from another version of the requirements file (stale): %s" % fix)
+    return gaps
+
+
+def check(project):
+    """--check: print each gap and return 1, or print that there is none and return 0. Edits nothing."""
+    project = os.path.abspath(os.path.expanduser(project))
+    gaps = venv_gaps(project)
+    for gap in gaps:
+        print("gap: " + gap)
+    if not gaps:
+        print("no gaps: %s conforms" % project)
+    return 1 if gaps else 0
 
 
 def fill(text, values):
@@ -162,7 +214,8 @@ def build(bare, files):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="new-project.sh", allow_abbrev=False, description=__doc__.splitlines()[0])
-    parser.add_argument("name", metavar="NAME", help="lower-case letters, digits and hyphens")
+    parser.add_argument("name", metavar="NAME", nargs="?", help="lower-case letters, digits and hyphens")
+    parser.add_argument("--check", metavar="DIR", default=None, help="list what the project at DIR lacks; edit nothing")
     parser.add_argument("--root", default="~/Projects", help="the folder that holds NAME.git")
     parser.add_argument("--owner", default=None, help="the forge account and the licence holder")
     parser.add_argument("--origin", default=None, metavar="URL", help="push main and next here; make the home and hooks")
@@ -172,6 +225,12 @@ def main(argv=None):
     visibility.add_argument("--private", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="print what would be made and make nothing")
     args = parser.parse_args(argv)
+    if args.check is not None:
+        if args.name is not None:
+            parser.error("--check takes a directory and no NAME")
+        return check(args.check)
+    if args.name is None:
+        parser.error("NAME is required (or --check DIR)")
     owner = args.owner or getpass.getuser()
     if not NAME.fullmatch(args.name):
         parser.error("NAME must be lower-case letters, digits and hyphens, starting with a letter")

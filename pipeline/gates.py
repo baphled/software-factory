@@ -53,27 +53,41 @@ runs every gate, prints `FAILED (exit N)` after a blocking one that failed and e
 stop at the first blocking failure, naming it on stderr, and exit 1. A gate that does not block never stops
 anything. `command` exits with its program's status.
 
+The project's virtualenv: every gate and command runs with `<home>/venv/bin` first on PATH (the home is FACTORY_HOME, else
+the working folder's own, as profile.py places it), in the inherited environment, in a gate's own `env` and in a trusted
+gate's private one; a home with no venv changes nothing. When the profile declares `[python]` (a requirements file or
+imports) `run` first checks that the venv exists, that its record (`venv-installed.txt`) names the sha256 of the
+requirements file in the worktree being gated, and that each declared module imports with its python; when one does
+not it stops before any gate, exit 4, with one line, `software-factory: run install.sh --project <dir> --profile-ref
+<ref> (...)`, the ref being the one in `<home>/source.toml`:
+a gate never runs, or skips a check, on a Python that lacks a declared package. `command` puts the venv on PATH and
+makes no such check.
+
 A gate is never skipped because its tool is missing: a program that cannot start is exit 127 (126 when it cannot
 be run), a failure like any other, so a blocking gate that cannot run stops the phase with exit 1.
 
 Exits: 0 done; 1 a blocking gate failed; 2 usage (no run spec, a bad --var or --base, an unknown phase, command or
 job, --msgfile where it does not belong or missing where it is needed, when_paths without BASE_SHA); 4 refused (an
 unbound variable, an empty argv, an unsafe log name, a --capture file that cannot be written, a profile that cannot
-be read at --base, a gate whose phase does not take its `job` or `each`).
+be read at --base, a gate whose phase does not take its `job` or `each`, a declared venv that is missing or no longer
+imports a declared module).
 Standard library only.
 """
 import argparse
 import collections
 import contextlib
+import hashlib
 import importlib.util
 import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 PHASES = ('pre-commit', 'commit-msg', 'pre-push', 'precheck', 'ci')
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
@@ -99,6 +113,9 @@ OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')
 COLOUR = re.compile(rb'\x1b\[[0-9;]*m')
 TIMED_OUT = (124, 137)  # timeout's own status, and a process it had to kill
 USAGE, REFUSED = 2, 4
+VENV_BIN = ''  # `<home>/venv/bin` when the home has a venv: set once by main(), first on PATH for every program run
+PROBE = ('import importlib, sys\nfor name in sys.argv[1:]:\n    try:\n        importlib.import_module(name)\n'
+         '    except Exception:\n        print(name)\n        sys.exit(1)\n')
 
 
 class Stop(Exception):
@@ -241,7 +258,99 @@ def committed(args):
                       FACTORY_EVIDENCE_ATTEMPTS=values['evidence']['attempts'],
                       FACTORY_RECORDS_PROJECT_METADATA_TYPE=values['records']['project_metadata_type'],
                       **{'FACTORY_CHECKS_' + key.upper(): values['checks'][key] for key in CHECK_KEYS})
-    return {'gates': module.thaw(values['gates']), 'commands': module.thaw(values['commands'])}
+    return {'gates': module.thaw(values['gates']), 'commands': module.thaw(values['commands']),
+            'python': module.thaw(values['python'])}
+
+
+def first_on_path(env, folder):
+    """env with `folder` first on its PATH (once), whatever PATH the environment or a gate's own env gave."""
+    if not folder:
+        return env
+    rest = [part for part in env.get('PATH', os.defpath).split(os.pathsep) if part and part != folder]
+    return dict(env, PATH=os.pathsep.join([folder] + rest))
+
+
+def home_of(args):
+    """The project's home: FACTORY_HOME (profile.sh exports it), else, for a hook or CI job (`run --base`, which has
+    no loaded profile), the working folder's own as profile.py places it; else none."""
+    given = os.environ.get('FACTORY_HOME', '')
+    if given:
+        return given
+    if args.mode != 'run' or args.base is None:
+        return ''
+    module = profile_module()
+    try:
+        return module.home_path(args.worktree)
+    except module.Refusal:
+        return ''
+
+
+def install_command(home, project):
+    """The install.sh command that rebuilds the venv, as typed: the ref (and path) are the ones <home>/source.toml
+    holds; with no readable source.toml the usage form with a placeholder, and the line says so."""
+    base = 'install.sh --project %s --profile-ref ' % shlex.quote(project)
+    try:
+        with open(os.path.join(home, 'source.toml'), 'rb') as handle:
+            source = tomllib.load(handle)
+        ref = source['ref']
+        if not isinstance(ref, str) or not ref:
+            raise ValueError(ref)
+    except (OSError, ValueError, KeyError):
+        return base + '<ref> (no readable source.toml in %s, name the profile ref yourself)' % (home or 'the home')
+    extra = ' --profile-path %s' % shlex.quote(source['path']) if isinstance(source.get('path'), str) else ''
+    return base + shlex.quote(ref) + extra
+
+
+def recorded_sha(home):
+    """The requirements sha256 install.sh recorded in <home>/venv-installed.txt, or '' when there is no record."""
+    try:
+        with open(os.path.join(home, 'venv-installed.txt'), encoding='utf-8') as handle:
+            first = handle.readline().strip()
+    except (OSError, ValueError):
+        return ''
+    return first[len('requirements-sha256 '):] if first.startswith('requirements-sha256 ') else ''
+
+
+def requirements_sha(worktree, commit, relative):
+    """sha256 of the requirements file at `commit` (the commit the run's profile came from), read as install.sh's
+    profile.py python does, so the gate and the installer agree; '-' when it cannot be read. The worktree's own copy
+    is never read: a change that edits the file is gated with the venv the base's file built."""
+    module = profile_module()
+    try:
+        blob = module.read_blob(module.common_dir(worktree), commit, relative, '')
+    except module.Refusal:
+        return '-'
+    return hashlib.sha256(blob).hexdigest()
+
+
+def use_venv(args, found, check):
+    """Fix VENV_BIN for the run and, for `run` (`check`), refuse before any gate when the profile declares packages
+    and the venv is missing or cannot import one of them: no gate runs on a Python that lacks what it needs."""
+    global VENV_BIN
+    home = home_of(args)
+    folder = os.path.join(home, 'venv', 'bin') if home else ''
+    python = os.path.join(folder, 'python')
+    VENV_BIN = folder if folder and os.path.isdir(folder) else ''
+    declared = found.get('python') or {}
+    modules = [name for name in declared.get('imports') or [] if isinstance(name, str)]
+    if not check or not (declared.get('requirements') or modules):
+        return
+    project = os.environ.get('FACTORY_PROJECT_ROOT') or (os.path.dirname(home) if home else os.path.realpath(args.worktree))
+    fix = 'software-factory: run %s' % install_command(home, project)
+    if not (folder and os.access(python, os.X_OK)):
+        raise Stop(REFUSED, '%s (no venv at %s)' % (fix, os.path.join(home, 'venv') if home else 'the project home'))
+    wanted = declared.get('requirements')
+    commit = getattr(args, 'base', None) or os.environ.get('FACTORY_PROFILE_COMMIT', '')
+    if wanted and recorded_sha(home) != requirements_sha(args.worktree, commit, wanted):
+        raise Stop(REFUSED, '%s (venv not built from the current requirements)' % fix)
+    if modules:
+        try:
+            probe = subprocess.run([python, '-I', '-c', PROBE, *modules], cwd=home, stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, check=False)
+        except OSError as error:
+            raise Stop(REFUSED, '%s (cannot run %s: %s)' % (fix, python, error.strerror or error)) from None
+        if probe.returncode:
+            raise Stop(REFUSED, '%s (the venv cannot import %s)' % (fix, probe.stdout.strip() or 'a declared module'))
 
 
 def private(path, flags):
@@ -274,6 +383,7 @@ def execute(step, cwd, env=None):
                 # The inherited environment loses git's repository variables; an env the caller built (a trusted
                 # gate's private one, which names its candidate on purpose) is used exactly as given.
                 given = without_repository_variables(dict(os.environ, **step.env)) if env is None else env
+                given = first_on_path(given, VENV_BIN)  # the home's venv before whatever PATH a gate or hook gave
                 done = subprocess.run(command, cwd=cwd, env=given, stdin=subprocess.DEVNULL,
                                       stdout=out, stderr=subprocess.STDOUT, check=False)
                 status = done.returncode if done.returncode >= 0 else 128 - done.returncode
@@ -411,7 +521,7 @@ def executions(args, item, runs, where):
     module = sibling('trusted_base')
     try:
         for one, sha in runs:
-            env = module.environment(args.worktree, where, one.env) if where else None
+            env = module.environment(args.worktree, where, one.env, VENV_BIN) if where else None
             yield (one, sha) + execute(one, where or args.worktree, env)
     except module.Refused as error:
         raise Stop(REFUSED, 'gate %s: %s' % (item['name'], error)) from None
@@ -540,6 +650,7 @@ def main(argv=None):
         if args.mode == 'run':
             check_options(args)
         found = committed(args) if args.mode == 'run' and args.base is not None else spec()
+        use_venv(args, found, check=args.mode == 'run')
         bound = bind(args.vars)
         if args.mode == 'run' and args.base is not None:
             if 'BASE_SHA' in bound:
@@ -549,7 +660,7 @@ def main(argv=None):
             bound['MSGFILE'] = os.path.abspath(args.msgfile)
         return (run_phase if args.mode == 'run' else run_command)(args, found, bound)
     except Stop as stop:
-        say('gates: %s\n' % stop.text, sys.stderr)
+        say(('%s\n' if stop.text.startswith('software-factory:') else 'gates: %s\n') % stop.text, sys.stderr)
         return stop.code
 
 
