@@ -257,6 +257,10 @@ class ShadowAdvisoryTest(WaitMergeTest):
         result = self.run_script(CHECKS='unit\tpass\n%s\tfail\n' % self.SHADOW)
         self.assertEqual((result.returncode, result.stderr.count(self.ADVISORY)), (0, 1))
 
+    def test_the_advisory_is_said_once_over_several_polls(self):
+        result = self.run_script(state='pending', iters=3, CHECKS='unit\tpass\n%s\tfail\n' % self.SHADOW)
+        self.assertEqual((result.returncode, result.stderr.count(self.ADVISORY)), (4, 1))
+
     def test_another_failing_check_still_stops_with_two_naming_only_that_check(self):
         result = self.run_script(CHECKS='%s\tfail\nlint\tfail\n' % self.SHADOW, RUN_LOG='x')
         self.assertEqual((result.returncode, result.stdout.splitlines()[0]),

@@ -9,7 +9,7 @@ after a stop.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_LINKS`,
   `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about; `software-factory-publisher.service`: the factory's
   own publisher, judged by its unit and by `health`; any other name: the old status service), `FACTORY_NAME`,
-  `FACTORY_CHECKS_ADMISSION_{CONTEXT,RESULT}`,
+  `FACTORY_CHECKS_ADMISSION_{CONTEXT,RESULT,SHADOW_CONTEXT}` (the shadow context is advisory: named once, never a stop),
   `FACTORY_CHECKS_{REQUIRED,REAL_FAILURE,INFRASTRUCTURE}`: the check names that gate the merge, and the two log
   patterns (Perl-compatible, as `grep -P` reads them; a leading `(?i)` means any case).
 - The profile's merge command, `commands.merge`, run by `gates.py` with `$FACTORY_PR` and `$FACTORY_HEAD_SHA`; when
