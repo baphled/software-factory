@@ -5,21 +5,28 @@
                        [--settings FILE]... [--unit-dir DIR] [--go]
   publisher_install.py --ack-policy PROJECT --sha256 <64-hex> [--home DIR]
   publisher_install.py --gate-cache PROJECT --path DIR [--home DIR] [--unit-dir DIR]
+  publisher_install.py --projects-repair [--home DIR] [--go]
 
 Run by the owner only (plan step 3). Without --go it stops after the checks and the list of changed files, so the owner
-reads them first. Refused (exit 1, nothing changed), in this order: a harness settings file (the three defaults, or each
---settings) that does not exist or does not name the service home (the deny rule); a checkout that is not clean or whose
-HEAD is not the commit; a tag that is not the commit; a commit that is not on `main` of the fetched mirror; a file of
-`runner/` or the profile loader whose git objects do not hash (trusted_base.py reads them); requirements without hashes.
-Then it writes `releases/<commit>.partial/`, a sha256 list, renames it to `releases/<commit>/` read-only, builds
-`venv/<commit>/`, writes the unit and last the pin (`service.toml`, replaced atomically) and restarts the unit. An
-interruption before the pin leaves the old pin and its release as they were; a leftover `.partial` is deleted by the
-next run. The pin moves by this command only. `--ack-policy` sets `policy_sha256` in `projects/<name>/config.json` and restarts a running unit (`try-restart`),
-because the worker reads the pin once, at its start. `--gate-cache` sets `gate_cache` the same way, after the checks
-`gate_cache_roots` makes (an existing folder, absolute, no symbolic link, clear of the service home) and a pin, then
-re-renders the unit and restarts it; a refusal leaves the config as it was. The unit binds each project's `dropbox_local_path` and, when the folder exists, its `gate_cache` (the hooks' cache) in, read-only. Exit 0 done, 1 refused or failed, 2 usage. `main` holds an exclusive `flock` on `<home>/.install.lock` for the whole of each
-verb (a second one is refused: "another install is running"); the kernel drops the lock with the process, so a leftover file never blocks. Standard library and git; never calls systemctl
-itself in a test (it is passed in).
+reads them first. Refused (exit 1, nothing changed), in this order: a harness settings file (the three defaults, or
+each --settings) that does not exist or does not name the service home (the deny rule); a checkout that is not clean or
+whose HEAD is not the commit; a tag that is not the commit; a commit that is not on `main` of the fetched mirror; a
+file of `runner/` or the profile loader whose git objects do not hash (trusted_base.py reads them); requirements
+without hashes. Then it writes `releases/<commit>.partial/`, a sha256 list, renames it to `releases/<commit>/` read-
+only, builds `venv/<commit>/`, writes the unit and last the pin (`service.toml`, replaced atomically) and restarts the
+unit. An interruption before the pin leaves the old pin and its release as they were; a leftover `.partial` is deleted
+by the next run. The pin moves by this command only. `--ack-policy` sets `policy_sha256` in
+`projects/<name>/config.json` and restarts a running unit (`try-restart`), because the worker reads the pin once, at
+its start. `--gate-cache` sets `gate_cache` the same way, after the checks `gate_cache_roots` makes (an existing
+folder, absolute, no symbolic link, clear of the service home) and a pin, then re-renders the unit and restarts it; a
+refusal leaves the config as it was. The unit binds each project's `dropbox_local_path` and, when the folder exists,
+its `gate_cache` (the hooks' cache) in, read-only. Exit 0 done, 1 refused or failed, 2 usage. `--projects-repair` reads
+`projects.toml` and, for a table that fails only the name rule, proposes the repository slug lower-cased with `/` and
+`.` turned to `-` (a valid name no other table uses), printing each `name "A" -> "b"`; it writes (through the validated
+writer) only with --go, and names, never guesses, any other fault (exit 1, nothing written). `main` holds an exclusive
+`flock` on `<home>/.install.lock` for the whole of each verb (a second one is refused: "another install is running");
+the kernel drops the lock with the process, so a leftover file never blocks. Standard library and git; never calls
+systemctl itself in a test (it is passed in).
 """
 import argparse
 import contextlib
@@ -368,6 +375,36 @@ def set_gate_cache(home, unit_dir, project, path, out=sys.stdout, systemctl=None
     return 0
 
 
+def repair_projects(home, go, out=sys.stdout):
+    """Propose (and with `go` write) the name fixes for projects.toml; 0 repaired or nothing to do, 1 a fault it will not guess."""
+    projects = sibling('publisher_projects')
+    home = os.path.expanduser(home)
+    try:
+        with open(os.path.join(home, 'projects.toml'), encoding='utf-8') as handle:
+            text = handle.read()
+    except OSError:
+        raise Refused('projects.toml is unreadable') from None
+    try:
+        new, changes, unresolved = projects.repair(text)
+    except projects.Invalid as error:
+        raise Refused(str(error)) from None
+    for old, name in changes:
+        print('name "%s" -> "%s"' % (old, name), file=out)
+    for number, field in unresolved:
+        print('[[project]] %d: field %s is invalid; not guessed' % (number, field), file=out)
+    if unresolved:
+        print('nothing written', file=out)
+        return 1
+    if not changes:
+        print('nothing to repair', file=out)
+    elif go:
+        projects.rewrite_projects(home, new)
+        print('projects.toml repaired', file=out)
+    else:
+        print('nothing written; run again with --go', file=out)
+    return 0
+
+
 def parser():
     found = argparse.ArgumentParser(description='Install a checked factory release for the publisher, or acknowledge a policy.')
     found.add_argument('--release')
@@ -375,6 +412,7 @@ def parser():
     found.add_argument('--ack-policy', metavar='PROJECT')
     found.add_argument('--sha256')
     found.add_argument('--gate-cache', metavar='PROJECT')
+    found.add_argument('--projects-repair', action='store_true')
     found.add_argument('--path')
     found.add_argument('--home', default=HOME)
     found.add_argument('--checkout', default=os.getcwd())
@@ -391,13 +429,17 @@ def main(argv=None):
     try:
         with lock(args.home):
             return verb(args)
-    except (Refused, sibling('trusted_base').Refused) as error:
+    except (Refused, sibling('trusted_base').Refused, sibling('publisher_projects').Invalid) as error:
         print('refused: %s' % error, file=sys.stderr)
         return 1
 
 
 def verb(args):
     """The one verb the arguments name; `main` holds the lock around it."""
+    if args.projects_repair:
+        if args.release or args.commit or args.sha256 or args.ack_policy or args.gate_cache or args.path:
+            parser().error('--projects-repair takes --home and --go and nothing else')
+        return repair_projects(args.home, args.go, out=sys.stdout)
     if args.ack_policy:
         if not args.sha256 or args.release or args.commit:
             parser().error('--ack-policy takes --sha256 and nothing else of the install')
