@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.16.0](https://github.com/baphled/software-factory/compare/v1.15.0...v1.16.0) (2026-12-11)
+
+### Features
+
+* **checks:** the icm-architect skill must be a tracked dependency of the project ([#84](https://github.com/baphled/software-factory/issues/84)) ([c17084c](https://github.com/baphled/software-factory/commit/c17084c31cf24b7daf103bf85cf18bb60234954e))
+* **precheck:** report a project that sets no icm.skill_dir ([#87](https://github.com/baphled/software-factory/issues/87)) ([c2b5906](https://github.com/baphled/software-factory/commit/c2b5906f8d7aac9d447499284d60e9e53d466a6d))
+
+### Bug Fixes
+
+* **publisher:** the merge wait asks health by repository slug, not profile name ([#88](https://github.com/baphled/software-factory/issues/88)) ([ceea659](https://github.com/baphled/software-factory/commit/ceea659f20ddb499b115efaf4b475d781a842c77))
+
 ## [1.15.0](https://github.com/baphled/software-factory/compare/v1.14.0...v1.15.0) (2026-12-11)
 
 ### Features
