@@ -77,8 +77,9 @@ Owner only, once the project's profile names an `[admission] policy` and its hom
 3. Once a pull request shows the shadow status, the owner sets the project's mode to live in the publisher's
    `projects.toml` and requires the admission status on the integration branch.
 
-The project's "Merge Admission Result" check is one reusable workflow: copy `templates/merge-admission-result-caller.yml`
-into its pull-request workflow and set `vX.Y.Z` to a released tag.
+The project's "Merge Admission Result" check is one composite action (a reusable workflow would name the check
+"<caller job> / <called job>"): copy the job in `templates/merge-admission-result-caller.yml` into its pull-request
+workflow and pin the action by a released tag's full commit SHA.
 
 ## Tests
 

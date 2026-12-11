@@ -56,10 +56,17 @@ jobs:
     name: Merge Admission Result
     needs: [signers, pipeline]
     if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
     permissions:
       contents: read
       statuses: read
-    uses: ./.github/workflows/merge-admission-result.yml
-    with:
-      factory-repository: ${{ github.repository }}
-      factory-ref: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/merge-admission-result
+        with:
+          factory-repository: ${{ github.repository }}
+          factory-ref: ${{ github.event.pull_request.head.sha }}
+          github-token: ${{ github.token }}
