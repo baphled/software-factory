@@ -1,0 +1,43 @@
+# The "Merge Admission Result" check's steps, as a composite action: the calling job keeps its own name, so the check
+# is exactly checks.admission_result (a reusable workflow would report "<caller job> / <called job>"). The caller
+# checks out its own repository first (its factory.toml); this runs the monitor of the factory at `factory-ref`
+# against that profile. It reports only whether the admission publisher has reported, and is not a verdict.
+name: Merge Admission Result
+description: Watch the admission result status of the pull request head against the caller's factory.toml.
+inputs:
+  factory-ref:
+    description: The tag (or commit) of the factory whose monitor runs.
+    required: true
+  factory-repository:
+    description: The repository that holds the factory.
+    default: baphled/software-factory
+  shadow:
+    description: Watch the shadow context instead of the live one ("true").
+    default: 'false'
+  github-token:
+    description: The token that reads commit statuses (the caller's github.token).
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.factory-repository }}
+        ref: ${{ inputs.factory-ref }}
+        path: .factory-src
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.14'
+    - shell: bash
+      run: python3 -m pip install --require-hashes -r .factory-src/runner/requirements-admission.txt
+    - shell: bash
+      working-directory: .factory-src
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PROFILE: ${{ github.workspace }}/factory.toml
+        SHADOW: ${{ inputs.shadow }}
+      run: |
+        if [ "$SHADOW" = true ]; then set -- --shadow; else set --; fi
+        python3 -B -E -s -m runner.admission.monitor --watch "$HEAD_SHA" --profile "$PROFILE" "$@"
