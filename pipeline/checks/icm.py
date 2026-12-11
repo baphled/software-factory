@@ -40,6 +40,15 @@ and prints `{"skill_problems": [...]}`; `skill_dir` with one or two of the other
 skill of that name is carried; it does not read its content, version or origin (the factory carries and fetches
 nothing), and a git submodule is a gitlink, not a file, so it fails.
 
+`title_globs` (globs) and `stage_lines` (line prefixes) are extras of the full table too. Each tracked .md a title glob
+matches, outside the skipped folders, must start, after a BOM, optional front matter and blank lines, with a line of one
+`#`, a space and a non-space character, unindented: stricter than upstream's `grep -m1`, so a setext title, an HTML
+comment or prose before it, a `##` heading, an empty `# `, a fence and a `title:` with no heading all fail. Each stage
+page must hold, outside code fences, a line starting (after leading spaces) with every `stage_lines` prefix, such as
+`One job:` and `Do NOT load`; not checked: that the line says anything useful. These pages are read from the index
+(a link, a gitlink or an unmerged one is a problem). A title glob that matches no tracked page cannot be checked (exit
+1, no JSON). Problems go to `page_problems`, present only when either key is set.
+
 Prints one JSON line `{"pages", "stage_pages", "checked", "broken", "missing_headings", "unreachable"}` when the rules
 were evaluated, and each problem on stderr. Exits: 0 pass; 1 a rule is broken, or the check cannot be made from the
 data and is never a pass (no or partial `icm` table, a glob matching no tracked page, a profile the loader refuses
@@ -67,6 +76,8 @@ COMMENT = re.compile(r'<!--.*?-->', re.S)
 FROM = re.compile(r'"(?:[^"\\\n]|\\.)*"|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted label is skipped whole
 QUOTED = re.compile(r'"(?:[^"\\\n]|\\.)*"')  # a Dataview string; \" does not end it
 SELECT = re.compile(r'\s*(?:TABLE|LIST)(?:\s+WITHOUT\s+ID)?(?:\s+(.*))?', re.I)
+# The result lists whose entries each count as a problem (the unreachable pages are named with a prefix).
+PROBLEM_KEYS = ('broken', 'missing_headings', 'index_problems', 'skill_problems', 'entry_problems', 'page_problems')
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')
 
@@ -259,12 +270,30 @@ def skill_problems(root, skill_dir, links):
     return []
 
 
+def page_problems(root, titles, prefixes, stage, links):
+    """The title and stage-line problems of the pages, read from the index; Cannot when git fails."""
+    problems = []
+    for name in sorted(set(titles) | (set(stage) if prefixes else set())):
+        reason, data = tracked_blob(root, name)
+        if reason:
+            problems.append('%s: %s' % (name, REASONS[reason] or 'not tracked'))
+            continue
+        text = data.decode('utf-8-sig', 'replace')
+        if name in titles and not re.fullmatch(r'# \S.*', next(
+                (line.rstrip('\r') for line in links.front_matter(text)[1].split('\n') if line.strip()), '')):
+            problems.append('%s: the first line is not a # heading' % name)
+        if name in stage:
+            lines = [line.lstrip() for line in links.lines_outside_fences(links.front_matter(text)[1])]
+            problems += ['%s: no line starting "%s"' % (name, prefix) for prefix in prefixes
+                         if not any(line.startswith(prefix) for line in lines)]
+    return problems
+
+
 def check(root, table):
     """The result dict for the tracked files of the worktree `root` under the icm `table`; Cannot when unusable."""
     entry, globs, headings = table.get('entry', ''), list(table.get('stage_globs', ())), list(table.get('headings', ()))
     skill = table.get('skill_dir', '')
-    if skill and not (entry or globs or headings or table.get('indexes') or table.get('pointers')
-                      or table.get('entry_max_lines')):
+    if skill and not (entry or globs or headings or table.get('indexes') or any(table.get(key) for key in profile.ICM_EXTRAS)):
         return {'skill_problems': skill_problems(os.path.realpath(root), skill, load_links())}
     if not (entry and globs and headings):
         raise Cannot('the icm table must set entry, stage_globs and headings: nothing to check')
@@ -317,6 +346,14 @@ def check(root, table):
             result['index_problems'] = [p for name in sorted(pages) for p in index_problems(root, name, links, inside)]
         except OSError as error:
             raise Cannot('a tracked file cannot be read: %s' % error) from None
+    if table.get('title_globs') or table.get('stage_lines'):
+        titles = set()
+        for glob in table.get('title_globs', ()):
+            matches = {n for n in inside if n.endswith('.md') and fnmatch.fnmatchcase(n, glob) and not skipped(n)}
+            if not matches:
+                raise Cannot('title glob %s matches no tracked page' % glob)
+            titles |= matches
+        result['page_problems'] = page_problems(root, titles, list(table.get('stage_lines', ())), set(stage), links)
     if table.get('entry_max_lines') or table.get('pointers'):
         result['entry_problems'] = entry_problems(root, entry, table.get('entry_max_lines', 0), list(table.get('pointers', ())))
     if skill:
@@ -362,9 +399,8 @@ def main(argv=None):
         print('icm check failed: %s' % error, file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
-    problems = result.get('broken', []) + result.get('missing_headings', []) \
-        + ['unreachable: ' + n for n in result.get('unreachable', [])] + result.get('index_problems', []) \
-        + result.get('skill_problems', []) + result.get('entry_problems', [])
+    problems = [problem for key in PROBLEM_KEYS for problem in result.get(key, [])] \
+        + ['unreachable: ' + name for name in result.get('unreachable', [])]
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0
