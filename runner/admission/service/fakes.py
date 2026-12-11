@@ -64,6 +64,7 @@ class FakeDeps(Deps):
         self.files = {"factory.toml": PROFILE, "admission-policy.json": policy}
         self.admit, self.fail_fetch, self.gate_tip = admit, False, TIP
         self.posts, self.minted, self.closed, self.reads, self.gated, self.decided = [], [], 0, [], [], []
+        self.gate_homes = []
 
     def fetch(self, url, branch, folder, token=None):
         if self.fail_fetch:
@@ -88,6 +89,7 @@ class FakeDeps(Deps):
         return "rules"
 
     def gate(self, rules, values, policy_home, home):
+        self.gate_homes.append(home)
         self.gated.append(Path(policy_home, "reconcile.json").read_bytes())
         return lambda head, github, evidence: self.gate_tip
 

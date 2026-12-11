@@ -185,6 +185,24 @@ class GateTest(unittest.TestCase):
         rogue = "internal/app/rogue.go"
         self.assertTrue(self.refused(Api(rows=[rogue])).startswith("reconcile "))
 
+    def test_a_read_only_cache_is_refused_naming_the_cause(self):
+        os.mkdir(self.cache, 0o500)
+        self.addCleanup(os.chmod, self.cache, 0o700)
+        if os.access(self.cache, os.W_OK):
+            self.skipTest("the cache stays writable (running as root)")
+        self.assertEqual(self.refused(Api()), "reconcile refused: decide failed: PermissionError")
+
+    def test_the_services_gate_admits_with_a_read_only_profile_cache_and_caches_in_the_project_folder(self):
+        from runner.admission.scan import Deps
+        os.mkdir(self.cache, 0o500)
+        self.addCleanup(os.chmod, self.cache, 0o700)
+        project = os.path.join(os.path.dirname(self.home), "project")
+        os.mkdir(project)
+        values = dict(LIVE, admission={"gate_cache": self.cache})
+        checks = Deps().gate(RULES, values, self.home, project)
+        self.assertEqual(checks(HEAD, Api(), self.reader()), TIP)
+        self.assertTrue(Path(project, "gate-cache", "pre-merge-" + HEAD + ".json").is_file())
+
     def test_a_cache_under_the_service_home_is_refused_when_the_gate_is_built(self):
         with self.assertRaises(ReconcileError):
             gate(RULES, dict(LIVE, admission={"gate_cache": self.home + "/c"}), self.home)
