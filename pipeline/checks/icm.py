@@ -46,8 +46,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import profile  # noqa: E402  (the factory's loader; found beside this folder, not the standard library's)
 
 COMMENT = re.compile(r'<!--.*?-->', re.S)
-FROM = re.compile(r'"[^"\n]*"|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted label is skipped whole
-QUOTED = re.compile(r'"[^"\n]*"')
+FROM = re.compile(r'"(?:[^"\\\n]|\\.)*"|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted label is skipped whole
+QUOTED = re.compile(r'"(?:[^"\\\n]|\\.)*"')  # a Dataview string; \" does not end it
 SELECT = re.compile(r'\s*(?:TABLE|LIST)(?:\s+WITHOUT\s+ID)?(?:\s+(.*))?', re.I)
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')

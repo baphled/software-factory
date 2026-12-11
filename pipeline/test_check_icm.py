@@ -400,6 +400,10 @@ class IcmTest(unittest.TestCase):
         self.with_index('# Index\n\n```dataview\nTABLE status AS "x, From y", revision\nFROM "stages"\n```\n')
         self.assertEqual(self.index_problem('revision'), (1, True, True))
 
+    def test_an_escaped_quote_does_not_end_a_label(self):
+        self.with_index('# Index\n\n```dataview\nTABLE status AS "a \\"from\\" b", revision\nFROM "stages"\n```\n')
+        self.assertEqual(self.index_problem('revision'), (1, True, True))
+
     def test_a_label_naming_from_does_not_hide_the_real_folder(self):
         self.with_index('# Index\n\n```dataview\nTABLE status AS "FROM "\nFROM "stages"\n```\n')
         self.assertEqual(self.run_check().returncode, 0)
