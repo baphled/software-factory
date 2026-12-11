@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.15.0](https://github.com/baphled/software-factory/compare/v1.14.0...v1.15.0) (2026-12-11)
+
+### Features
+
+* **checks:** add gate_integrity, a read-only listing of weakened gates ([#71](https://github.com/baphled/software-factory/issues/71)) ([8dc5606](https://github.com/baphled/software-factory/commit/8dc560606f199ee82ce07def4851c866f389e49d))
+* **checks:** index pages must be Dataview queries (icm.indexes) ([#81](https://github.com/baphled/software-factory/issues/81)) ([2c2c738](https://github.com/baphled/software-factory/commit/2c2c738600f6a843e92643db600ab8c415d8e0fb))
+* **factory:** run gate_integrity in the factory's own precheck ([#79](https://github.com/baphled/software-factory/issues/79)) ([25118b0](https://github.com/baphled/software-factory/commit/25118b0506c6082c895600f2d9f21437a31a1ed9))
+
+### Bug Fixes
+
+* **reconcile:** accept evidence_type and plan policy keys in the config loader ([#80](https://github.com/baphled/software-factory/issues/80)) ([e339e4e](https://github.com/baphled/software-factory/commit/e339e4ec0a8ff46b500d1161f48f663616332987))
+
 ## [1.14.0](https://github.com/baphled/software-factory/compare/v1.13.0...v1.14.0) (2026-12-10)
 
 ### Features
