@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.22.0](https://github.com/baphled/software-factory/compare/v1.21.0...v1.22.0) (2026-12-11)
+
+### Features
+
+* **publisher:** set a project's hook cache with publisher_install.py --gate-cache ([#117](https://github.com/baphled/software-factory/issues/117)) ([f1b8276](https://github.com/baphled/software-factory/commit/f1b8276b433acab96c8f14747388b42adf72b3b7))
+
+### Bug Fixes
+
+* **admission:** this repository's profile lets the publisher read its records, and a failing worker says so ([#109](https://github.com/baphled/software-factory/issues/109)) ([081c49c](https://github.com/baphled/software-factory/commit/081c49cc82d290e63f8c900d93f95193737ddbbf))
+* **admission:** this repository's result job watches the publisher, and its merge wait asks the publisher's health ([#114](https://github.com/baphled/software-factory/issues/114)) ([b503f7f](https://github.com/baphled/software-factory/commit/b503f7fd301615c049e0177e785b8edde61b9c83))
+
 ## [1.21.0](https://github.com/baphled/software-factory/compare/v1.20.1...v1.21.0) (2026-12-11)
 
 ### Features
