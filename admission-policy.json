@@ -1,4 +1,32 @@
 {
+  "repo": "baphled/software-factory",
+  "remote": {
+    "name": "origin",
+    "url": "git@github.com:baphled/software-factory.git"
+  },
+  "integration_branch": "next",
+  "release_branch": "main",
+  "resolve_modes": {
+    "ci": [
+      "ls-remote",
+      "api"
+    ],
+    "hook": [
+      "ls-remote",
+      "api"
+    ],
+    "merge_script": [
+      "api"
+    ],
+    "runner": [
+      "api"
+    ]
+  },
+  "protected_globs": [],
+  "plan_approval_public_key": "",
+  "activation_ref": "",
+  "system_one_model": "",
+  "release_sensitive_paths": [],
   "evidence_type": "software-factory-reconciliation-v1",
   "plan": {
     "id": "(?m)^id: (PLAN-SF-[0-9]{3})$",
