@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.20.0](https://github.com/baphled/software-factory/compare/v1.19.0...v1.20.0) (2026-12-11)
+
+### Features
+
+* **pipeline:** onboarding checks, goes live and requires the admission checks ([#102](https://github.com/baphled/software-factory/issues/102)) ([82e8628](https://github.com/baphled/software-factory/commit/82e86285cf28d7b274fa6b26443315fa52fa7a08))
+
 ## [1.19.0](https://github.com/baphled/software-factory/compare/v1.18.0...v1.19.0) (2026-12-11)
 
 ### Features
