@@ -267,6 +267,19 @@ def mode(path):
 SRC_TRACE = ["git -C ~/tmp/src rev-parse --path-format=absolute --git-common-dir --git-dir"]
 LOOKUP_TRACE = ["python3 -I ~/tmp/src/profile.py home --worktree ~/Projects/example.git",
                 "git -C ~/Projects/example.git rev-parse --path-format=absolute --git-common-dir"]
+# The venv step after the home's files: the profile of the fixture's `origin/next` holds no factory.toml, so the
+# declaration cannot be read and the venv is made with no package (and, the first time, no pip).
+VENV_HOME = "~/Projects/example.git/.factory"
+VENV_SKIPPED = ("skipped   venv packages: profile not read (profile: example has no factory.toml at NEXT; add one "
+                "through the project's own review (profile.py template prints a starting file))")
+VENV_READ_TRACE = ["python3 -I ~/tmp/src/profile.py python --worktree ~/Projects/example.git --requirements-to "
+                   "~/Projects/example.git/.factory/venv-requirements.txt",
+                   "git -C ~/Projects/example.git rev-parse --path-format=absolute --git-common-dir",
+                   "git -C ~/Projects/example.git worktree list --porcelain",
+                   "git -C ~/Projects/example.git fetch -q origin next",
+                   "git -C ~/Projects/example.git rev-parse --verify refs/remotes/origin/next^{commit}",
+                   "git -C ~/Projects/example.git ls-tree -l -z NEXT -- factory.toml"]
+VENV_MAKE_TRACE = ["python3 -m venv --without-pip %s/venv" % VENV_HOME]
 BARE_ARGS = "bash ~/tmp/src/install.sh --project ~/Projects/example.git --profile-ref refs/remotes/origin/next"
 HOME_CREATED = record("""\
 exit 0
@@ -274,24 +287,32 @@ exit 0
 created   home ~/Projects/example.git/.factory
 wrote     ~/Projects/example.git/.factory/.gitignore
 wrote     ~/Projects/example.git/.factory/source.toml
+@SKIPPED@
+installed venv ~/Projects/example.git/.factory/venv (no packages)
 --- stderr
 --- trace
 @BASH@
 @SRC@
 @LOOKUP@
-""", BASH=BARE_ARGS, SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE))
+@VENV@
+""", BASH=BARE_ARGS, SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE), SKIPPED=VENV_SKIPPED,
+   VENV="\n".join(VENV_READ_TRACE + VENV_MAKE_TRACE))
 HOME_AGAIN = record("""\
 exit 0
 --- stdout
 ok        home ~/Projects/example.git/.factory
 ok        ~/Projects/example.git/.factory/.gitignore
 ok        ~/Projects/example.git/.factory/source.toml
+@SKIPPED@
+ok        venv ~/Projects/example.git/.factory/venv
 --- stderr
 --- trace
 @BASH@
 @SRC@
 @LOOKUP@
-""", BASH=BARE_ARGS, SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE))
+@VENV@
+""", BASH=BARE_ARGS, SRC="\n".join(SRC_TRACE), LOOKUP="\n".join(LOOKUP_TRACE), SKIPPED=VENV_SKIPPED,
+   VENV="\n".join(VENV_READ_TRACE))
 HOME_DIFFERS = record("""\
 exit 1
 --- stdout
@@ -349,13 +370,16 @@ class InstallProjectTest(HarnessTest):
         return self.install("--project", self.h.root, *args)
 
     def contents(self, home):
-        return {name: read(os.path.join(home, name)) for name in sorted(os.listdir(home))}
+        """The home's files (its venv/ folder is the venv's: VenvTest in test_project_venv.py) and their text."""
+        return {name: read(os.path.join(home, name)) for name in sorted(os.listdir(home))
+                if os.path.isfile(os.path.join(home, name))}
 
     def test_a_bare_repository_gets_a_home_in_its_root_that_git_never_shows_and_the_loader_accepts(self):
         run = self.bare("--profile-ref", "refs/remotes/origin/next")
         self.assertEqual(run.pin(), HOME_CREATED)
         self.assertEqual((mode(self.home), self.contents(self.home)),
-                         (0o700, {".gitignore": "*\n", "source.toml": 'ref = "refs/remotes/origin/next"\n'}))
+                         (0o700, {".gitignore": "*\n", "source.toml": 'ref = "refs/remotes/origin/next"\n',
+                                  "venv-installed.txt": "requirements-sha256 -\n"}))
         self.assertEqual(os.path.exists(os.path.join(self.home, "keys")), False, "no keys/ is made: the move brings it")
         self.assertEqual(self.h.git(self.h.main_wt, "status", "--porcelain"), "")  # wt-ship holds the change to ship
         self.assertEqual(self.h.git(self.h.main_wt, "ls-files", "--", ".factory"), "")
@@ -396,15 +420,22 @@ class InstallProjectTest(HarnessTest):
         run = self.install("--project", plain, "--profile-ref", head, "--profile-path", "profiles/factory.toml")
         self.assertEqual((run.code, run.stderr), (0, ""), run.pin())
         self.assertEqual(run.stdout, "created   home ~/Projects/plain/.factory\nwrote     ~/Projects/plain/.factory"
-                         "/.gitignore\nwrote     ~/Projects/plain/.factory/source.toml\n")
-        self.assertEqual(run.trace, ["bash ~/tmp/src/install.sh --project ~/Projects/plain --profile-ref PLAIN "
-                                     "--profile-path profiles/factory.toml", SRC_TRACE[0],
-                                     "python3 -I ~/tmp/src/profile.py home --worktree ~/Projects/plain",
-                                     "git -C ~/Projects/plain rev-parse --path-format=absolute --git-common-dir"])
+                         "/.gitignore\nwrote     ~/Projects/plain/.factory/source.toml\n"
+                         "skipped   venv packages: profile not read (profile: plain has no profiles/factory.toml at "
+                         "PLAIN; add one through the project's own review (profile.py template prints a starting "
+                         "file))\ninstalled venv ~/Projects/plain/.factory/venv (no packages)\n")
+        self.assertEqual(run.trace[:4], ["bash ~/tmp/src/install.sh --project ~/Projects/plain --profile-ref PLAIN "
+                                         "--profile-path profiles/factory.toml", SRC_TRACE[0],
+                                         "python3 -I ~/tmp/src/profile.py home --worktree ~/Projects/plain",
+                                         "git -C ~/Projects/plain rev-parse --path-format=absolute --git-common-dir"])
+        self.assertEqual(run.trace[4].split(" --requirements-to")[0],
+                         "python3 -I ~/tmp/src/profile.py python --worktree ~/Projects/plain")
+        self.assertEqual(run.trace[-1], "python3 -m venv --without-pip ~/Projects/plain/.factory/venv")
         home = os.path.join(plain, ".factory")
         self.assertEqual((mode(home), self.contents(home)),
                          (0o700, {".gitignore": "*\n", "source.toml": 'ref = "%s"\npath = "profiles/factory.toml"\n'
-                                                                    % head}))
+                                                                    % head,
+                                  "venv-installed.txt": "requirements-sha256 -\n"}))
         self.assertEqual(self.h.git(plain, "check-ignore", "-q", ".factory/x"), "")
         self.assertEqual(self.h.git(plain, "status", "--porcelain"), "")
 
@@ -413,8 +444,8 @@ class InstallProjectTest(HarnessTest):
         self.bare("--profile-ref", ref)
         self.assertEqual(read(os.path.join(self.home, "source.toml")), 'ref = "refs/remotes/origin/feat\\"x"\n')
         again = self.bare("--profile-ref", ref)  # the same file: nothing was rewritten
-        self.assertEqual(again.pin(), HOME_AGAIN.replace("--profile-ref refs/remotes/origin/next", "--profile-ref " + ref))
-        self.assertEqual(again.code, 0)
+        self.assertEqual((again.code, again.stderr), (0, ""))  # the files are "ok"; the venv step reads no profile here
+        self.assertEqual(again.stdout.splitlines()[:3], HOME_AGAIN.split("--- stderr")[0].splitlines()[2:5])
         loader = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import "
                                 "profile; print(profile.read_source(sys.argv[2])[0])", self.src, self.home],
                                 env=self.h.env(), capture_output=True, text=True)
