@@ -41,11 +41,12 @@ class PublisherUnitTest(base.WaitMergeTest):
         self.health({'status': 'up', 'remaining': 900, 'skew': 0})
 
     def health(self, document, beat=None):
-        """The publisher home with project `blank` (the profile's name) and its worker's health file."""
-        state = os.path.join(self.publisher_home, 'projects', 'blank', 'state')
+        """The publisher home with project `shadowed` (not the profile's name `blank`: the
+        wait must ask by the profile's repository slug, example/blank) and its worker's health file."""
+        state = os.path.join(self.publisher_home, 'projects', 'shadowed', 'state')
         os.makedirs(state, exist_ok=True)
         with open(os.path.join(self.publisher_home, 'projects.toml'), 'w') as handle:
-            handle.write('[[project]]\nname = "blank"\nrepository = "example/blank"\nrepository_id = 1\n'
+            handle.write('[[project]]\nname = "shadowed"\nrepository = "example/blank"\nrepository_id = 1\n'
                          'branch = "trunk"\nmode = "shadow"\n')
         with open(os.path.join(state, 'health.json'), 'w') as handle:
             json.dump(document, handle)
@@ -80,7 +81,7 @@ class NewUnitTest(PublisherUnitTest):
         self.health({'status': 'down', 'reason': 'scan failed 20 times'})
         result = self.run_script('pending', 'rescanning', iters=3)
         self.assertEqual(result.returncode, 3)
-        self.assertIn('ADMISSION PUBLISHER DOWN: blank down: scan failed 20 times', result.stderr)
+        self.assertIn('ADMISSION PUBLISHER DOWN: shadowed down: scan failed 20 times', result.stderr)
 
     def test_a_silent_worker_is_exit_three(self):
         self.health({'status': 'up'}, beat=time.time() - 1000)

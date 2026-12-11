@@ -4,7 +4,7 @@
 # failure, 6 unresolved review conversations.
 # The publisher unit decides how the service is asked. services.publisher naming the factory's own unit
 # (software-factory-publisher.service): the unit's state is read (masked, or not active: exit 3) and then
-# `python -B -m runner.admission.health <project name>`; every health failure (down, a failing project, an unknown
+# `python -B -m runner.admission.health <repository slug>`; every health failure (down, a failing project, an unknown
 # project, `policy_unacknowledged: pinned <a> tip <b>`) is exit 3 at once with its reason printed, never exit 4,
 # which stays "not merged in time". That unit is never started here (its own Restart= does that). Any other
 # unit is the old status service: one restart attempt, as before. A unit the profile does not name is never started.
@@ -40,7 +40,7 @@ new_publisher_check() {
   fi
   # Captured whole, then trimmed: `| head -n 3` would SIGPIPE health under pipefail when it prints more.
   local out status
-  out=$(cd "$FACTORY_BASE" && python3 -B -m runner.admission.health "$FACTORY_NAME" --home "$publisher_home" 2>&1)
+  out=$(cd "$FACTORY_BASE" && python3 -B -m runner.admission.health "$FACTORY_REPOSITORY_SLUG" --home "$publisher_home" 2>&1)
   status=$?
   head -n 3 <<<"$out"
   return "$status"

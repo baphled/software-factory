@@ -85,6 +85,7 @@ entry = "AGENTS.md"                            # the page the documentation tree
 stage_globs = ["stages/*.md"]                  # the stage pages, as path patterns
 headings = ["## Inputs", "## Check"]           # the heading lines each stage page holds
 indexes = ["INDEX.md"]                         # optional: index pages that must be Dataview queries, not hand-kept tables
+skill_dir = ".agents/skills"                   # optional: the project tracks the icm-architect skill under this dot-folder
 
 [services]
 publisher = "example-admission.service"  # the admission publisher's user unit

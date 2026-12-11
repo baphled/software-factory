@@ -157,7 +157,9 @@ class PrecheckTest(SecondTest):
         run = self.h.run("precheck.sh", self.h.wt, self.h.next_sha)
         self.assertEqual((run.code, run.stdout), (0, (
             "== unit\nunit: 12 passed\n== types (reported, not required)\nerror: model.py:3 a type\n"
-            "== audit-report (reported, not required)\nFINDINGS: 0\n")), run.pin())
+            "== audit-report (reported, not required)\nFINDINGS: 0\n"
+            "== icm-architect skill (reported, not required)\n"
+            "not set: set icm.skill_dir and track <folder>/icm-architect/SKILL.md\n")), run.pin())
         self.assertRan(run, ["python3 -B tools/run_unit.py --base NEXT --quick", "python3 -B tools/typecheck.py",
                              "python3 -B tools/audit.py --out ~/.cache/example-scratch/precheck.XXXXXX/sec"])
 
