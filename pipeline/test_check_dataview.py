@@ -262,6 +262,22 @@ class DataviewTest(unittest.TestCase):
         done = self.run_dv('LIST\nFROM "notes"', script=lone)
         self.assertEqual((done.returncode, 'Traceback' in done.stderr, 'icm.py' in done.stderr), (2, False, True))
 
+    def test_a_folder_of_pages_over_the_byte_limit_is_refused_before_any_page_is_read(self):
+        sys.path.insert(0, os.path.join(HERE, 'checks'))
+        import dataview
+        self.addCleanup(sys.path.remove, os.path.join(HERE, 'checks'))
+        self.run_dv('LIST\nFROM "notes"')
+        old, dataview.MAX_BYTES = dataview.MAX_BYTES, 100
+        self.addCleanup(setattr, dataview, 'MAX_BYTES', old)
+        with self.assertRaises(dataview.icm.Cannot) as caught:
+            dataview.evaluate(self.root, 'INDEX.md')
+        self.assertIn('over the', str(caught.exception))
+
+    def test_an_unclosed_quote_and_fifty_thousand_escaped_quotes_are_read_in_linear_time(self):
+        started = time.monotonic()
+        done = self.run_dv('TABLE status AS "x' + '\\"' * 50000 + '\nFROM "notes"')
+        self.assertEqual((done.returncode in (0, 1), 'Traceback' in done.stderr, time.monotonic() - started < 10), (True, False, True))
+
     def test_the_run_changes_neither_the_status_nor_the_index(self):
         self.run_dv('LIST\nFROM "notes"')
         before = (self.git('status', '--porcelain'), self.git('ls-files', '-s'))

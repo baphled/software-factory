@@ -11,7 +11,7 @@
 schema = "factory-profile-v1"
 name = "software-factory"               # the project's short name, for messages
 gates = [                               # the first two are reported, not required: the documentation tree's rules; then the weakened tests and CI steps
-  { name = "icm", argv = ["python3", "-I", "pipeline/checks/icm.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/icm.py", "pipeline/profile.py", "_tools/links.py"], trusted_from = "base" },
+  { name = "icm", argv = ["python3", "-I", "pipeline/checks/icm.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/icm.py", "pipeline/checks/dataview.py", "pipeline/profile.py", "_tools/links.py"], trusted_from = "base", timeout = 120 },
   { name = "gate-integrity", argv = ["python3", "-I", "pipeline/checks/gate_integrity.py", "--base", "$FACTORY_BASE_SHA", "--head", "HEAD", "--paths", "test_*.py,.github/workflows/*"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/gate_integrity.py"], trusted_from = "base" },
   { name = "profile-compat", argv = ["python3", "-I", "pipeline/checks/profile_compat.py", "--release-ref", "refs/remotes/origin/main", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = true, trusted = ["pipeline/checks/profile_compat.py"], trusted_from = "base" },
 ]

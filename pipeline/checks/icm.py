@@ -18,7 +18,9 @@ is reported. Only stage pages are checked for reachability: a stray page can sti
 hand: each holds no table line (`|` outside fences), has a fenced `dataview` block, every block has `FROM "folder"`
 with a tracked .md under that folder inside the root, and each plain field it selects (`TABLE`/`LIST`; `AS "x"` is
 dropped; `file.*` and anything holding a parenthesis, quote or operator is skipped) is a front-matter key of a
-tracked .md there. Not checked, because only Obsidian renders Dataview: the query is not run, `WHERE`/`SORT` and
+tracked .md there; a page with none of those problems must also be readable as rows by `dataview.py` (loaded by path from the
+folder beside this file, list it under `trusted`; missing or failing to load is exit 1 with no JSON), else `cannot be read
+outside Obsidian: <clause>`. A Dataview string that is not closed runs to the end of its line. Not checked, because only Obsidian renders Dataview: the query is not run, `WHERE`/`SORT` and
 expressions are not read, and an agent reading the raw file sees the query, not the rows. Problems go to
 `index_problems` (exit 1); `indexes` without the three keys, or a glob matching nothing, is exit 1 with no JSON line.
 
@@ -96,8 +98,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import profile  # noqa: E402  (the factory's loader; found beside this folder, not the standard library's)
 
 COMMENT = re.compile(r'<!--.*?-->', re.S)
-FROM = re.compile(r'"(?:[^"\\\n]|\\.)*"|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted label is skipped whole
-QUOTED = re.compile(r'"(?:[^"\\\n]|\\.)*"')  # a Dataview string; \" does not end it
+# A Dataview string: `\"` does not end it, and an unclosed one runs to the end of its line, so every attempt succeeds and
+# is never retried from a later quote (a closing-quote-or-fail form was quadratic on an unclosed quote and many `\"`).
+STRING = r'"(?:[^"\\\n]|\\.|\\(?=\n|\Z))*(?:"|(?=\n)|\Z)'
+FROM = re.compile(STRING + r'|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted label is skipped whole
+QUOTED = re.compile(STRING)
 SELECT = re.compile(r'\s*(?:TABLE|LIST)(?:\s+WITHOUT\s+ID)?(?:\s+(.*))?', re.I)
 # The result lists whose entries each count as a problem (the unreachable pages are named with a prefix).
 PROBLEM_KEYS = ('broken', 'missing_headings', 'index_problems', 'skill_problems', 'entry_problems', 'page_problems', 'budget_problems',
@@ -181,6 +186,34 @@ def selected(block):
     return ','.join(out)
 
 
+def load_dataview():
+    """The module `dataview.py` beside this file, loaded by path; Cannot when it is missing or fails to load."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dataview.py')
+    if not os.path.isfile(path):
+        raise Cannot('%s is missing: icm.indexes needs it beside icm.py (list it under trusted)' % path)
+    sys.modules.setdefault('icm', sys.modules[__name__])  # when this file is __main__, its Cannot and Start are the evaluator's
+    try:
+        spec = importlib.util.spec_from_file_location('dataview', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (Exception, SystemExit) as error:
+        raise Cannot('%s cannot be loaded: %s' % (path, error)) from None
+    return module
+
+
+def rows_problems(root, name):
+    """An index page that dataview.py cannot read as rows: a listed problem; Cannot for anything unexpected."""
+    reason, _data = tracked_blob(root, name)
+    if reason:
+        return ['%s: %s' % (name, REASONS[reason] or 'not tracked')]
+    dataview = load_dataview()
+    try:
+        dataview.evaluate(root, name)
+    except dataview.Unsupported as error:
+        return ['%s: cannot be read outside Obsidian: %s' % (name, error)]
+    return []
+
+
 def index_problems(root, name, links, inside):
     """The Dataview rules for the index page `name`: a list of problems, empty when it is a generated view."""
     with open(os.path.join(root, name), encoding='utf-8-sig', errors='replace') as handle:
@@ -210,7 +243,7 @@ def index_problems(root, name, links, inside):
             item = re.sub(r'\s+AS\s+"[^"]*"\s*$', '', item.strip())
             if re.fullmatch(r'[A-Za-z_][\w-]*', item) and item not in keys:
                 problems.append('%s: field %s is in no front matter under %s' % (name, item, where))
-    return problems
+    return problems or rows_problems(root, name)
 
 
 REASONS = {'missing': None, 'unmerged': 'the entry is unmerged', 'irregular': 'not a regular tracked file'}
