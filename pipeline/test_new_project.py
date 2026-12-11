@@ -330,6 +330,33 @@ class OriginTest(Base):
                      "install_hooks.py", "--tip refs/remotes/origin/next"):
             self.assertIn(part, run.stdout)
 
+    def test_the_follow_up_commands_run_as_printed_bring_the_project_to_the_origin_state(self):
+        origin = self.make_origin()
+        lines = [line[2:] for line in self.make().stdout.splitlines() if line.startswith("  ")]
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            run = subprocess.run(["bash", "-c", line.replace("<URL>", origin)], capture_output=True, text=True, env=self.env)
+            self.assertEqual((run.returncode, line), (0, line), run.stderr)
+        self.assertEqual(self.refs(origin), self.refs(self.bare))
+        self.assertTrue(os.path.isfile(os.path.join(self.bare, ".factory", "source.toml")))
+        hooks = self.git("config", "core.hooksPath").strip()
+        self.assertEqual(sorted(os.listdir(hooks)), ["commit-msg", "pre-commit", "pre-push"])
+
+    def test_an_option_given_as_the_origin_with_an_equals_sign_is_refused(self):
+        for url in ("-x", "--upload-pack=touch x"):
+            with self.subTest(url=url):
+                root = os.path.join(self.root, "o%d" % len(url))
+                run = self.run_it("demo", "--root", root, "--origin=" + url)
+                self.assertEqual((run.returncode, os.path.exists(root)), (2, False))
+                self.assertIn("--origin must be", run.stderr)
+
+    def test_a_relative_origin_is_the_repository_it_names_from_where_the_script_is_run(self):
+        origin = self.make_origin()
+        run = subprocess.run(["bash", SCRIPT, "demo", "--root", self.root, "--origin", os.path.basename(origin)],
+                             capture_output=True, text=True, env=self.env, cwd=os.path.dirname(origin))
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual((self.refs(origin), self.git("config", "remote.origin.url").strip()), (self.refs(self.bare), origin))
+
     def test_a_remote_url_that_would_be_misread_is_refused_before_anything_is_made(self):
         for url in ("-x", "--upload-pack=x", 'a"b', "a'b", "a\nb", "a\\b", "", "a\x7fb"):
             with self.subTest(url=url):

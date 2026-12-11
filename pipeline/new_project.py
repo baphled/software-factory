@@ -66,7 +66,7 @@ def home_refusal(bare):
 def origin_refusal(url):
     """Why the origin cannot take main and next, or nothing: asked of git itself (read only)."""
     try:
-        run = subprocess.run(["git", "ls-remote", "--heads", url, "refs/heads/main", "refs/heads/next"],
+        run = subprocess.run(["git", "ls-remote", "--heads", "--", url, "refs/heads/main", "refs/heads/next"],
                              capture_output=True, text=True, timeout=120, env=dict(os.environ, **NO_PROMPT))
     except subprocess.TimeoutExpired:
         return "origin %s did not answer in 120 s" % url
@@ -187,6 +187,8 @@ def main(argv=None):
         parser.error("--origin must be a path or URL that does not start with '-' and holds no quote, backslash or "
                      "control character")
     if args.origin is not None:
+        if os.path.exists(os.path.expanduser(args.origin)):  # a local path: git would read it from the bare directory
+            args.origin = os.path.abspath(os.path.expanduser(args.origin))
         refused = home_refusal(bare)  # the profile judges its own home path (whitespace, ':'): ask it, do not copy it
         if refused:
             parser.error("--origin needs a root whose home path the profile accepts: " + refused)
@@ -236,8 +238,8 @@ def main(argv=None):
           "(fetch, then origin/next):")
     print("  git -C %s remote add origin <URL> && git -C %s push --atomic -u origin main next && git -C %s fetch origin"
           % ((shlex.quote(bare),) * 3))
-    print("  %s --project %s --profile-ref %s" % (shlex.quote(INSTALL), shlex.quote(bare), TIP))
-    print("  %s %s --tip %s" % (shlex.quote(INSTALL_HOOKS), shlex.quote(os.path.join(bare, "next")), TIP))
+    print("  bash %s --project %s --profile-ref %s" % (shlex.quote(INSTALL), shlex.quote(bare), TIP))
+    print("  python3 -I %s %s --tip %s" % (shlex.quote(INSTALL_HOOKS), shlex.quote(os.path.join(bare, "next")), TIP))
     return 0
 
 
