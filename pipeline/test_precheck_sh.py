@@ -14,7 +14,9 @@ first project's. Against the records of 7 December two things differ, both the r
 longer names the report's folder, and the linter, a `bash -c` gate, logs the bash wrapper's line before its own.
 """
 import unittest
+from unittest import mock
 
+import test_support
 from test_support import HarnessTest, record
 from test_ship_sh import LOOKUP
 
@@ -112,6 +114,29 @@ class PrecheckTest(HarnessTest):
 
     def test_one_failing_gate_is_named_and_the_rest_still_run(self):
         self.assertEqual(self.precheck(STUB_FAIL="make:check-test-contract").pin(), GATE_FAILS)
+
+    NOTE = ["== icm-architect skill (reported, not required)",
+            "not set: set icm.skill_dir and track <folder>/icm-architect/SKILL.md"]
+
+    def without_skill_dir(self):
+        """The fixture project's own profile with `icm.skill_dir` emptied, installed as the project's profile."""
+        original = test_support.fixture_text
+        with mock.patch.object(test_support, "fixture_text",
+                               lambda name: original(name).replace('skill_dir = ".agents/skills"', 'skill_dir = ""')):
+            self.h.use_profile()
+
+    def test_a_project_that_sets_no_skill_folder_is_told_and_the_exit_is_unchanged(self):
+        self.without_skill_dir()
+        run = self.precheck()
+        self.assertEqual((run.code, run.stdout.splitlines()[-2:]), (0, self.NOTE))
+
+    def test_the_note_is_added_after_a_failing_gate_and_the_exit_stays_1(self):
+        self.without_skill_dir()
+        run = self.precheck(STUB_FAIL="make:check-test-contract")
+        self.assertEqual((run.code, run.stdout.splitlines()[-2:]), (1, self.NOTE))
+
+    def test_a_project_that_sets_the_folder_gets_no_note(self):
+        self.assertNotIn("skill", self.precheck().stdout)
 
 
 if __name__ == "__main__":
