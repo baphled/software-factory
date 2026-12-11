@@ -368,3 +368,4 @@ argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/icm.py", "--base", "$FACTORY_
 phase = "ci"
 job = "pr-policy"
 blocking = true
+timeout = 120

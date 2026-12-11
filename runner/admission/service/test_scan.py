@@ -148,3 +148,4 @@ class DepsGateTest(unittest.TestCase):
         with mock.patch("runner.admission.reconcile.runner.gate") as built:
             Deps().gate("rules", values, "/policy", "/service/projects/x")
         self.assertEqual(built.call_args.args, ("rules", values, "/policy", os.path.join("/service/projects/x", "gate-cache")))
+        self.assertEqual(built.call_args.kwargs, {"fallback": "/nonexistent/readonly"})  # read-only: the hooks' folder

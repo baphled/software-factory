@@ -369,8 +369,8 @@ class IcmTest(unittest.TestCase):
         self.with_index(self.QUERY.replace('status,', 'status, revision,'))
         self.assertEqual(self.index_problem('revision'), (1, True, True))
 
-    def test_expressions_and_file_fields_are_not_checked(self):
-        self.with_index(self.QUERY.replace('owner AS "Who"', 'length(rows) AS "n", file.link'))
+    def test_file_fields_are_not_checked_against_front_matter(self):
+        self.with_index(self.QUERY.replace('owner AS "Who"', 'file.link, file.folder'))
         self.assertEqual(self.run_check().returncode, 0)
 
     def test_a_block_with_a_different_language_does_not_count(self):
@@ -1028,6 +1028,64 @@ class IcmTest(unittest.TestCase):
                 self.with_profile(icm)
                 self.assertEqual(self.unusable(self.run_check())[0::2], (1, ''))
 
+    # ---- an index must be readable as rows (dataview.py) ----------------------------------------
+
+    def index_lines(self, query):
+        self.with_index('# Index\n\n```dataview\n%s\n```\n' % query)
+        done = self.run_check()
+        return (done.returncode, json.loads(done.stdout)['index_problems'] if done.stdout.strip() else None, 'Traceback' in done.stderr)
+
+    def test_an_index_outside_the_evaluator_s_subset_fails_naming_the_clause(self):
+        for clause, query in (('GROUP BY', 'TABLE status\nFROM "stages"\nGROUP BY status'), ('FLATTEN', 'TABLE status\nFROM "stages"\nFLATTEN status'),
+                              ('WHERE length(status) = 2', 'TABLE status\nFROM "stages"\nWHERE length(status) = 2')):
+            with self.subTest(clause=clause):
+                self.assertEqual(self.index_lines(query), (1, ['INDEX.md: cannot be read outside Obsidian: %s' % clause], False))
+
+    def test_an_index_with_a_rule_problem_is_reported_once_not_twice(self):
+        got = self.index_lines('TABLE revision\nFROM "stages"')
+        self.assertEqual((got[0], len(got[1]), 'revision' in got[1][0]), (1, 1, True))
+
+    def test_an_index_page_that_is_unmerged_or_a_link_is_a_listed_problem_with_its_json_line(self):
+        for kind in ('link', 'unmerged'):
+            with self.subTest(kind=kind):
+                self.with_index()
+                self.git('add', '-A', '-f')
+                if kind == 'link':
+                    os.rename(os.path.join(self.root, 'INDEX.md'), os.path.join(self.root, 'REAL.md'))
+                    os.symlink('REAL.md', os.path.join(self.root, 'INDEX.md'))
+                    self.git('add', '-A', '-f')
+                else:
+                    blob = self.git('rev-parse', ':INDEX.md')
+                    self.git('update-index', '--force-remove', 'INDEX.md')
+                    subprocess.run(['git', 'update-index', '--index-info'], cwd=self.root, text=True, check=True,
+                                   input='100644 %s 2\tINDEX.md\n' % blob)
+                done = self.run_check(add=False)
+                self.assertEqual((done.returncode, 'INDEX.md' in ' '.join(json.loads(done.stdout)['index_problems']), 'Traceback' in done.stderr),
+                                 (1, True, False))
+                self.git('reset', '-q', '--hard')
+
+    def test_the_evaluator_is_not_loaded_without_indexes_and_a_missing_or_broken_one_is_exit_1(self):
+        self.with_index(icm=ICM)
+        gate = self.copy_gate()
+        script = os.path.join(gate, 'pipeline', 'checks', 'icm.py')
+        without = self.run_check(script=script)
+        self.with_index()
+        missing = self.run_check(script=script)
+        with open(os.path.join(gate, 'pipeline', 'checks', 'dataview.py'), 'w') as handle:
+            handle.write('raise RuntimeError("boom")\n')
+        broken = self.run_check(script=script)
+        self.assertEqual([(d.returncode, d.stdout == '', 'Traceback' in d.stderr) for d in (without, missing, broken)],
+                         [(0, False, False), (1, True, False), (1, True, False)])
+
+    def test_an_unclosed_quote_followed_by_fifty_thousand_escaped_quotes_is_read_in_linear_time(self):
+        started = time.monotonic()
+        got = self.index_lines('TABLE status AS "x' + '\\"' * 50000 + '\nFROM "stages"')
+        self.assertEqual((got[2], time.monotonic() - started < 10), (False, True))
+
+    def test_a_field_with_an_unclosed_label_is_now_checked(self):
+        got = self.index_lines('TABLE revision AS "label\nFROM "stages"')
+        self.assertEqual((got[0], any('revision' in line for line in got[1] or [])), (1, True))
+
 
 class FactoryAdoptionTest(unittest.TestCase):
     """The factory's own tree, with its own factory.toml [icm] table and gate, is the model project."""
@@ -1049,6 +1107,10 @@ class FactoryAdoptionTest(unittest.TestCase):
     def test_the_entry_is_capped_at_sixty_lines_and_the_other_agents_files_point_at_it(self):
         table = self.values['icm']
         self.assertEqual((table['entry_max_lines'], list(table['pointers'])), (60, ['CLAUDE.md', 'GEMINI.md']))
+
+    def test_the_icm_gate_lists_the_evaluator_as_trusted_and_has_a_timeout(self):
+        gate = {gate['name']: gate for gate in self.values['gates']}['icm']
+        self.assertEqual(('pipeline/checks/dataview.py' in gate['trusted'], gate['timeout']), (True, 120))
 
     def test_the_factorys_own_entry_and_pointers_pass_their_rules(self):
         self.assertEqual(self.icm.check(FACTORY, self.values['icm'])['entry_problems'], [])
@@ -1081,7 +1143,7 @@ class FactoryAdoptionTest(unittest.TestCase):
         self.assertEqual((gate['phase'], gate['blocking'], list(gate['argv']), list(gate['trusted']), gate['trusted_from']), (
             'precheck', False, ['python3', '-I', 'pipeline/checks/icm.py', '--base', '$FACTORY_BASE_SHA',
                                 '--worktree', '$FACTORY_CANDIDATE'],
-            ['pipeline/checks/icm.py', 'pipeline/profile.py', '_tools/links.py'], 'base'))
+            ['pipeline/checks/icm.py', 'pipeline/checks/dataview.py', 'pipeline/profile.py', '_tools/links.py'], 'base'))
 
 
 if __name__ == '__main__':

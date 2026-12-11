@@ -127,6 +127,7 @@ class World:
     cache: object
     now: object
     transport: object = None
+    fallback: object = None  # a second cache folder, read and never written (the hooks' folder, for the publisher)
 
 
 def cache_folder(values, home, environ):
@@ -144,14 +145,17 @@ def cache_folder(values, home, environ):
 
 
 def _cached(world):
-    """The bytes cached for this checkpoint and candidate, or None; an unreadable file is as good as absent."""
-    if not world.cache:
-        return None
-    try:
-        with open(os.path.join(world.cache, world.checkpoint + "-" + world.candidate + ".json"), "rb") as handle:
-            return handle.read(MAX_BYTES + 1)
-    except OSError:
-        return None
+    """The bytes cached for this checkpoint and candidate in the own cache, else in the read-only fallback, or None; an
+    unreadable file is as good as absent."""
+    for folder in (world.cache, world.fallback):
+        if not folder:
+            continue
+        try:
+            with open(os.path.join(folder, world.checkpoint + "-" + world.candidate + ".json"), "rb") as handle:
+                return handle.read(MAX_BYTES + 1)
+        except OSError:
+            continue
+    return None
 
 
 def _remember(world, record):

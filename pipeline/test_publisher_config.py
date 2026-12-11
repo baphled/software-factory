@@ -46,6 +46,11 @@ class Config(unittest.TestCase):
         self.assertEqual(found, dict(OLD, app_id=5, installation_id=99, bot_login='the-app[bot]',
                                      private_key_file=os.path.join(self.service, 'keys', 'app.pem')))
 
+    def test_an_old_hook_cache_is_carried_over(self):
+        self.write_old(dict(OLD, gate_cache='/home/u/.cache/hooks'))
+        self.run_main()
+        self.assertEqual(json.loads(self.read('projects', 'p', 'config.json'))['gate_cache'], '/home/u/.cache/hooks')
+
     def test_the_key_is_copied_and_every_file_is_owner_only(self):
         self.run_main()
         self.assertEqual(self.read('keys', 'app.pem'), 'PEM')

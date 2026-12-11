@@ -61,6 +61,8 @@ def read_old(old_path, slug):
         sys.exit("the old config is for another repository")
     config = {name: old[name] for name in COPIED}
     config.update({name: old[name] for name in DROPBOX if name in old})
+    if old.get("gate_cache"):
+        config["gate_cache"] = old["gate_cache"]  # the hooks' cache, bound read-only into the unit (optional)
     if len([name for name in DROPBOX if name in config]) != 1:
         sys.exit("the old config must hold exactly one of " + " or ".join(DROPBOX))
     return config

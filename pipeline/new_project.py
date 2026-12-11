@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""new_project.py NAME [--root DIR] [--owner OWNER] [--stack a,b] [--public|--private] [--dry-run]: make a project
-the factory's way, offline (no gh, no network: the remote is a later step).
+"""new_project.py NAME [--root DIR] [--owner OWNER] [--stack a,b] [--origin URL] [--public|--private] [--dry-run]: make
+a project the factory's way. Offline unless --origin names a remote (no gh, ever).
 
 Makes `<root>/NAME.git`, a bare repository with `main` (released) and `next` (integration), one initial commit each,
 and a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core files of `templates/project/` go into
@@ -9,6 +9,19 @@ out for the project. A stack (`--stack`) must have `templates/stacks/<id>/pack.t
 none is applied yet. `--public` and `--private` are read for that later step. `--root` defaults to ~/Projects and
 `--owner` to the user name. Never overwrites: an existing target is refused (exit 1, nothing written), and a failure
 part way removes only what this run made. Exit 2: bad arguments, an unknown stack, or values whose factory.toml `profile.py check` refuses (nothing is made).
+
+`--origin URL` (a path or URL of an empty repository, or one without `main` and `next`) goes on after the scaffold
+commit: remote `origin` = URL, `main` and `next` pushed (one atomic push, never forced) with upstreams set, a fetch so
+refs/remotes/origin/next exists. The existing scripts do their own work as subprocesses: `install.sh --project <bare>
+--profile-ref refs/remotes/origin/next` makes the runtime home (before the push: it needs no ref, so its refusal leaves
+the origin untouched) and `install_hooks.py <next worktree> --tip refs/remotes/origin/next` the hooks (last: the
+pre-push hook it writes fetches origin's next, which exists only after the push). The generated entry files then say to fetch and start from origin/next. Refused
+before anything is made: a URL that is empty, starts with `-` or holds a quote, backslash or control character (exit 2); a
+root whose home `profile.py` refuses, e.g. one with whitespace or `:` (exit 2); an origin that cannot be reached or
+already has `main` or `next` (exit 1). A failure after that removes the local repository (exit 1); if the push had
+happened, the message names the command that removes those two branches from the origin: this script never does.
+Without `--origin`, the closing output lists the commands to run once a remote exists. `install.sh` refuses to run from
+a linked worktree (set PIPELINE_DIR for a test run).
 """
 import argparse
 import getpass
@@ -28,6 +41,11 @@ RENAMED = {"gitignore": ".gitignore", "editorconfig": ".editorconfig"}
 NAME = re.compile(r"[a-z][a-z0-9-]*")  # a letter first: the profile makes variable names of it
 OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")  # what the profile takes as a slug's owner
 STACK = re.compile(r"[a-z0-9][a-z0-9-]*")
+INSTALL = os.path.join(HERE, "install.sh")
+INSTALL_HOOKS = os.path.join(HERE, "install_hooks.py")
+TIP = "refs/remotes/origin/next"
+BAD_URL = re.compile(r'["\'\\\x00-\x1f\x7f]')  # becomes an argument only, but is echoed back: keep it plain
+NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
 IDENTITY = {"GIT_AUTHOR_NAME": "software-factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
             "GIT_COMMITTER_NAME": "software-factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
 
@@ -36,6 +54,28 @@ def git(*args, cwd=None, env=None, stdin=None):
     """Run git and return its stdout; a failure raises."""
     return subprocess.run(["git", *args], cwd=cwd, env=env, input=stdin, capture_output=True, text=True,
                           check=True).stdout.strip()
+
+
+def home_refusal(bare):
+    """What `profile.py home` says about the home this project would have, or nothing when it accepts the path."""
+    run = subprocess.run([sys.executable, "-I", os.path.join(HERE, "profile.py"), "home", "--home",
+                          os.path.join(bare, ".factory")], capture_output=True, text=True)
+    return "" if run.returncode == 0 else (run.stderr.strip() or "exit %d" % run.returncode)
+
+
+def origin_refusal(url):
+    """Why the origin cannot take main and next, or nothing: asked of git itself (read only)."""
+    try:
+        run = subprocess.run(["git", "ls-remote", "--heads", "--", url, "refs/heads/main", "refs/heads/next"],
+                             capture_output=True, text=True, timeout=120, env=dict(os.environ, **NO_PROMPT))
+    except subprocess.TimeoutExpired:
+        return "origin %s did not answer in 120 s" % url
+    if run.returncode:
+        return "cannot reach origin %s: %s" % (url, run.stderr.strip())
+    if run.stdout.strip():
+        return "origin %s already has %s; it is never touched" % (
+            url, " and ".join(sorted(line.split("refs/heads/")[1] for line in run.stdout.splitlines())))
+    return ""
 
 
 def fill(text, values):
@@ -82,6 +122,23 @@ def core_files(values, bare):
     return files
 
 
+def run_script(*argv):
+    subprocess.run(argv, capture_output=True, text=True, check=True)
+
+
+def publish(bare, url, done):
+    """Add the origin, make the home with install.sh (it needs no remote ref, so a refusal leaves the origin
+    untouched), push main and next (one atomic push, upstreams set), fetch, and install the hooks last: the pre-push
+    hook fetches the tip's branch, which the origin has only after the push. `done` gets "pushed" once it holds them."""
+    env = dict(os.environ, **NO_PROMPT)
+    git("remote", "add", "origin", url, cwd=bare)
+    run_script("bash", INSTALL, "--project", bare, "--profile-ref", TIP)
+    git("push", "-q", "--atomic", "-u", "origin", "main", "next", cwd=bare, env=env)
+    done.append("pushed")
+    git("fetch", "-q", "origin", cwd=bare, env=env)
+    run_script(sys.executable, INSTALL_HOOKS, os.path.join(bare, "next"), "--tip", TIP)
+
+
 def build(bare, files):
     git("init", "--bare", "-q", "-b", "main", bare)
     env = dict(os.environ)
@@ -108,6 +165,7 @@ def main(argv=None):
     parser.add_argument("name", metavar="NAME", help="lower-case letters, digits and hyphens")
     parser.add_argument("--root", default="~/Projects", help="the folder that holds NAME.git")
     parser.add_argument("--owner", default=None, help="the forge account and the licence holder")
+    parser.add_argument("--origin", default=None, metavar="URL", help="push main and next here; make the home and hooks")
     parser.add_argument("--stack", default="", help="comma-separated stack packs")
     visibility = parser.add_mutually_exclusive_group()
     visibility.add_argument("--public", action="store_true")
@@ -125,7 +183,18 @@ def main(argv=None):
     bare = os.path.join(os.path.abspath(os.path.expanduser(args.root)), args.name + ".git")
     if re.search(r'["\\\x00-\x1f]', bare):
         parser.error("--root must hold no quote, backslash or control character: it is written into factory.toml")
-    values = {"name": args.name, "owner": owner, "slug": owner + "/" + args.name}
+    if args.origin is not None and (not args.origin or args.origin.startswith("-") or BAD_URL.search(args.origin)):
+        parser.error("--origin must be a path or URL that does not start with '-' and holds no quote, backslash or "
+                     "control character")
+    if args.origin is not None:
+        if os.path.exists(os.path.expanduser(args.origin)):  # a local path: git would read it from the bare directory
+            args.origin = os.path.abspath(os.path.expanduser(args.origin))
+        refused = home_refusal(bare)  # the profile judges its own home path (whitespace, ':'): ask it, do not copy it
+        if refused:
+            parser.error("--origin needs a root whose home path the profile accepts: " + refused)
+    values = {"name": args.name, "owner": owner, "slug": owner + "/" + args.name,
+              "base": "origin/next" if args.origin else "next",
+              "fetch": "git -C <bare> fetch origin && " if args.origin else ""}
     if os.path.lexists(bare):
         print("new-project: %s exists; nothing written" % bare, file=sys.stderr)
         return 1
@@ -135,16 +204,42 @@ def main(argv=None):
         parser.error("the factory.toml these values give is refused by the profile: " + refused)
     if args.dry_run:
         print("would make %s with worktrees main and next; files in next: %s" % (bare, ", ".join(files)))
+        if args.origin:
+            print("then push main and next to %s, make the home and install the hooks" % shlex.quote(args.origin))
         return 0
+    if args.origin:
+        refused = origin_refusal(args.origin)
+        if refused:
+            print("new-project: %s; nothing written" % refused, file=sys.stderr)
+            return 1
+    done = []
     try:
         os.makedirs(os.path.dirname(bare), exist_ok=True)
         build(bare, files)
-    except (OSError, subprocess.CalledProcessError) as error:
+        if args.origin:
+            publish(bare, args.origin, done)
+    except (OSError, subprocess.SubprocessError) as error:
         shutil.rmtree(bare, ignore_errors=True)  # only what this run made: the target did not exist
         print("new-project: failed (%s); nothing is left at %s" % (getattr(error, "stderr", None) or error, bare), file=sys.stderr)
+        if done:
+            print("new-project: main and next were already pushed to %s; this script never force-pushes or deletes "
+                  "there: if you do not want them, run: git push %s --delete main next"
+                  % (shlex.quote(args.origin), shlex.quote(args.origin)), file=sys.stderr)
         return 1
     print("made %s (main, next); worktrees %s and %s" % (bare, os.path.join(bare, "main"), os.path.join(bare, "next")))
-    print("next: work in a worktree off next: git -C %s worktree add -b feat/<slug> wt-<slug> next" % shlex.quote(bare))
+    if args.origin:
+        print("home %s and the hooks are in place; origin %s has main and next" % (
+            os.path.join(bare, ".factory"), shlex.quote(args.origin)))
+        print("next: work in a worktree off origin/next: git -C %s fetch origin && git -C %s worktree add -b "
+              "<type>/<slug> wt-<slug> origin/next" % (shlex.quote(bare), shlex.quote(bare)))
+        return 0
+    print("next: work in a worktree off next: git -C %s worktree add -b <type>/<slug> wt-<slug> next" % shlex.quote(bare))
+    print("once a remote exists, run (install.sh from the live checkout), then say so in AGENTS.md and CONTRIBUTING.md "
+          "(fetch, then origin/next):")
+    print("  git -C %s remote add origin <URL> && git -C %s push --atomic -u origin main next && git -C %s fetch origin"
+          % ((shlex.quote(bare),) * 3))
+    print("  bash %s --project %s --profile-ref %s" % (shlex.quote(INSTALL), shlex.quote(bare), TIP))
+    print("  python3 -I %s %s --tip %s" % (shlex.quote(INSTALL_HOOKS), shlex.quote(os.path.join(bare, "next")), TIP))
     return 0
 
 

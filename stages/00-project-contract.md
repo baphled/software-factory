@@ -162,7 +162,8 @@ so a change under review cannot loosen the rules that judge it. Each check's hea
 | `pipeline/checks/pr_body.py` | a pull request body (`--file`): every `## ` heading of `--template` (default What, Why, How it is checked, Not in this change) in order, each with text outside HTML comments; `open-pr.sh` runs it before opening a PR | none (this repository's `.github/pull_request_template.md` is the template) |
 | `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
 | `pipeline/checks/size_budget.py` | adds the added lines of `--base`..`--head` (deleted lines are free; a rename counts as its additions) and compares them with the profile's own budget, read from the base commit; a path matching `checks.size_moved_tests` is not counted, a new test is; no budget, a binary file or a base that is no ancestor is exit 1; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/size_budget.py --base $FACTORY_BASE_SHA --head HEAD` | `checks.size_budget`, `checks.size_moved_tests` |
-| `pipeline/checks/icm.py` | the documentation tree of `--worktree`'s index, with the `icm` rules read at `--base`: links, `@` imports and `Inputs` paths resolve to tracked files inside the root; the entry is tracked; each stage page holds every heading outside fences and is reachable from the entry; the icm-architect skill is tracked under `icm.skill_dir` (a copy, a vendored folder or a subtree; a submodule is not a file and fails; the factory carries and fetches nothing, and reads neither content nor version); the entry is within `icm.entry_max_lines` and each `icm.pointers` file is one line naming it; each `icm.title_globs` page starts with a heading and each stage page holds every `icm.stage_lines` prefix; each stage step is within `icm.step_max_bytes`; each `icm.numbered` name starts with digits and each `icm.check_globs` file with `pass` or `fail: <why>`; each `icm.indexes` page is a Dataview query, not a hand-kept table; no or partial `icm` table, an unmatched glob or a bad base is exit 1 (no JSON), a bad `--worktree` or missing `_tools/links.py` is exit 2; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/icm.py --base $FACTORY_BASE_SHA --worktree .` | `icm.entry`, `icm.stage_globs`, `icm.headings` |
+| `pipeline/checks/icm.py` | the documentation tree of `--worktree`'s index, with the `icm` rules read at `--base`: links, `@` imports and `Inputs` paths resolve to tracked files inside the root; the entry is tracked; each stage page holds every heading outside fences and is reachable from the entry; the icm-architect skill is tracked under `icm.skill_dir` (a copy, a vendored folder or a subtree; a submodule is not a file and fails; the factory carries and fetches nothing, and reads neither content nor version); the entry is within `icm.entry_max_lines` and each `icm.pointers` file is one line naming it; each `icm.title_globs` page starts with a heading and each stage page holds every `icm.stage_lines` prefix; each stage step is within `icm.step_max_bytes`; each `icm.numbered` name starts with digits and each `icm.check_globs` file with `pass` or `fail: <why>`; each `icm.indexes` page is a Dataview query, not a hand-kept table, that `pipeline/checks/dataview.py` can read as rows (list it under `trusted`, or the check is exit 1); no or partial `icm` table, an unmatched glob or a bad base is exit 1 (no JSON), a bad `--worktree` or missing `_tools/links.py` is exit 2; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/icm.py --base $FACTORY_BASE_SHA --worktree .` | `icm.entry`, `icm.stage_globs`, `icm.headings` |
+| `pipeline/checks/dataview.py` | `--worktree DIR --file PAGE [--format json\|md]`: the rows of each ` ```dataview ` block of the tracked PAGE, evaluated from the tracked pages (a subset: TABLE or LIST, one `FROM "folder"`, `WHERE` with `=`, `!=` and bare fields, `SORT`, `LIMIT`); a clause outside the subset is exit 1 naming it; for an agent or a script that reads an index outside Obsidian | none (the caller names the page) |
 | `pipeline/checks/scan_compare.py` | two scanner reports of the same scan, the base's and the head's (gosec JSON, with an optional SARIF run as a cross-check): a finding the head has beyond the base's count is new; none is waived | the project's scanner argv (below) |
 | `pipeline/checks/metadata.py` | no run record in a blob (`--changed --base B`, `--staged`, `--tree-root`), one neutral reference per commit message (`--message-file`); also `--receipt`, `--external-record`, `--prepare-message` | `evidence.ref_prefix`, `evidence.attempts` (`$FACTORY_EVIDENCE_REF_PREFIX`, `$FACTORY_EVIDENCE_ATTEMPTS`); `records.project_metadata_type` and `evidence.required_reads` for the record modes |
 
@@ -229,8 +230,8 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
 
 ### Making a new project
 
-`pipeline/new-project.sh NAME [--root DIR] [--owner OWNER] [--stack a,b] [--public|--private] [--dry-run]` builds a
-project that meets this contract from the start, offline (no `gh`, no network; the remote is a later step). It makes
+`pipeline/new-project.sh NAME [--root DIR] [--owner OWNER] [--stack a,b] [--origin URL] [--public|--private] [--dry-run]`
+builds a project that meets this contract from the start, offline unless `--origin` names a remote (never `gh`). It makes
 the bare repository `<root>/NAME.git` with `main` (released) and `next` (integration), one initial commit each, and
 a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core set of `templates/project/` is committed on
 `next`: `AGENTS.md` (every agent makes a worktree first and never works in the bare directory or on `main` or
@@ -238,7 +239,23 @@ a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core set of
 `LICENSE` (MIT, `{owner}`), `Makefile`, and `factory.toml` made from `profile.py template` for the project.
 `{name}`, `{owner}` and `{slug}` are filled in. It refuses a NAME that is not `[a-z0-9-]+`, an existing target (exit 1,
 nothing written) and a stack with no `templates/stacks/<id>/pack.toml` (exit 2); it never overwrites, and a failure
-part way removes only what the run made. Hooks, the runtime home, stack packs, CI and the remote are later steps.
+part way removes only what the run made. Stack packs, CI, the forge repository and branch protection are later steps.
+
+`--origin URL` (an empty repository, or one without `main` and `next`) makes the project complete. After the scaffold
+commit it adds remote `origin`, runs `install.sh --project <bare> --profile-ref refs/remotes/origin/next` (the runtime
+home; it needs no ref to exist, so a refusal leaves the origin untouched), pushes `main` and `next` in one atomic push
+(never forced) with upstreams, fetches, and last runs `install_hooks.py <next worktree> --tip refs/remotes/origin/next`
+(the hooks). The hooks are last because they need the ref: each resolves `refs/remotes/origin/next` whenever git runs
+it ("does not resolve: fetch it" otherwise) and the pre-push one fetches origin's `next`, which exists only after
+the push. The generated entry files then
+give `git -C <bare> fetch origin && git -C <bare> worktree add -b <type>/<slug> wt-<slug> origin/next`: every branch
+starts from the fetched `origin/next`, never from `main`, which only receives the release merge. Refused before
+anything is made: a URL that is empty, starts with `-` or holds a quote, backslash or control character; a `--root` whose
+home `profile.py` refuses (whitespace or `:`); an origin that cannot be reached or already has `main` or `next`. A later
+failure removes the local project (exit 1) and, if the push had happened, names the command that removes the two branches
+from the origin; the script never deletes there. `install.sh` must run from the live checkout (it refuses a linked
+worktree). Without `--origin` the project keeps `next` in its entry files and the closing output lists the commands
+to run once a remote exists.
 
 ### Trusted gates
 
