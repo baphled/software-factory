@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""dataview.py: the rows of a Dataview query, read from the tracked pages of a worktree, outside Obsidian.
+
+  dataview.py --worktree DIR --file PAGE
+
+For each top-level ```dataview block of the tracked PAGE (the reader of `icm.py`) it prints one JSON line
+`[{"columns": [...], "rows": [[...]]}]` of what the query selects. Pages and PAGE come from the index of DIR, never the
+folder; nothing is written. Standard library and `git`; the helpers come from `icm.py`.
+
+The subset, and nothing else: `TABLE [WITHOUT ID] field [AS "label"], ...` or `LIST [field]`; `FROM "folder"` (tracked
+.md files under it, outside dot-folders and the link walk's skipped folders; `"."` or `""` is the repository); `WHERE`
+terms `field = literal`, `field != literal`, `field`, `!field` joined by AND and OR (AND binds tighter; no parentheses);
+`SORT field [ASC|DESC], ...`; `LIMIT n`; WHERE, SORT and LIMIT run in the order written. A literal is a quoted string, an
+unsigned number of at most 30 digits, true, false or null. A field is a front-matter key or `file.name`, `file.path`,
+`file.folder`, `file.link`. Anything else (GROUP BY, FLATTEN, TASK, CALENDAR, FROM #tag, two folders, a function, another
+operator, a signed number, a duplicate clause, LIST WITHOUT ID, a key named like a keyword) is exit 1 naming the clause.
+
+Front matter is read without a YAML library: `key: value` lines at column 0 (a scalar with quotes, escapes and a trailing
+` # comment`; an inline or block list); a nested map, flow map or multi-line scalar is null. Numbers and booleans compare
+as such, the rest as text; a missing field is null; a bare field is true unless null, false, 0, "" or [].
+
+This is our reading of the subset, not Dataview's code. Our choices, not observed Dataview behaviour: `!=` negates `=`;
+null sorts last ascending and first descending; text sorts by code point; rows without SORT, and ties, keep path order;
+`file.link` is the path; `file.folder` of a root file is ""; a TABLE without WITHOUT ID starts with a File column. For
+Dataview's exact rendering, use Obsidian.
+
+Exits: 0 rows printed; 1 PAGE not a tracked regular file or without a block, a clause outside the subset, a FROM folder
+that leaves the root or holds no tracked page, an unreadable object or a failed git call (reason on stderr, stdout empty,
+never a Traceback; a page unmerged in the index is skipped as a row source); 2 usage, DIR not a worktree's top level,
+`git`, `icm.py` or `_tools/links.py` missing. DIR is checked before PAGE.
+"""
+import argparse
+import json
+import os
+import posixpath
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script's folder off sys.path
+try:
+    import icm
+except ImportError as error:
+    print('dataview cannot start: icm.py (and the loader it imports) must sit beside this file: %s' % error, file=sys.stderr)
+    sys.exit(2)
+
+KEYWORD = re.compile(r'(?<![\w.-])(TABLE|LIST|FROM|WHERE|SORT|LIMIT)(?![\w-])', re.I)  # not a dashed or dotted field
+FIELD = re.compile(r'[A-Za-z_][A-Za-z0-9_-]*|file\.(?:name|path|folder|link)')
+LITERAL = r'"(?:[^"\\]|\\.)*"|[0-9]{1,30}(?:\.[0-9]{1,30})?|true|false|null'
+TERM = re.compile(r'(?:(!)?(%s)|(%s)\s*(!=|=)\s*(%s))' % (FIELD.pattern, FIELD.pattern, LITERAL))
+KEY_LINE = re.compile(r'([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)')
+NUMBER = re.compile(r'-?[0-9]{1,30}(?:\.[0-9]{1,30})?')  # longer digit runs are text: no int limit, no infinity
+
+
+class Unsupported(Exception):
+    """A clause outside the subset: exit 1."""
+
+
+def blank(text):
+    """`text` with each quoted string made of underscores of the same length, so offsets still index the original."""
+    return icm.QUOTED.sub(lambda match: '"' + '_' * (len(match.group(0)) - 2) + '"', text)
+
+
+def split_on(text, masked, pattern):
+    """The slices of `text` between the matches of `pattern` found in `masked` (same offsets)."""
+    cuts = [(match.start(), match.end()) for match in re.finditer(pattern, masked, re.I)]
+    return [text[start:end] for start, end in zip([0] + [end for _start, end in cuts], [start for start, _end in cuts] + [len(text)])]
+
+
+def unquote(text):
+    return re.sub(r'\\(.)', r'\1', text[1:-1])
+
+
+def literal(text):
+    if text.startswith('"'):
+        return unquote(text)
+    return {'true': True, 'false': False, 'null': None}.get(text, scalar(text))
+
+
+def parse(block):
+    """The query as {'kind', 'id', 'fields', 'folder', 'terms', 'sort', 'limit'}; Unsupported for anything else."""
+    block = re.sub(r'("(?:[^"\\\n]|\\.)*")|\s+', lambda match: match.group(1) or ' ', block)  # one space per run, quotes kept
+    masked = blank(block)
+    if re.search(r'\b(GROUP\s+BY|FLATTEN)\b', masked, re.I):
+        raise Unsupported(re.search(r'\b(GROUP\s+BY|FLATTEN)\b', masked, re.I).group(1).upper())
+    marks = list(KEYWORD.finditer(masked))
+    head = block[:marks[0].start()].strip() if marks else block.strip()
+    if head or not marks:
+        raise Unsupported((head or block.strip()).split()[0] if (head or block.strip()) else 'an empty query')
+    clauses = {}
+    for number, mark in enumerate(marks):
+        end = marks[number + 1].start() if number + 1 < len(marks) else len(block)
+        name = mark.group(1).upper()
+        name = 'SELECT' if name in ('TABLE', 'LIST') else name
+        if name in clauses:
+            raise Unsupported('a second %s clause' % mark.group(1).upper())
+        clauses[name] = (mark.group(1).upper(), block[mark.end():end], masked[mark.end():end])
+    if 'SELECT' not in clauses or 'FROM' not in clauses:
+        raise Unsupported('a query without %s' % ('TABLE or LIST' if 'SELECT' not in clauses else 'FROM "folder"'))
+    kind, text, mask = clauses['SELECT']
+    without_id = re.match(r'\s*WITHOUT\s+ID\b', mask, re.I)
+    if without_id and kind == 'LIST':
+        raise Unsupported('LIST WITHOUT ID')
+    fields = []
+    body, body_mask = text[without_id.end():] if without_id else text, mask[without_id.end():] if without_id else mask
+    for item in split_on(body, body_mask, ',') if body.strip() else []:
+        found = re.fullmatch(r'\s*(\S+)(?:\s+AS\s+("(?:[^"\\]|\\.)*"))?\s*', item, re.I)
+        if not found or not FIELD.fullmatch(found.group(1)):
+            raise Unsupported('field %s' % item.strip())
+        fields.append((found.group(1), unquote(found.group(2)) if found.group(2) else found.group(1)))
+    if kind == 'LIST' and len(fields) > 1:
+        raise Unsupported('LIST with more than one field')
+    folder = re.fullmatch(r'\s*"([^"\n]*)"\s*', clauses['FROM'][1])
+    if not folder:
+        raise Unsupported('FROM%s' % clauses['FROM'][1].rstrip())
+    terms = []
+    if 'WHERE' in clauses:
+        for group in split_on(clauses['WHERE'][1], clauses['WHERE'][2], r'(?<!\S)OR(?!\S)'):
+            row = []
+            for text_term in split_on(group, blank(group), r'(?<!\S)AND(?!\S)'):
+                found = TERM.fullmatch(text_term.strip())
+                if not found:
+                    raise Unsupported('WHERE %s' % text_term.strip())
+                row.append(('truthy' if not found.group(1) else 'not', found.group(2), None) if found.group(2) else
+                           ('eq' if found.group(4) == '=' else 'ne', found.group(3), literal(found.group(5))))
+            terms.append(row)
+    sort = []
+    if 'SORT' in clauses:
+        for item in split_on(clauses['SORT'][1], clauses['SORT'][2], ','):
+            found = re.fullmatch(r'\s*(%s)(?:\s+(ASC|DESC))?\s*' % FIELD.pattern, item, re.I)
+            if not found:
+                raise Unsupported('SORT %s' % item.strip())
+            sort.append((found.group(1), (found.group(2) or 'ASC').upper() == 'DESC'))
+    limit = None
+    if 'LIMIT' in clauses:
+        if not re.fullmatch(r'\s*[0-9]{1,18}\s*', clauses['LIMIT'][1]):
+            raise Unsupported('LIMIT%s' % clauses['LIMIT'][1].rstrip())
+        limit = int(clauses['LIMIT'][1])
+    ops = [mark.group(1).upper() for mark in marks if mark.group(1).upper() in ('WHERE', 'SORT', 'LIMIT')]
+    return {'kind': kind, 'id': not without_id, 'fields': fields, 'folder': folder.group(1), 'terms': terms, 'sort': sort,
+            'limit': limit, 'ops': ops}
+
+
+def outside_quotes(text):
+    """The indexes of `text` that are not inside a single- or double-quoted string."""
+    quote = None
+    for index, char in enumerate(text):
+        if quote:
+            quote = None if char == quote and text[index - 1] != '\\' else quote
+        elif char in ('"', "'"):
+            quote = char
+        else:
+            yield index
+
+
+def cut_comment(text):
+    """`text` without a trailing ` # comment` (a `#` at the start or after a space, outside quotes)."""
+    cut = next((i for i in outside_quotes(text) if text[i] == '#' and (i == 0 or text[i - 1] in ' \t')), len(text))
+    return text[:cut].rstrip()
+
+
+def split_top(text):
+    """`text` split on commas outside quotes."""
+    commas = [i for i in outside_quotes(text) if text[i] == ',']
+    return [text[start + 1:end] for start, end in zip([-1] + commas, commas + [len(text)])]
+
+
+def scalar(text):
+    """One YAML scalar: a quoted string (with its escapes), null, a boolean, a number, or text."""
+    text = cut_comment(text.strip())
+    if text[:1] == '"' and len(text) > 1 and text.endswith('"'):
+        return re.sub(r'\\(.)', lambda m: {'n': '\n', 't': '\t'}.get(m.group(1), m.group(1)), text[1:-1])
+    if text[:1] == "'" and len(text) > 1 and text.endswith("'"):
+        return text[1:-1].replace("''", "'")
+    if text in ('null', '~', ''):
+        return None
+    if text in ('true', 'false'):
+        return text == 'true'
+    if NUMBER.fullmatch(text):
+        return float(text) if '.' in text else int(text)
+    return text
+
+
+def front(text, links):
+    """{key: value} of the front matter of `text`: scalars, inline and block lists; anything nested is null."""
+    lines, out, index = links.front_matter(text)[0].split('\n'), {}, 0
+    while index < len(lines):
+        found = KEY_LINE.fullmatch(lines[index].rstrip('\r'))
+        index += 1
+        if not found:
+            continue
+        key, value = found.group(1), cut_comment(found.group(2).strip())
+        if value and not re.fullmatch(r'[|>][+-]?[0-9]?', value) and value[0] != '{':
+            out[key] = [scalar(part) for part in split_top(value[1:-1]) if part.strip()] if value[0] == '[' and value[-1] == ']' \
+                else scalar(value)
+            continue
+        items, nested = [], bool(value)
+        while index < len(lines) and (lines[index][:1] in (' ', '\t', '-', '#') or not lines[index].strip()):
+            line = lines[index].strip()
+            if line.startswith('- ') or line == '-':
+                items.append(scalar(line[1:]))
+            elif line and line[0] != '#':
+                nested = True
+            index += 1
+        out[key] = items if items and not nested else None
+    return out
+
+
+def read_blobs(root, ids):
+    """{object id: bytes} for the ids, from one `git cat-file --batch`; Cannot when one cannot be read."""
+    ids = sorted(set(ids))
+    done = icm.git(root, 'cat-file', '--batch', input=('\n'.join(ids) + '\n').encode())
+    if done.returncode:
+        raise icm.Cannot('git cat-file failed: %s' % icm.profile.last_line(done.stderr))
+    out, at = {}, 0
+    for oid in ids:
+        end = done.stdout.find(b'\n', at)
+        header = done.stdout[at:end].split()
+        if end < 0 or len(header) != 3 or header[1] != b'blob':
+            raise icm.Cannot('git cat-file could not read an object')
+        out[oid] = done.stdout[end + 1:end + 1 + int(header[2])]
+        at = end + 2 + int(header[2])
+    return out
+
+
+def value_of(page, data, field):
+    if field.startswith('file.'):
+        return {'name': posixpath.basename(page)[:-3], 'path': page, 'folder': posixpath.dirname(page), 'link': page}[field[5:]]
+    return data.get(field)
+
+
+def same(left, right):
+    number = (int, float)
+    if isinstance(left, number) and isinstance(right, number) and not isinstance(left, bool) and not isinstance(right, bool):
+        return left == right
+    return type(left) is type(right) and left == right
+
+
+def truthy(value):
+    return not (value is None or value is False or value == '' or value == [] or (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0))
+
+
+def holds(term, page, data):
+    kind, field, wanted = term
+    value = value_of(page, data, field)
+    return {'truthy': truthy(value), 'not': not truthy(value), 'eq': same(value, wanted), 'ne': not same(value, wanted)}[kind]
+
+
+def order(value):
+    if value is None:
+        return (9, 0)
+    if isinstance(value, bool):
+        return (1, int(value))
+    if isinstance(value, (int, float)):
+        return (0, value)
+    return (3, tuple(str(item) for item in value)) if isinstance(value, list) else (2, value)
+
+
+def rows_of(query, pages, links):
+    """[(page, data)] -> {'columns', 'rows'} for the parsed `query`; WHERE, SORT and LIMIT run in the order written."""
+    chosen = list(pages)
+    for op in query['ops']:
+        if op == 'WHERE':
+            chosen = [(page, data) for page, data in chosen if any(
+                all(holds(term, page, data) for term in group) for group in query['terms'])]
+        elif op == 'SORT':
+            for field, descending in reversed(query['sort']):
+                chosen.sort(key=lambda pair: order(value_of(pair[0], pair[1], field)), reverse=descending)
+        else:
+            chosen = chosen[:query['limit']]
+    fields, with_id = query['fields'], query['id'] and query['kind'] == 'TABLE'
+    if query['kind'] == 'LIST':
+        return {'columns': [fields[0][1]] if fields else ['File'],
+                'rows': [[value_of(page, data, fields[0][0]) if fields else page] for page, data in chosen]}
+    return {'columns': (['File'] if with_id else []) + [label for _field, label in fields],
+            'rows': [([page] if with_id else []) + [value_of(page, data, field) for field, _label in fields]
+                     for page, data in chosen]}
+
+
+def evaluate(root, page):
+    """The results of every dataview block of the tracked `page`; Cannot or Unsupported for anything else."""
+    links = icm.load_links()
+    reason, data = icm.tracked_blob(root, page)
+    if reason:
+        raise icm.Cannot('%s: %s' % (page, icm.REASONS[reason] or 'not tracked'))
+    blocks = icm.dataview_blocks(data.decode('utf-8-sig', 'replace'))
+    if not blocks:
+        raise icm.Cannot('%s: no dataview block' % page)
+    queries = [parse(block) for block in blocks]
+    _names, regular = icm.index_files(root)
+    out = []
+    for query in queries:
+        folder = posixpath.normpath(query['folder'] or '.')
+        if folder.startswith(('/', '..')):
+            raise icm.Cannot('FROM "%s" leaves the root' % query['folder'])
+        names = sorted(name for name in regular if name.endswith('.md') and (folder == '.' or name.startswith(folder + '/'))
+                       and not any(part.startswith('.') or part in links.SKIP for part in name.split('/')[:-1]))
+        if not names:
+            raise icm.Cannot('FROM "%s" holds no tracked page' % query['folder'])
+        blobs = read_blobs(root, [regular[name] for name in names])
+        pages = [(name, front(blobs[regular[name]].decode('utf-8-sig', 'replace'), links)) for name in names]
+        out.append(rows_of(query, pages, links))
+    return out
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='dataview.py', description=__doc__.splitlines()[0], allow_abbrev=False)
+    parser.add_argument('--worktree', required=True)
+    parser.add_argument('--file', required=True)
+    args = parser.parse_args(argv)
+    try:
+        icm.start(args.worktree)
+        results = evaluate(os.path.realpath(args.worktree), args.file)
+    except icm.Start as error:
+        print('dataview cannot start: %s' % error, file=sys.stderr)
+        return 2
+    except (icm.Cannot, Unsupported) as error:
+        print('dataview failed: %s%s' % ('unsupported clause: ' if isinstance(error, Unsupported) else '', error), file=sys.stderr)
+        return 1
+    print(json.dumps(results))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
