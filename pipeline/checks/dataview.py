@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""dataview.py: the rows of a Dataview query, read from the tracked pages of a worktree, outside Obsidian.
+r"""dataview.py: the rows of a Dataview query, read from the tracked pages of a worktree, outside Obsidian.
 
-  dataview.py --worktree DIR --file PAGE
+  dataview.py --worktree DIR --file PAGE [--format json|md]
 
 For each top-level ```dataview block of the tracked PAGE (the reader of `icm.py`) it prints one JSON line
-`[{"columns": [...], "rows": [[...]]}]` of what the query selects. Pages and PAGE come from the index of DIR, never the
+`[{"columns": [...], "rows": [[...]]}]` of what the query selects, or with `--format md` one markdown table per block
+(every cell, labels included: a backslash doubled, then a pipe as `\|`, a newline as a space, a list joined by `, `, `true`
+and `false`, null empty; tables one blank line apart; zero columns print `|  |` and `| --- |`). Markdown diverges from the
+JSON in two ways: a value holding `, ` reads like a list, and a renderer trims a cell's edge spaces. Pages and PAGE come from the index of DIR, never the
 folder; nothing is written. Standard library and `git`; the helpers come from `icm.py`.
 
 The subset, and nothing else: `TABLE [WITHOUT ID] field [AS "label"], ...` or `LIST [field]`; `FROM "folder"` (tracked
@@ -315,10 +318,32 @@ def evaluate(root, page):
     return out
 
 
+def cell(value):
+    """One markdown table cell (a list is joined by `, `, its items mapped the same way): backslash escaped first, then pipe."""
+    def text(item):
+        if isinstance(item, list):
+            return ', '.join(text(one) for one in item)
+        return 'true' if item is True else 'false' if item is False else '' if item is None else str(item)
+    return text(value).replace('\\', '\\\\').replace('|', '\\|').replace('\n', ' ')
+
+
+def markdown(results):
+    """One markdown table per result, one blank line apart, ending with one newline; built whole before any write."""
+    tables = []
+    for result in results:
+        lines = ['|  |', '| --- |'] if not result['columns'] else [
+            '| ' + ' | '.join(cell(name) for name in result['columns']) + ' |',
+            '| ' + ' | '.join('---' for _name in result['columns']) + ' |']
+        lines += ['| ' + ' | '.join(cell(value) for value in row) + ' |' for row in result['rows']] if result['columns'] else []
+        tables.append('\n'.join(lines))
+    return '\n\n'.join(tables) + '\n'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='dataview.py', description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument('--worktree', required=True)
     parser.add_argument('--file', required=True)
+    parser.add_argument('--format', choices=('json', 'md'), default='json')
     args = parser.parse_args(argv)
     try:
         icm.start(args.worktree)
@@ -329,7 +354,10 @@ def main(argv=None):
     except (icm.Cannot, Unsupported) as error:
         print('dataview failed: %s%s' % ('unsupported clause: ' if isinstance(error, Unsupported) else '', error), file=sys.stderr)
         return 1
-    print(json.dumps(results))
+    if args.format == 'md':
+        sys.stdout.buffer.write(markdown(results).encode('utf-8', 'backslashreplace'))
+    else:
+        print(json.dumps(results))
     return 0
 
 
