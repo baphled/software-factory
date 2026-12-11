@@ -365,7 +365,8 @@ class Live(Fixture):
     def setUp(self):
         super().setUp()
         with open(os.path.join(self.service, 'projects.toml'), 'w') as handle:
-            handle.write('[[project]]\nname = "other"\nmode = "live"\n\n[[project]]\nname = "p"\nmode = "shadow"\n')
+            handle.write('[[project]]\nname = "other"\nrepository = "o/other"\nmode = "live"\n\n'
+                         '[[project]]\nname = "p"\nrepository = "o/r"\nmode = "shadow"\n')
         self.restarts = []
 
     def go_live(self, gh):
@@ -395,8 +396,21 @@ class Live(Fixture):
             self.go_live(gh)
 
     def test_an_unlisted_project_is_refused(self):
+        absent = dict(VALUES, repository={'slug': 'o/absent', 'integration_branch': 'main'})
         with self.assertRaises(publisher_install.Refused):
-            onboard.go_live(dict(VALUES, name='absent'), self.args, FakeGh(), out=io.StringIO(), systemctl=lambda *a: 0)
+            onboard.go_live(absent, self.args, FakeGh(), out=io.StringIO(), systemctl=lambda *a: 0)
+
+    def test_the_table_is_found_by_repository_when_the_profile_name_differs(self):
+        onboard.go_live(dict(VALUES, name='Project'), self.args, FakeGh(), out=io.StringIO(), systemctl=lambda *a: 0)
+        self.assertEqual((self.mode('p'), self.mode('other')), ('live', 'live'))
+
+    def test_a_shadow_status_from_the_configs_bot_login_counts_when_the_profile_names_the_old_bot(self):
+        os.makedirs(os.path.join(self.service, 'projects', 'p'), exist_ok=True)
+        self.dump(os.path.join(self.service, 'projects', 'p', 'config.json'), {'bot_login': 'new[bot]'})
+        gh = FakeGh()
+        gh.statuses[0]['creator']['login'] = 'new[bot]'
+        onboard.go_live(VALUES, self.args, gh, out=io.StringIO(), systemctl=lambda *a: 0)
+        self.assertEqual(self.mode('p'), 'live')
 
     def test_a_project_already_live_is_left_alone_without_a_restart(self):
         self.go_live(FakeGh())
@@ -412,7 +426,7 @@ class Require(Fixture):
 
     def set_mode(self, mode):
         with open(os.path.join(self.service, 'projects.toml'), 'w') as handle:
-            handle.write('[[project]]\nname = "p"\nmode = "%s"\n' % mode)
+            handle.write('[[project]]\nname = "p"\nrepository = "o/r"\nmode = "%s"\n' % mode)
 
     def require(self, gh):
         out = io.StringIO()
@@ -444,6 +458,11 @@ class Require(Fixture):
         gh = FakeGh()
         self.require(gh)
         self.require(gh)
+        self.assertEqual(len(gh.patches), 1)
+
+    def test_a_live_project_is_found_by_repository_when_the_profile_name_differs(self):
+        gh = FakeGh()
+        onboard.require(dict(VALUES, name='Project'), self.args, gh, out=io.StringIO())
         self.assertEqual(len(gh.patches), 1)
 
     def test_a_project_that_is_not_live_is_refused_before_any_request(self):

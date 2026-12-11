@@ -262,11 +262,17 @@ def projects_path(args):
     return os.path.join(os.path.expanduser(args.service), 'projects.toml')
 
 
-def project_mode(text, name):
+def project_table(text, slug):
+    """The project's projects.toml table, found by its repository (the profile's slug): the publisher's name for it is
+    its own (`[a-z0-9-]`) and need not equal the profile's `name`."""
     for table in tomllib.loads(text).get('project', []):
-        if table.get('name') == name:
-            return table.get('mode')
-    raise publisher_install.Refused('%s is not listed in projects.toml: onboard it first' % name)
+        if table.get('repository') == slug:
+            return table
+    raise publisher_install.Refused('%s is not listed in projects.toml: onboard it first' % slug)
+
+
+def project_mode(text, slug):
+    return project_table(text, slug).get('mode')
 
 
 def read_projects(args):
@@ -277,8 +283,9 @@ def read_projects(args):
         raise publisher_install.Refused('projects.toml is unreadable') from None
 
 
-def set_mode(text, name, mode):
-    """`text` with the project's `mode` line replaced; the other tables are left byte for byte."""
+def set_mode(text, slug, mode):
+    """`text` with the mode line of the project whose repository is `slug` replaced; other tables byte for byte."""
+    name = project_table(text, slug)['name']
     tables = re.split(r'(?m)^(?=\[\[project\]\])', text)
     done = False
     for index, table in enumerate(tables):
@@ -290,9 +297,21 @@ def set_mode(text, name, mode):
     return ''.join(tables)
 
 
-def shadow_seen(values, gh):
-    """The head sha of a recent pull request that carries a shadow status from the publisher's bot, or None."""
-    logins = values['checks'].get('admission_bot_logins') or ()
+def publisher_login(args, name):
+    """The publisher's own bot login for the project (its service config's `bot_login`), or None."""
+    try:
+        with open(os.path.join(os.path.expanduser(args.service), 'projects', name, 'config.json'), encoding='utf-8') as handle:
+            login = json.load(handle).get('bot_login')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return login if isinstance(login, str) and login else None
+
+
+def shadow_seen(values, gh, extra=()):
+    """The head sha of a recent pull request that carries a shadow status from the publisher's bot, or None. The bot is
+    one of the profile's logins or `extra` (the publisher's own login, which differs from the profile's until a project
+    that moved publishers updates its profile)."""
+    logins = tuple(values['checks'].get('admission_bot_logins') or ()) + tuple(extra)
     if not logins:
         raise publisher_install.Refused('the profile names no checks.admission_bot_logins')
     shadow = profile.shadow_context(values['checks']['admission_context'])
@@ -307,15 +326,17 @@ def shadow_seen(values, gh):
 
 def go_live(values, args, gh, out=sys.stdout, systemctl=None):
     """Set the project live and restart the unit, once a shadow status of the bot is seen; live already: nothing."""
-    name, text = values['name'], read_projects(args)
-    if project_mode(text, name) == 'live':
+    slug, text = values['repository']['slug'], read_projects(args)
+    name = project_table(text, slug)['name']
+    if project_mode(text, slug) == 'live':
         print('%s is already live' % name, file=out)
         return 0
-    sha = shadow_seen(values, gh)
+    own = publisher_login(args, name)
+    sha = shadow_seen(values, gh, (own,) if own else ())
     if sha is None:
         raise publisher_install.Refused('no shadow status of %s on a pull request head yet: open one, wait, run again'
-                                        % ', '.join(values['checks']['admission_bot_logins']))
-    publisher_install.write_private(projects_path(args), set_mode(text, name, 'live').encode())
+                                        % ', '.join(tuple(values['checks']['admission_bot_logins']) + ((own,) if own else ())))
+    publisher_install.write_private(projects_path(args), set_mode(text, slug, 'live').encode())
     print('%s is live (shadow status seen on %s)' % (name, sha[:12]), file=out)
     unit = publisher_install.sibling('publisher_unit').NAME
     if systemctl:
@@ -326,7 +347,7 @@ def go_live(values, args, gh, out=sys.stdout, systemctl=None):
 def require(values, args, gh, out=sys.stdout):
     """PATCH the integration branch's required checks to hold every wanted context; `strict` and the existing checks
     (with their app ids) are kept, nothing else is sent; a project that is not live, or nothing missing: no PATCH."""
-    if project_mode(read_projects(args), values['name']) != 'live':
+    if project_mode(read_projects(args), values['repository']['slug']) != 'live':
         raise publisher_install.Refused('%s is not live: a required context nobody publishes holds every merge (--live first)'
                                         % values['name'])
     path = protection_path(values)
