@@ -65,6 +65,18 @@ when no profile names one. A folder the scripts were linked into before the tool
 default once, and a link is left at its old path. The per-PR state files, logs and one-off `ship-<name>.sh` wrappers
 in that folder stay local and are not versioned.
 
+## Putting a project under merge admission
+
+Owner only, once the project's profile names an `[admission] policy` and its home holds its keys and `config.json`
+(agents are denied the credential files this reads):
+
+1. `pipeline/admission_onboard.py --worktree DIR --token-from PROJECT` prints the App's install link; add the
+   project's repository to the App's installation on GitHub.
+2. The same command with `--go`, under the home's `venv/bin/python`: it writes the project's publisher config in
+   shadow mode, re-renders the publisher's unit so it binds the project's evidence root, and pins the policy.
+3. Once a pull request shows the shadow status, the owner sets the project's mode to live in the publisher's
+   `projects.toml` and requires the admission status on the integration branch.
+
 ## Tests
 
 ```sh
