@@ -65,9 +65,14 @@ class MonitorCommand(unittest.TestCase):
         code, _, err, _ = run(project([LOGIN]), [status(login='other')])
         self.assertEqual((code, 'wrong publisher' in err), (1, True))
 
-    def test_shadow_watches_the_shadow_context(self):
-        self.assertEqual(run(project([LOGIN]), [status(CONTEXT + '-shadow')], '--shadow')[0], 0)
-        self.assertEqual(run(project([LOGIN]), [status(CONTEXT + '-shadow')])[0], 1)
+    def test_a_trusted_status_on_the_live_or_the_shadow_context_passes_with_or_without_the_shadow_flag(self):
+        for context in (CONTEXT, CONTEXT + '-shadow'):
+            for argv in ((), ('--shadow',)):
+                with self.subTest(context=context, argv=argv):
+                    self.assertEqual(run(project([LOGIN]), [status(context)], *argv)[0], 0)
+
+    def test_a_shadow_status_from_another_creator_still_fails(self):
+        self.assertEqual(run(project([LOGIN]), [status(CONTEXT + '-shadow', 'other')])[0], 1)
 
     def test_profile_reads_the_given_file_instead_of_the_working_directory_s(self):
         elsewhere, empty = project([LOGIN]), project(None)

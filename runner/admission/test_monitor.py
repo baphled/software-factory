@@ -93,6 +93,13 @@ class Monitor(unittest.TestCase):
         with self.assertRaisesRegex(AdmissionError, 'no trusted publisher'):
             monitor.watch(SimpleNamespace(request=lambda *args: [status]), HEAD, CONTEXT, [], timeout=0)
 
+    def test_a_status_on_any_of_several_contexts_proves_liveness(self):
+        shadow = dict(self.publisher_status('success'), context=CONTEXT + '-shadow')
+        reader = SimpleNamespace(request=lambda *args: [shadow])
+        self.assertEqual(monitor.watch(reader, HEAD, (CONTEXT, CONTEXT + '-shadow'), LOGINS, timeout=0), shadow)
+        with self.assertRaisesRegex(AdmissionError, 'not reported'):
+            monitor.watch(reader, HEAD, CONTEXT, LOGINS, timeout=0)
+
     def test_the_hint_names_the_unit_the_profile_gives_and_none_when_it_gives_none(self):
         reader = SimpleNamespace(request=lambda *args: [])
         with self.assertRaises(AdmissionError) as named:
