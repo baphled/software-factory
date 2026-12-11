@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.19.0](https://github.com/baphled/software-factory/compare/v1.18.0...v1.19.0) (2026-12-11)
+
+### Features
+
+* **checks:** numbered stage names and check-verdict first lines (icm.numbered, icm.check_globs) ([#99](https://github.com/baphled/software-factory/issues/99)) ([8be6e89](https://github.com/baphled/software-factory/commit/8be6e89aa35afd626bc380f074a47235239e5d7c))
+* **pipeline:** add validate_plan.py, the factory's plan validator ([#96](https://github.com/baphled/software-factory/issues/96)) ([0b6b41a](https://github.com/baphled/software-factory/commit/0b6b41a0f145456ede29f58e2abc830b7f55a9f0))
+
+### Bug Fixes
+
+* **ci:** the merge admission result check through a composite action every project can call ([#101](https://github.com/baphled/software-factory/issues/101)) ([3f94d1e](https://github.com/baphled/software-factory/commit/3f94d1e7950a099b752b7a70e676591397085760))
+* **pipeline:** run gates without git's repository variables ([#100](https://github.com/baphled/software-factory/issues/100)) ([707b1bb](https://github.com/baphled/software-factory/commit/707b1bbbb0df25a703a0d6e3a1c332b5588062c4))
+
 ## [1.18.0](https://github.com/baphled/software-factory/compare/v1.17.0...v1.18.0) (2026-12-11)
 
 ### Features
