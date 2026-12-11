@@ -1,0 +1,10 @@
+# Local and generated files; never commit credentials.
+.factory/
+.env
+.env.*
+*.log
+*.swp
+.DS_Store
+node_modules/
+__pycache__/
+*.pyc

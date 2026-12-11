@@ -220,6 +220,19 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
   exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
   profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
 
+### Making a new project
+
+`pipeline/new-project.sh NAME [--root DIR] [--owner OWNER] [--stack a,b] [--public|--private] [--dry-run]` builds a
+project that meets this contract from the start, offline (no `gh`, no network; the remote is a later step). It makes
+the bare repository `<root>/NAME.git` with `main` (released) and `next` (integration), one initial commit each, and
+a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core set of `templates/project/` is committed on
+`next`: `AGENTS.md` (every agent makes a worktree first and never works in the bare directory or on `main` or
+`next`), `CLAUDE.md` and `GEMINI.md` (pointers to it), `.gitignore`, `.editorconfig`, `README.md`, `CONTRIBUTING.md`,
+`LICENSE` (MIT, `{owner}`), `Makefile`, and `factory.toml` made from `profile.py template` for the project.
+`{name}`, `{owner}` and `{slug}` are filled in. It refuses a NAME that is not `[a-z0-9-]+`, an existing target (exit 1,
+nothing written) and a stack with no `templates/stacks/<id>/pack.toml` (exit 2); it never overwrites, and a failure
+part way removes only what the run made. Hooks, the runtime home, stack packs, CI and the remote are later steps.
+
 ### Trusted gates
 
 A gate that sets `trusted` and `trusted_from` runs its checker from a commit the change under review cannot touch, so
