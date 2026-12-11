@@ -183,10 +183,11 @@ class ShadowTests(Fixture, unittest.TestCase):
         self.issuer.status(SHA, 'success', 'verified')
         self.assertEqual(self.credentials.request.call_count, 1)
 
-    def test_a_context_only_in_the_legacy_list_is_still_an_unpinned_source(self):
+    def test_another_context_only_in_the_legacy_list_does_not_pin_or_unpin_this_one(self):
+        # The rule guards this context's own sources; another legacy-only context is the branch's business.
         self.policy['required_status_checks']['contexts'] = ['Build', CONTEXT, 'Extra']
-        with self.assertRaises(AdmissionError):
-            self.issuer.status(SHA, 'success', 'verified')
+        self.issuer.status(SHA, 'success', 'verified')
+        self.assertEqual(self.credentials.request.call_count, 1)
 
     def test_a_context_named_only_in_the_legacy_list_and_not_pinned_is_refused(self):
         self.policy['required_status_checks']['checks'] = [{'context': 'Build', 'app_id': 15368}]
