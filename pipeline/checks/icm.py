@@ -49,6 +49,17 @@ page must hold, outside code fences, a line starting (after leading spaces) with
 (a link, a gitlink or an unmerged one is a problem). A title glob that matches no tracked page cannot be checked (exit
 1, no JSON). Problems go to `page_problems`, present only when either key is set.
 
+`step_max_bytes` (0 means none; an extra of the full table) caps a stage page's step: the bytes of the entry, the page
+and every distinct tracked regular file named in the page's `## Inputs` section, sized from the index. The section
+runs from a heading whose text is `inputs` to the next heading, outside fences; an input is a backticked path on a
+bullet (`-` or `*`) or on its wrapped continuation lines (indented, up to a blank line, the next bullet or an
+unindented line); a line starting `Do NOT load` is never counted. A path resolves from the page's folder, else from
+the root (the first that is tracked, never both); a folder counts every file below it and `.` the repository; a
+missing, untracked, unmerged, linked, gitlinked or out-of-root target adds nothing (the link rule reports it), and so
+does a bare name that resolves nowhere: an undercount. Page links and `consumes:` are not counted. Bytes are a proxy
+for upstream's tokens (about 4 bytes of English prose each, so 32000 for its 8,000); this is not a tokenizer.
+Problems go to `budget_problems`, present only when the key is set.
+
 Prints one JSON line `{"pages", "stage_pages", "checked", "broken", "missing_headings", "unreachable"}` when the rules
 were evaluated, and each problem on stderr. Exits: 0 pass; 1 a rule is broken, or the check cannot be made from the
 data and is never a pass (no or partial `icm` table, a glob matching no tracked page, a profile the loader refuses
@@ -66,6 +77,7 @@ import fnmatch
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import sys
 
@@ -77,7 +89,7 @@ FROM = re.compile(r'"(?:[^"\\\n]|\\.)*"|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted
 QUOTED = re.compile(r'"(?:[^"\\\n]|\\.)*"')  # a Dataview string; \" does not end it
 SELECT = re.compile(r'\s*(?:TABLE|LIST)(?:\s+WITHOUT\s+ID)?(?:\s+(.*))?', re.I)
 # The result lists whose entries each count as a problem (the unreachable pages are named with a prefix).
-PROBLEM_KEYS = ('broken', 'missing_headings', 'index_problems', 'skill_problems', 'entry_problems', 'page_problems')
+PROBLEM_KEYS = ('broken', 'missing_headings', 'index_problems', 'skill_problems', 'entry_problems', 'page_problems', 'budget_problems')
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')
 
@@ -90,9 +102,9 @@ class Start(Exception):
     """The check cannot start: exit 2."""
 
 
-def git(worktree, *args):
+def git(worktree, *args, input=None):
     try:
-        done = profile.git(*args, cwd=worktree)
+        done = profile.git(*args, cwd=worktree, input=input)
     except FileNotFoundError:
         raise Start('git was not found on PATH') from None
     return done
@@ -270,6 +282,90 @@ def skill_problems(root, skill_dir, links):
     return []
 
 
+def index_files(root):
+    """({every tracked path}, {regular stage-0 file: object id}) of the index of `root`; Cannot when git fails."""
+    done = git(root, 'ls-files', '-s', '-z', '--')
+    if done.returncode:
+        raise Cannot('git ls-files failed: %s' % profile.last_line(done.stderr))
+    names, regular = set(), {}
+    for row in done.stdout.split(b'\0'):
+        if not row:
+            continue
+        meta, name = row.decode('utf-8', 'surrogateescape').split('\t', 1)
+        mode, blob, stage = meta.split(' ')
+        names.add(name)
+        if stage == '0' and mode in ('100644', '100755'):
+            regular[name] = blob
+    return names, regular
+
+
+def object_sizes(root, blobs):
+    """{object id: bytes} for the ids in `blobs`, from one `git cat-file --batch-check`; Cannot when one is missing."""
+    ids = sorted(set(blobs))
+    if not ids:
+        return {}
+    done = git(root, 'cat-file', '--batch-check=%(objectname) %(objectsize)', input=('\n'.join(ids) + '\n').encode())
+    if done.returncode:
+        raise Cannot('git cat-file failed: %s' % profile.last_line(done.stderr))
+    sizes = dict(line.split()[:2] for line in done.stdout.decode().splitlines() if line.strip())
+    if len(sizes) != len(ids) or any(not value.isdigit() for value in sizes.values()):
+        raise Cannot('git cat-file could not size every object')
+    return {key: int(value) for key, value in sizes.items()}
+
+
+def input_paths(text, links):
+    """The backticked path-like tokens on the bullets (and their continuation lines) of the `## Inputs` section."""
+    out, current, in_inputs = [], None, False
+    for line in links.lines_outside_fences(links.front_matter(text)[1]):
+        heading = links.HEADING.match(line)
+        if heading:
+            in_inputs, current = heading.group(2).strip().lower() == 'inputs', None
+        elif not in_inputs or line.lstrip().startswith('Do NOT load'):
+            current = None
+        elif re.match(r'\s*[-*]\s', line):
+            current = True
+        elif current and line.strip() and line[:1] in ' \t':
+            pass
+        else:
+            current = None
+        if in_inputs and current and not heading:
+            out += [m.group(1) for m in links.TICK.finditer(line) if links.looks_like_path(m.group(1))]
+    return out
+
+
+def resolve_input(page, path, names, regular):
+    """The regular files an input path adds: from the page's folder, else from the root; never both."""
+    if posixpath.normpath(path) == '.':  # a literal `.` or `./` is the repository, whichever folder the page is in
+        return set(regular)
+    for candidate in (posixpath.normpath(posixpath.join(posixpath.dirname(page), path)), posixpath.normpath(path)):
+        if candidate == '.':  # `../` from a page one folder down is the repository too
+            return set(regular)
+        if candidate.startswith(('/', '..')):
+            continue
+        if candidate in names or any(name.startswith(candidate + '/') for name in names):
+            return {candidate} & set(regular) or {name for name in regular if name.startswith(candidate + '/')}
+    return set()
+
+
+def budget_problems(root, entry, cap, stage, links):
+    """The stage pages whose step (entry, page, inputs) is over `cap` bytes, from the index."""
+    names, regular = index_files(root)
+    sizes = object_sizes(root, regular.values())
+    problems = []
+    for page in sorted(stage):
+        if page not in regular:
+            problems.append('%s: not a regular tracked file (cannot size its step)' % page)
+            continue
+        reason, data = tracked_blob(root, page)
+        files = {page} | ({entry} & set(regular))
+        for path in input_paths(data.decode('utf-8-sig', 'replace'), links):
+            files |= resolve_input(page, path, names, regular)
+        total = sum(sizes[regular[name]] for name in files)
+        if total > cap:
+            problems.append('%s: %d bytes (entry, page, inputs), over icm.step_max_bytes %d' % (page, total, cap))
+    return problems
+
+
 def page_problems(root, titles, prefixes, stage, links):
     """The title and stage-line problems of the pages, read from the index; Cannot when git fails."""
     problems = []
@@ -346,6 +442,8 @@ def check(root, table):
             result['index_problems'] = [p for name in sorted(pages) for p in index_problems(root, name, links, inside)]
         except OSError as error:
             raise Cannot('a tracked file cannot be read: %s' % error) from None
+    if table.get('step_max_bytes'):
+        result['budget_problems'] = budget_problems(root, entry, table['step_max_bytes'], stage, links)
     if table.get('title_globs') or table.get('stage_lines'):
         titles = set()
         for glob in table.get('title_globs', ()):
