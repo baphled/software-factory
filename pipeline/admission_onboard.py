@@ -213,10 +213,17 @@ def check(values, gh, health, load_rules, out=sys.stdout, worktree='DIR'):
     checks, slug, branch = values['checks'], values['repository']['slug'], values['repository']['integration_branch']
     absent = [name for name, value in (('admission.policy', values['admission']['policy']),
                                        ('checks.admission_bot_logins', checks.get('admission_bot_logins')),
+                                       ('evidence.read_roots', values.get('evidence', {}).get('read_roots')),
                                        ('checks.admission_context', checks['admission_context']),
                                        ('checks.admission_result', checks['admission_result']),
                                        ('checks.required', checks['required'])) if not value]
-    line('missing' if absent else 'ok', 'profile', 'unset: %s (add through a reviewed change)' % ', '.join(absent) if absent else '')
+    wrong = ['unset: ' + ', '.join(absent)] if absent else []
+    evidence = values.get('evidence', {})
+    # The publisher opens a reference's path (after the scheme) under the evidence root, inside a read root only.
+    record = '%s/%s/' % (str(evidence.get('ref_prefix', '')).partition(':')[2].rstrip('/'), evidence.get('attempts', ''))
+    if evidence.get('read_roots') and not any(record.startswith(root.rstrip('/') + '/') for root in evidence['read_roots']):
+        wrong.append('a delivery record at %s is outside evidence.read_roots' % record)
+    line('missing' if wrong else 'ok', 'profile', '%s (a reviewed change)' % '; '.join(wrong) if wrong else '')
     try:
         load_rules()
         line('ok', 'policy')

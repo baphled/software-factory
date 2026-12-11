@@ -46,7 +46,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `evidence.plan_validator`, `evidence.plan_index`, `evidence.packets_heading` | required | files under plans; the plan heading that lists packets | `signers/plan_approval.py` |
 | `evidence.pack`, `evidence.pack_manifest`, `evidence.active`, `evidence.required_reads`, `evidence.repair_hint`, `evidence.read_source` | required | the sealed pack folder, its seal, the file naming the seal's digest, paths read before every record (leading slash), the repair text, the read label | `record_reads.py` |
 | `evidence.pack_exempt` | optional | file name suffixes the seal does not list | `record_reads.py` |
-| `evidence.read_roots` | optional | folders under root (leading slash) the admission reader may read; empty by default | none yet (`profile.py` validates) |
+| `evidence.read_roots` | optional; required under merge admission | folders under root (leading slash, `/<tree>/...`) the admission publisher may read; empty by default, and with none the publisher's worker fails every scan (`no Dropbox read roots configured`) and no status is published | `runner/admission/scan.py`, `admission_onboard.py --check` |
 | `records.project_metadata_type` | required | a record type name | `build_record.py` |
 | `records.agent_review_type`, `records.review_execution_type` | required | record type names | `signers/attest.py` |
 | `records.plan_approval_type`, `records.activation_type` | required | record type names | `signers/plan_approval.py` |

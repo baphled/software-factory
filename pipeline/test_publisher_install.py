@@ -233,5 +233,93 @@ class Acknowledge(unittest.TestCase):
                 installer.acknowledge(self.home, project, digest, out=io.StringIO())
 
 
+class GateCache(unittest.TestCase):
+    def setUp(self):
+        self.home = self.enterContext(tempfile.TemporaryDirectory())
+        self.units = os.path.join(self.home, 'units')
+        self.cache = self.enterContext(tempfile.TemporaryDirectory())
+        self.config = os.path.join(self.home, 'projects', 'example', 'config.json')
+        self.body = {'repository': 'a/b', 'policy_sha256': '0' * 64}
+        installer.write_private(self.config, json.dumps(self.body).encode())
+        installer.write_private(os.path.join(self.home, 'service.toml'), ('release = "v1"\ncommit = "%s"\n' % ('a' * 40)).encode())
+        self.calls = []
+
+    def run_verb(self, path=None, project='example', code=0):
+        out = io.StringIO()
+        return installer.set_gate_cache(self.home, self.units, project, self.cache if path is None else path, out=out,
+                                        systemctl=lambda *a: self.calls.append(a) or code), out.getvalue()
+
+    def stored(self):
+        with open(self.config) as handle:
+            return json.load(handle)
+
+    def unit_text(self):
+        with open(os.path.join(self.units, 'software-factory-publisher.service')) as handle:
+            return handle.read()
+
+    def test_the_key_is_set_the_rest_kept_and_the_unit_binds_the_folder(self):
+        self.assertEqual(self.run_verb()[0], 0)
+        self.assertEqual(self.stored(), dict(self.body, gate_cache=self.cache))
+        self.assertEqual(stat.S_IMODE(os.stat(self.config).st_mode), 0o600)
+        self.assertIn('BindReadOnlyPaths=%s\n' % self.cache, self.unit_text())
+        self.assertEqual(self.calls, [('daemon-reload',), ('try-restart', 'software-factory-publisher.service')])
+
+    def test_only_the_project_the_path_and_the_action_are_printed(self):
+        text = self.run_verb()[1]
+        self.assertIn('example', text)
+        self.assertIn(self.cache, text)
+        self.assertNotIn('0' * 64, text)
+
+    def test_each_refusal_changes_nothing(self):
+        link = os.path.join(self.home, 'link')
+        os.symlink(self.cache, link)
+        before = open(self.config, 'rb').read()
+        for project, path in (('nobody', None), ('../x', None), ('example', 'relative/cache'), ('example', link),
+                              ('example', os.path.join(self.home, 'nowhere')), ('example', self.home),
+                              ('example', os.path.join(self.home, 'projects')), ('example', os.path.dirname(self.home))):
+            with self.subTest(project=project, path=path), self.assertRaises(installer.Refused):
+                self.run_verb(path, project)
+            self.assertEqual(open(self.config, 'rb').read(), before)
+        self.assertFalse(os.path.exists(self.units))
+        self.assertEqual(self.calls, [])
+
+    def test_a_file_is_refused(self):
+        file = os.path.join(self.home, 'file')
+        open(file, 'w').close()
+        with self.assertRaises(installer.Refused):
+            self.run_verb(file)
+
+    def test_no_pin_refuses_and_leaves_the_config_as_it_was(self):
+        os.unlink(os.path.join(self.home, 'service.toml'))
+        before = open(self.config, 'rb').read()
+        with self.assertRaises(installer.Refused):
+            self.run_verb()
+        self.assertEqual(open(self.config, 'rb').read(), before)
+        self.assertFalse(os.path.exists(self.units))
+
+    def test_another_projects_bad_config_restores_this_one(self):
+        installer.write_private(os.path.join(self.home, 'projects', 'other', 'config.json'),
+                                json.dumps({'gate_cache': 'relative'}).encode())
+        before = open(self.config, 'rb').read()
+        with self.assertRaises(installer.Refused):
+            self.run_verb()
+        self.assertEqual(open(self.config, 'rb').read(), before)
+
+    def test_a_failed_restart_is_reported_after_the_change_is_made(self):
+        with self.assertRaises(installer.Refused) as error:
+            self.run_verb(code=1)
+        self.assertIn('restart', str(error.exception))
+        self.assertEqual(self.stored()['gate_cache'], self.cache)
+        self.assertIn(self.cache, self.unit_text())
+
+    def test_the_command_line_runs_the_verb(self):
+        args = installer.parser().parse_args(['--gate-cache', 'example', '--path', self.cache])
+        self.assertEqual((args.gate_cache, args.path), ('example', self.cache))
+        with self.assertRaises(SystemExit):
+            installer.main(['--gate-cache', 'example'])
+        with self.assertRaises(SystemExit):
+            installer.main(['--gate-cache', 'example', '--path', self.cache, '--sha256', 'f' * 64])
+
+
 if __name__ == '__main__':
     unittest.main()

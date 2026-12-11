@@ -27,8 +27,8 @@ remote = "origin"                       # the remote the integration branch is f
 root = "~/.local/share/software-factory"  # the local folder that holds the project's records
 tree = "evidence"                       # the project's folder under root
 attempts = "Metadata/attempts"          # under tree: one folder per delivery
-ref_prefix = "local:/software-factory"  # a reference is ref_prefix + "/" + a path under tree
-ref_pattern = 'local:/software-factory/.*\.json$'  # the references the admission runner accepts (a regex)
+ref_prefix = "local:/evidence"         # a reference is ref_prefix + "/" + a path under tree; its path names the tree, as the reader opens it under root
+ref_pattern = 'local:/evidence/.*\.json$'  # the references the admission runner accepts (a regex)
 plans = "Knowledge/Plans"               # under tree
 plan_validator = "validate_plan.py"     # under plans: the plan validator the signer runs (pinned by the index)
 plan_index = "PLAN-INDEX.md"            # under plans: the table that pins the validator's digest
@@ -41,6 +41,7 @@ active = "Metadata/ACTIVE.json"         # under tree: names the sealed pack's di
 required_reads = []                     # paths under root (leading slash) read before every record: none
 repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
 read_source = "local-folder"            # the record's label for where the reads came from
+read_roots = ["/evidence/Metadata"]     # folders under root the admission publisher may read (the delivery records and ACTIVE); with none its worker fails every scan
 
 [records]
 project_metadata_type = "software-factory-project-metadata-v1"
@@ -64,6 +65,7 @@ metadata_trailer = "Software-Factory-Metadata"  # the commit trailer that names 
 required = ["Test (signers)", "Test (pipeline)"]  # the check names that gate a merge: ci.yml's jobs
 admission_context = "software-factory/merge-admission"  # the status the admission publisher writes
 admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
+admission_bot_logins = ["software-factory-merge-admission[bot]"]  # whose status counts: set, the result job passes only once the bot has reported on the head and fails when it is silent
 workflow = ".github/workflows/ci-next.yml"     # the integration branch's push workflow
 red_job_prefix = "Test ("                      # its jobs whose failure stop new deliveries
 real_failure = '^(FAIL|ERROR): |^FAILED \('    # log lines that mean a real failure (unittest's; a Python regex)
@@ -87,7 +89,7 @@ numbered = ["stages/*.md", "workflow/stages/*.md"]  # stage pages are named 00-n
 policy = "admission-policy.json"        # the reconcile gate's policy file: evidence type and plan layout
 
 [services]
-publisher = ""                          # the admission publisher's user unit; empty means none
+publisher = "software-factory-publisher.service"  # the admission publisher's user unit; empty means none
 
 [paths]
 links = "~/.cache/software-factory"     # where the scripts are linked (the README's default when none is named)
