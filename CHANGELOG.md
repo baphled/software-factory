@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.23.0](https://github.com/baphled/software-factory/compare/v1.22.0...v1.23.0) (2026-12-11)
+
+### Features
+
+* **pipeline:** add plans_install.py, the plan installer and index ([#116](https://github.com/baphled/software-factory/issues/116)) ([fa27003](https://github.com/baphled/software-factory/commit/fa270039e546aee35dc4a16c74a9166def747f92))
+
+### Bug Fixes
+
+* **pipeline:** onboarding --live and --require find the project by repository and accept the publisher's own bot ([#120](https://github.com/baphled/software-factory/issues/120)) ([6f1d21c](https://github.com/baphled/software-factory/commit/6f1d21c8260eb63152be195fe9f45c0aecb53451))
+
 ## [1.22.0](https://github.com/baphled/software-factory/compare/v1.21.0...v1.22.0) (2026-12-11)
 
 ### Features
