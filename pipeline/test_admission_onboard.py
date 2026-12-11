@@ -89,6 +89,11 @@ class Onboard(Fixture):
             self.run_onboard()
         self.assertEqual(self.calls, [])
 
+    def test_onboarding_while_an_install_holds_the_lock_is_refused_and_writes_nothing(self):
+        with publisher_install.lock(self.service), self.assertRaises(publisher_install.Refused):
+            self.run_onboard()
+        self.assertEqual(self.calls, [])
+
     def test_a_home_config_for_another_repository_is_refused(self):
         self.dump(os.path.join(self.home, 'config.json'), dict(HOME_CONFIG, repository='o/other'))
         with self.assertRaises(publisher_install.Refused):
