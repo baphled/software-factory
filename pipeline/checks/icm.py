@@ -46,8 +46,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import profile  # noqa: E402  (the factory's loader; found beside this folder, not the standard library's)
 
 COMMENT = re.compile(r'<!--.*?-->', re.S)
-FROM = re.compile(r'^\s*FROM\s+"([^"]*)"', re.M)
-SELECT = re.compile(r'\s*(?:TABLE|LIST)\s+(?:WITHOUT\s+ID\s+)?(.*)', re.I)
+FROM = re.compile(r'\bFROM\s+"([^"]*)"', re.I)
+SELECT = re.compile(r'\s*(?:TABLE|LIST)(?:\s+WITHOUT\s+ID)?(?:\s+(.*))?', re.I)
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')
 
@@ -111,15 +111,18 @@ def dataview_blocks(text):
 
 
 def selected(block):
-    """The select list of a TABLE or LIST query: the text after the keyword up to the FROM line."""
+    """The select list of a TABLE or LIST query: the text after the keyword up to FROM, on its line or a later one."""
     out, started = [], False
     for line in block.splitlines():
-        match = None if started else SELECT.fullmatch(line)
-        if re.match(r'\s*FROM\b', line, re.I):
+        if not started:
+            match = SELECT.fullmatch(line)
+            if not match:
+                continue
+            started, line = True, match.group(1) or ''
+        cut = re.search(r'\bFROM\b', line, re.I)
+        out.append(line[:cut.start()] if cut else line)
+        if cut:
             break
-        if match or started:
-            out.append(match.group(1) if match else line)
-            started = True
     return ','.join(out)
 
 
