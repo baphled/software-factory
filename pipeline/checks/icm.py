@@ -22,6 +22,13 @@ tracked .md there. Not checked, because only Obsidian renders Dataview: the quer
 expressions are not read, and an agent reading the raw file sees the query, not the rows. Problems go to
 `index_problems` (exit 1); `indexes` without the three keys, or a glob matching nothing, is exit 1 with no JSON line.
 
+`skill_dir` (optional, alone or with the other keys) makes the icm-architect skill a dependency of the project: the
+index must track `<skill_dir>/icm-architect/SKILL.md` as a regular file (mode 100644 or 100755, stage 0) whose front
+matter `name` is `icm-architect`; a problem goes to `skill_problems`. A table of `skill_dir` alone gets only that rule
+and prints `{"skill_problems": [...]}`; `skill_dir` with one or two of the other three keys is refused. This proves a
+skill of that name is carried; it does not read its content, version or origin (the factory carries and fetches
+nothing), and a git submodule is a gitlink, not a file, so it fails.
+
 Prints one JSON line `{"pages", "stage_pages", "checked", "broken", "missing_headings", "unreachable"}` when the rules
 were evaluated, and each problem on stderr. Exits: 0 pass; 1 a rule is broken, or the check cannot be made from the
 data and is never a pass (no or partial `icm` table, a glob matching no tracked page, a profile the loader refuses
@@ -160,9 +167,36 @@ def index_problems(root, name, links, inside):
     return problems
 
 
+def skill_problems(root, skill_dir, links):
+    """The problems of the icm-architect skill under `skill_dir`, read from the index; Cannot when git fails."""
+    path = '%s/icm-architect/SKILL.md' % skill_dir
+    done = git(root, 'ls-files', '-s', '-z', '--', path)
+    if done.returncode:
+        raise Cannot('git ls-files failed: %s' % profile.last_line(done.stderr))
+    rows = [name.decode('utf-8', 'surrogateescape') for name in done.stdout.split(b'\0') if name]
+    entries = [row.split('\t', 1)[0].split(' ') for row in rows if row.split('\t', 1)[1] == path]  # not a folder's files
+    if not entries:
+        return ['%s: the icm-architect skill is not tracked (include it under icm.skill_dir)' % path]
+    if any(stage != '0' for _mode, _blob, stage in entries):
+        return ['%s: the entry is unmerged' % path]
+    mode, blob, _stage = entries[0]
+    if mode not in ('100644', '100755'):
+        return ['%s: not a regular tracked file' % path]
+    done = git(root, 'cat-file', 'blob', blob)
+    if done.returncode:
+        raise Cannot('git cat-file failed: %s' % profile.last_line(done.stderr))
+    front = links.front_matter(done.stdout.decode('utf-8-sig', 'replace'))[0]
+    if links.field(front, 'name') != 'icm-architect':
+        return ['%s: its front matter name is not icm-architect' % path]
+    return []
+
+
 def check(root, table):
     """The result dict for the tracked files of the worktree `root` under the icm `table`; Cannot when unusable."""
     entry, globs, headings = table.get('entry', ''), list(table.get('stage_globs', ())), list(table.get('headings', ()))
+    skill = table.get('skill_dir', '')
+    if skill and not (entry or globs or headings or table.get('indexes')):
+        return {'skill_problems': skill_problems(os.path.realpath(root), skill, load_links())}
     if not (entry and globs and headings):
         raise Cannot('the icm table must set entry, stage_globs and headings: nothing to check')
     links = load_links()
@@ -214,6 +248,8 @@ def check(root, table):
             result['index_problems'] = [p for name in sorted(pages) for p in index_problems(root, name, links, inside)]
         except OSError as error:
             raise Cannot('a tracked file cannot be read: %s' % error) from None
+    if skill:
+        result['skill_problems'] = skill_problems(root, skill, links)
     return result
 
 
@@ -255,8 +291,9 @@ def main(argv=None):
         print('icm check failed: %s' % error, file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
-    problems = result['broken'] + result['missing_headings'] + ['unreachable: ' + n for n in result['unreachable']] \
-        + result.get('index_problems', [])
+    problems = result.get('broken', []) + result.get('missing_headings', []) \
+        + ['unreachable: ' + n for n in result.get('unreachable', [])] + result.get('index_problems', []) \
+        + result.get('skill_problems', [])
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0

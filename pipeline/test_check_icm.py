@@ -422,6 +422,121 @@ class IcmTest(unittest.TestCase):
         self.with_index(icm=self.INDEXED.replace('INDEX.md', 'NOPE.md'))
         self.assertEqual(self.unusable(self.run_check(), 'NOPE.md'), (1, True, ''))
 
+    # ---- the icm-architect skill must be a tracked dependency of the project ---------------------
+
+    SKILL_KEY = 'skill_dir = ".agents/skills"\n'
+    SKILL_ONLY = '[icm]\n' + SKILL_KEY + '\n'
+    SKILL_PATH = '.agents/skills/icm-architect/SKILL.md'
+    SKILL = '---\nname: icm-architect\ndescription: x\n---\n# ICM\n'
+
+    def with_skill(self, text=SKILL, icm=None, add=True):
+        if text is not None:
+            self.write(self.SKILL_PATH, text)
+        self.with_profile(icm if icm is not None else ICM.replace('\n\n', '\n' + self.SKILL_KEY + '\n', 1))
+        if add:
+            self.git('add', '-A', '-f')
+
+    def skill_problem(self, text=''):
+        done = self.run_check(add=False)
+        problems = json.loads(done.stdout)['skill_problems'] if done.stdout.strip() else None
+        return (done.returncode, text in ' '.join(problems or []) or text in done.stderr)
+
+    def test_a_tracked_skill_with_the_right_name_passes(self):
+        self.with_skill()
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, json.loads(done.stdout)['skill_problems']), (0, []))
+
+    def test_a_tree_without_the_key_prints_no_skill_key(self):
+        self.assertNotIn('skill_problems', json.loads(self.run_check().stdout))
+
+    def test_a_missing_skill_fails_naming_the_path(self):
+        self.with_skill(text=None)
+        self.assertEqual(self.skill_problem(self.SKILL_PATH), (1, True))
+
+    def test_a_skill_on_disk_but_not_staged_fails(self):
+        self.with_skill(add=False)
+        self.git('rm', '-q', '--cached', '-f', '--ignore-unmatch', self.SKILL_PATH)
+        self.assertEqual(self.skill_problem('not tracked'), (1, True))
+
+    def test_another_name_fails(self):
+        self.with_skill(self.SKILL.replace('icm-architect', 'other'))
+        self.assertEqual(self.skill_problem('name is not icm-architect'), (1, True))
+
+    def test_no_front_matter_fails(self):
+        self.with_skill('# ICM\n')
+        self.assertEqual(self.skill_problem('name is not icm-architect'), (1, True))
+
+    def test_a_quoted_name_crlf_and_a_bom_pass(self):
+        for text in (self.SKILL.replace('icm-architect', '"icm-architect"'), self.SKILL.replace('\n', '\r\n'),
+                     '\ufeff' + self.SKILL):
+            with self.subTest(text=text[:14]):
+                self.with_skill(text)
+                self.assertEqual(self.run_check(add=False).returncode, 0)
+
+    def test_a_skill_that_is_a_symbolic_link_fails(self):
+        self.with_skill(text=None)
+        target = os.path.join(self.root, self.SKILL_PATH)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        os.symlink('/etc/hostname', target)
+        self.git('add', '-A', '-f')
+        self.assertEqual(self.skill_problem('not a regular tracked file'), (1, True))
+
+    def test_a_folder_named_skill_md_is_not_the_skill(self):
+        self.with_skill(text=None)
+        self.write(self.SKILL_PATH + '/SKILL.md', self.SKILL)
+        self.write(self.SKILL_PATH + '/x.md', self.SKILL)
+        self.git('add', '-A', '-f')
+        self.assertEqual(self.skill_problem('not tracked'), (1, True))
+
+    def test_a_git_call_that_fails_is_exit_1_without_a_traceback(self):
+        self.with_skill()
+        with open(os.path.join(self.root, '.git', 'index'), 'wb') as handle:
+            handle.write(b'not an index')
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, 'Traceback' in done.stderr), (1, False))
+
+    def test_a_skill_folder_that_is_a_gitlink_fails(self):
+        self.with_skill(text=None)
+        self.git('update-index', '--add', '--cacheinfo', '160000,%s,.agents/skills/icm-architect' % self.base)
+        self.assertEqual(self.skill_problem()[0], 1)
+
+    def test_a_skill_dir_that_is_a_tracked_symbolic_link_fails(self):
+        self.with_skill(text=None)
+        os.symlink('/etc', os.path.join(self.root, '.agents'))
+        self.git('add', '-A', '-f')
+        self.assertEqual(self.skill_problem()[0], 1)
+
+    def test_an_unmerged_skill_fails(self):
+        self.with_skill()
+        blob = self.git('rev-parse', ':' + self.SKILL_PATH)
+        self.git('update-index', '--force-remove', self.SKILL_PATH)
+        subprocess.run(['git', 'update-index', '--index-info'], cwd=self.root, text=True, check=True,
+                       input='100644 %s 2\t%s\n' % (blob, self.SKILL_PATH))
+        self.assertEqual(self.skill_problem('unmerged'), (1, True))
+
+    def test_a_table_with_only_the_skill_key_runs_the_skill_rule_alone(self):
+        self.with_skill(icm=self.SKILL_ONLY)
+        done = self.run_check(add=False)
+        self.assertEqual((done.returncode, json.loads(done.stdout)), (0, {'skill_problems': []}))
+
+    def test_a_skill_only_table_with_no_skill_fails(self):
+        self.with_skill(text=None, icm=self.SKILL_ONLY)
+        self.assertEqual(self.skill_problem(self.SKILL_PATH), (1, True))
+
+    def test_the_skill_key_with_one_or_two_of_the_other_three_cannot_be_checked(self):
+        for icm in ('[icm]\nentry = "AGENTS.md"\n' + self.SKILL_KEY + '\n',
+                    '[icm]\nentry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\n' + self.SKILL_KEY + '\n'):
+            with self.subTest(icm=icm[:30]):
+                self.with_skill(icm=icm)
+                self.assertEqual(self.unusable(self.run_check(add=False))[0::2], (1, ''))
+
+    def test_the_key_is_read_at_the_base_not_at_the_head(self):
+        self.with_skill(text=None)
+        self.base = self.commit('key set, no skill')
+        self.write('factory.toml', profile_text())
+        self.assertEqual(self.run_check(base=self.base).returncode, 1)
+
+
 
 class FactoryAdoptionTest(unittest.TestCase):
     """The factory's own tree, with its own factory.toml [icm] table and gate, is the model project."""
