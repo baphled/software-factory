@@ -162,7 +162,7 @@ class WorkflowTest(unittest.TestCase):
                 self.assertIsNotNone(pinned, (name, line))
 
     def test_a_pull_request_to_next_and_a_push_to_next_run_the_tests_and_only_a_push_to_main_releases(self):
-        self.assertEqual(trigger(workflow('ci.yml')), {'pull_request': {'branches': ['next'], 'types': ['opened', 'edited', 'synchronize', 'reopened']}})
+        self.assertEqual(trigger(workflow('ci.yml')), {'pull_request': {'branches': ['next'], 'types': ['opened', 'edited', 'synchronize', 'reopened', 'ready_for_review']}})
         self.assertEqual(trigger(workflow('ci-next.yml')), {'push': {'branches': ['next']}})
         release = trigger(workflow('release.yml'))
         self.assertEqual(release, {'push': {'branches': ['main']}})

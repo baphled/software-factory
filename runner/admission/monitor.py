@@ -3,7 +3,7 @@
 The status context, the publisher's creator logins and its service unit are the project's (its profile's
 `checks.admission_context`, `checks.admission_bot_logins` and `services.publisher`), passed in; none is named here.
 
-Command line (CI's "Merge Admission Result" job): `python3 -B -I -m runner.admission.monitor --watch HEAD [--shadow]`
+Command line (CI's "Merge Admission Result" job): `python3 -B -E -s -m runner.admission.monitor --watch HEAD [--shadow]`
 from the checkout root; the profile is the checkout's `factory.toml`, the reader needs only `GITHUB_TOKEN`."""
 import argparse
 import os

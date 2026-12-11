@@ -7,7 +7,7 @@ name: ci
 on:
   pull_request:
     branches: [next]
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 concurrency:
