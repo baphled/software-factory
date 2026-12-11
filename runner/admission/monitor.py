@@ -1,7 +1,7 @@
 """Bounded, read-only monitor that the trusted publisher has reported for a candidate head.
 
 The status context, the publisher's creator logins and its service unit are the project's (its profile's
-`checks.admission_context`, `checks.admission_bot_logins` and `services.publisher`), passed in; none is named here.
+`checks.admission_context` (and its derived shadow context, which counts too), `checks.admission_bot_logins` and `services.publisher`), passed in; none is named here.
 
 Command line (CI's "Merge Admission Result" job): `python3 -B -E -s -m runner.admission.monitor --watch HEAD [--shadow]`
 from the checkout root; the profile is the checkout's `factory.toml`, the reader needs only `GITHUB_TOKEN`."""
@@ -16,12 +16,13 @@ from runner.admission.scan import profile_values
 
 
 def qualified_status(reader, head, context, logins):
-    """Read creator-bearing status records for the exact candidate SHA; the newest of `context` must come from one of
-    `logins`. A creator not in the list (an empty list trusts nobody) is no publisher: refused, never returned."""
+    """Read creator-bearing status records for the exact candidate SHA; the newest of `context` (one context, or a
+    sequence of them) must come from one of `logins`. A creator not in the list (an empty list trusts nobody) is no publisher: refused, never returned."""
     response = reader.request('GET', f'/statuses/{head}?per_page=100')
     if not isinstance(response, list):
         raise AdmissionError('publisher status records unavailable for the candidate')
-    matches = [s for s in response if s.get('context') == context]
+    names = (context,) if isinstance(context, str) else tuple(context)
+    matches = [s for s in response if s.get('context') in names]
     status = next(iter(matches), {})
     if status and status.get('creator', {}).get('login') not in logins:
         raise AdmissionError('admission status came from the wrong publisher: no trusted publisher has reported')
@@ -63,7 +64,7 @@ def report(status, context):
 
 
 def main(argv, cwd=None, env=None, out=sys.stdout, reader=GitHub, **options):
-    """`--watch HEAD [--shadow] [--profile FILE]`: 0 when the publisher reported (or the profile names no publisher logins, which is a
+    """`--watch HEAD [--shadow] [--profile FILE]` (`--shadow` does nothing: the live and the shadow context both count): 0 when the publisher reported (or the profile names no publisher logins, which is a
     notice; the profile defaults to the working directory's factory.toml), 1 on silence, a wrong creator or an unreadable status, 2 on a usage error or a refused profile."""
     parser = argparse.ArgumentParser(prog='monitor', add_help=False)
     parser.add_argument('--watch', required=True)
@@ -84,14 +85,13 @@ def main(argv, cwd=None, env=None, out=sys.stdout, reader=GitHub, **options):
                       'is not set): nothing to watch\n')
             return 0
         context = checks['admission_context']
-        if args.shadow:
-            context = sys.modules['factory_profile'].shadow_context(context)
-        status = watch(reader(values['repository']['slug'], env.get('GITHUB_TOKEN', '')), args.watch, context, logins,
+        shadow = sys.modules['factory_profile'].shadow_context(context)
+        status = watch(reader(values['repository']['slug'], env.get('GITHUB_TOKEN', '')), args.watch, (context, shadow), logins,
                        values['services']['publisher'], **options)
     except (AdmissionError, OSError) as error:
         print('admission monitor: ' + str(error), file=sys.stderr)
         return 1
-    out.write(report(status, context))
+    out.write(report(status, status.get('context', context)))
     return 0
 
 

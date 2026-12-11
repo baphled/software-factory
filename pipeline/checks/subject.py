@@ -47,8 +47,8 @@ class PolicyError(Exception):
     """The policy cannot be read or used: exit 2."""
 
 
-def policy_text(path, at):
-    """The policy file's text: from the working tree, or from commit `at`."""
+def policy_text(path, at, repo=None):
+    """The policy file's text: from the working tree, or from commit `at` of `repo` (default: the working directory's)."""
     if at is None:
         try:
             with open(path, encoding="utf-8") as handle:
@@ -62,7 +62,7 @@ def policy_text(path, at):
         raise PolicyError("--at %r: expected a 40-hex commit id" % at)
     if path.startswith("/") or ".." in path.split("/") or not path:
         raise PolicyError("%r is not a path inside the repository" % path)
-    done = subprocess.run(["git", "show", "%s:%s" % (at, path)], capture_output=True, check=False)
+    done = subprocess.run(["git", *(["--git-dir", repo] if repo else []), "show", "%s:%s" % (at, path)], capture_output=True, check=False)
     if done.returncode:
         raise PolicyError("cannot read %s at %s: %s" % (path, at, done.stderr.decode("utf-8", "replace").strip()))
     if len(done.stdout) > MAX_BYTES:
@@ -100,10 +100,10 @@ def check_rule(name, rule):
         raise PolicyError("rule subject-case: only lower-case is enforced, not %r" % rule[2])
 
 
-def load_config(path, at=None):
+def load_config(path, at=None, repo=None):
     """The policy: defaults for the rules the file does not name, then the file's own. Raises PolicyError."""
     try:
-        data = json.loads(policy_text(path, at))
+        data = json.loads(policy_text(path, at, repo))
     except ValueError as error:
         raise PolicyError("%s is not JSON: %s" % (path, error)) from None
     rules = data.get("rules", {}) if isinstance(data, dict) else None

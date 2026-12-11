@@ -143,11 +143,14 @@ def real_health(unit, slug, service=publisher_install.HOME):
         return subprocess.run(['systemctl', '--user', 'show', unit, '-p', prop, '--value'], capture_output=True,
                               text=True).stdout.strip()
     found = re.search(r'path=([^ ;]+)', show('ExecStart'))
-    folder = show('WorkingDirectory')
+    folder = show('WorkingDirectory').lstrip('!')  # systemd marks a folder it fell back to (the home) with `!`
     if not found or not folder:
         return 1, 'the unit %s has no interpreter or working folder' % unit
-    done = subprocess.run([found.group(1), '-B', '-m', 'runner.admission.health', slug, '--home', os.path.expanduser(service)],
-                          cwd=folder, capture_output=True, text=True)
+    try:
+        done = subprocess.run([found.group(1), '-B', '-m', 'runner.admission.health', slug, '--home', os.path.expanduser(service)],
+                              cwd=folder, capture_output=True, text=True)
+    except OSError as error:
+        return 1, 'cannot run the unit\'s interpreter: %s' % type(error).__name__
     return done.returncode, (done.stdout.strip() or 'no output')[:200]
 
 
@@ -173,7 +176,7 @@ def rules_load(loaded):
         blob = profile.read_blob(loaded.common, loaded.commit, values['admission']['policy'], values['name'])
         gate.Rules.from_values(values, json.loads(blob), loaded.path)
         if values['checks'].get('commit_policy'):
-            subject.load_config(values['checks']['commit_policy'], at=loaded.commit)
+            subject.load_config(values['checks']['commit_policy'], at=loaded.commit, repo=loaded.common)
     except Exception as error:  # the loaders raise their own classes: any refusal is a gap
         raise publisher_install.Refused(str(error)[:200]) from None
 
@@ -227,9 +230,10 @@ def check(values, gh, health, load_rules, out=sys.stdout, worktree='DIR'):
         line('ok' if found else 'missing', 'workflow', '' if found else 'no job named %r on %s' % (result, branch))
     except publisher_install.Refused as error:
         line('missing', 'workflow', str(error))
-    unit = values['services']['publisher']
-    line('ok' if unit else 'missing', 'publisher unit', '' if unit else 'services.publisher is empty (reviewed change)')
-    if unit:
+    unit, own = values['services']['publisher'], publisher_install.sibling('publisher_unit').NAME
+    line('ok' if unit == own else 'missing', 'publisher unit',
+         '' if unit == own else 'services.publisher is %r, not %s (reviewed change)' % (unit, own))
+    if unit == own:
         code, text = health(unit, slug)
         if code:
             line('OWNER', 'health', '%s; run %s' % (text, owner % ('--token-from %s --go' % shlex.quote(values['name']))))

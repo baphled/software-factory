@@ -7,10 +7,12 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import tomllib
 import types
 import unittest
+import unittest.mock
 
 import admission_onboard as onboard
 import publisher_config
@@ -183,7 +185,7 @@ class Usage(unittest.TestCase):
         self.assertIn('branch = "main"', publisher_config.add_project('', 'p', 'o/r', 7, 'main'))
 
 
-VALUES = {'name': 'p', 'repository': {'slug': 'o/r', 'integration_branch': 'main'}, 'services': {'publisher': 'pub.service'},
+VALUES = {'name': 'p', 'repository': {'slug': 'o/r', 'integration_branch': 'main'}, 'services': {'publisher': 'software-factory-publisher.service'},
           'admission': {'policy': 'policy.json'}, 'records': {},
           'checks': {'required': ['Test'], 'admission_context': 'p/admission', 'admission_result': 'Result',
                      'admission_bot_logins': ['bot[bot]'], 'commit_policy': ''}}
@@ -264,6 +266,13 @@ class Check(unittest.TestCase):
         values['services']['publisher'] = ''
         self.assertTrue(any(l.startswith('missing publisher unit') for l in self.gaps(values=values)))
 
+    def test_a_publisher_unit_that_is_not_the_factory_publisher_is_missing(self):
+        values = json.loads(json.dumps(VALUES))
+        values['services']['publisher'] = 'old-admission.service'
+        gaps = self.gaps(values=values)
+        self.assertTrue(any(l.startswith('missing publisher unit') and 'software-factory-publisher.service' in l for l in gaps))
+        self.assertFalse(any('health' in l for l in gaps))
+
     def test_a_down_publisher_is_an_owner_gap_with_the_onboarding_command(self):
         line = [l for l in self.gaps(health=(3, 'down')) if 'health' in l][0]
         self.assertTrue(line.startswith('OWNER health') and '--go' in line)
@@ -280,6 +289,55 @@ class Check(unittest.TestCase):
         gh = FakeGh()
         self.run_check(gh=gh)
         self.assertEqual(gh.patches, [])
+
+
+class Health(unittest.TestCase):
+    def test_a_working_folder_systemd_marks_with_a_bang_is_still_a_folder(self):
+        folder = tempfile.mkdtemp()
+        shows = {'ExecStart': '{ path=/bin/true ; argv[]=/bin/true }', 'WorkingDirectory': '!' + folder}
+        seen = []
+
+        def run(argv, **kw):
+            seen.append(kw.get('cwd'))
+            return types.SimpleNamespace(stdout=shows.get(argv[-2], 'up'), returncode=0)
+        with unittest.mock.patch.object(onboard.subprocess, 'run', run):
+            self.assertEqual(onboard.real_health('u.service', 'o/r')[0], 0)
+        self.assertEqual(seen[-1], folder)
+
+    def test_an_unrunnable_interpreter_is_a_gap_not_a_traceback(self):
+        def run(argv, **kw):
+            if argv[0] == 'systemctl':
+                return types.SimpleNamespace(stdout='{ path=/nonexistent/py ; }' if argv[-2] == 'ExecStart' else '/tmp', returncode=0)
+            raise FileNotFoundError(2, 'No such file', argv[0])
+        with unittest.mock.patch.object(onboard.subprocess, 'run', run):
+            self.assertEqual(onboard.real_health('u.service', 'o/r')[0], 1)
+
+
+class RulesLoad(unittest.TestCase):
+    """The commit policy is read from the project's repository (its common dir), not the directory the tool runs in."""
+    def test_the_commit_policy_is_read_from_the_projects_repository_at_the_profile_commit(self):
+        repo = tempfile.mkdtemp()
+        for args in (['init', '-q', repo], ['-C', repo, 'config', 'user.name', 't'], ['-C', repo, 'config', 'user.email', 't@t'],
+                     ['-C', repo, 'config', 'commit.gpgsign', 'false']):
+            subprocess.run(['git', *args], check=True, capture_output=True)
+        with open(os.path.join(repo, 'c.json'), 'w') as handle:
+            json.dump({'rules': {}}, handle)
+        with open(os.path.join(repo, 'policy.json'), 'w') as handle:
+            handle.write('{"evidence_type": "t"}')
+        subprocess.run(['git', '-C', repo, 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', repo, 'commit', '-qm', 'x'], check=True, capture_output=True)
+        sha = subprocess.run(['git', '-C', repo, 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        values = json.loads(json.dumps(VALUES))
+        values['checks']['commit_policy'] = 'c.json'
+        values['records'] = {'signature_domain': 'd', 'delivery_type': 'x', 'activation_type': 'y'}
+        loaded = types.SimpleNamespace(values=values, common=os.path.join(repo, '.git'), commit=sha, path='factory.toml')
+        with unittest.mock.patch.object(onboard.profile, 'thaw', lambda v: v), \
+                unittest.mock.patch('runner.admission.reconcile.gate.Rules.from_values', lambda *a: None):
+            onboard.rules_load(loaded)  # cwd is not the repository
+            values['checks']['commit_policy'] = 'gone.json'
+            with self.assertRaises(publisher_install.Refused):
+                onboard.rules_load(loaded)
 
 
 class Live(Fixture):

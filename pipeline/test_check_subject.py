@@ -157,6 +157,17 @@ class Policy(unittest.TestCase):
         self.assertEqual(subject.load_config('p.json', sha)['type-enum'], [2, 'always', ['feat']])
         self.assertEqual(subject.load_config('p.json')['type-enum'], [0])
 
+    def test_the_repository_to_read_the_commit_from_can_be_named(self):
+        repo = os.path.join(self.tmp, 'named')
+        subprocess.run(['git', 'init', '-q', repo], check=True, capture_output=True)
+        with open(os.path.join(repo, 'p.json'), 'w', encoding='utf-8') as handle:
+            handle.write('{"rules": {}}')
+        subprocess.run(['git', '-C', repo, 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false',
+                        'commit', '-qm', 'x'], check=True, capture_output=True)
+        sha = subprocess.run(['git', '-C', repo, 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(subject.load_config('p.json', sha, repo=os.path.join(repo, '.git')), subject.DEFAULT_CONFIG)
+
     def test_at_takes_only_a_full_commit_id_and_a_path_inside_the_repository(self):
         for at, path in (('--output=x', 'p.json'), ('HEAD', 'p.json'), ('a' * 40, '../p.json'), ('a' * 40, '/p.json')):
             with self.assertRaises(subject.PolicyError):
