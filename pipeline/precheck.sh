@@ -17,4 +17,11 @@ git add -A && git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q 
 # The profile's precheck gates, in order, each printed as == NAME; every one runs and a failed blocking one is named.
 # The security scan's report goes under the scratch folder (the scan creates it and refuses an existing one).
 factory_gates --phase precheck --worktree . --var "BASE_SHA=$base" --var "REPORT=$scratch/sec"
-exit $?
+rc=$?
+# Reported, never required: a project that names no folder for the icm-architect skill is told once, after its gates.
+# The exit status stays the gates' own. (A project that names one has the icm gate check it.)
+if [[ -z ${FACTORY_ICM_SKILL_DIR:-} ]]; then
+  echo "== icm-architect skill (reported, not required)"
+  echo "not set: set icm.skill_dir and track <folder>/icm-architect/SKILL.md"
+fi
+exit $rc
