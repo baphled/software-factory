@@ -45,9 +45,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import profile  # noqa: E402  (the factory's loader; found beside this folder, not the standard library's)
 
-BLOCK = re.compile(r'^```dataview[ \t]*\n(.*?)^```', re.S | re.M)
+COMMENT = re.compile(r'<!--.*?-->', re.S)
 FROM = re.compile(r'^\s*FROM\s+"([^"]*)"', re.M)
-SELECT = re.compile(r'^\s*(?:TABLE|LIST)\s+(?:WITHOUT\s+ID\s+)?(.*?)^\s*FROM\b', re.S | re.M)
+SELECT = re.compile(r'\s*(?:TABLE|LIST)\s+(?:WITHOUT\s+ID\s+)?(.*)', re.I)
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')
 
@@ -95,6 +95,34 @@ def reachable(entry, edges):
     return seen
 
 
+def dataview_blocks(text):
+    """The bodies of the top-level ```dataview fences of `text` (an unclosed one is dropped; HTML comments are removed)."""
+    blocks, fence, body = [], None, None
+    for line in COMMENT.sub('', text).splitlines():
+        s = line.strip()
+        if fence is None and s[:3] in ('```', '~~~'):
+            fence, body = s[:3], [] if s == '```dataview' else None
+        elif fence is not None and s == fence:
+            blocks += [body] if body is not None else []
+            fence = body = None
+        elif body is not None:
+            body.append(line)
+    return ['\n'.join(block) for block in blocks]
+
+
+def selected(block):
+    """The select list of a TABLE or LIST query: the text after the keyword up to the FROM line."""
+    out, started = [], False
+    for line in block.splitlines():
+        match = None if started else SELECT.fullmatch(line)
+        if re.match(r'\s*FROM\b', line, re.I):
+            break
+        if match or started:
+            out.append(match.group(1) if match else line)
+            started = True
+    return ','.join(out)
+
+
 def index_problems(root, name, links, inside):
     """The Dataview rules for the index page `name`: a list of problems, empty when it is a generated view."""
     with open(os.path.join(root, name), encoding='utf-8-sig', errors='replace') as handle:
@@ -102,7 +130,7 @@ def index_problems(root, name, links, inside):
     problems = []
     if any(line.lstrip().startswith('|') for line in links.lines_outside_fences(text)):
         problems.append('%s: a hand-kept table line (use a dataview query)' % name)
-    blocks = BLOCK.findall(text)
+    blocks = dataview_blocks(text)
     if not blocks:
         problems.append('%s: no dataview block' % name)
     for block in blocks:
@@ -120,8 +148,7 @@ def index_problems(root, name, links, inside):
         for page in pages:
             with open(os.path.join(root, page), encoding='utf-8-sig', errors='replace') as handle:
                 keys |= set(re.findall(r'^([A-Za-z_][\w-]*):', links.front_matter(handle.read())[0], re.M))
-        select = SELECT.search(block)
-        for item in (select.group(1).split(',') if select else ()):
+        for item in selected(block).split(','):
             item = re.sub(r'\s+AS\s+"[^"]*"\s*$', '', item.strip())
             if re.fullmatch(r'[A-Za-z_][\w-]*', item) and item not in keys:
                 problems.append('%s: field %s is in no front matter under %s' % (name, item, where))

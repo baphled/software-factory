@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -375,6 +376,23 @@ class IcmTest(unittest.TestCase):
     def test_a_block_with_a_different_language_does_not_count(self):
         self.with_index('# Index\n\n```dataviewjs\nFROM "stages"\n```\n')
         self.assertEqual(self.index_problem('no dataview block'), (1, True, True))
+
+    def test_a_block_inside_another_fence_or_a_comment_does_not_count(self):
+        for wrapped in ('````\n' + self.QUERY + '````\n', '~~~\n```dataview\nFROM "stages"\n```\n~~~\n',
+                        '<!--\n```dataview\nFROM "stages"\n```\n-->\n'):
+            with self.subTest(wrapped=wrapped[:8]):
+                self.with_index('# Index\n\n' + wrapped)
+                self.assertEqual(self.index_problem('no dataview block'), (1, True, True))
+
+    def test_a_block_that_is_never_closed_does_not_count(self):
+        self.with_index('# Index\n\n```dataview\nTABLE status\nFROM "stages"\n')
+        self.assertEqual(self.index_problem('no dataview block'), (1, True, True))
+
+    def test_a_huge_blank_select_is_read_in_linear_time(self):
+        self.with_index('# Index\n\n```dataview\nTABLE a\n' + '  \n' * 200000 + 'FROM "stages"\n```\n')
+        started = time.monotonic()
+        self.run_check()
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_indexes_without_the_other_keys_cannot_be_checked(self):
         self.with_index(icm='[icm]\nindexes = ["INDEX.md"]\n\n')
