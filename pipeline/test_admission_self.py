@@ -46,6 +46,38 @@ class OwnAdmissionTest(unittest.TestCase):
             reader = LocalDropbox(root, tuple(evidence['read_roots']), re.compile(evidence['ref_pattern']))
             self.assertEqual(reader.record(reference), {'a': 1})
 
+    def test_the_profile_names_the_bot_whose_statuses_count_and_the_factory_s_publisher_unit(self):
+        import publisher_install
+        values = load()[0]
+        logins = values['checks'].get('admission_bot_logins')  # never derived: the App's own slug, as GitHub shows it
+        self.assertTrue(logins and all(login.endswith('[bot]') for login in logins), logins)
+        self.assertEqual(values['services']['publisher'], publisher_install.sibling('publisher_unit').NAME)
+
+    def test_the_result_job_run_on_this_profile_passes_once_the_bot_has_reported_and_fails_on_silence_or_a_stranger(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from runner.admission import monitor
+        checks = load()[0]['checks']
+        shadow = profile.shadow_context(checks['admission_context'])
+
+        def run(statuses):
+            ticks = iter(range(0, 10 ** 6, 60))
+            reader = lambda slug, token: SimpleNamespace(request=lambda *args: statuses)  # noqa: E731
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = monitor.main(['--watch', 'f' * 40, '--profile', os.path.join(ROOT, 'factory.toml')], reader=reader,
+                                    out=out, timeout=120, clock=lambda: next(ticks), sleep=lambda _: None)
+            return code, out.getvalue() + err.getvalue()
+
+        bot = {'context': shadow, 'state': 'pending', 'description': 'Awaiting an independent exact-head agent review',
+               'creator': {'login': checks['admission_bot_logins'][0]}}
+        code, text = run([bot])
+        self.assertEqual((code, text.startswith('Admission publisher has reported: ' + shadow + ' is pending')), (0, True), text)
+        self.assertEqual(run([dict(bot, creator={'login': 'someone-else'})])[0], 1)
+        code, text = run([])
+        self.assertEqual((code, 'systemctl --user status ' + load()[0]['services']['publisher'] in text), (1, True), text)
+
     def test_the_rules_build_from_the_repository_files(self):
         values, policy = load()
         rules = Rules.from_values(values, policy, 'factory.toml')
