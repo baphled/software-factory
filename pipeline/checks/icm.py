@@ -46,7 +46,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import profile  # noqa: E402  (the factory's loader; found beside this folder, not the standard library's)
 
 COMMENT = re.compile(r'<!--.*?-->', re.S)
-FROM = re.compile(r'\bFROM\s+"([^"]*)"', re.I)
+FROM = re.compile(r'"[^"\n]*"|\bFROM\s+"([^"\n]*)"', re.I)  # a quoted label is skipped whole
+QUOTED = re.compile(r'"[^"\n]*"')
 SELECT = re.compile(r'\s*(?:TABLE|LIST)(?:\s+WITHOUT\s+ID)?(?:\s+(.*))?', re.I)
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
 LINKS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), '_tools', 'links.py')
@@ -111,7 +112,7 @@ def dataview_blocks(text):
 
 
 def selected(block):
-    """The select list of a TABLE or LIST query: the text after the keyword up to FROM, on its line or a later one."""
+    """The select list of a TABLE or LIST query, labels blanked to "": the text after the keyword up to FROM."""
     out, started = [], False
     for line in block.splitlines():
         if not started:
@@ -119,6 +120,7 @@ def selected(block):
             if not match:
                 continue
             started, line = True, match.group(1) or ''
+        line = QUOTED.sub('""', line)  # a label's commas and words are not the query's
         cut = re.search(r'\bFROM\b', line, re.I)
         out.append(line[:cut.start()] if cut else line)
         if cut:
@@ -137,7 +139,7 @@ def index_problems(root, name, links, inside):
     if not blocks:
         problems.append('%s: no dataview block' % name)
     for block in blocks:
-        folder = FROM.search(block)
+        folder = next((m for m in FROM.finditer(block) if m.group(1) is not None), None)
         if not folder:
             problems.append('%s: a dataview block without FROM "folder"' % name)
             continue

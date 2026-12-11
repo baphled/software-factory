@@ -396,6 +396,14 @@ class IcmTest(unittest.TestCase):
         self.with_index('# Index\n\n```dataview\nTABLE revision FROM "stages"\n```\n')
         self.assertEqual(self.index_problem('revision'), (1, True, True))
 
+    def test_a_from_or_comma_inside_a_label_does_not_end_the_select(self):
+        self.with_index('# Index\n\n```dataview\nTABLE status AS "x, From y", revision\nFROM "stages"\n```\n')
+        self.assertEqual(self.index_problem('revision'), (1, True, True))
+
+    def test_a_label_naming_from_does_not_hide_the_real_folder(self):
+        self.with_index('# Index\n\n```dataview\nTABLE status AS "FROM "\nFROM "stages"\n```\n')
+        self.assertEqual(self.run_check().returncode, 0)
+
     def test_a_huge_blank_select_is_read_in_linear_time(self):
         self.with_index('# Index\n\n```dataview\nTABLE a\n' + '  \n' * 200000 + 'FROM "stages"\n```\n')
         started = time.monotonic()
