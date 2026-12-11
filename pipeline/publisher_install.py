@@ -14,7 +14,7 @@ Then it writes `releases/<commit>.partial/`, a sha256 list, renames it to `relea
 `venv/<commit>/`, writes the unit and last the pin (`service.toml`, replaced atomically) and restarts the unit. An
 interruption before the pin leaves the old pin and its release as they were; a leftover `.partial` is deleted by the
 next run. The pin moves by this command only. `--ack-policy` sets `policy_sha256` in `projects/<name>/config.json` and restarts a running unit (`try-restart`),
-because the worker reads the pin once, at its start. The unit binds each project's `dropbox_local_path` in, read-only. Exit 0 done, 1 refused or failed, 2 usage. Standard library and git; never calls systemctl
+because the worker reads the pin once, at its start. The unit binds each project's `dropbox_local_path` and, when the folder exists, its `gate_cache` (the hooks' cache) in, read-only. Exit 0 done, 1 refused or failed, 2 usage. Standard library and git; never calls systemctl
 itself in a test (it is passed in).
 """
 import argparse
@@ -111,6 +111,22 @@ def evidence_roots(home):
     return roots
 
 
+def gate_cache_roots(home):
+    """The `gate_cache` of each project's service config (the hooks' cache folder), as absolute paths that exist; one
+    that does not is skipped. The unit binds them in read-only: the gate reads them and never writes there."""
+    roots = []
+    for config in sorted(glob.glob(os.path.join(home, 'projects', '*', 'config.json'))):
+        try:
+            with open(config, encoding='utf-8') as handle:
+                value = json.load(handle).get('gate_cache')
+        except (OSError, ValueError, AttributeError):
+            raise Refused('%s is missing or not a JSON object' % config) from None
+        path = os.path.realpath(os.path.expanduser(str(value))) if value else ''
+        if path and os.path.isdir(path) and path not in roots:
+            roots.append(path)
+    return roots
+
+
 def checkout_state(checkout, commit):
     if git(checkout, 'status', '--porcelain', '--ignored=no')[1]:
         raise Refused('the release checkout is not clean')
@@ -199,7 +215,7 @@ def install(args, systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a
     checkout_state(args.checkout, args.commit)
     source = args.source or git(args.checkout, 'remote', 'get-url', 'origin')[1]
     mirror = fetch(home, source, args.release, args.commit)
-    roots = evidence_roots(home)
+    roots = evidence_roots(home) + gate_cache_roots(home)
     files = changed(mirror, pinned(home), args.commit)
     print('changed since the current pin (%d):' % len(files), file=out)
     for name in files:
@@ -240,7 +256,7 @@ def rebind(home, unit_dir, out=sys.stdout, systemctl=None):
     commit = pinned(home)
     if commit is None:
         raise Refused('no release is pinned in %s: install one first (--release, --commit)' % home)
-    unit, roots = sibling('publisher_unit'), evidence_roots(home)
+    unit, roots = sibling('publisher_unit'), evidence_roots(home) + gate_cache_roots(home)
     write_private(os.path.join(os.path.expanduser(unit_dir), unit.NAME), unit.render(home, commit, roots).encode())
     if systemctl and (systemctl('daemon-reload') or systemctl('try-restart', unit.NAME)):
         raise Refused('systemctl --user failed; the unit is written, restart %s by hand' % unit.NAME)

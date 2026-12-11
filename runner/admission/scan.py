@@ -117,10 +117,12 @@ class Deps:
         return Rules.from_values(values, policy, PROFILE)
 
     def gate(self, rules, values, policy_home, project_home):
-        """The gate caching in the project's own folder of the service home, the one place the unit may write; the
-        profile's `admission.gate_cache` is for hooks and is not used here."""
+        """The gate caching in the project's own folder of the service home, the one place the unit may write, and
+        reading the profile's `admission.gate_cache` (the hooks' folder) only as a read-only fallback."""
         from runner.admission.reconcile.runner import gate
-        return gate(rules, values, policy_home, os.path.join(project_home, "gate-cache"))
+        from runner.admission.reconcile.gate import cache_folder
+        return gate(rules, values, policy_home, os.path.join(project_home, "gate-cache"),
+                    fallback=cache_folder(values, policy_home, os.environ))
 
     def trust(self, config, values):
         from runner.admission.decide import Trust

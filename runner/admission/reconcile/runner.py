@@ -46,7 +46,7 @@ class ReaderTransport:
         return identity, self.sha
 
 
-def evaluate(head, github, reader, rules, values, home, cache):
+def evaluate(head, github, reader, rules, values, home, cache, fallback=None):
     """Run every check for one candidate and return the reconciled tip; a refusal raises, never a partial answer."""
     config = load_config(os.path.join(home, "reconcile.json"), rules.metadata.reference.pattern)
     if config.resolve_modes["runner"] != ("api",):
@@ -57,7 +57,7 @@ def evaluate(head, github, reader, rules, values, home, cache):
     read = lambda reference: reader.read_bytes(reference.partition(":")[2])
     message = source.commit_message(head)
     world = World(config, rules, CHECKPOINT, packet_id(message, read, rules.metadata), head, source, read, cache,
-                  lambda: datetime.now(timezone.utc), transport)
+                  lambda: datetime.now(timezone.utc), transport, fallback)
     record, _ = decide(world)
     if record is not None and record["outcome"] not in ALLOWED:
         raise AdmissionError("reconcile " + record["outcome"] + ": " + ", ".join(record["reasons"]))
@@ -65,14 +65,14 @@ def evaluate(head, github, reader, rules, values, home, cache):
     return transport.sha
 
 
-def gate(rules, values, home, cache=None):
+def gate(rules, values, home, cache=None, fallback=None):
     """`execute()`'s `extra_checks` over the service `home` and the gate's evidence cache (`gate.cache_folder` by
-    default: never under the home). It publishes nothing; it returns the tip `execute()` names in the success."""
+    default: never under the home) and an optional read-only `fallback` cache folder. It publishes nothing; it returns the tip `execute()` names in the success."""
     cache = cache_folder(values, home, os.environ) if cache is None else cache
 
     def extra_checks(head, github, dropbox):
         try:
-            return evaluate(head, github, dropbox, rules, values, home, cache)
+            return evaluate(head, github, dropbox, rules, values, home, cache, fallback)
         except AdmissionError:
             raise
         except ReconcileError as error:  # only the fixed "decide failed: <Type>" form is published; other texts may quote PR data
