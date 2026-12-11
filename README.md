@@ -74,8 +74,12 @@ Owner only, once the project's profile names an `[admission] policy` and its hom
    project's repository to the App's installation on GitHub.
 2. The same command with `--go`, under the home's `venv/bin/python`: it writes the project's publisher config in
    shadow mode, re-renders the publisher's unit so it binds the project's evidence root, and pins the policy.
-3. Once a pull request shows the shadow status, the owner sets the project's mode to live in the publisher's
-   `projects.toml` and requires the admission status on the integration branch.
+3. `--check` (safe for an agent: it reads no credential, service config or home) lists each gap, one line each, with
+   the exact command for an owner gap; exit 0 when none is left.
+4. Once a pull request shows the shadow status, `--live --go` sets the project's mode to live and restarts the unit
+   (refused until the bot's shadow status is seen on a pull request head), then `--require --go` makes one PATCH of
+   the integration branch's required checks to `checks.required` plus the admission context and result, keeping
+   `strict` and the checks' app ids, and prints before and after (refused unless live; run twice it changes nothing).
 
 The project's "Merge Admission Result" check is one composite action (a reusable workflow would name the check
 "<caller job> / <called job>"): copy the job in `templates/merge-admission-result-caller.yml` into its pull-request
