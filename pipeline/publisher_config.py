@@ -66,15 +66,15 @@ def read_old(old_path, slug):
     return config
 
 
-def add_project(current, project, slug, repository_id):
+def add_project(current, project, slug, repository_id, branch="next"):
     """projects.toml text with PROJECT in shadow mode appended, or `current` unchanged when it is already listed."""
     if 'name = "%s"' % project in current:
         return current
-    return current + ('[[project]]\nname = "%s"\nrepository = "%s"\nrepository_id = %d\nbranch = "next"\nmode = "shadow"\n'
-                      % (project, slug, int(repository_id)))
+    return current + ('[[project]]\nname = "%s"\nrepository = "%s"\nrepository_id = %d\nbranch = %s\nmode = "shadow"\n'
+                      % (project, slug, int(repository_id), json.dumps(branch)))
 
 
-def main(project, slug, old_path, service=None, find=installation_id, home=None):
+def main(project, slug, old_path, service=None, find=installation_id, home=None, branch="next"):
     """`service`, `find` (the installation lookup) and `home` (the App's credentials folder) are passed in by a test."""
     service = service or SERVICE
     home = home or factory_home()
@@ -93,7 +93,7 @@ def main(project, slug, old_path, service=None, find=installation_id, home=None)
     write_private(target, json.dumps(config, indent=2) + "\n")
     toml = os.path.join(service, "projects.toml")
     current = open(toml, encoding="utf-8").read() if os.path.exists(toml) else ""
-    write_private(toml, add_project(current, project, slug, config["repository_id"]))
+    write_private(toml, add_project(current, project, slug, config["repository_id"], branch))
     print("App %s (id %s), installation %s on %s" % (app["slug"], app["app_id"], config["installation_id"], slug))
     print("wrote %s and %s (mode shadow)" % (target, toml))
 
