@@ -27,6 +27,8 @@ Do NOT load: `ship.sh` (the next step commits), the gate scripts' bodies, the ru
    A blocking gate that fails adds `FAILED (exit N)`; a gate that does not block never fails the run.
    A profile may list `pipeline/checks/gate_integrity.py` here (`blocking = false`): it tags removed or disabled tests, loosened
    lint rules and weakened CI steps (RH-1 to RH-3) in the globs the profile gives, for the reviewer; it never fails.
+   After the gates, a project whose profile leaves `icm.skill_dir` empty gets `== icm-architect skill (reported, not
+   required)` and one line saying how to set it; the exit status stays the gates' own.
 
 ## Outputs
 - Nothing kept: the scratch folder is removed on exit. The lines it printed.
