@@ -183,5 +183,218 @@ class Usage(unittest.TestCase):
         self.assertIn('branch = "main"', publisher_config.add_project('', 'p', 'o/r', 7, 'main'))
 
 
+VALUES = {'name': 'p', 'repository': {'slug': 'o/r', 'integration_branch': 'main'}, 'services': {'publisher': 'pub.service'},
+          'admission': {'policy': 'policy.json'}, 'records': {},
+          'checks': {'required': ['Test'], 'admission_context': 'p/admission', 'admission_result': 'Result',
+                     'admission_bot_logins': ['bot[bot]'], 'commit_policy': ''}}
+PROTECTION = '/repos/o/r/branches/main/protection/required_status_checks'
+SHADOW = 'p/admission-shadow'
+
+
+class FakeGh:
+    """`gh api` stand-in: GET answers from `routes` (path to JSON, or None for a failure); a PATCH is recorded."""
+
+    def __init__(self, protection=None, workflow='name: Result\n'):
+        self.protection = {'strict': True, 'contexts': ['Test'], 'checks': [{'context': 'Test', 'app_id': 15368}]} \
+            if protection is None else protection
+        self.statuses = [{'context': SHADOW, 'state': 'success', 'creator': {'login': 'bot[bot]'}}]
+        self.workflow, self.patches, self.paths = workflow, [], []
+
+    def __call__(self, path, method='GET', body=None, raw=False):
+        self.paths.append(path)
+        if method == 'PATCH':
+            self.patches.append((path, body))
+            self.protection = dict(self.protection, checks=body['checks'])
+            return 0, '{}'
+        if path.endswith('required_status_checks'):
+            return 0, json.dumps(self.protection)
+        if '/contents/.github/workflows?' in path:
+            return 0, json.dumps([{'name': 'ci.yml', 'path': '.github/workflows/ci.yml', 'type': 'file'}])
+        if '/contents/' in path:
+            return 0, self.workflow
+        if '/pulls' in path:
+            return 0, json.dumps([{'head': {'sha': 'b' * 40}}])
+        if '/statuses' in path:
+            return 0, json.dumps(self.statuses)
+        return 1, ''
+
+
+class Check(unittest.TestCase):
+    def run_check(self, gh=None, values=None, health=(0, 'up'), rules=lambda: None):
+        out = io.StringIO()
+
+        def load_rules():
+            return rules()
+        code = onboard.check(values or VALUES, gh or FakeGh(), lambda unit, slug: health, load_rules, out=out)
+        return code, out.getvalue()
+
+    def gaps(self, **kw):
+        return [line for line in self.run_check(**kw)[1].splitlines() if not line.startswith('ok ')]
+
+    def test_a_project_with_nothing_missing_exits_0_with_only_ok_lines(self):
+        gh = FakeGh({'strict': True, 'contexts': [], 'checks': [{'context': c, 'app_id': 1} for c in ('Test', 'p/admission', 'Result')]})
+        code, text = self.run_check(gh=gh)
+        self.assertEqual((code, [l for l in text.splitlines() if not l.startswith('ok ')]), (0, []))
+
+    def test_each_gap_is_one_line_and_exits_1(self):
+        code, text = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertEqual(len([l for l in text.splitlines() if l.startswith('OWNER ')]), 1)
+
+    def test_missing_protection_contexts_are_named_with_the_owner_command(self):
+        line = [l for l in self.gaps() if l.startswith('OWNER protection')][0]
+        self.assertIn('p/admission, Result', line)
+        self.assertIn('--require --go', line)
+
+    def test_a_profile_without_bot_logins_is_missing(self):
+        values = json.loads(json.dumps(VALUES))
+        values['checks']['admission_bot_logins'] = []
+        self.assertTrue(any(l.startswith('missing profile') and 'admission_bot_logins' in l for l in self.gaps(values=values)))
+
+    def test_a_policy_the_rules_refuse_is_missing(self):
+        def refuse():
+            raise publisher_install.Refused('no evidence_type')
+        self.assertTrue(any(l.startswith('missing policy') for l in self.gaps(rules=refuse)))
+
+    def test_a_workflow_without_the_result_job_is_missing(self):
+        self.assertTrue(any(l.startswith('missing workflow') for l in self.gaps(gh=FakeGh(workflow='name: Other\n'))))
+
+    def test_no_publisher_unit_in_the_profile_is_missing(self):
+        values = json.loads(json.dumps(VALUES))
+        values['services']['publisher'] = ''
+        self.assertTrue(any(l.startswith('missing publisher unit') for l in self.gaps(values=values)))
+
+    def test_a_down_publisher_is_an_owner_gap_with_the_onboarding_command(self):
+        line = [l for l in self.gaps(health=(3, 'down')) if 'health' in l][0]
+        self.assertTrue(line.startswith('OWNER health') and '--go' in line)
+
+    def test_the_owner_commands_carry_the_real_worktree_and_project(self):
+        out = io.StringIO()
+        onboard.check(VALUES, FakeGh(), lambda unit, slug: (3, 'down'), lambda: None, out=out, worktree='/w/my tree')
+        lines = [l for l in out.getvalue().splitlines() if l.startswith('OWNER ')]
+        self.assertEqual([l.split('run ')[1] for l in lines], [
+            "python3 pipeline/admission_onboard.py --worktree '/w/my tree' --token-from p --go",
+            "python3 pipeline/admission_onboard.py --worktree '/w/my tree' --require --go"])
+
+    def test_check_only_reads_through_gh_and_never_writes(self):
+        gh = FakeGh()
+        self.run_check(gh=gh)
+        self.assertEqual(gh.patches, [])
+
+
+class Live(Fixture):
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.service, 'projects.toml'), 'w') as handle:
+            handle.write('[[project]]\nname = "other"\nmode = "live"\n\n[[project]]\nname = "p"\nmode = "shadow"\n')
+        self.restarts = []
+
+    def go_live(self, gh):
+        out = io.StringIO()
+        code = onboard.go_live(VALUES, self.args, gh, out=out, systemctl=lambda *a: self.restarts.append(a) or 0)
+        return code, out.getvalue()
+
+    def mode(self, name):
+        with open(os.path.join(self.service, 'projects.toml'), 'rb') as handle:
+            return {t['name']: t['mode'] for t in tomllib.load(handle)['project']}[name]
+
+    def test_a_seen_shadow_status_from_the_bot_sets_only_this_project_live_and_restarts(self):
+        self.go_live(FakeGh())
+        self.assertEqual((self.mode('p'), self.mode('other'), len(self.restarts)), ('live', 'live', 1))
+
+    def test_no_shadow_status_is_refused_and_changes_nothing(self):
+        gh = FakeGh()
+        gh.statuses = []
+        with self.assertRaises(publisher_install.Refused):
+            self.go_live(gh)
+        self.assertEqual((self.mode('p'), self.restarts), ('shadow', []))
+
+    def test_a_shadow_status_from_another_login_is_refused(self):
+        gh = FakeGh()
+        gh.statuses[0]['creator']['login'] = 'someone'
+        with self.assertRaises(publisher_install.Refused):
+            self.go_live(gh)
+
+    def test_an_unlisted_project_is_refused(self):
+        with self.assertRaises(publisher_install.Refused):
+            onboard.go_live(dict(VALUES, name='absent'), self.args, FakeGh(), out=io.StringIO(), systemctl=lambda *a: 0)
+
+    def test_a_project_already_live_is_left_alone_without_a_restart(self):
+        self.go_live(FakeGh())
+        self.restarts.clear()
+        self.go_live(FakeGh())
+        self.assertEqual(self.restarts, [])
+
+
+class Require(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.set_mode('live')
+
+    def set_mode(self, mode):
+        with open(os.path.join(self.service, 'projects.toml'), 'w') as handle:
+            handle.write('[[project]]\nname = "p"\nmode = "%s"\n' % mode)
+
+    def require(self, gh):
+        out = io.StringIO()
+        code = onboard.require(VALUES, self.args, gh, out=out)
+        return code, out.getvalue()
+
+    def test_the_patch_adds_exactly_the_missing_contexts_and_keeps_strict_and_app_ids(self):
+        gh = FakeGh()
+        self.require(gh)
+        path, body = gh.patches[0]
+        self.assertEqual((path, body), (PROTECTION, {'strict': True, 'checks': [
+            {'context': 'Test', 'app_id': 15368}, {'context': 'p/admission', 'app_id': -1}, {'context': 'Result', 'app_id': -1}]}))
+
+    def test_the_patch_body_carries_nothing_but_strict_and_checks(self):
+        gh = FakeGh()
+        self.require(gh)
+        self.assertEqual(sorted(gh.patches[0][1]), ['checks', 'strict'])
+
+    def test_a_context_only_protection_keeps_its_contexts_with_any_app(self):
+        gh = FakeGh({'strict': False, 'contexts': ['Test', 'Extra'], 'checks': []})
+        self.require(gh)
+        self.assertEqual([c['context'] for c in gh.patches[0][1]['checks']], ['Test', 'Extra', 'p/admission', 'Result'])
+
+    def test_it_prints_before_and_after(self):
+        text = self.require(FakeGh())[1]
+        self.assertTrue('before: Test' in text and 'after: Test, p/admission, Result' in text)
+
+    def test_a_second_run_patches_nothing(self):
+        gh = FakeGh()
+        self.require(gh)
+        self.require(gh)
+        self.assertEqual(len(gh.patches), 1)
+
+    def test_a_project_that_is_not_live_is_refused_before_any_request(self):
+        self.set_mode('shadow')
+        gh = FakeGh()
+        with self.assertRaises(publisher_install.Refused):
+            self.require(gh)
+        self.assertEqual(gh.paths, [])
+
+    def test_an_unreadable_protection_is_refused_without_a_patch(self):
+        gh = FakeGh()
+        gh.protection = None
+        gh_get = gh.__call__
+        failing = lambda path, method='GET', body=None, raw=False: (1, '') if method == 'GET' else gh_get(path, method, body)
+        with self.assertRaises(publisher_install.Refused):
+            self.require(failing)
+        self.assertEqual(gh.patches, [])
+
+
+class Modes(unittest.TestCase):
+    def test_a_mode_without_a_token_project_needs_a_worktree_only(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            onboard.main(['--worktree', '.'])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_two_modes_at_once_are_a_usage_error(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            onboard.main(['--worktree', '.', '--check', '--live'])
+        self.assertEqual(caught.exception.code, 2)
+
+
 if __name__ == '__main__':
     unittest.main()
