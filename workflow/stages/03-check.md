@@ -11,6 +11,8 @@ Do NOT load: other jobs.
 ## Process
 1. Read `decide.md`, then the diff. Re-run the tests yourself.
 2. Check each point of `decide.md`. For a changed script, compare today's recorded behaviour with the new one.
+   Run the real artifact (the script, the command, the profile), not only its tests; for each added test, break
+   the line it guards in a scratch copy and show the test fails.
 3. Create `check.md` in the job folder. Its first line is `pass`, or `fail: <why>`. Then one line per point with its
    evidence.
 
