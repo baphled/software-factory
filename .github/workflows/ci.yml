@@ -1,6 +1,8 @@
 # A pull request to next runs the test commands of README.md on Python 3.14, the Python the README names for them.
 # The job names are the checks factory.toml requires for a merge; every action is pinned to a commit id.
 # A test job keeps no token in its checkout.
+# "Merge Admission Result" only reports whether the admission publisher has reported (factory.toml: it passes with a
+# notice while the profile names no publisher logins); it is not a required check.
 name: ci
 on:
   pull_request:
@@ -50,3 +52,24 @@ jobs:
         run: |
           printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.md"
           python3 -I pipeline/checks/pr_body.py --file "$RUNNER_TEMP/body.md" --template .github/pull_request_template.md
+  admission:
+    name: Merge Admission Result
+    needs: [signers, pipeline]
+    if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python3 -m pip install --require-hashes -r runner/requirements-admission.txt
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -B -E -s -m runner.admission.monitor --watch "$HEAD_SHA"
