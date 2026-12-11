@@ -1,0 +1,20 @@
+# Copy this job into the project's pull-request workflow (the job name is checks.admission_result in factory.toml).
+# Replace <full-commit-sha> with the full commit SHA of a released tag of baphled/software-factory and vX.Y.Z with
+# that tag, in the comment and in factory-ref.
+jobs:
+  admission:
+    name: Merge Admission Result
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: baphled/software-factory/.github/actions/merge-admission-result@<full-commit-sha> # vX.Y.Z
+        with:
+          factory-ref: vX.Y.Z
+          github-token: ${{ github.token }}

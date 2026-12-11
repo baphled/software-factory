@@ -69,6 +69,14 @@ class MonitorCommand(unittest.TestCase):
         self.assertEqual(run(project([LOGIN]), [status(CONTEXT + '-shadow')], '--shadow')[0], 0)
         self.assertEqual(run(project([LOGIN]), [status(CONTEXT + '-shadow')])[0], 1)
 
+    def test_profile_reads_the_given_file_instead_of_the_working_directory_s(self):
+        elsewhere, empty = project([LOGIN]), project(None)
+        code, out, _, _ = run(empty, [status()], '--profile', os.path.join(elsewhere, 'factory.toml'))
+        self.assertEqual((code, 'has reported' in out), (0, True))
+
+    def test_a_missing_profile_file_fails(self):
+        self.assertEqual(run(project(None), [], '--profile', '/nonexistent/factory.toml')[0], 1)
+
     def test_a_missing_head_is_a_usage_error(self):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(monitor.main([], cwd=project(None)), 2)

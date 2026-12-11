@@ -58,6 +58,9 @@
 !.github/
 !.github/workflows/
 !.github/workflows/*.yml
+!.github/actions/
+!.github/actions/merge-admission-result/
+!.github/actions/merge-admission-result/action.yml
 !.github/pull_request_template.md
 __pycache__/
 *.pyc

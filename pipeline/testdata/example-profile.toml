@@ -91,6 +91,8 @@ pointers = ["CLAUDE.md"]                      # optional: other agents' files; e
 title_globs = ["stages/*.md"]               # optional: pages whose first line must be a # heading
 stage_lines = ["One job:", "Do NOT load"]     # optional: line prefixes every stage page holds
 step_max_bytes = 32000                        # optional: a stage page, the entry and its Inputs files, in bytes; 0 means none
+numbered = ["stages/*.md"]                    # optional: tracked files whose name (or folder, at the wildcard) starts 01_ or 01-
+check_globs = ["runs/*/check.md"]            # optional: verdict files whose first line is pass or fail: <why>
 
 [services]
 publisher = "example-admission.service"  # the admission publisher's user unit

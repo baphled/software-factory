@@ -63,18 +63,19 @@ def report(status, context):
 
 
 def main(argv, cwd=None, env=None, out=sys.stdout, reader=GitHub, **options):
-    """`--watch HEAD [--shadow]`: 0 when the publisher reported (or the profile names no publisher logins, which is a
-    notice), 1 on silence, a wrong creator or an unreadable status, 2 on a usage error or a refused profile."""
+    """`--watch HEAD [--shadow] [--profile FILE]`: 0 when the publisher reported (or the profile names no publisher logins, which is a
+    notice; the profile defaults to the working directory's factory.toml), 1 on silence, a wrong creator or an unreadable status, 2 on a usage error or a refused profile."""
     parser = argparse.ArgumentParser(prog='monitor', add_help=False)
     parser.add_argument('--watch', required=True)
     parser.add_argument('--shadow', action='store_true')
+    parser.add_argument('--profile')
     try:
         args = parser.parse_args(argv)
     except SystemExit:
         return 2
     cwd, env = cwd or os.getcwd(), os.environ if env is None else env
     try:
-        with open(os.path.join(cwd, 'factory.toml'), 'rb') as handle:
+        with open(args.profile or os.path.join(cwd, 'factory.toml'), 'rb') as handle:
             values = profile_values(handle.read(1 << 20), 'HEAD')
         checks = values['checks']
         logins = list(checks['admission_bot_logins'])

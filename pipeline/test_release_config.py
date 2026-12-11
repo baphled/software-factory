@@ -155,7 +155,7 @@ class ReleaseRcTest(unittest.TestCase):
 class WorkflowTest(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit_id_and_names_its_release(self):
         for name, text in workflow_texts().items():
-            uses = [line for line in text.splitlines() if line.lstrip(' -').startswith('uses:')]
+            uses = [line for line in text.splitlines() if line.lstrip(' -').startswith('uses:') and './' not in line]
             self.assertTrue(uses, name)
             for line in uses:
                 pinned = PINNED.fullmatch(line)
@@ -230,6 +230,8 @@ class WorkflowTest(unittest.TestCase):
         given to that one step alone, as an environment variable."""
         for name in WORKFLOW_FILES:
             for job_id, job in workflow(name)['jobs'].items():
+                if 'uses' in job:
+                    continue  # a call of a reusable workflow has no steps: its own spec checks them
                 checkout = next(step for step in job['steps'] if 'actions/checkout' in step.get('uses', ''))
                 with self.subTest(workflow=name, job=job_id):
                     self.assertIs(checkout['with']['persist-credentials'], False)
@@ -269,6 +271,80 @@ class WorkflowTest(unittest.TestCase):
         for path in ('node_modules', 'node_modules/semantic-release/package.json'):
             ignored = subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', path]).returncode
             self.assertEqual(ignored, 0, path)
+
+
+ACTION = os.path.join(ROOT, '.github', 'actions', 'merge-admission-result', 'action.yml')
+CHECKOUT_SHA = '3d3c42e5aac5ba805825da76410c181273ba90b1'
+CHECK_NAME = 'Merge Admission Result'
+
+
+class MergeAdmissionResultActionTest(unittest.TestCase):
+    """The composite action every project's "Merge Admission Result" job uses."""
+    @classmethod
+    def setUpClass(cls):
+        cls.text = read(ACTION)
+        cls.action = yaml.safe_load(cls.text)
+        cls.steps = cls.action['runs']['steps']
+
+    def test_it_is_a_composite_action_and_the_reusable_workflow_is_gone(self):
+        self.assertEqual(self.action['runs']['using'], 'composite')
+        self.assertFalse(os.path.exists(os.path.join(WORKFLOWS, 'merge-admission-result.yml')))
+
+    def test_it_takes_a_required_factory_ref_a_token_and_optional_repository_and_shadow(self):
+        inputs = self.action['inputs']
+        self.assertEqual((inputs['factory-ref']['required'], inputs['github-token']['required']), (True, True))
+        self.assertEqual((inputs['shadow']['default'], inputs['factory-repository']['default']),
+                         ('false', 'baphled/software-factory'))
+
+    def test_it_checks_out_the_factory_pinned_without_credentials(self):
+        step = next(step for step in self.steps if 'actions/checkout' in step.get('uses', ''))
+        self.assertEqual(step['uses'].split(' ')[0], 'actions/checkout@' + CHECKOUT_SHA)
+        self.assertIs(step['with']['persist-credentials'], False)
+        self.assertEqual((step['with']['repository'], step['with']['path']),
+                         ('${{ inputs.factory-repository }}', '.factory-src'))
+        self.assertEqual(step['with']['ref'], '${{ inputs.factory-ref }}')
+
+    def test_every_action_is_pinned_and_no_run_holds_an_expression(self):
+        for line in (line for line in self.text.splitlines() if line.lstrip(' -').startswith('uses:')):
+            self.assertIsNotNone(PINNED.fullmatch(line), line)
+        for step in self.steps:
+            self.assertNotIn('${{', step.get('run', ''), step)
+
+    def test_it_installs_hashed_requirements_and_runs_the_monitor_against_the_caller_profile(self):
+        install = next(step for step in self.steps if 'pip install' in step.get('run', ''))
+        self.assertIn('--require-hashes -r .factory-src/runner/requirements-admission.txt', install['run'])
+        step = next(step for step in self.steps if 'runner.admission.monitor' in step.get('run', ''))
+        self.assertEqual(step['working-directory'], '.factory-src')
+        self.assertIn('python3 -B -E -s -m runner.admission.monitor', step['run'])
+        self.assertIn('--profile "$PROFILE"', step['run'])
+        self.assertEqual(step['env']['PROFILE'], '${{ github.workspace }}/factory.toml')
+        self.assertTrue({'GITHUB_TOKEN', 'HEAD_SHA'} <= set(step['env']))
+
+    def test_this_repository_s_ci_job_is_named_exactly_the_check_and_uses_the_action(self):
+        job = workflow('ci.yml')['jobs']['admission']
+        self.assertEqual(job['name'], CHECK_NAME)
+        self.assertNotIn('uses', job)
+        step = next(step for step in job['steps'] if 'merge-admission-result' in step.get('uses', ''))
+        self.assertEqual(step['uses'], './.github/actions/merge-admission-result')
+        self.assertEqual(step['with']['factory-repository'], '${{ github.repository }}')
+        self.assertEqual(step['with']['factory-ref'], '${{ github.event.pull_request.head.sha }}')
+        checkout = next(step for step in job['steps'] if 'actions/checkout' in step.get('uses', ''))
+        self.assertIs(checkout['with']['persist-credentials'], False)
+
+    def test_the_check_name_is_exactly_checks_admission_result(self):
+        import tomllib
+        with open(os.path.join(ROOT, 'factory.toml'), 'rb') as handle:
+            name = tomllib.load(handle)['checks']['admission_result']
+        self.assertEqual(workflow('ci.yml')['jobs']['admission']['name'], name)
+
+    def test_the_caller_template_is_a_job_that_pins_the_action_by_sha(self):
+        text = read(os.path.join(ROOT, 'templates', 'merge-admission-result-caller.yml'))
+        job = yaml.safe_load(text)['jobs']['admission']
+        self.assertEqual(job['name'], CHECK_NAME)
+        self.assertNotIn('uses', job)
+        self.assertRegex(text, r'uses: baphled/software-factory/\.github/actions/merge-admission-result@<full-commit-sha> # vX\.Y\.Z')
+        step = next(step for step in job['steps'] if 'merge-admission-result' in step.get('uses', ''))
+        self.assertIn('factory-ref', step['with'])
 
 
 class MakefileTest(unittest.TestCase):
