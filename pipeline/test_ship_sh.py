@@ -352,6 +352,20 @@ class ShipTest(HarnessTest):
         # git puts its own exec-path first for a hook; after it comes what ship.sh set, the venv as one entry.
         self.assertEqual(entries[1:], [venv] + self.h.path.split(os.pathsep))
 
+    def test_a_pre_push_gate_sees_the_records_file_the_profile_s_variable_names(self):
+        """The variable (commands.records_env) is set once the records file is written, before the pre-push gates."""
+        self.h.use_profile(extra='''
+[[gates]]
+name = "records-env"
+argv = ["bash", "-c", 'printf "%s\\n" "$EXAMPLE_ADMISSION_RECORDS" > "$STUB_STATE/gate.records"']
+phase = "pre-push"
+blocking = true
+output = "quiet"
+''')
+        self.ship()
+        with open(os.path.join(self.h.state, "gate.records")) as handle:
+            self.assertEqual(handle.read(), os.path.join(self.h.pipeline, test_support.SLUG + "-records.json") + "\n")
+
 
 class NoProfileTest(HarnessTest):
     """A project with no profile (the fixture's home with its source.toml taken away: a home install.sh made and no

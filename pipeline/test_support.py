@@ -488,12 +488,12 @@ class Harness:
         self._write(os.path.relpath(os.path.join(self.factory, ".gitignore"), self.home), "*\n")
         self.use_profile()
 
-    def use_profile(self, name=PROFILE):
+    def use_profile(self, name=PROFILE, extra=""):
         """Give the fixture project a profile, as a project that has one: a commit of its repository holding
         factory.toml (a file of pipeline/testdata), made off every branch (a pinned id is never fetched), so the
         worktrees and their heads stay as the fixture made them; the home's source.toml names it. The harness does
-        this for the example profile; a test may put another in its place."""
-        path = self._write("tmp/factory.toml", fixture_text(name))
+        this for the example profile; a test may put another in its place, or add `extra` (TOML) to the end of it."""
+        path = self._write("tmp/factory.toml", fixture_text(name) + extra)
         blob = self.git(self.root, "hash-object", "-w", path)
         os.remove(path)
         tree = self.git(self.root, "mktree", text="100644 blob %s\tfactory.toml\n" % blob)
