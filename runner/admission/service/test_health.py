@@ -43,6 +43,16 @@ class Health(unittest.TestCase):
         code, out = self.run_health(health=self.up(policy_unacknowledged={"pinned": PIN, "tip": TIP}))
         self.assertEqual((code, out.strip()), (4, "p policy_unacknowledged: pinned %s tip %s" % (PIN, TIP)))
 
+    def test_a_worker_whose_scans_fail_is_still_up_and_says_how_many_and_why(self):
+        code, out = self.run_health(health=self.up(remaining=None, skew=None, failures=3, reason="no installation\x1b[0m"))
+        self.assertEqual((code, out.strip()), (0, "p up: remaining ? skew ? failing 3 scans: no installation [0m"))
+
+    def test_a_worker_with_no_failed_scan_prints_the_line_it_always_did(self):
+        for failures in (0, None, "3", True, -1):
+            with self.subTest(failures=failures):
+                code, out = self.run_health(health=self.up(failures=failures, reason="old"))
+                self.assertEqual((code, out.strip()), (0, "p up: remaining 4000 skew 0.5"))
+
     def test_a_down_project_exits_three_with_its_reason(self):
         code, out = self.run_health(health={"status": "down", "reason": "tip fetch failed"})
         self.assertEqual((code, out.strip()), (3, "p down: tip fetch failed"))

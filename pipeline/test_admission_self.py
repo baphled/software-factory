@@ -25,6 +25,27 @@ class OwnAdmissionTest(unittest.TestCase):
     def test_the_profile_names_the_policy_file(self):
         self.assertEqual(load()[0]['admission']['policy'], 'admission-policy.json')
 
+    def test_the_profile_names_read_roots_the_publisher_s_reader_accepts(self):
+        from runner.admission.dropbox import checked_roots
+        evidence = load()[0]['evidence']
+        prefixes = checked_roots(evidence['read_roots'])  # none at all is refused: the worker then fails every scan
+        self.assertTrue(all(prefix.startswith(evidence['tree'] + '/') for prefix in prefixes), prefixes)
+        self.assertIn(evidence['tree'] + '/' + evidence['attempts'].split('/')[0] + '/', prefixes)
+
+    def test_the_publisher_s_reader_reads_a_record_at_the_reference_this_profile_builds(self):
+        import re
+        import tempfile
+        from runner.admission.dropbox import LocalDropbox
+        evidence = load()[0]['evidence']
+        with tempfile.TemporaryDirectory() as root:
+            folder = os.path.join(root, evidence['tree'], evidence['attempts'], 'one')  # where a delivery's records are written
+            os.makedirs(folder)
+            with open(os.path.join(folder, 'admission.json'), 'w', encoding='utf-8') as handle:
+                handle.write('{"a": 1}')
+            reference = '%s/%s/one/admission.json' % (evidence['ref_prefix'], evidence['attempts'])  # as build_record.py builds it
+            reader = LocalDropbox(root, tuple(evidence['read_roots']), re.compile(evidence['ref_pattern']))
+            self.assertEqual(reader.record(reference), {'a': 1})
+
     def test_the_rules_build_from_the_repository_files(self):
         values, policy = load()
         rules = Rules.from_values(values, policy, 'factory.toml')
