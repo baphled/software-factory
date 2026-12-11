@@ -19,6 +19,9 @@ import sys
 import time
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import publisher_projects  # noqa: E402
+
 FACTORY = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the checkout this file is in
 SERVICE = os.path.expanduser("~/.local/share/software-factory/publisher")
 COPIED = ("repository", "repository_id", "github_read_token", "review_public_key", "execution_public_key")
@@ -72,8 +75,13 @@ def add_project(current, project, slug, repository_id, branch="next"):
     """projects.toml text with PROJECT in shadow mode appended, or `current` unchanged when it is already listed."""
     if 'name = "%s"' % project in current:
         return current
-    return current + ('[[project]]\nname = "%s"\nrepository = "%s"\nrepository_id = %d\nbranch = %s\nmode = "shadow"\n'
+    text = current + ('[[project]]\nname = "%s"\nrepository = "%s"\nrepository_id = %d\nbranch = %s\nmode = "shadow"\n'
                       % (project, slug, int(repository_id), json.dumps(branch)))
+    try:
+        publisher_projects.check(text)
+    except publisher_projects.Invalid as error:
+        sys.exit(str(error))
+    return text
 
 
 def main(project, slug, old_path, service=None, find=installation_id, home=None, branch="next"):
@@ -91,11 +99,12 @@ def main(project, slug, old_path, service=None, find=installation_id, home=None,
         write_private(key, handle.read())
     config.update(app_id=app["app_id"], installation_id=find(app["app_id"], pem, slug), private_key_file=key,
                   bot_login=app["slug"] + "[bot]")
-    target = os.path.join(service, "projects", project, "config.json")
-    write_private(target, json.dumps(config, indent=2) + "\n")
     toml = os.path.join(service, "projects.toml")
     current = open(toml, encoding="utf-8").read() if os.path.exists(toml) else ""
-    write_private(toml, add_project(current, project, slug, config["repository_id"], branch))
+    text = add_project(current, project, slug, config["repository_id"], branch)  # refuses before any write
+    target = os.path.join(service, "projects", project, "config.json")
+    write_private(target, json.dumps(config, indent=2) + "\n")
+    publisher_projects.rewrite_projects(service, text)
     print("App %s (id %s), installation %s on %s" % (app["slug"], app["app_id"], config["installation_id"], slug))
     print("wrote %s and %s (mode shadow)" % (target, toml))
 

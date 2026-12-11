@@ -64,6 +64,18 @@ class Config(unittest.TestCase):
         self.assertEqual(self.read('projects.toml').count('[[project]]'), 1)
         self.assertIn('mode = "shadow"', self.read('projects.toml',))
 
+    def test_a_project_name_the_publisher_would_refuse_is_refused_naming_the_field_before_anything_is_written(self):
+        with self.assertRaises(SystemExit) as caught, contextlib.redirect_stdout(io.StringIO()):
+            config.main('MyProject', 'o/r', self.old, service=self.service, find=lambda *a: 99, home=self.home)
+        self.assertTrue(str(caught.exception).endswith(': name'))
+        self.assertNotIn('MyProject', str(caught.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.service, 'projects.toml')))
+        self.assertFalse(os.path.exists(os.path.join(self.service, 'projects', 'MyProject')))
+
+    def test_add_project_refuses_a_text_the_publisher_would_refuse(self):
+        with self.assertRaises(SystemExit):
+            config.add_project('', 'p', 'o/r', 7, branch='a..b')
+
     def test_the_output_prints_no_secret(self):
         self.assertNotIn('PEM', self.run_main() + 't')
 

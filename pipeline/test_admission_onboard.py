@@ -89,6 +89,11 @@ class Onboard(Fixture):
             self.run_onboard()
         self.assertEqual(self.calls, [])
 
+    def test_onboarding_while_an_install_holds_the_lock_is_refused_and_writes_nothing(self):
+        with publisher_install.lock(self.service), self.assertRaises(publisher_install.Refused):
+            self.run_onboard()
+        self.assertEqual(self.calls, [])
+
     def test_a_home_config_for_another_repository_is_refused(self):
         self.dump(os.path.join(self.home, 'config.json'), dict(HOME_CONFIG, repository='o/other'))
         with self.assertRaises(publisher_install.Refused):
@@ -365,9 +370,27 @@ class Live(Fixture):
     def setUp(self):
         super().setUp()
         with open(os.path.join(self.service, 'projects.toml'), 'w') as handle:
-            handle.write('[[project]]\nname = "other"\nrepository = "o/other"\nmode = "live"\n\n'
-                         '[[project]]\nname = "p"\nrepository = "o/r"\nmode = "shadow"\n')
+            handle.write('[[project]]\nname = "other"\nrepository = "o/other"\nrepository_id = 8\nbranch = "next"\nmode = "live"\n\n'
+                         '[[project]]\nname = "p"\nrepository = "o/r"\nrepository_id = 7\nbranch = "next"\nmode = "shadow"\n')
         self.restarts = []
+
+    def test_a_mode_the_publisher_would_refuse_is_refused_naming_the_field_and_nothing_is_written(self):
+        with open(os.path.join(self.service, 'projects.toml')) as handle:
+            before = handle.read()
+        with self.assertRaises(publisher_install.Refused) as caught:
+            onboard.set_mode(before, 'o/r', 'on')
+        self.assertTrue(str(caught.exception).endswith(': mode'))
+
+    def test_going_live_over_a_file_the_publisher_would_refuse_writes_nothing(self):
+        path = os.path.join(self.service, 'projects.toml')
+        with open(path, 'a') as handle:
+            handle.write('\n[[project]]\nname = "Bad"\nrepository = "o/b"\nrepository_id = 9\nbranch = "next"\nmode = "off"\n')
+        with open(path) as handle:
+            before = handle.read()
+        with self.assertRaises(publisher_install.Refused):
+            self.go_live(FakeGh())
+        with open(path) as handle:
+            self.assertEqual(handle.read(), before)
 
     def go_live(self, gh):
         out = io.StringIO()
@@ -426,7 +449,7 @@ class Require(Fixture):
 
     def set_mode(self, mode):
         with open(os.path.join(self.service, 'projects.toml'), 'w') as handle:
-            handle.write('[[project]]\nname = "p"\nrepository = "o/r"\nmode = "%s"\n' % mode)
+            handle.write('[[project]]\nname = "p"\nrepository = "o/r"\nrepository_id = 7\nbranch = "next"\nmode = "%s"\n' % mode)
 
     def require(self, gh):
         out = io.StringIO()
