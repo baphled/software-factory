@@ -62,3 +62,14 @@ class Health(unittest.TestCase):
     def test_an_unknown_project_exits_two(self):
         self.run_health()
         self.assertEqual(main(["q", "--home", self.home]), 2)
+
+    def test_a_project_is_found_by_its_repository_slug(self):
+        self.run_health("live", self.up())
+        with open(os.path.join(self.home, "projects.toml"), "w") as handle:
+            handle.write(ROW.replace('name="p"', 'name="renamed"') % "live")
+        os.rename(os.path.join(self.home, "projects", "p"), os.path.join(self.home, "projects", "renamed"))
+        self.assertEqual(main(["o/p", "--home", self.home], now=lambda: NOW), 0)
+
+    def test_that_project_is_still_found_by_its_name(self):
+        self.test_a_project_is_found_by_its_repository_slug()
+        self.assertEqual(main(["renamed", "--home", self.home], now=lambda: NOW), 0)
