@@ -7,7 +7,8 @@ CONTEXTS = ("hook", "ci", "runner", "merge_script")
 SOURCES = ("ls-remote", "api")
 REQUIRED = ("repo", "remote", "integration_branch", "release_branch", "resolve_modes")
 OPTIONAL = {"ttl_seconds": 900, "retry": 1, "protected_globs": (), "plan_approval_public_key": "",
-            "activation_ref": "", "system_one_model": "", "release_sensitive_paths": (), "pr_only_contexts": ()}
+            "activation_ref": "", "system_one_model": "", "release_sensitive_paths": (), "pr_only_contexts": (),
+            "evidence_type": "", "plan": {}}
 FILE_KEYS = ("protected_globs", "plan_approval_public_key", "activation_ref", "system_one_model",
              "release_sensitive_paths")
 REPO = re.compile(r"(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
@@ -38,6 +39,8 @@ class ReconcileConfig:
     system_one_model: str = ""
     release_sensitive_paths: tuple = ()
     pr_only_contexts: tuple = ()
+    evidence_type: str = ""
+    plan: dict = None
 
 
 def _keys(name, value, required, allowed):
@@ -118,6 +121,13 @@ def _literal_paths(value):
     return tuple(value)
 
 
+def _plan(value):
+    """The policy's `plan` table (read by the gate's rules); here only its shape is checked."""
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        raise ReconcileError("plan must be an object of strings")
+    return dict(value)
+
+
 def _ref_pattern(text):
     """Compile the profile's reference pattern; a missing or invalid one is refused (no default)."""
     try:
@@ -151,6 +161,8 @@ def parse_config(data, ref_pattern):
         system_one_model=_unset_or("system_one_model", data.get("system_one_model", ""), MODEL),
         release_sensitive_paths=_literal_paths(data.get("release_sensitive_paths", [])),
         pr_only_contexts=_contexts(data.get("pr_only_contexts", [])),
+        evidence_type=_unset_or("evidence_type", data.get("evidence_type", ""), re.compile(r"\S+")),
+        plan=_plan(data.get("plan", {})),
     )
 
 
