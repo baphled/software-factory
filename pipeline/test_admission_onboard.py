@@ -268,6 +268,14 @@ class Check(unittest.TestCase):
         line = [l for l in self.gaps(health=(3, 'down')) if 'health' in l][0]
         self.assertTrue(line.startswith('OWNER health') and '--go' in line)
 
+    def test_the_owner_commands_carry_the_real_worktree_and_project(self):
+        out = io.StringIO()
+        onboard.check(VALUES, FakeGh(), lambda unit, slug: (3, 'down'), lambda: None, out=out, worktree='/w/my tree')
+        lines = [l for l in out.getvalue().splitlines() if l.startswith('OWNER ')]
+        self.assertEqual([l.split('run ')[1] for l in lines], [
+            "python3 pipeline/admission_onboard.py --worktree '/w/my tree' --token-from p --go",
+            "python3 pipeline/admission_onboard.py --worktree '/w/my tree' --require --go"])
+
     def test_check_only_reads_through_gh_and_never_writes(self):
         gh = FakeGh()
         self.run_check(gh=gh)

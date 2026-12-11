@@ -3,8 +3,9 @@
 [--service DIR] [--go] : put a project under the merge-admission publisher, check it, go live, require its checks.
 
 `--check` is for agents: it reads the profile, asks GitHub (GET only, with the caller's `gh`) and asks the publisher's
-health command (the unit's own interpreter, as `_tools/publisher-health.sh` does); it reads no credential file, no
-service config and no home, prints no secret, and reports one line per item: `ok`, `missing` (a change to make) or
+health command (the unit's own interpreter, as `_tools/publisher-health.sh` does); it reads no credential, key or token
+file: only the profile (`profile.load`, which reads the home's non-secret source.toml) and the publisher's health answer
+(its non-secret projects.toml and the project's health state, the same view as `_tools/publisher-health.sh`). It prints no secret, and reports one line per item: `ok`, `missing` (a change to make) or
 `OWNER` (the exact command the owner runs). Exit 0 all ok, 1 a gap. `--live --go` and `--require --go` are the OWNER's:
 see the end of this text.
 
@@ -32,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -195,10 +197,10 @@ def present(protection):
     return found
 
 
-def check(values, gh, health, load_rules, out=sys.stdout):
+def check(values, gh, health, load_rules, out=sys.stdout, worktree='DIR'):
     """One line per item (ok / missing / OWNER), and 0 when all are ok, else 1. Read-only: `gh` is only asked to GET."""
     gaps = []
-    owner = 'python3 pipeline/admission_onboard.py --worktree DIR %s'
+    owner = 'python3 pipeline/admission_onboard.py --worktree %s %%s' % shlex.quote(worktree)
 
     def line(kind, item, text=''):
         print('%s %s%s' % (kind, item, ': ' + text if text else ''), file=out)
@@ -230,7 +232,7 @@ def check(values, gh, health, load_rules, out=sys.stdout):
     if unit:
         code, text = health(unit, slug)
         if code:
-            line('OWNER', 'health', '%s; run %s' % (text, owner % '--token-from PROJECT --go'))
+            line('OWNER', 'health', '%s; run %s' % (text, owner % ('--token-from %s --go' % shlex.quote(values['name']))))
         else:
             line('ok', 'health', text)
     try:
@@ -353,7 +355,7 @@ def other_mode(args, loaded):
     values = profile.thaw(loaded.values)
     args.service = os.path.expanduser(args.service)
     if args.check:
-        return check(values, real_gh, real_health, lambda: rules_load(loaded))
+        return check(values, real_gh, real_health, lambda: rules_load(loaded), worktree=os.path.abspath(args.worktree))
     if not args.go:
         print('%s would act on %s; run again with --go (owner). Nothing changed.'
               % ('--live' if args.live else '--require', values['name']))
