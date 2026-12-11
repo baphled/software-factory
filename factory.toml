@@ -5,8 +5,8 @@
 # A path starting with ~ is expanded when the file is loaded; every other path is absolute. Texts are printed, or
 # given to an agent, as they are, with the values they name in braces filled in by the script.
 # The evidence tables name this project's own records (no project's reference tree): a delivery's folder under
-# attempts, the delivery records the pipeline writes, and the release sets. The plans and the sealed pack are the
-# names the schema asks for; this project has none, so nothing is a required read.
+# attempts, the delivery records the pipeline writes, the plans and the release sets. The sealed pack is the last
+# name the schema asks for; this project has none, so nothing is a required read.
 
 schema = "factory-profile-v1"
 name = "software-factory"               # the project's short name, for messages
@@ -41,7 +41,7 @@ active = "Metadata/ACTIVE.json"         # under tree: names the sealed pack's di
 required_reads = []                     # paths under root (leading slash) read before every record: none
 repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
 read_source = "local-folder"            # the record's label for where the reads came from
-read_roots = ["/evidence/Metadata"]     # folders under root the admission publisher may read (the delivery records and ACTIVE); with none its worker fails every scan
+read_roots = ["/evidence/Metadata", "/evidence/Knowledge/Plans"]  # under root: what the admission publisher may read (the delivery records and ACTIVE) and what the gate reads (the plan reference); with none its worker fails every scan
 
 [records]
 project_metadata_type = "software-factory-project-metadata-v1"
@@ -58,7 +58,7 @@ agent_review_file = "agent-review-{head}.json"        # {head}: the reviewed com
 review_execution_file = "review-execution-{head}.json"
 review_trailer = "Agent-Review"         # the pull request body's trailer for the review record
 signature_domain = "SOFTWARE-FACTORY-REVIEW-V1"  # the domain text a review signature covers
-packet_type = "software-factory-work-packet-v1"  # the work packet's record type (this project has no plans yet)
+packet_type = "software-factory-work-packet-v1"  # the work packet's record type
 metadata_trailer = "Software-Factory-Metadata"  # the commit trailer that names the project metadata
 
 [checks]
@@ -137,9 +137,9 @@ rebase = "Confirm the rebased head {head} on base {base}."
 [source]
 modules = []                            # the project modules the signer imports: none (the tool's own signer)
 worktree = "~/Projects/software-factory"  # read by nothing: the signer imports from the home's trusted-src
-packet_ids = []                       # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
-load_packet = []                      # optional argv: loads and checks one packet record
-check_approval = []                   # optional argv: loads one signed approval and verifies its signature
+packet_ids = ["runner/admission/reconcile/workmodel.py", "ids"]        # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
+load_packet = ["runner/admission/reconcile/workmodel.py", "load"]      # optional argv: loads and checks one packet record
+check_approval = ["runner/admission/reconcile/workmodel.py", "check"]  # optional argv: loads one signed approval and verifies its signature
 
 [docs]
 columns = 120                           # the longest documentation line

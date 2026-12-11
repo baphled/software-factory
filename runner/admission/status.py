@@ -73,7 +73,12 @@ def protection_view(protection, rules):
     classic = listed(required.get('checks'), 'required status checks')
     contexts = listed(required.get('contexts'), 'required status contexts')
     extra, stricts = ruleset_checks(rules)
-    checks = classic + extra + [{'context': name, 'app_id': None} for name in contexts if isinstance(name, str)]
+    # GitHub names each required check twice: in `checks`, with its app id, and again in the plain `contexts`
+    # list. A name of `checks` is the same check seen again, so it is not added a second time as a source
+    # without an app id (that made every pin look unpinned); a name only in `contexts` has no app id.
+    named = {item.get('context') for item in classic if isinstance(item, dict)}
+    checks = classic + extra + [{'context': name, 'app_id': None} for name in contexts
+                                if isinstance(name, str) and name not in named]
     return required, checks, required.get('strict') is True or any(stricts), classic
 
 

@@ -69,6 +69,15 @@ class StatusIssuerTests(Fixture, unittest.TestCase):
                 self.issuer.status(SHA, 'success', 'verified')
         self.credentials.request.assert_not_called()
 
+    def test_the_contexts_list_beside_checks_does_not_double_the_pinned_source(self):
+        """GitHub's protection document names each required check twice: in `checks` with its app id, and again in the
+        plain `contexts` list. The second is the same check seen again, not a second source: a success must follow, and
+        an app-less duplicate must not make the pin look unpinned (11 December 2026: every live success on a project
+        with classic protection was refused as "not pinned" with the right pin in place)."""
+        self.policy['required_status_checks']['contexts'] = ['Build', CONTEXT]
+        self.issuer.status(SHA, 'success', 'verified')
+        self.credentials.request.assert_called_once()
+
     def test_protection_read_error_blocks_success_live_and_shadow(self):
         for issuer in (self.issuer, self.shadow()):
             for failing in ('/branches/trunk/protection', '/rules/branches/trunk'):
