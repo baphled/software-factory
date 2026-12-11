@@ -1,5 +1,20 @@
 # Software Factory Changelog
 
+## [1.21.0](https://github.com/baphled/software-factory/compare/v1.20.1...v1.21.0) (2026-12-11)
+
+### Features
+
+* **checks:** add profile_compat.py, the released loader's check of the profile ([#105](https://github.com/baphled/software-factory/issues/105)) ([1af7d9e](https://github.com/baphled/software-factory/commit/1af7d9e3fd14772bf22e652e43606fa54f503e23))
+* **checks:** an index must be readable as rows, and the quote pattern is linear (dataview.py in the icm gate) ([#108](https://github.com/baphled/software-factory/issues/108)) ([65531cd](https://github.com/baphled/software-factory/commit/65531cd4ddaed760cdee9dda340535b16ded8945))
+* **checks:** extract the rows of a Dataview index outside Obsidian (dataview.py) ([#106](https://github.com/baphled/software-factory/issues/106)) ([1441555](https://github.com/baphled/software-factory/commit/14415556b36fb11a6a48ef6150caad5d8015592d))
+* **factory:** block a profile the released loader refuses ([#107](https://github.com/baphled/software-factory/issues/107)) ([46888f0](https://github.com/baphled/software-factory/commit/46888f0f55cc19bf3e90abacebe12faa03f5db2b)), references [#105](https://github.com/baphled/software-factory/issues/105)
+* **pipeline:** new-project.sh --origin pushes main and next and makes the runtime home and hooks ([#104](https://github.com/baphled/software-factory/issues/104)) ([6d45cfb](https://github.com/baphled/software-factory/commit/6d45cfb9845909f0e8497a3346e6b0be3a9c3401))
+
+### Bug Fixes
+
+* **publisher:** compare lists a head whose old and shadow publishers end differently ([#112](https://github.com/baphled/software-factory/issues/112)) ([cf7fb10](https://github.com/baphled/software-factory/commit/cf7fb104da53df2cfc4e70230ef2859967cc6958))
+* **publisher:** the gate reads the hooks' cached records for its baseline ([#110](https://github.com/baphled/software-factory/issues/110)) ([ec699b1](https://github.com/baphled/software-factory/commit/ec699b1e1d34be585e1efe5c0644e12a29ca7eb2))
+
 ## [1.20.1](https://github.com/baphled/software-factory/compare/v1.20.0...v1.20.1) (2026-12-11)
 
 ### Bug Fixes
