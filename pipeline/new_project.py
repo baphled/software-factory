@@ -8,7 +8,7 @@ and a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core fi
 out for the project. A stack (`--stack`) must have `templates/stacks/<id>/pack.toml`; packs come in a later step, so
 none is applied yet. `--public` and `--private` are read for that later step. `--root` defaults to ~/Projects and
 `--owner` to the user name. Never overwrites: an existing target is refused (exit 1, nothing written), and a failure
-part way removes only what this run made. Exit 2: bad arguments (a NAME, OWNER or root the profile could not hold) or an unknown stack.
+part way removes only what this run made. Exit 2: bad arguments, an unknown stack, or values whose factory.toml `profile.py check` refuses (nothing is made).
 """
 import argparse
 import getpass
@@ -18,15 +18,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 TOOL = os.path.dirname(HERE)
 TEMPLATES = os.path.join(TOOL, "templates", "project")
 # A template that is stored under a name a repository would otherwise treat as its own: stored name, made name.
 RENAMED = {"gitignore": ".gitignore", "editorconfig": ".editorconfig"}
-NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")  # what the profile takes as a slug's owner
-STACK = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+NAME = re.compile(r"[a-z][a-z0-9-]*")  # a letter first: the profile makes variable names of it
+OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")  # what the profile takes as a slug's owner
+STACK = re.compile(r"[a-z0-9][a-z0-9-]*")
 IDENTITY = {"GIT_AUTHOR_NAME": "software-factory", "GIT_AUTHOR_EMAIL": "factory@localhost",
             "GIT_COMMITTER_NAME": "software-factory", "GIT_COMMITTER_EMAIL": "factory@localhost"}
 
@@ -58,6 +59,17 @@ def factory_toml(values, bare):
             line = code + sep + comment
         out.append(line)
     return "\n".join(out) + "\n"
+
+
+def profile_refusal(text):
+    """What `profile.py check` says against this profile text, or nothing when it accepts it."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "factory.toml")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        run = subprocess.run([sys.executable, os.path.join(HERE, "profile.py"), "check", "--file", path],
+                             capture_output=True, text=True)
+    return "" if run.returncode == 0 else (run.stderr.strip() or "exit %d" % run.returncode).replace(path, "factory.toml")
 
 
 def core_files(values, bare):
@@ -103,12 +115,12 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="print what would be made and make nothing")
     args = parser.parse_args(argv)
     owner = args.owner or getpass.getuser()
-    if not NAME.match(args.name):
-        parser.error("NAME must be lower-case letters, digits and hyphens, not starting with a hyphen")
-    if not OWNER.match(owner):
+    if not NAME.fullmatch(args.name):
+        parser.error("NAME must be lower-case letters, digits and hyphens, starting with a letter")
+    if not OWNER.fullmatch(owner):
         parser.error("OWNER must be letters, digits and hyphens, not starting or ending with a hyphen")
     for stack in filter(None, args.stack.split(",")):
-        if not STACK.match(stack) or not os.path.isfile(os.path.join(TOOL, "templates", "stacks", stack, "pack.toml")):
+        if not STACK.fullmatch(stack) or not os.path.isfile(os.path.join(TOOL, "templates", "stacks", stack, "pack.toml")):
             parser.error("unknown stack %s (no templates/stacks/%s/pack.toml)" % (stack, stack))
     bare = os.path.join(os.path.abspath(os.path.expanduser(args.root)), args.name + ".git")
     if re.search(r'["\\\x00-\x1f]', bare):
@@ -118,6 +130,9 @@ def main(argv=None):
         print("new-project: %s exists; nothing written" % bare, file=sys.stderr)
         return 1
     files = core_files(values, bare)
+    refused = profile_refusal(files["factory.toml"])
+    if refused:  # the profile is the judge of its own values: a rule copied here can fall behind it
+        parser.error("the factory.toml these values give is refused by the profile: " + refused)
     if args.dry_run:
         print("would make %s with worktrees main and next; files in next: %s" % (bare, ", ".join(files)))
         return 0

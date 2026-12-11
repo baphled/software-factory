@@ -98,6 +98,33 @@ class NewProjectTest(unittest.TestCase):
                                        capture_output=True, text=True, env=self.env)
                 self.assertEqual((check.returncode, check.stderr), (0, ""))
 
+    def test_every_name_it_accepts_gives_a_profile_that_validates_and_a_digit_first_name_is_refused(self):
+        for name in ("a", "a--b", "a-", "a0", "z9-x", "a" * 60):
+            with self.subTest(name=name):
+                root = os.path.join(self.root, "n-" + name)
+                self.assertEqual(self.run_it(name, "--root", root).returncode, 0)
+                check = subprocess.run([sys.executable, os.path.join(HERE, "profile.py"), "check", "--file",
+                                        os.path.join(root, name + ".git", "next", "factory.toml")],
+                                       capture_output=True, text=True, env=self.env)
+                self.assertEqual((check.returncode, check.stderr), (0, ""))
+        for name in ("0", "1a", "9-x"):
+            with self.subTest(name=name):
+                root = os.path.join(self.root, "d-" + name)
+                self.assertEqual((self.run_it(name, "--root", root).returncode, os.path.exists(root)), (2, False))
+
+    def test_a_value_ending_in_a_newline_is_refused(self):
+        for args in (("demo", "--owner", "a\n"), ("demo\n",), ("demo", "--stack", "x\n")):
+            with self.subTest(args=args):
+                run = self.run_it(*args, "--root", self.root)
+                self.assertEqual((run.returncode, os.listdir(self.root)), (2, []))
+
+    def test_a_profile_the_factory_would_refuse_stops_the_run_before_anything_is_made(self):
+        run = subprocess.run([sys.executable, "-c", "import sys, new_project as n; n.NAME = n.re.compile('.*'); "
+                              "sys.exit(n.main(['1a', '--root', sys.argv[1]]))", self.root],
+                             capture_output=True, text=True, env=dict(self.env, PYTHONPATH=HERE))
+        self.assertEqual((run.returncode, os.listdir(self.root)), (2, []))
+        self.assertIn("factory.toml", run.stderr)
+
     def test_it_refuses_a_root_that_cannot_be_written_into_the_profile_as_it_is(self):
         for root in (os.path.join(self.root, 'qu"ote'), os.path.join(self.root, "back\\slash")):
             with self.subTest(root=root):
