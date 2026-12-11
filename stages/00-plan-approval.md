@@ -13,6 +13,8 @@ work model, set by its commands below and its plans folder, never by this tool.
 - Files: the plan named by the packet's `plan_ref` under `evidence.plans`; the plan validator and its index there (the
   validator's sha256 must equal the pin in the index); the dedicated key `plan-approval.pem` in the keys folder
   (mode 0600, never the review or execution key). The runtime home `.factory` is never read by an agent.
+  A changed policy `plan` table needs the validator re-installed and its pin re-acknowledged with
+  `plans_install.py --ack-validator` (the owner runs the installer; agents never do).
 - Profile keys (`factory.toml`, by `profile.py`): `evidence.{root,tree,plans,plan_validator,plan_index,attempts,
   ref_prefix,packets_heading}`, `records.{plan_approval_type,plan_approval_file}`, `review.plan_reviewers`, and the
   project's commands `source.packet_ids`, `source.load_packet` and `source.check_approval` (below), or, only while a
