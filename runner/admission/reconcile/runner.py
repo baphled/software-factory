@@ -7,12 +7,14 @@ candidate is bound to its packet with `wiring.packet_id` over the runner's Dropb
 `pre-merge` over `ApiSource` facts and the head's read evidence is checked against the live files with
 `preflight.verify_live`. One resolution serves the evaluation: every check and the success description name the tip
 the gate resolved. The adapter publishes nothing; every status goes through the caller's publisher. A blocked record is
-an `AdmissionError` naming the outcome; a `ReconcileError` becomes one carrying its fixed text (a rule, or
-`decide failed: <Type>`; none holds a record, path or token); any other exception (`KeyError` and timeouts included)
-becomes one naming only its type; an interrupt
+an `AdmissionError` naming the outcome; a `ReconcileError` of the fixed form `decide failed: <Type>` becomes one carrying
+that text (the failure's class: a sandbox's `PermissionError` is then visible); any other exception, other
+`ReconcileError` texts included (they may quote a changed path or a packet field), becomes one naming only its type,
+so no record, path or token reaches a description; an interrupt
 passes through. The project's facts are the profile's `values` and the gate's `rules`; nothing here names a project.
 """
 import os
+import re
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -27,6 +29,8 @@ from runner.admission.transport import strict_json
 CHECKPOINT = "pre-merge"
 API_ONLY = "resolve_modes.runner must be api only"
 NO_ROOT = "the reconcile gate needs the dropbox_local_path setting in the private configuration"
+
+DECIDE_FAILED = re.compile(r"decide failed: [A-Za-z][A-Za-z0-9_]{0,63}")  # a class name only
 
 
 class ReaderTransport:
@@ -71,8 +75,9 @@ def gate(rules, values, home, cache=None):
             return evaluate(head, github, dropbox, rules, values, home, cache)
         except AdmissionError:
             raise
-        except ReconcileError as error:  # its texts are fixed: a rule, or "decide failed: <Type>"; none holds a secret
-            raise AdmissionError("reconcile refused: " + str(error)) from None
+        except ReconcileError as error:  # only the fixed "decide failed: <Type>" form is published; other texts may quote PR data
+            text = str(error) if DECIDE_FAILED.fullmatch(str(error)) else type(error).__name__
+            raise AdmissionError("reconcile refused: " + text) from None
         except Exception as error:  # KeyError, a timeout: the type alone is safe to publish
             raise AdmissionError("reconcile refused: " + type(error).__name__) from None
     return extra_checks

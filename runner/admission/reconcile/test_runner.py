@@ -148,7 +148,7 @@ class GateTest(unittest.TestCase):
                             "refused connection": ConnectionRefusedError(), "timeout": TimeoutError()}.items():
             with self.subTest(name=name):
                 api = Api(faults=[("/compare/", error)])
-                self.assertEqual(self.refused(api), "reconcile refused: changed_paths failed: " + type(error).__name__)
+                self.assertEqual(self.refused(api), "reconcile refused: ReconcileError")
                 self.assertEqual(api.faults, [])  # the adapter met the outage
                 if isinstance(error, HTTPError):
                     error.close()
@@ -166,7 +166,7 @@ class GateTest(unittest.TestCase):
         Path(self.home, "reconcile.json").write_bytes(reconcile_json())
         self.assertEqual(self.refused(Api(), SimpleNamespace(record=lambda reference: {})), NO_ROOT)
         Path(self.home, "reconcile.json").unlink()
-        self.assertEqual(self.refused(Api()), "reconcile refused: cannot read reconcile config")
+        self.assertEqual(self.refused(Api()), "reconcile refused: ReconcileError")
 
     def test_a_head_that_binds_no_packet_reaches_the_gate_as_unbound_and_only_an_activation_record_allows_it(self):
         unbound = {key: value for key, value in admission().items() if key != "packet_id"}
