@@ -948,15 +948,15 @@ class IcmKeysTest(unittest.TestCase):
         return ' '.join(caught.exception.lines)
 
     def test_a_profile_without_the_table_has_empty_values(self):
-        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': ()})
+        self.assertEqual(self.check(None)['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': ''})
 
     def test_an_empty_table_validates(self):
-        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': ()})
+        self.assertEqual(self.check('')['icm'], {'entry': '', 'stage_globs': (), 'headings': (), 'indexes': (), 'skill_dir': ''})
 
     def test_a_full_table_validates(self):
         got = self.check('entry = "AGENTS.md"\nstage_globs = ["stages/*.md"]\nheadings = ["## Inputs", "### Check"]\n')
         self.assertEqual(got['icm'], {'entry': 'AGENTS.md', 'stage_globs': ('stages/*.md',),
-                                      'headings': ('## Inputs', '### Check'), 'indexes': ()})
+                                      'headings': ('## Inputs', '### Check'), 'indexes': (), 'skill_dir': ''})
 
     def test_a_partial_table_is_refused_naming_all_three_keys(self):
         self.assertRegex(self.refused('entry = "AGENTS.md"\n'), r'icm\.entry, icm\.stage_globs and icm\.headings')
@@ -976,6 +976,15 @@ class IcmKeysTest(unittest.TestCase):
         self.assertEqual((self.check(full)['icm']['indexes'], self.check(full + 'indexes = ["INDEX.md"]\n')['icm']['indexes']),
                          ((), ('INDEX.md',)))
         self.assertIn('icm.indexes', self.refused(full + 'indexes = ["../x"]\n'))
+
+    def test_the_skill_folder_is_optional_and_starts_with_a_dot(self):
+        got = [self.check('skill_dir = "%s"\n' % name)['icm']['skill_dir'] for name in ('.agents/skills', '.claude/skills')]
+        self.assertEqual(got, ['.agents/skills', '.claude/skills'])
+
+    def test_a_skill_folder_that_is_not_a_dot_folder_or_is_unsafe_is_refused(self):
+        for name in ('skills', '.git/hooks', '../x', '.agents/../x', '/etc/skills', '.a/*'):
+            with self.subTest(name=name):
+                self.assertIn('icm.skill_dir', self.refused('skill_dir = "%s"\n' % name))
 
     def test_an_unknown_key_is_refused(self):
         self.assertIn("unknown key 'icm.x'", self.refused('x = 1\n'))

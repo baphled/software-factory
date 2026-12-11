@@ -76,6 +76,7 @@ size_moved_tests = ["runner/admission/test_*.py"]  # moved test files, which the
 entry = "AGENTS.md"                     # the page every stage page must be reachable from
 stage_globs = ["stages/*.md", "workflow/stages/*.md"]  # the stage pages
 headings = ["## Inputs", "## Process", "## Outputs", "## Check"]  # each stage page holds all four
+skill_dir = ".agents/skills"            # where the icm-architect skill lives (here, the source every project copies)
 
 [admission]
 policy = "admission-policy.json"        # the reconcile gate's policy file: evidence type and plan layout

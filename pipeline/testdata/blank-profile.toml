@@ -82,6 +82,7 @@ entry = ""                            # the page the documentation tree starts f
 stage_globs = []                      # the stage pages, as path patterns
 headings = []                         # the heading lines each stage page holds, such as "## Inputs"
 indexes = []                          # optional: index pages that must be Dataview queries, not hand-kept tables
+skill_dir = ""                        # optional: the folder of agent skills skill.py install writes into; a dot-folder
 
 [services]
 publisher = ""                        # the admission publisher's user unit; empty means none

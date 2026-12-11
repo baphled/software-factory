@@ -57,6 +57,10 @@
 !.github/workflows/
 !.github/workflows/*.yml
 !.github/pull_request_template.md
+# The icm-architect skill the factory carries (pipeline/skill.py), unedited, and the lock that pins it.
+!.agents/
+!.agents/**
+!pipeline/icm-architect.lock
 __pycache__/
 *.pyc
 node_modules/

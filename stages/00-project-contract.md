@@ -73,6 +73,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `icm.stage_globs` | optional | path patterns (`fnmatch`, `*` crosses `/`) of the stage pages; set with the other two `icm` keys | `pipeline/checks/icm.py` |
 | `icm.headings` | optional | the heading lines every stage page holds (`#` to `######`, a space, text); set with the other two `icm` keys | `pipeline/checks/icm.py` |
 | `icm.indexes` | optional | path patterns of index pages that must be Dataview queries (no hand-kept table line, a `dataview` block with `FROM "folder"` and real front-matter fields); needs the three keys above | `pipeline/checks/icm.py` |
+| `icm.skill_dir` | optional | the folder of the repository that holds agent skills (plain relative names, the first one starting with a dot, such as `.agents/skills`); `skill.py install` writes the icm-architect skill there | `pipeline/skill.py` |
 | `pipeline/checks/prepush_reconcile.py` | runs a project's pre-push gate for HEAD, then a follow-up command; the project passes every command as a JSON argv in its gate (`--packet-cmd`, `--gate-cmd`, `--then-cmd`, `--needs`, `--venv-bin`); the token reaches the gate's environment alone; the gate's exit code is the check's | the gate's own arguments |
 |  `admission.policy` | optional | a policy file in the repository (relative, plain names, no `.git`, no glob); empty means none. Setting it makes the loader refuse an empty `checks.required` and a derived shadow context (`checks.admission_context` plus `-shadow`) that equals the live context, `checks.admission_result` or a required check This repository sets it (`admission-policy.json`) with `records.signature_domain`, `records.packet_type` and `records.metadata_trailer`; the gate refuses a profile without them, and `pipeline/test_admission_self.py` builds `Rules.from_values` from both files. | none yet (`profile.py` validates) |
 | `admission.gate_cache` | optional | an absolute folder (`~` expanded) for the reconcile gate's cache; empty means a per-project folder under the user's cache. Never under the publisher's service home: hooks run the gate and agents are denied that home | none yet (`profile.py` validates) |
@@ -155,6 +156,7 @@ so a change under review cannot loosen the rules that judge it. Each check's hea
 | `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
 | `pipeline/checks/size_budget.py` | adds the added lines of `--base`..`--head` (deleted lines are free; a rename counts as its additions) and compares them with the profile's own budget, read from the base commit; a path matching `checks.size_moved_tests` is not counted, a new test is; no budget, a binary file or a base that is no ancestor is exit 1; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/size_budget.py --base $FACTORY_BASE_SHA --head HEAD` | `checks.size_budget`, `checks.size_moved_tests` |
 | `pipeline/checks/icm.py` | the documentation tree of `--worktree`'s index, with the `icm` rules read at `--base`: links, `@` imports and `Inputs` paths resolve to tracked files inside the root; the entry is tracked; each stage page holds every heading outside fences and is reachable from the entry; each `icm.indexes` page is a Dataview query, not a hand-kept table; no or partial `icm` table, an unmatched glob or a bad base is exit 1 (no JSON), a bad `--worktree` or missing `_tools/links.py` is exit 2; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/icm.py --base $FACTORY_BASE_SHA --worktree .` | `icm.entry`, `icm.stage_globs`, `icm.headings` |
+| `pipeline/skill.py` | `install --worktree DIR` writes `<icm.skill_dir>/icm-architect/` (the skill the factory carries, verified against `pipeline/icm-architect.lock`) from DIR's working profile, never through a link; `check --base SHA --worktree DIR` compares DIR's index with it, the key read at the base: a missing, different or extra file is exit 1, no key at the base is exit 1 (no JSON), a source failing its lock is exit 2; run as a `ci` gate, never `trusted`: `python3 -I $FACTORY_PIPELINE/skill.py check --base $FACTORY_BASE_SHA --worktree .` | `icm.skill_dir` |
 | `pipeline/checks/scan_compare.py` | two scanner reports of the same scan, the base's and the head's (gosec JSON, with an optional SARIF run as a cross-check): a finding the head has beyond the base's count is new; none is waived | the project's scanner argv (below) |
 | `pipeline/checks/metadata.py` | no run record in a blob (`--changed --base B`, `--staged`, `--tree-root`), one neutral reference per commit message (`--message-file`); also `--receipt`, `--external-record`, `--prepare-message` | `evidence.ref_prefix`, `evidence.attempts` (`$FACTORY_EVIDENCE_REF_PREFIX`, `$FACTORY_EVIDENCE_ATTEMPTS`); `records.project_metadata_type` and `evidence.required_reads` for the record modes |
 
@@ -253,6 +255,15 @@ paragraph), so run trusted gates in a step that runs no change code where that m
   checker reads from the repository: a `-diff` attribute makes `git diff` print "Binary files differ". A checker that
   reads diffs should pass `--text` (or `git -c core.attributesFile=/dev/null` and its own handling) and not trust the
   default.
+
+### The icm-architect skill
+
+The factory carries RinDig/icm-architect, unedited, in `.agents/skills/icm-architect/`. A project gets its copy by
+setting `icm.skill_dir`, running `python3 -I pipeline/skill.py install --worktree DIR` from the factory, committing
+the folder and listing the `check` gate. Rerun `install` after each factory release: a new pin of the factory in CI
+and the refreshed copy go in one pull request, because CI compares against the pinned factory. Moving `skill_dir`
+takes two pull requests (the key is read at the base). Until `precheck.sh` reports it for every project, a project
+that sets no key and lists no gate is not covered.
 
 ## Check
 `profile.py check --file factory.toml` exits 0, and `python3 -B -m unittest discover -s pipeline -p 'test_*.py'`

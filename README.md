@@ -65,6 +65,9 @@ when no profile names one. A folder the scripts were linked into before the tool
 default once, and a link is left at its old path. The per-PR state files, logs and one-off `ship-<name>.sh` wrappers
 in that folder stay local and are not versioned.
 
+`python3 -I pipeline/skill.py install --worktree DIR` writes the icm-architect skill the factory carries into a
+project (`icm.skill_dir` of its profile); [the project contract](stages/00-project-contract.md) says how it is kept.
+
 ## Tests
 
 ```sh

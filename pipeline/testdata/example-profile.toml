@@ -85,6 +85,7 @@ entry = "AGENTS.md"                            # the page the documentation tree
 stage_globs = ["stages/*.md"]                  # the stage pages, as path patterns
 headings = ["## Inputs", "## Check"]           # the heading lines each stage page holds
 indexes = ["INDEX.md"]                         # optional: index pages that must be Dataview queries, not hand-kept tables
+skill_dir = ".agents/skills"                   # optional: where skill.py install writes the icm-architect skill
 
 [services]
 publisher = "example-admission.service"  # the admission publisher's user unit
@@ -350,6 +351,13 @@ name = "metadata"                      # CI: no run record in the pull request's
 argv = ["python3", "-I", "$FACTORY_PIPELINE/checks/metadata.py", "--ref-prefix", "$FACTORY_EVIDENCE_REF_PREFIX",
         "--attempts", "$FACTORY_EVIDENCE_ATTEMPTS", "--store", "the evidence store", "--forbid-bdd", "--changed",
         "--base", "$FACTORY_BASE_SHA", "--head", "$FACTORY_HEAD_SHA"]
+phase = "ci"
+job = "pr-policy"
+blocking = true
+
+[[gates]]
+name = "icm-skill"                     # CI: the icm-architect copy is the factory's (pipeline/skill.py); never `trusted`
+argv = ["python3", "-I", "$FACTORY_PIPELINE/skill.py", "check", "--base", "$FACTORY_BASE_SHA", "--worktree", "."]
 phase = "ci"
 job = "pr-policy"
 blocking = true
