@@ -172,7 +172,8 @@ SCHEMA = {
                  'read_roots': Opt(List(SUB), ()),
                  'repair_hint': STR, 'read_source': STR},
     'icm': Opt({'entry': Opt(REL_OR_EMPTY, ''), 'stage_globs': Opt(List(GLOB), ()), 'headings': Opt(List(HEADING), ()),
-                     'indexes': Opt(List(GLOB), ()), 'skill_dir': Opt(POLICY_PATH, '')}, {}),
+                     'indexes': Opt(List(GLOB), ()), 'skill_dir': Opt(POLICY_PATH, ''),
+                     'entry_max_lines': Opt(SIZE, 0), 'pointers': Opt(List(TRUSTED_PATH), ())}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -417,6 +418,8 @@ def _icm_rules(icm):
     """The three icm keys are set together or not at all; an absent or empty table is valid here (a gate refuses it)."""
     if 0 < sum(1 for key in ('entry', 'stage_globs', 'headings') if icm[key]) < 3:
         return ['icm.entry, icm.stage_globs and icm.headings: set all three or none']
+    if (icm['entry_max_lines'] or icm['pointers']) and not (icm['entry'] and icm['stage_globs'] and icm['headings']):
+        return ['icm.entry_max_lines and icm.pointers: set icm.entry, icm.stage_globs and icm.headings too']
     if icm['skill_dir'] and not icm['skill_dir'].startswith('.'):  # a dot-folder is skipped by the link walk
         return ['icm.skill_dir: expected a folder whose first name starts with a dot, such as .agents/skills']
     return []

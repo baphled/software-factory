@@ -233,6 +233,21 @@ def install(args, systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a
     return 0
 
 
+def rebind(home, unit_dir, out=sys.stdout, systemctl=None):
+    """Re-render the unit for the current pin, with every listed project's evidence root bound in, and ask it to
+    restart (`systemctl` passed in); a new project's root is otherwise hidden from the sandbox. No pin: refused."""
+    home = os.path.realpath(os.path.expanduser(home))
+    commit = pinned(home)
+    if commit is None:
+        raise Refused('no release is pinned in %s: install one first (--release, --commit)' % home)
+    unit, roots = sibling('publisher_unit'), evidence_roots(home)
+    write_private(os.path.join(os.path.expanduser(unit_dir), unit.NAME), unit.render(home, commit, roots).encode())
+    if systemctl and (systemctl('daemon-reload') or systemctl('try-restart', unit.NAME)):
+        raise Refused('systemctl --user failed; the unit is written, restart %s by hand' % unit.NAME)
+    print('unit re-rendered for %s with %d evidence root(s)' % (commit, len(roots)), file=out)
+    return 0
+
+
 def acknowledge(home, project, digest, out=sys.stdout, systemctl=None):
     """Store `digest` as the project's policy pin, keeping the rest of its config; `systemctl` (when given) asks a running
     unit to restart, because a worker reads the pin once, at its start."""

@@ -8,8 +8,8 @@ runtime home.
 
 | Path | Purpose |
 |---|---|
-| `pipeline/` | The delivery scripts (`ship.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `attest.sh`, `wait-merge.sh`, `review-status.sh`, `precheck.sh`, `release_gate.sh`, and the helpers they call: `profile.sh`, `next_red.sh`, `review_threads.sh`, `bot_comments.sh` and the Python helpers), with their tests. `pipeline/checks/` holds the generic delivery checks (`subject.py`, `branch.py`, `budget.py`, `size.py`, `size_budget.py`, `prepush_reconcile.py`, `scan_compare.py`, `metadata.py`, `icm.py`, `pr_body.py`): standard library only, driven by the data files and `checks.*` keys the profile names, run as gates (`stages/00-project-contract.md`, "The generic checks"). `new-delivery.sh SLUG` starts a delivery's glue files from `templates/`; `evidence_imports.py` re-derives a project's admission import order at a commit and fails on a back-edge; `delivery_status.py [--all]` prints each delivery's stage and next command from the work folder's files. |
-| `templates/` | The blank glue files of a delivery: `body.md`, `task.txt`, `findings.json`, `msg.txt`, copied by `new-delivery.sh` as `<slug>-body.md` and so on into the profile's work folder. |
+| `pipeline/` | The delivery scripts (`ship.sh`, `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh`, `attest.sh`, `wait-merge.sh`, `review-status.sh`, `precheck.sh`, `release_gate.sh`, and the helpers they call: `profile.sh`, `next_red.sh`, `review_threads.sh`, `bot_comments.sh` and the Python helpers), with their tests. `pipeline/checks/` holds the generic delivery checks (`subject.py`, `branch.py`, `budget.py`, `size.py`, `size_budget.py`, `prepush_reconcile.py`, `scan_compare.py`, `metadata.py`, `icm.py`, `pr_body.py`): standard library only, driven by the data files and `checks.*` keys the profile names, run as gates (`stages/00-project-contract.md`, "The generic checks"). `new-delivery.sh SLUG` starts a delivery's glue files from `templates/`; `new-project.sh NAME` makes a new project offline (bare repository, `main` and `next`, the core files of `templates/project/`; `stages/00-project-contract.md`, "Making a new project"); `evidence_imports.py` re-derives a project's admission import order at a commit and fails on a back-edge; `delivery_status.py [--all]` prints each delivery's stage and next command from the work folder's files. |
+| `templates/` | The blank glue files of a delivery: `body.md`, `task.txt`, `findings.json`, `msg.txt`, copied by `new-delivery.sh` as `<slug>-body.md` and so on into the profile's work folder; `templates/project/` holds the core files `new-project.sh` writes. |
 | `pipeline/release_cli.py` | The release tool (`release_cli.py` with `release_cut.py`, `release_git.py`, `release_protection.py`, `release_record.py`, `release_transport.py`, `release_verify.py`): from the profile's branches and remote it lifts the release branch's protection, merges the integration branch with `--no-ff`, pushes, waits for the Release workflow, verifies the bot commit and its tag, and restores the protection with a read-back, leaving a sealed record under the attempts folder (`--dry-run` checks and prints only; `--restore RECORD` puts a record's protection back, closing a record still pending as `-release-restored-<sha12>`; a branch the forge cannot protect is released without a lift, and a protection that holds nothing to lift, no review rule and admins not enforced, is left as it is and read back after the release; the record says so either way). |
 | `stages/` | One page per delivery step, in order: 00 the project contract (what a project supplies), 01 precheck, 02 ship, 03 the pull request and its review, 04 rebase confirmation, 05 attest, 06 the merge wait, 07 release. Each is its step's contract (the command, what it reads, runs and writes, and when it stops), written from its script; `AGENTS.md` routes to the pages by what just happened, and `pipeline/test_stages.py` fails when a page and its script disagree. |
 | `pipeline/profile.py`, `pipeline/profile.sh` | The profile loader. Every script reads the project's `factory.toml` from the reviewed commit of its own repository, never from a worktree; `profile.py template` prints the commented blank profile. |
@@ -64,6 +64,18 @@ The scripts are linked into the folder the project's profile names (`paths.links
 when no profile names one. A folder the scripts were linked into before the tool was renamed is moved to that
 default once, and a link is left at its old path. The per-PR state files, logs and one-off `ship-<name>.sh` wrappers
 in that folder stay local and are not versioned.
+
+## Putting a project under merge admission
+
+Owner only, once the project's profile names an `[admission] policy` and its home holds its keys and `config.json`
+(agents are denied the credential files this reads):
+
+1. `pipeline/admission_onboard.py --worktree DIR --token-from PROJECT` prints the App's install link; add the
+   project's repository to the App's installation on GitHub.
+2. The same command with `--go`, under the home's `venv/bin/python`: it writes the project's publisher config in
+   shadow mode, re-renders the publisher's unit so it binds the project's evidence root, and pins the policy.
+3. Once a pull request shows the shadow status, the owner sets the project's mode to live in the publisher's
+   `projects.toml` and requires the admission status on the integration branch.
 
 ## Tests
 

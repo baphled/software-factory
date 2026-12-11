@@ -19,7 +19,7 @@ def read(path):
 
 class TemplatesTest(unittest.TestCase):
     def test_the_repository_holds_exactly_the_four_templates(self):
-        self.assertEqual(sorted(os.listdir(TEMPLATES)), sorted(NAMES))
+        self.assertEqual(sorted(n for n in os.listdir(TEMPLATES) if os.path.isfile(os.path.join(TEMPLATES, n))), sorted(NAMES))
 
     def test_the_findings_template_is_the_empty_list_the_signer_takes(self):
         self.assertEqual(json.loads(read(os.path.join(TEMPLATES, "findings.json"))), [])
