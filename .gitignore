@@ -53,6 +53,8 @@
 # The blank glue files new-delivery.sh copies for a new delivery.
 !templates/
 !templates/*
+!templates/project/
+!templates/project/*
 !.github/
 !.github/workflows/
 !.github/workflows/*.yml
