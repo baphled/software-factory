@@ -21,7 +21,7 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
 
 ## Process
 1. Loads the profile. The factory's own unit named: masked, not active, or `python -B -m runner.admission.health
-   NAME --home HOME` not exit 0 (down, a silent worker, an unknown project, `policy_unacknowledged: pinned <a> tip
+   SLUG --home HOME` not exit 0 (down, a silent worker, an unknown project, `policy_unacknowledged: pinned <a> tip
    <b>`): exit 3 at once, the reason printed, never exit 4; that unit is never started here. Another named unit (the
    old status service) not active: one restart, 8 s, then exit 3 when still down. No unit named: none is asked about.
 2. Each poll: `gh pr checks PR` (only the checks in `checks.required` gate the merge; any failed check other than
@@ -40,7 +40,7 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
 ## Check
 Exit 0 and the last line `MERGED <merge commit>`: stage 05 goes on to the delivery note. Exit 2: a real check
 failure: fix it (stage 02 in `amend` mode, then stage 03 again). Exit 3: the admission publisher is down, masked,
-failing or `policy_unacknowledged` (the line names why; `systemctl --user status <unit>`, `health NAME`, then run
+failing or `policy_unacknowledged` (the line names why; `systemctl --user status <unit>`, `health SLUG`, then run
 again). Exit 4, two meanings: the script's own, not merged in
 time (run again); or no profile, said before any poll (a worktree with no profile: the loader's refusal).
 Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review

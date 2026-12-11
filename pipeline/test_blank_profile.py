@@ -744,7 +744,7 @@ class RefusalTest(HarnessCase):
         script = os.path.join(h.tool, 'pipeline', 'wait-merge.sh')
         with open(script) as handle:
             text = handle.read()
-        self.assertEqual(text.count('$FACTORY_REPOSITORY_SLUG'), 3)
+        self.assertEqual(text.count('$FACTORY_REPOSITORY_SLUG'), 4)
         literal = (USER or 'someone') + '/Flow' + 'State'  # the first project's repository, built in two parts
         with open(script, 'w') as handle:
             handle.write(text.replace('$FACTORY_REPOSITORY_SLUG', literal))

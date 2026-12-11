@@ -1,4 +1,5 @@
 """`python -B -I -m runner.admission.health PROJECT [--home DIR]`: one line about one project's worker, no secret.
+PROJECT is the project's name or its repository slug (owner/name).
 
 Reads `projects.toml`, the worker's `state/health.json` and the mtime of its `state/heartbeat`, nothing else (never a
 config or a key), and prints only validated fields: the status, the read quota, the skew, 64-hex hashes and a bounded
@@ -57,7 +58,7 @@ def main(argv=None, now=time.time):
     args = parser.parse_args(argv)
     home = os.path.abspath(args.home)
     try:
-        entry = next((e for e in load_projects(home) if e.name == args.project), None)
+        entry = next((e for e in load_projects(home) if args.project in (e.name, e.repository)), None)
     except AdmissionError as error:
         print("health: " + str(error), file=sys.stderr)
         return 2
