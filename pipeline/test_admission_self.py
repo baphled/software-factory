@@ -10,6 +10,7 @@ import profile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from runner.admission.reconcile.config import load_config  # noqa: E402
 from runner.admission.reconcile.gate import Rules  # noqa: E402
 
 
@@ -34,6 +35,15 @@ class OwnAdmissionTest(unittest.TestCase):
         plan = Rules.from_values(values, policy, 'factory.toml').plan
         text = b'id: PLAN-SF-001\n## 9. Packets\n### P1 \xe2\x80\x94 one\n## 10. End\n'
         self.assertEqual(plan.ids(text), ('PLAN-SF-001', 'PLAN-SF-001/P1'))
+
+    def test_the_publisher_loads_the_policy_for_this_repository(self):
+        values, policy = load()
+        config = load_config(os.path.join(ROOT, values['admission']['policy']), values['evidence']['ref_pattern'])
+        repository = values['repository']
+        self.assertEqual((config.repo, config.remote_name, config.integration_branch, config.release_branch,
+                          config.resolve_modes['runner']),
+                         (repository['slug'], repository['remote'], repository['integration_branch'],
+                          repository['release_branch'], ('api',)))
 
 
 if __name__ == '__main__':

@@ -226,7 +226,7 @@ POLICY = os.path.join(os.path.dirname(__file__), "..", "..", "..", "admission-po
 class PolicyKeysTest(unittest.TestCase):
     def merged(self, **changes):
         with open(POLICY, encoding="utf-8") as handle:
-            data = dict(FULL, **json.load(handle))
+            data = dict(json.load(handle), **FULL)
         data.update(changes)
         return data
 
