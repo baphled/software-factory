@@ -41,6 +41,7 @@ active = "Metadata/ACTIVE.json"         # under tree: names the sealed pack's di
 required_reads = []                     # paths under root (leading slash) read before every record: none
 repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
 read_source = "local-folder"            # the record's label for where the reads came from
+read_roots = ["/evidence/Dev", "/evidence/Metadata"]  # folders under root the admission publisher may read; with none its worker fails every scan
 
 [records]
 project_metadata_type = "software-factory-project-metadata-v1"

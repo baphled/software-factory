@@ -213,6 +213,7 @@ def check(values, gh, health, load_rules, out=sys.stdout, worktree='DIR'):
     checks, slug, branch = values['checks'], values['repository']['slug'], values['repository']['integration_branch']
     absent = [name for name, value in (('admission.policy', values['admission']['policy']),
                                        ('checks.admission_bot_logins', checks.get('admission_bot_logins')),
+                                       ('evidence.read_roots', values.get('evidence', {}).get('read_roots')),
                                        ('checks.admission_context', checks['admission_context']),
                                        ('checks.admission_result', checks['admission_result']),
                                        ('checks.required', checks['required'])) if not value]

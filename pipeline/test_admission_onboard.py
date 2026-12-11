@@ -191,7 +191,7 @@ class Usage(unittest.TestCase):
 
 
 VALUES = {'name': 'p', 'repository': {'slug': 'o/r', 'integration_branch': 'main'}, 'services': {'publisher': 'software-factory-publisher.service'},
-          'admission': {'policy': 'policy.json'}, 'records': {},
+          'admission': {'policy': 'policy.json'}, 'records': {}, 'evidence': {'read_roots': ['/p/Metadata']},
           'checks': {'required': ['Test'], 'admission_context': 'p/admission', 'admission_result': 'Result',
                      'admission_bot_logins': ['bot[bot]'], 'commit_policy': ''}}
 PROTECTION = '/repos/o/r/branches/main/protection/required_status_checks'
@@ -257,6 +257,11 @@ class Check(unittest.TestCase):
         values = json.loads(json.dumps(VALUES))
         values['checks']['admission_bot_logins'] = []
         self.assertTrue(any(l.startswith('missing profile') and 'admission_bot_logins' in l for l in self.gaps(values=values)))
+
+    def test_a_profile_without_read_roots_is_missing_because_the_publisher_scans_nothing_without_them(self):
+        values = json.loads(json.dumps(VALUES))
+        values['evidence']['read_roots'] = []
+        self.assertTrue(any(l.startswith('missing profile') and 'evidence.read_roots' in l for l in self.gaps(values=values)))
 
     def test_a_policy_the_rules_refuse_is_missing(self):
         def refuse():

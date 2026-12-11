@@ -25,6 +25,13 @@ class OwnAdmissionTest(unittest.TestCase):
     def test_the_profile_names_the_policy_file(self):
         self.assertEqual(load()[0]['admission']['policy'], 'admission-policy.json')
 
+    def test_the_profile_names_read_roots_the_publisher_s_reader_accepts(self):
+        from runner.admission.dropbox import checked_roots
+        evidence = load()[0]['evidence']
+        prefixes = checked_roots(evidence['read_roots'])  # none at all is refused: the worker then fails every scan
+        self.assertTrue(all(prefix.startswith(evidence['tree'] + '/') for prefix in prefixes), prefixes)
+        self.assertIn(evidence['tree'] + '/' + evidence['attempts'].split('/')[0] + '/', prefixes)
+
     def test_the_rules_build_from_the_repository_files(self):
         values, policy = load()
         rules = Rules.from_values(values, policy, 'factory.toml')
