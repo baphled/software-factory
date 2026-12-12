@@ -18,8 +18,8 @@ only: the two `bash -c` gates (the dependency check and the linter) log the bash
 program the script runs, and the two Python snippets of next_red.sh read the workflow and the job prefix from the
 environment, so their text (RUNS_PARSE, JOBS_PARSE) names the variables. test_second_profile.py runs other values.
 """
-import json
 import os
+import json
 import subprocess
 import unittest
 

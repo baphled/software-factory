@@ -133,7 +133,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 
 | Supplied by the project | Run by | Exit rule |
 |---|---|---|
-| `commands.commit` (built-in `git commit -q -F $FACTORY_MSG`) | `ship.sh` | exit unread (`\|\| true`); HEAD still at base exits 1 |
+| `commands.commit` (built-in `git commit -q -F $FACTORY_MSG`) | `ship.sh` | exit unread (`\|\| true`); HEAD still at base exits 1; with `$FACTORY_META_REF` and `$FACTORY_TRAILER` bound, the message gets one last line naming the admission record in the profile's trailer (never a second) |
 | `gates` of phase `pre-commit`, then `pre-push` | `ship.sh` | a blocking gate's failure stops `ship.sh`; a non-blocking one is shown |
 | `commands.push` (built-in `git push -f -u $FACTORY_REMOTE $FACTORY_BRANCH`) | `ship.sh` | a rejected push exits 1 |
 | `commands.free_disk` | `ship.sh` | exit unread, only when under 5 GB are free |
