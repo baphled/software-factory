@@ -12,9 +12,11 @@ says which step each delivery in `W` is at, from the files alone.
   request.
 - Files: the message file (`$W/$slug-msg.txt`, from `new-delivery.sh`); the evidence pack sealed and every
   required read present (else no record is built);
-  `<attempts>/SLUG/packet.json` when the delivery has a packet.
+  `<attempts>/SLUG/packet.json` and `<attempts>/SLUG/plan-approval.json` when the delivery has a packet:
+  the profile names work-model commands, and stage 00 wrote both (else ship refuses, below).
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK,TOOLS,SCRATCH}`,
-  `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`, `FACTORY_RECORDS_ADMISSION_FILE`, `FACTORY_REPOSITORY_SLUG`,
+  `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`, `FACTORY_RECORDS_ADMISSION_FILE`,
+  `FACTORY_RECORDS_{PACKET_FILE,PLAN_APPROVAL_FILE}`, `FACTORY_SOURCE_PACKET_IDS`, `FACTORY_REPOSITORY_SLUG`,
   `FACTORY_CHECKS_{REPAIR_ENV,REPAIR_NOTE,WORKFLOW,RED_JOB_PREFIX}`, `FACTORY_COMMANDS_RECORDS_ENV`,
   `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}`, `FACTORY_HOME` (its `venv` is on PATH for the push);
   `docs_precheck.py` and `build_record.py` read `[docs]`, `[evidence]` and `[records]` themselves.
@@ -23,7 +25,9 @@ says which step each delivery in `W` is at, from the files alone.
   $FACTORY_MSG` and the built-in push `git push -f -u $FACTORY_REMOTE $FACTORY_BRANCH`; no free_disk means nothing
   is freed). Their words may name `$FACTORY_BASE_SHA`, `_SLUG`, `_BRANCH`, `_MSG`, `_RECORD`, `_REPORT` (a fresh path
   for a gate's report) and `$FACTORY_TOOLS`; `gates.py`'s docstring has the whole contract.
-- Environment: `PI_SESSION_ID` (the attribution); the repair variable, when the integration branch is red.
+- Environment: `PI_SESSION_ID` (the attribution); `FACTORY_SOURCE_PACKET_IDS` (empty or unset: the profile
+  names no work-model commands and the packet check is skipped); the repair variable, when the integration
+  branch is red.
 
 Do NOT load: the last delivery's files in `paths.work` (copy no glue file from them), the gate scripts, `.factory`.
 
@@ -34,7 +38,9 @@ Do NOT load: the last delivery's files in `paths.work` (copy no glue file from t
    `git reset --soft BASE`; without `amend`, HEAD must equal `BASE`.
 3. New mode only: `next_red.sh` (the newest push run of `checks.workflow`, its jobs named with
    `checks.red_job_prefix`); a red integration branch stops unless the repair variable is set (its value becomes
-   the repair note under `<attempts>/SLUG/`).
+   the repair note under `<attempts>/SLUG/`). When the profile names packets and the repair variable is
+   empty, a missing packet record or plan approval refuses here too (exit 1, nothing committed, naming
+   `pipeline/new_packet.py` and `pipeline/approve.sh`); a repair delivery ships without them.
 4. `git add -A`; `docs_precheck.py`; `build_record.py --pending`: the pending admission record.
 5. The `pre-commit` gates (a blocking failure stops here: nothing committed), then `commands.commit` with
    MSGFILE and the pending admission record; then `build_record.py` writes the committed record and the records map.
@@ -49,5 +55,6 @@ Do NOT load: the last delivery's files in `paths.work` (copy no glue file from t
 
 ## Check
 Exit 0, the last line `HEAD=<sha> BASE=<sha>`, the remote branch at `HEAD`. Exit 1: not on the current
-integration branch; it is red; a docs line over the limit; the commit, a blocking gate or the push failed (its
-log is named). The remote and the branch are the profile's `repository.remote` and `repository.integration_branch`.
+integration branch; it is red; a packet delivery without its packet record or plan approval (above); a docs
+line over the limit; the commit, a blocking gate or the push failed (its log is named). The remote and the
+branch are the profile's `repository.remote` and `repository.integration_branch`.

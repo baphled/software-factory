@@ -28,7 +28,11 @@ def note(attempt, commit, records):
 
 
 def write(attempt, commit, records):
-    """Write the note unless an existing one names another commit; the exit is 0 written, 3 refused."""
+    """Write the note unless an existing one names another commit; the exit is 0 written, 3 refused. No packet
+    record is no error (attest.sh calls this after the merge): the message, exit 0, nothing written."""
+    if not os.path.exists(os.path.join(attempt, records["packet_file"])):
+        print("no packet record in %s: no delivery note" % attempt)
+        return 0
     path = os.path.join(attempt, records["delivery_file"])
     if os.path.exists(path):
         with open(path, encoding="utf-8") as handle:

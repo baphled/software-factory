@@ -6,6 +6,18 @@ session that is not the item's author's. Command: `signers/attest.py plan-approv
 A project with no plans does not run it. Who writes a plan, and how its work items are shaped, is the project's own
 work model, set by its commands below and its plans folder, never by this tool.
 
+### This repository
+
+This tool approves its own plan's work items the same way. A job's `decide.md` names one packet;
+`pipeline/new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE` writes `packet.json` and prints the packet's and the
+plan's digests; the plan-review turn
+
+`pipeline/pi-review.sh --turn --slug SLUG --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE`
+
+reads the plan and the packet, and saves the reviewer's session id as `W/SLUG-plan-review.session`; then
+`pipeline/approve.sh WORKTREE SLUG FINDINGS` signs the receipt beside the packet. The prompt file carries the two
+digests `pipeline/new_packet.py` printed, which the reviewer's transcript must hold as literal terms.
+
 ## Inputs
 - Arguments: the packet record's path (it sits directly in an attempt folder under the evidence tree); the reviewer's
   Pi session id; the verdict (`ACCEPT` only); the findings file (a JSON list of `{id, severity, status}`); the
@@ -20,6 +32,8 @@ work model, set by its commands below and its plans folder, never by this tool.
   project's commands `source.packet_ids`, `source.load_packet` and `source.check_approval` (below), or, only while a
   profile names none, `source.modules`.
 - Environment: `FACTORY_SOURCE_WORKTREE`, optional: a checkout to run the project's commands from.
+  `pipeline/approve.sh` (the "This repository" section above) takes the session id from `$W/<slug>-plan-review.session`
+  and reads the packet as `$A/$FACTORY_RECORDS_PACKET_FILE`; it unsets `FACTORY_SOURCE_WORKTREE`.
 
 Do NOT load: the runtime home `.factory` (keys, config, state), the signer's body, another project's plans.
 

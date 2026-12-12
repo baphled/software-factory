@@ -1,0 +1,24 @@
+#!/bin/bash
+# approve.sh WORKTREE SLUG FINDINGS : sign the plan approval of this delivery's packet (stage 00's last step,
+# after the plan-review turn, before stage 02). The project is the worktree's profile (profile.sh, profile.py):
+# it is loaded beside this script, and names the home (the signer's Python is its virtualenv), the packet
+# record's file name, and where the evidence and this delivery's state live. The session file
+# W/<slug>-plan-review.session holds the plan reviewer's session id (pi-review.sh --turn saved it); without it
+# nothing is signed. FACTORY_SOURCE_WORKTREE is unset: the project's commands run from the home's trusted-src at
+# the integration tip, never from this worktree. The exit is the signer's.
+set -euo pipefail
+wt=$1; slug=$2; findings=$3
+tok='^[A-Za-z0-9_][A-Za-z0-9._-]*$'  # as pi-review.sh names a slug: no slash or dot-dot, so it cannot leave W or the attempts folder
+[[ $slug =~ $tok ]] || { echo "approve: slug '$slug' must start with a letter, digit or _, then letters, digits, . _ -" >&2; exit 2; }
+[[ $findings == /* ]] || findings=$PWD/$findings  # resolved before the working folder changes
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py  # the signer, beside the pipeline
+PY=$FACTORY_HOME/venv/bin/python  # the home's virtualenv
+W=$FACTORY_PATHS_WORK; A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug
+sidfile=$W/$slug-plan-review.session
+sid=$(cat "$sidfile" 2>/dev/null || true)
+[[ $sid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "approve: no plan-review session id in $sidfile: run the plan-review turn first (pipeline/pi-review.sh --turn --slug $slug --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE)" >&2; exit 1; }
+unset FACTORY_SOURCE_WORKTREE  # the commands run from trusted-src, not the delivering worktree
+# The signer reads the working folder's repository to find the project (runner/common.py): run it in the worktree.
+cd "$wt" && "$PY" "$AT" plan-approval --packet "$A/$FACTORY_RECORDS_PACKET_FILE" --reviewer-session "$sid" \
+    --verdict ACCEPT --findings "$findings" --delivered-commit "" | tail -1
