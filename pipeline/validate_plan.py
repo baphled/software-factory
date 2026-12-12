@@ -11,10 +11,14 @@ reads PLAN, PACKET and `unfenced`; `packets(text)` is for the tools that read th
 Checked: front matter (`id` matching PLAN, `revision: rN`, `status`); SECTION found once; at least one
 `### <ID> — <title>` heading inside it and none outside; unique ids; no heading inside a code fence; exactly one json
 block per packet, with the five keys, each a list of at most 32 strings; `depends_on` naming earlier ids only.
+Then the structure of stages/00-plan-approval.md: the ten keys, one title, a summary of 1 to 40 lines, the twelve
+sections (section 9 the same lines by pattern and by headings), the requirement rows, and each packet's opening text,
+fifteen fields (five of them one line) and block.
 A `### <ID> — ` line is a heading wherever it is (the gate's reading); an empty or space-led title is refused, and so
 is any `\r`, which the gate's line patterns cannot read. Lines split on `\n` only, as the gate's `^` does.
 Standard library only.
 """
+import datetime
 import json
 import re
 import sys
@@ -25,6 +29,15 @@ SECTION = None
 
 KEYS = ("allowed_paths", "protected_paths", "deliverables_new", "watched", "depends_on")
 LIST_MAX = 32
+SCHEMA = "software-factory-plan-v2"
+META = ["schema", "id", "revision", "status", "created", "author", "scope", "base", "supersedes", "adrs"]
+SECTIONS = ["Objective", "Scope and exclusions", "Discovery and evidence", "Requirements", "Decisions and assumptions",
+            "Architecture and contracts", "Quality and acceptance targets", "Dependencies and sequencing",
+            "Delivery packets", "Verification and quality gates", "Risks and recovery", "Admission and closeout"]
+FIELDS = ["Kind", "Readiness", "Outcome", "Owner", "Requirements", "Dependencies", "Inputs", "Allowed paths", "Steps",
+          "Contract and failure behaviour", "Test oracle", "Required checks", "Evidence", "Budget", "Stop and rollback"]
+ONE_LINE = ("Kind", "Readiness", "Requirements", "Dependencies", "Budget")
+FIELD = re.compile(r"- \*\*([^*]+):\*\*(?: (.*))?")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
@@ -139,6 +152,158 @@ def check(text):
             if dependency not in earlier:
                 raise ValueError("packet {0} depends on {1}, which is not an earlier packet".format(name, dependency))
         earlier.append(name)
+    standard(text, packets_found)
+
+
+def _same(found, expected, where, noun):
+    """Refuse FOUND unless it is EXPECTED, naming the first unknown, repeated, missing or misplaced name."""
+    for name in found:
+        if name not in expected:
+            raise ValueError("{0}: unknown {1} {2}".format(where, noun, name))
+        if found.count(name) > 1:
+            raise ValueError("{0}: {1} {2} is repeated".format(where, noun, name))
+    for name in expected:
+        if name not in found:
+            raise ValueError("{0}: {1} {2} is missing".format(where, noun, name))
+    for have, want in zip(found, expected):
+        if have != want:
+            raise ValueError("{0}: {1}s are out of order: {2} is where {3} belongs".format(where, noun, have, want))
+
+
+def _front(front):
+    """Refuse front-matter LINES that are not the ten keys of META, in order, with the values the standard asks."""
+    parsed = [re.fullmatch(r"([a-z]+): (\S.*)", line) for line in front]
+    if None in parsed:
+        raise ValueError("front matter line {0} is not 'key: value'".format(parsed.index(None) + 1))
+    _same([item[1] for item in parsed], META, "front matter", "key")
+    meta = {item[1]: item[2] for item in parsed}
+    for ok, fault in ((meta["schema"] == SCHEMA, "schema is not " + SCHEMA),
+                      (re.fullmatch(r"r[1-9][0-9]*", meta["revision"]), "revision {0} is not rN with N from 1 and no "
+                       "leading zero".format(meta["revision"])),
+                      (meta["status"] in ("draft", "review-candidate"), "status is not draft or review-candidate"),
+                      (re.fullmatch(r"ADR-[0-9]{4}(, ADR-[0-9]{4})*|none", meta["adrs"]),
+                       "adrs is not ADR-NNNN, ADR-NNNN or none")):
+        if not ok:
+            raise ValueError("front-matter " + fault)
+    try:
+        datetime.date(*map(int, re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", meta["created"]).groups()))
+    except (AttributeError, ValueError):
+        raise ValueError("front-matter created is not a YYYY-MM-DD date") from None
+    for key in ("author", "scope", "base", "supersedes"):
+        if meta[key].lower() in ("tbd", "todo", "unknown"):
+            raise ValueError("front-matter {0} is a placeholder".format(key))
+    return meta["id"]
+
+
+def _headings(plain, plan_id, lines):
+    """The line indexes of the twelve section headings; refuse a title, summary or heading list the standard denies."""
+    want = ["## {0}. {1}".format(number, name) for number, name in enumerate(SECTIONS, 1)]
+    found = [(number, line) for number, line in enumerate(plain) if line.startswith("## ")]
+    for number, expected in enumerate(want):
+        if number >= len(found):
+            raise ValueError("section {0} is missing: {1}".format(number + 1, expected))
+        if found[number][1] != expected:
+            raise ValueError("line {0}: found '{1}' where '{2}' belongs".format(found[number][0] + 1, found[number][1],
+                                                                              expected))
+    if len(found) > len(want):
+        raise ValueError("line {0}: '{1}' is a heading beyond the twelve sections".format(
+            found[12][0] + 1, found[12][1]))
+    titles = [number for number, line in enumerate(plain) if line.startswith("# ")]
+    prefix = "# {0} \u2014 ".format(plan_id)
+    if len(titles) != 1:
+        raise ValueError("the plan has {0} titles, not one".format(len(titles)))
+    if not lines[titles[0]].startswith(prefix) or lines[titles[0]] == prefix:
+        raise ValueError("line {0}: the title is not '{1}<title>'".format(titles[0] + 1, prefix))
+    summary = sum(1 for line in lines[titles[0] + 1:found[0][0]] if line.strip())
+    if titles[0] > found[0][0] or not 1 <= summary <= 40:
+        raise ValueError("the summary holds {0} lines between the title and section 1, not 1 to 40".format(summary))
+    for number, (start, _) in enumerate(found):
+        stop = found[number + 1][0] if number + 1 < len(found) else len(plain)
+        if not any(line.strip() for line in plain[start + 1:stop]):
+            raise ValueError("section {0} is empty".format(number + 1))
+    return [number for number, _ in found]
+
+
+def _packet(name, span, lines, plain, block, names, requirements):
+    """Refuse packet NAME unless its text, fields and block are the standard's; the requirement ids it names."""
+    where, (start, stop) = "packet " + name, span
+    opening = next((n for n in range(start, stop) if lines[n].strip()), None)
+    if opening is None or lines[opening].startswith("- **") or FENCE.match(lines[opening]):
+        raise ValueError("{0} opens with a field or a fence, or holds no text, not a line of plain text".format(where))
+    marks = [(n, FIELD.fullmatch(plain[n])) for n in range(start, stop) if FIELD.fullmatch(plain[n])]
+    _same([item[1][1] for item in marks], FIELDS, where, "field")
+    values = {item[1][1]: (item[1][2] or "").strip() for item in marks}
+    for number, match in marks:
+        if not values[match[1]]:
+            raise ValueError("{0}: {1} has no text on its own line".format(where, match[1]))
+        after = next((n for n in range(number + 1, stop) if lines[n].strip()), number)
+        if match[1] in ONE_LINE and not lines[after].startswith("- **"):
+            raise ValueError("line {0}: {1}: {2} is one line and runs on to this one".format(
+                after + 1, where, match[1]))
+        if values[match[1]].lower() in ("tbd", "todo", "n/a", "unknown", "none") and match[1] != "Dependencies":
+            raise ValueError("{0}: {1} is a placeholder".format(where, match[1]))
+    if values["Kind"] not in ("research", "decision", "implementation", "qualification"):
+        raise ValueError("{0}: Kind {1} is not research, decision, implementation or qualification".format(
+            where, values["Kind"]))
+    if not re.fullmatch(r"(candidate|blocked): \S.*", values["Readiness"]):
+        raise ValueError("{0}: Readiness is not 'candidate: ...' or 'blocked: ...'".format(where))
+    if values["Kind"] == "implementation" and not re.search(r"`[^`]+`", values["Allowed paths"]):
+        raise ValueError("{0}: Allowed paths names no path in backticks on its first line".format(where))
+    refs = values["Requirements"].split(", ")
+    for ref in refs:
+        if ref not in requirements:
+            raise ValueError("{0}: Requirements names {1}, which section 4 lacks".format(where, ref))
+    dependencies = [] if values["Dependencies"] == "none" else values["Dependencies"].split(", ")
+    for dependency in dependencies:
+        if dependency in names[:names.index(name)]:
+            continue
+        if dependency in names:
+            raise ValueError("{0}: Dependencies names {1}, which is not an earlier packet".format(where, dependency))
+        if not re.fullmatch("(?:" + PLAN + ")/(?:" + PACKET + ")", dependency):
+            raise ValueError("{0}: unknown dependency {1}".format(where, dependency))
+    for dependency in block["depends_on"]:
+        if dependency not in dependencies:
+            raise ValueError("{0}: the block's depends_on names {1}, which Dependencies lacks".format(
+                where, dependency))
+    budget = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\u2013([0-9]+(?:\.[0-9]+)?) agent-hours; \S.*", values["Budget"])
+    if not budget:
+        raise ValueError("{0}: Budget is not 'N\u2013M agent-hours; <limits>'".format(where))
+    if float(budget[1]) <= 0 or float(budget[2]) < float(budget[1]):
+        raise ValueError("{0}: Budget range {1}\u2013{2} is not valid".format(where, budget[1], budget[2]))
+    opened = start + [fence for fence in _fences(lines[start:stop]) if fence[2] == "json"][0][0]
+    if opened < marks[-1][0]:
+        raise ValueError("{0}: the json block comes before the last field".format(where))
+    return refs
+
+
+def standard(text, found):
+    """Refuse (ValueError) a plan not written to the standard of stages/00-plan-approval.md; FOUND is packets(text)."""
+    lines = text.split("\n")
+    plain = unfenced(lines)
+    heads = _headings(plain, _front(lines[1:lines.index("---", 1)]), lines)
+    if _section_lines(text) != (heads[8], heads[9]):
+        raise ValueError("the packet section the policy's pattern finds is not section 9, line {0} to the heading "
+                         "of section 10".format(heads[8] + 1))
+    pattern = re.compile(r"\| (REQ-[A-Z0-9]+-[0-9]{2,3}) \| .+ \|")
+    requirements = [item[1] for item in map(pattern.fullmatch, plain[heads[3]:heads[4]]) if item]
+    if not requirements:
+        raise ValueError("section 4 holds no requirement row")
+    for ident in requirements:
+        if requirements.count(ident) > 1:
+            raise ValueError("requirement {0} is repeated".format(ident))
+    marks = []
+    for number in range(heads[8] + 1, heads[9]):
+        if plain[number].startswith("### "):
+            match = re.match(r"### (" + PACKET + r") \u2014 ", plain[number])
+            if not match:
+                raise ValueError("line {0}: a '### ' heading in section 9 that is not a packet's".format(number + 1))
+            marks.append((number, match[1]))
+    names, covered = [item[1] for item in marks], set()
+    for (start, name), stop, (_, _, block) in zip(marks, [item[0] for item in marks[1:]] + [heads[9]], found):
+        covered.update(_packet(name, (start + 1, stop), lines, plain, block, names, requirements))
+    for ident in requirements:
+        if ident not in covered:
+            raise ValueError("requirement {0} is named by no packet".format(ident))
 
 
 def main(argv):
