@@ -7,6 +7,7 @@ Subcommands:
   attest.py plan-approval -> signs a plan-approval receipt (records.plan_approval_type; plan_approval.py)
   attest.py activation    -> signs an activation record with the same key (records.activation_type)
   attest.py keygen        -> creates the dedicated plan-approval key if absent
+  attest.py public-key    -> prints that key's public half (64 hex digits), for the admission policy
 
 Both identities are corroborated against a local harness session store (one of the
 three agent harnesses session_observation.py knows) before any key touches data: a
@@ -205,6 +206,7 @@ def main():
     activation.set_defaults(func=lambda args: _plan_approval().cmd_activation(args))
 
     sub.add_parser("keygen").set_defaults(func=lambda args: _plan_approval().cmd_keygen(args))
+    sub.add_parser("public-key").set_defaults(func=lambda args: _plan_approval().cmd_public_key(args))
 
     args = parser.parse_args()
     return args.func(args)
