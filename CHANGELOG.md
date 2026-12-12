@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.26.0](https://github.com/baphled/software-factory/compare/v1.25.0...v1.26.0) (2026-12-12)
+
+### Features
+
+* **factory:** set size_budget_kinds so a feat branch may add 1200 lines ([#128](https://github.com/baphled/software-factory/issues/128)) ([79abee3](https://github.com/baphled/software-factory/commit/79abee310f941d563787fd14fbea7de8da30b40a))
+* **pipeline:** sign a packet's plan approval and require it when shipping ([#130](https://github.com/baphled/software-factory/issues/130)) ([735789e](https://github.com/baphled/software-factory/commit/735789e3ac12217055561631c8c000d2a7e86b9f))
+
 ## [1.25.0](https://github.com/baphled/software-factory/compare/v1.24.1...v1.25.0) (2026-12-12)
 
 ### Features
