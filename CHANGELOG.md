@@ -1,5 +1,19 @@
 # Software Factory Changelog
 
+## [1.27.0](https://github.com/baphled/software-factory/compare/v1.26.0...v1.27.0) (2026-12-12)
+
+### Features
+
+* **checks:** dataview.py prints markdown tables with --format md ([#118](https://github.com/baphled/software-factory/issues/118)) ([08e7e11](https://github.com/baphled/software-factory/commit/08e7e11caa1709f95a7c6f23114a289bf310a504))
+* **pipeline:** build and use each project's python venv ([#123](https://github.com/baphled/software-factory/issues/123)) ([df62627](https://github.com/baphled/software-factory/commit/df626272e3e6b6d9a1aa827d532c3f6c52bb3511))
+* **plans:** the plan validator enforces the one plan structure ([#133](https://github.com/baphled/software-factory/issues/133)) ([5d246cb](https://github.com/baphled/software-factory/commit/5d246cb5b112bcc85d6c74d8c761aedcd99381a1))
+* **profile:** the policy names the plan-approval public key (PLAN-SF-001 WM7) ([#132](https://github.com/baphled/software-factory/issues/132)) ([8b1169a](https://github.com/baphled/software-factory/commit/8b1169ac437f713d55310b75a1be080ae4f40457))
+* **signers:** attest.py public-key prints the plan-approval public key ([#131](https://github.com/baphled/software-factory/issues/131)) ([46d624e](https://github.com/baphled/software-factory/commit/46d624e5b056972cd7fc9cfd9cd1b41eb0835d70))
+
+### Bug Fixes
+
+* **ship:** the built-in commit names the admission record in its trailer ([#129](https://github.com/baphled/software-factory/issues/129)) ([6c83a97](https://github.com/baphled/software-factory/commit/6c83a978781dd31100b891bf4c9002f8ff7b429f))
+
 ## [1.26.0](https://github.com/baphled/software-factory/compare/v1.25.0...v1.26.0) (2026-12-12)
 
 ### Features
