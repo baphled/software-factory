@@ -83,5 +83,14 @@ class OwnWorkModelTest(unittest.TestCase):
             _components(old.partition(':')[2], prefixes)
 
 
+    # (e) WM7: the policy holds the plan-approval public key, 64 hex digits. `bytes.fromhex("")` accepts the empty
+    # string, so an unset key would make the gate verify approvals against a zero-length key instead of refusing.
+    def test_e_the_policy_names_the_plan_approval_public_key_as_64_hex_digits(self):
+        with open(os.path.join(ROOT, self.values['admission']['policy']), encoding='utf-8') as handle:
+            key = json.load(handle).get('plan_approval_public_key')
+        self.assertRegex(key if isinstance(key, str) else '', r'\A[0-9a-f]{64}\Z')
+        self.assertEqual(len(bytes.fromhex(key)), 32)
+
+
 if __name__ == '__main__':
     unittest.main()
