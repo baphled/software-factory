@@ -73,6 +73,7 @@ budgets = ".env.ci"                            # optional: EXAMPLE_PR_MAX_LINES[
 budget_prefix = "EXAMPLE_PR_MAX"               # optional: the common prefix of those keys
 change_kinds = "feat=feature fix=fix chore=chore docs=docs"  # optional: title type and the branch prefix it needs
 size_budget = 600                              # optional: added lines a pull request may change (deleted lines are free)
+# size_budget_kinds = { feat = 1200 }          # optional: a feat/ branch with a feat title may add 1200
 size_moved_tests = ["tests/moved/test_*.py"]   # optional: moved test files, which the budget does not count
 admission_bot_logins = ["example-admission[bot]"]  # optional: logins whose status counts as the publisher's
 

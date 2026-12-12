@@ -121,6 +121,16 @@ class ValidationTest(unittest.TestCase):
         self.refused('["tests/moved/test_*.py"]', '["../test_*.py"]', 'checks.size_moved_tests')
         self.refused('["tests/moved/test_*.py"]', '["-x"]', 'checks.size_moved_tests')
 
+    def test_the_size_budget_kinds_table_is_validated(self):
+        kinds = '# size_budget_kinds = { feat = 1200 }'
+        self.assertEqual(load(change(text(), kinds, 'size_budget_kinds = { feat = 1200 }'))['checks']
+                         ['size_budget_kinds'], {'feat': 1200})
+        self.assertEqual(load(text())['checks']['size_budget_kinds'], {})
+        for bad in ('{ Feat = 1 }', '{ "a/b" = 1 }', '{ feat = 0 }', '{ feat = 1000000 }', '{ feat = "1" }',
+                    '{ feat = true }'):
+            with self.subTest(bad=bad):
+                self.refused(kinds, 'size_budget_kinds = %s' % bad, 'checks.size_budget_kinds')
+
     def test_an_unknown_key_in_the_admission_table_is_refused(self):
         self.refused('policy = "admission-policy.json"', 'policy = "admission-policy.json"\nmode = "live"',
                      "unknown key 'admission.mode'")
