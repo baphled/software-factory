@@ -3,8 +3,29 @@
 One job: a signed approval receipt exists for one work item (a packet record) of one plan, written by a reviewer's
 session that is not the item's author's. Command: `signers/attest.py plan-approval` (the signer,
 `signers/plan_approval.py`); `signers/attest.py keygen` makes its dedicated key.
-A project with no plans does not run it. Who writes a plan, and how its work items are shaped, is the project's own
-work model, set by its commands below and its plans folder, never by this tool.
+A project with no plans does not run it. A plan's structure is the factory's and the same in every project (below);
+who writes a plan is the project's own work model, set by its commands below and its plans folder.
+
+### The plan's structure
+`pipeline/validate_plan.py` enforces it and refuses with one line naming the fault; the lists are its `META`,
+`SECTIONS` and `FIELDS`.
+- **File:** one Markdown file per revision, `PLAN-<ID>-rN-<slug>.md`; a new revision is a new file.
+- **Keys:** ten, in order, one `key: value` line each: `schema` (`software-factory-plan-v2`), `id`, `revision` (`rN`,
+  N from 1, no leading zero), `status` (`draft` or `review-candidate`), `created` (`YYYY-MM-DD`), `author`, `scope`,
+  `base`, `supersedes`, `adrs` (`ADR-NNNN, ...` or `none`). Approval is a signed record, never a key.
+- **Title and summary:** one line `# <id> — <title>`, then 1 to 40 non-blank lines of summary before section 1.
+- **Sections:** twelve `## N. Name` headings, in order, none empty, no other `## ` heading outside a code fence:
+  Objective; Scope and exclusions; Discovery and evidence; Requirements (a table, one `REQ-<DOMAIN>-NN` row each);
+  Decisions and assumptions; Architecture and contracts; Quality and acceptance targets; Dependencies and
+  sequencing; Delivery packets; Verification and quality gates; Risks and recovery; Admission and closeout.
+  The project's `plan.section` pattern must match exactly section 9, up to the heading of section 10.
+- **Packets:** in section 9, each `### <ID> — <title>`, a line of plain text, fifteen `- **Name:** value` fields in
+  order (Kind, Readiness, Outcome, Owner, Requirements, Dependencies, Inputs, Allowed paths, Steps, Contract and
+  failure behaviour, Test oracle, Required checks, Evidence, Budget, Stop and rollback), then one `json` block.
+- **One line:** `Kind`, `Readiness`, `Requirements`, `Dependencies` and `Budget` hold their whole value on the
+  field's line; the next non-blank line starts `- **`. The other ten may continue on indented lines.
+- **Values:** no bare `TBD`, `TODO`, `N/A`, `unknown` or `none` (`Dependencies` may be `none`); every requirement is
+  named by a packet; `Dependencies` names earlier packets and holds the block's `depends_on`.
 
 ### This repository
 
