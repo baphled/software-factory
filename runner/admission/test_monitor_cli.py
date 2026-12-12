@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from runner.admission import monitor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-HEAD, LOGIN, CONTEXT = '3' * 40, 'example-admission[bot]', 'software-factory/merge-admission'
+HEAD, LOGIN, CONTEXT = '3' * 40, 'example-admission[bot]', 'merge-admission'
 
 
 def project(logins):

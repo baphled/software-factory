@@ -22,6 +22,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import profile  # noqa: E402
+import validate_plan  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BLANK = os.path.join(ROOT, "pipeline", "testdata", "blank-profile.toml")
@@ -31,25 +32,36 @@ COMMIT = ("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t
 with open(os.path.join(ROOT, "admission-policy.json"), encoding="utf-8") as handle:
     POLICY = json.load(handle)["plan"]
 
-PLAN_TEXT = """---
-id: PLAN-SF-001
-revision: r2
-status: approved
----
-# A plan for the fixture project
+FIELD_TEXT = {"Kind": "implementation", "Readiness": "candidate: the fixture", "Requirements": "REQ-XX-01",
+              "Allowed paths": "`a.py`", "Budget": "1\u20132 agent-hours; about 10 added lines"}
 
-## 9. Packets
 
-### WM1 — The installer
+def standard_plan(plan_id, revision, packets, tail=None):
+    """A plan written to the standard of validate_plan: its META, SECTIONS and FIELDS, in order. PACKETS is a list of
+    (id, title, dependencies, block); the block's text, fences included, follows the packet's fields. TAIL replaces
+    what follows the packets (default: sections 10 to 12)."""
+    meta = dict(schema=validate_plan.SCHEMA, id=plan_id, revision=revision, status="draft", created="2026-01-02",
+                author="a session", scope="a fixture", base="abc1234", supersedes="initial", adrs="none")
+    text = "---\n" + "".join("%s: %s\n" % (key, meta[key]) for key in validate_plan.META) + "---\n\n"
+    text += "# %s \u2014 A fixture plan\n\nA summary of one line.\n\n" % plan_id
+    for number, name in enumerate(validate_plan.SECTIONS[:8], 1):
+        text += "## %d. %s\n\n%s\n\n" % (number, name, "| REQ-XX-01 | A behaviour | all |" if number == 4 else "Text.")
+    text += "## 9. %s\n\n" % validate_plan.SECTIONS[8]
+    for name, title, dependencies, block in packets:
+        text += "### %s \u2014 %s\n\nWhat the packet changes.\n\n" % (name, title)
+        for field in validate_plan.FIELDS:
+            value = dependencies if field == "Dependencies" else FIELD_TEXT.get(field, "Text.")
+            text += "- **%s:** %s\n" % (field, value)
+        text += "\n" + block + "\n"
+    if tail is None:
+        tail = "".join("## %d. %s\n\nText.\n\n" % (n, validate_plan.SECTIONS[n - 1]) for n in (10, 11, 12))
+    return text + tail
 
-```json
+
+PLAN_TEXT = standard_plan("PLAN-SF-001", "r2", [("WM1", "The installer", "none", """```json
 {"allowed_paths": ["a.py"], "protected_paths": [], "deliverables_new": ["a.py"], "watched": [], "depends_on": []}
 ```
-
-## 10. Questions
-
-None.
-"""
+""")])
 
 
 def blank_text():

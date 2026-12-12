@@ -479,6 +479,115 @@ class CommandTest(GatesTest):
         committed = self.command('commit', commands)
         self.assertEqual((pushed.stdout, committed.stdout), ('%s/records.json\n' % self.work, 'none\n'))
 
+    # ---- the built-in commit names the admission record in the profile's trailer ----------------------
+
+    def repo(self):
+        self.git('init', '-q')
+        self.git('config', 'commit.gpgsign', 'false')
+        self.git('config', 'user.name', 'Synthetic Fixture')  # the commit gates.py makes has no -c identity
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('commit', '-q', '--allow-empty', '-m', 'base')
+
+    def message(self, text):
+        """A message file under the work folder, holding `text`; its path. A change is staged, as ship.sh stages one."""
+        with open(os.path.join(self.wt, 'change.txt'), 'a') as handle:
+            handle.write('x\n')
+        self.git('add', 'change.txt')
+        path = os.path.join(self.work, 'msg.txt')
+        with open(path, 'w') as handle:
+            handle.write(text)
+        return path
+
+    def commit_with(self, text, *variables):
+        """The subject and trailer lines of the commit the built-in makes from a message file holding `text`."""
+        self.repo()
+        path = self.message(text)
+        run = self.command('commit', {'commit': {}}, '--var', 'MSG=' + path, *variables)
+        head = self.git('log', '-1', '--format=%B') if run.returncode in (0, 4) else ''
+        return run, [line for line in head.split('\n') if line.strip()]
+
+    TRAILER = ('--var', 'META_REF=local:/evidence/Metadata/attempts/x/admission.json', '--var', 'TRAILER=Project-Metadata')
+
+    def test_the_built_in_commit_ends_with_the_trailer_and_the_reference(self):
+        run, lines = self.commit_with('a subject\n\na body\n', *self.TRAILER)
+        self.assertEqual((run.returncode, lines), (0, ['a subject', 'a body', 'Project-Metadata: local:/evidence/Metadata/attempts/x/admission.json']))
+
+    def test_a_message_with_no_trailing_newline_gets_the_trailer_on_its_own_line(self):
+        _run, lines = self.commit_with('a subject', *self.TRAILER)
+        self.assertEqual(lines, ['a subject', 'Project-Metadata: local:/evidence/Metadata/attempts/x/admission.json'])
+
+    def test_a_message_that_already_holds_a_valid_trailer_is_committed_unchanged(self):
+        text = 'a subject\n\nProject-Metadata: local:/evidence/Metadata/attempts/y/admission.json\n'
+        _run, lines = self.commit_with(text, *self.TRAILER)
+        self.assertEqual(lines, ['a subject', 'Project-Metadata: local:/evidence/Metadata/attempts/y/admission.json'])
+
+    def test_a_bare_trailer_line_and_a_mid_line_mention_are_followed_by_one_valid_trailer(self):
+        for text, count in (('a subject\n\nProject-Metadata:\n', 1), ('a subject about Project-Metadata: x\n', 1)):
+            with self.subTest(text=text):
+                _run, lines = self.commit_with(text, *self.TRAILER)
+                self.assertEqual(sum(line.startswith('Project-Metadata: ') for line in lines), count)
+
+    def test_an_empty_trailer_or_an_unbound_reference_commits_the_message_unchanged(self):
+        for variables in (('--var', 'META_REF=local:/evidence/a.json', '--var', 'TRAILER='),
+                          ('--var', 'TRAILER=Project-Metadata')):
+            with self.subTest(variables=variables):
+                _run, lines = self.commit_with('a subject\n', *variables)
+                self.assertEqual(lines, ['a subject'])
+
+    def test_an_empty_reference_or_one_with_a_newline_is_refused_before_git_runs(self):
+        for reference in ('', '   ', 'local:/evidence/a.json\nsecond: line'):
+            with self.subTest(reference=reference):
+                run, lines = self.commit_with('a subject\n', '--var', 'TRAILER=Project-Metadata', '--var', 'META_REF=' + reference)
+                self.assertEqual((run.returncode, lines, 'Traceback' in run.stderr), (4, ['base'], False))
+
+    def test_the_temporary_file_is_gone_after_a_failed_commit(self):
+        self.repo()
+        hooks = os.path.join(self.tmp, 'hooks')
+        os.makedirs(hooks)
+        with open(os.path.join(hooks, 'pre-commit'), 'w') as handle:
+            handle.write('#!/bin/sh\nexit 1\n')
+        os.chmod(os.path.join(hooks, 'pre-commit'), 0o755)
+        self.git('config', 'core.hooksPath', hooks)
+        path = self.message('a subject\n')
+        run = self.command('commit', {'commit': {}}, '--var', 'MSG=' + path, *self.TRAILER)
+        self.assertEqual((run.returncode != 0, self.git('log', '-1', '--format=%s'), sorted(os.listdir(self.work))),
+                         (True, 'base', ['msg.txt']))
+
+    def test_a_symlinked_message_file_is_read_through_its_link_and_its_copy_sits_beside_the_real_file(self):
+        self.repo()
+        real_dir = os.path.join(self.tmp, 'real')
+        os.makedirs(real_dir)
+        with open(os.path.join(real_dir, 'msg.txt'), 'w') as handle:
+            handle.write('a subject\n')
+        path = os.path.join(self.work, 'msg.txt')
+        os.symlink(os.path.join(real_dir, 'msg.txt'), path)
+        with open(os.path.join(self.wt, 'change.txt'), 'w') as handle:
+            handle.write('x\n')
+        self.git('add', 'change.txt')
+        seen = os.path.join(self.tmp, 'where.txt')
+        # a git wrapper on PATH that notes where the message copy it is given lives, then steps aside
+        stub = self.stub('git', 'for word; do last="$word"; done; dirname "$last" > %s; exec /bin/git "$@"\n' % seen)
+        run = self.command('commit', {'commit': {}}, '--var', 'MSG=' + path, *self.TRAILER, env=stub)
+        lines = [line for line in self.git('log', '-1', '--format=%B').split('\n') if line.strip()]
+        with open(seen) as handle:
+            where = handle.read().strip()
+        self.assertEqual((run.returncode, lines[-1], where, sorted(os.listdir(real_dir))),
+                         (0, 'Project-Metadata: local:/evidence/Metadata/attempts/x/admission.json', real_dir, ['msg.txt']))
+
+    def test_a_commit_msg_gate_sees_the_trailer_because_git_copies_the_message(self):
+        self.repo()
+        hooks = os.path.join(self.tmp, 'hooks')
+        os.makedirs(hooks)
+        seen = os.path.join(self.tmp, 'seen.txt')
+        with open(os.path.join(hooks, 'commit-msg'), 'w') as handle:
+            handle.write('#!/bin/sh\ncp "$1" %s\n' % seen)
+        os.chmod(os.path.join(hooks, 'commit-msg'), 0o755)
+        self.git('config', 'core.hooksPath', hooks)
+        path = self.message('a subject\n')
+        run = self.command('commit', {'commit': {}}, '--var', 'MSG=' + path, *self.TRAILER)
+        with open(seen) as handle:
+            self.assertEqual((run.returncode, 'Project-Metadata: local:' in handle.read()), (0, True))
+
     def test_an_empty_commit_command_is_the_built_in_commit_of_the_message_file(self):
         self.git('init', '-q')
         self.git('config', 'commit.gpgsign', 'false')

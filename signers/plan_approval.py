@@ -646,3 +646,10 @@ def cmd_activation(args):
 
 def cmd_keygen(args):
     return generate_key(APPROVAL_KEY, PUBLIC_KEY_HEX)
+
+
+def cmd_public_key(args):
+    """Print the dedicated key's public half (64 hex digits) and nothing else. It is derived from the key, after the
+    checks every signature makes of it, so a stale `plan-approval.pub.hex` is never what is printed."""
+    print(public_key_hex(approval_key()))
+    return 0

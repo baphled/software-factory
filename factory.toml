@@ -63,7 +63,7 @@ metadata_trailer = "Software-Factory-Metadata"  # the commit trailer that names 
 
 [checks]
 required = ["Test (signers)", "Test (pipeline)"]  # the check names that gate a merge: ci.yml's jobs
-admission_context = "software-factory/merge-admission"  # the status the admission publisher writes
+admission_context = "merge-admission"           # the status the admission publisher writes: one name for every project
 admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
 admission_bot_logins = ["software-factory-merge-admission[bot]"]  # whose status counts: set, the result job passes only once the bot has reported on the head and fails when it is silent
 workflow = ".github/workflows/ci-next.yml"     # the integration branch's push workflow

@@ -23,7 +23,7 @@
     ]
   },
   "protected_globs": [],
-  "plan_approval_public_key": "",
+  "plan_approval_public_key": "86f8d86625b3598cfa65a7da4bcf7970c65d7177af7e5de84a57c0105a80a716",
   "activation_ref": "",
   "system_one_model": "",
   "release_sensitive_paths": [],

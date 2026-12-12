@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import validate_plan  # noqa: E402
+from test_plans_install import standard_plan  # noqa: E402
 from runner.admission.reconcile.gate import PlanLayout  # noqa: E402
 
 ID = r"PLAN-XX-[0-9]{3}"
@@ -19,13 +20,25 @@ POLICY = {"plan": {"id": r"(?m)^id: (" + ID + r")$", "section": SECTION,
                    "heading": r"(?m)^### (" + HEADING + r") \u2014 "}}
 BLOCK = '```json\n{"allowed_paths": ["a"], "protected_paths": [], "deliverables_new": [], "watched": [],' \
         ' "depends_on": %s}\n```\n'
-FRONT = "---\nid: PLAN-XX-001\nrevision: r1\nstatus: draft\n---\n\n# Plan\n\n"
 
 
-def plan(first=BLOCK % "[]", second=BLOCK % '["X1"]', tail="## 10. Questions\n"):
-    """A plan of two packets, X1 then WM2b.1, with the given blocks."""
-    one, two = "### X1 \u2014 One\n\n", "### WM2b.1 \u2014 Two\n\n"
-    return FRONT + "## 9. Packets\n\n" + one + first + "\n" + two + second + "\n" + tail
+def plan(first=BLOCK % "[]", second=BLOCK % '["X1"]', tail=None):
+    """A plan of two packets, X1 then WM2b.1, with the given blocks, written to the standard."""
+    return standard_plan("PLAN-XX-001", "r1", [("X1", "One", "none", first), ("WM2b.1", "Two", "X1", second)], tail)
+
+
+FRONT = plan().split("## 9. ")[0]  # the front matter, title, summary and sections 1 to 8
+
+
+def edit(text, old, new, count=1):
+    """TEXT with OLD replaced by NEW; a target that is not there fails the spec, so no edit goes stale."""
+    assert old in text, old
+    return text.replace(old, new, count)
+
+
+def field(text, label):
+    """The first line of field LABEL, newline included."""
+    return re.search(r"^- \*\*%s:\*\* .*\n" % label, text, re.M)[0]
 
 
 class ValidatePlanTest(unittest.TestCase):
@@ -131,7 +144,8 @@ class ValidatePlanTest(unittest.TestCase):
     def test_an_empty_title_heading_after_the_last_packet_is_refused(self):
         text = plan(tail="### X0 \u2014 \n## 10. Questions\n")
         self.assertEqual(self.command(text)[0], 1)
-        self.refused(text, "line 23: packet X0 has an empty or space-led title")
+        number = text.split("\n").index("### X0 \u2014 ") + 1
+        self.refused(text, "line %d: packet X0 has an empty or space-led title" % number)
 
     def test_a_space_led_title_is_refused(self):
         self.refused(plan(tail="### X0 \u2014  Two\n## 10. Questions\n"), "empty or space-led title")
@@ -142,8 +156,9 @@ class ValidatePlanTest(unittest.TestCase):
         self.refused(text, "line 1: carriage return")
 
     def test_form_feeds_do_not_shift_the_section(self):
-        text = plan().replace("# Plan\n", "# Plan" + "\x0c" * 6 + "\n").replace(
-            "## 9. Packets", "### X0 \u2014 Early\n\n## 9. Packets")
+        title = "# PLAN-XX-001 \u2014 A fixture plan"
+        text = edit(edit(plan(), title, title + "\x0c" * 6), "## 9. Delivery packets",
+                    "### X0 \u2014 Early\n\n## 9. Delivery packets")
         self.refused(text, "packet X0 is outside the packet section")
 
     def test_a_deeply_nested_block_is_one_refusal(self):
@@ -152,13 +167,12 @@ class ValidatePlanTest(unittest.TestCase):
 
     def test_an_unclosed_fence_names_the_file_line(self):
         # the fence closes only past the section end, so only the packet's slice leaves it open
-        text = FRONT + "## 9. Packets\n\n### X1 \u2014 One\n\n```json\n{}\n## 10. Questions\n```\n"
-        self.refused(text, "line 13: code fence never closed")
+        text = FRONT + "## 9. Delivery packets\n\n### X1 \u2014 One\n\n```json\n{}\n## 10. Questions\n```\n"
+        self.refused(text, "line %d: code fence never closed" % (FRONT.count("\n") + 5))
 
-    def test_the_first_id_line_wins(self):
-        text = plan().replace("revision:", "id: other\nrevision:")
-        self.assertIsNone(validate_plan.check(text))
-        self.refused(plan().replace("id: PLAN-XX-001\n", "id: other\nid: PLAN-XX-001\n"), "front-matter id")
+    def test_a_repeated_key_is_refused_whichever_line_comes_first(self):
+        self.refused(edit(plan(), "revision:", "id: other\nrevision:"), "key id is repeated")
+        self.refused(edit(plan(), "id: PLAN-XX-001\n", "id: other\nid: PLAN-XX-001\n"), "front-matter id")  # kept first
 
     def test_front_matter_refusals(self):
         for text, fragment in ((plan().replace("---\n", "", 1), "no front matter"),
@@ -169,7 +183,7 @@ class ValidatePlanTest(unittest.TestCase):
                 self.refused(text, fragment)
 
     def test_a_form_feed_is_not_a_line_end_in_the_front_matter(self):
-        self.refused(plan().replace("status: draft\n---", "status: draft\x0c---"), "no front matter")
+        self.refused(edit(plan(), "adrs: none\n---", "adrs: none\x0c---"), "no front matter")
 
     def test_a_duplicate_id_is_refused(self):
         self.refused(plan().replace("### WM2b.1", "### X1"), "packet id X1 is used twice")
@@ -185,6 +199,142 @@ class ValidatePlanTest(unittest.TestCase):
 
     def test_a_non_string_item_is_refused(self):
         self.refused(plan(first=BLOCK.replace('"watched": []', '"watched": [1]') % "[]"), "at most 32 strings")
+
+    def refusals(self, cases):
+        """Each (text, fragment) is refused naming its fault; the whole table must refuse, one case at a time."""
+        for text, fragment in cases:
+            with self.subTest(fragment=fragment):
+                self.refused(text, fragment)
+
+    def test_the_lists_are_the_standards(self):
+        self.assertEqual(validate_plan.META,
+                         "schema id revision status created author scope base supersedes adrs".split())
+        self.assertEqual(validate_plan.SECTIONS, [
+            "Objective", "Scope and exclusions", "Discovery and evidence", "Requirements", "Decisions and assumptions",
+            "Architecture and contracts", "Quality and acceptance targets", "Dependencies and sequencing",
+            "Delivery packets", "Verification and quality gates", "Risks and recovery", "Admission and closeout"])
+        self.assertEqual(validate_plan.FIELDS, [
+            "Kind", "Readiness", "Outcome", "Owner", "Requirements", "Dependencies", "Inputs", "Allowed paths", "Steps",
+            "Contract and failure behaviour", "Test oracle", "Required checks", "Evidence", "Budget",
+            "Stop and rollback"])
+        self.assertEqual(validate_plan.ONE_LINE, ("Kind", "Readiness", "Requirements", "Dependencies", "Budget"))
+        self.assertEqual(validate_plan.SCHEMA, "software-factory-plan-v2")
+
+    def test_b_front_matter(self):
+        text = plan()
+        self.refusals([
+            (edit(text, "scope: a fixture\n", ""), "key scope is missing"),
+            (edit(text, "adrs: none\n", "adrs: none\nextra: x\n"), "unknown key extra"),
+            (edit(text, "created: 2026-01-02\nauthor: a session\n", "author: a session\ncreated: 2026-01-02\n"),
+             "keys are out of order"),
+            (edit(text, "scope: a fixture\n", "scope: a fixture\nscope: again\n"), "key scope is repeated"),
+            (edit(text, "scope: a fixture", "scope a fixture"), "not 'key: value'"),
+            (edit(text, "software-factory-plan-v2", "some-other-plan-v1"), "schema"),
+            (edit(text, "revision: r1", "revision: r0"), "revision r0"),
+            (edit(text, "revision: r1", "revision: r01"), "revision r01"),
+            (edit(text, "status: draft", "status: approved"), "status"),
+            (edit(text, "created: 2026-01-02", "created: 2026-13-45"), "created"),
+            (edit(text, "created: 2026-01-02", "created: 2026-1-2"), "created"),
+            (edit(text, "base: abc1234", "base: TBD"), "base is a placeholder"),
+            (edit(text, "adrs: none", "adrs: ADR-1"), "adrs"),
+        ])
+        for good in ("revision: r12", "status: review-candidate", "adrs: ADR-0001, ADR-0002"):
+            old = re.search(r"^%s: .*\n" % good.split(":")[0], text, re.M)[0]
+            self.assertIsNone(validate_plan.check(edit(text, old, good + "\n")))
+
+    def test_c_title_and_d_summary(self):
+        text = plan()
+        title = "# PLAN-XX-001 \u2014 A fixture plan\n"
+        self.refusals([
+            (edit(text, title, ""), "0 titles"),
+            (edit(text, title, title + "\n# Another\n"), "2 titles"),
+            (edit(text, title, "# PLAN-XX-009 \u2014 A fixture plan\n"), "title is not"),
+            (edit(text, "A summary of one line.\n", ""), "summary holds 0 lines"),
+            (edit(text, "A summary of one line.\n", "".join("Line %d.\n" % n for n in range(41))), "summary holds 41"),
+        ])
+        for count in (1, 40):
+            body = "".join("Line %d.\n\n" % n for n in range(count))
+            self.assertIsNone(validate_plan.check(edit(text, "A summary of one line.\n", body)))
+
+    def test_e_sections(self):
+        text = plan()
+        swapped = edit(edit(edit(text, "## 2. Scope and exclusions", "## 2. @"), "## 3. Discovery and evidence",
+                            "## 3. Scope and exclusions"), "## 2. @", "## 2. Discovery and evidence")
+        self.refusals([
+            (edit(text, "## 3. Discovery and evidence", "## 3. Findings"), "'## 3. Findings'.*'## 3. Discovery"),
+            (edit(text, "## 5. Decisions and assumptions\n", ""), "'## 6. Architecture.*'## 5. Decisions"),
+            (edit(text, "## 12. Admission and closeout\n", ""), "section 12 is missing"),
+            (swapped, "'## 2. Discovery and evidence'.*'## 2. Scope"),
+            (text + "## 13. Extra\n\nText.\n", "beyond the twelve"),
+            (edit(text, "## 2. Scope and exclusions\n\nText.\n\n", "## 2. Scope and exclusions\n\n"),
+             "section 2 is empty"),
+            (edit(text, "## 9. Delivery packets", "```\n## 9. Fake\n```\n\n## 9. Delivery packets"), "not section 9"),
+            (edit(text, "quality gates\n", "quality gates\n\n```\n## 10. X\n```\n"), "not section 9"),
+        ])
+        self.assertIsNone(validate_plan.check(edit(text, "## 2. Scope", "```\n## 3. Example\n```\n\n## 2. Scope")))
+
+    def test_f_requirements(self):
+        text, row = plan(), "| REQ-XX-01 | A behaviour | all |\n"
+        self.refusals([
+            (edit(text, row, "No rows.\n"), "no requirement row"),
+            (edit(text, row, row + row), "requirement REQ-XX-01 is repeated"),
+            (edit(text, row, row + "| REQ-XX-02 | Another | none |\n"), "REQ-XX-02 is named by no packet"),
+            (edit(text, "- **Requirements:** REQ-XX-01", "- **Requirements:** REQ-XX-01, REQ-XX-09"), "REQ-XX-09"),
+        ])
+
+    def test_g_fields(self):
+        text, owner, outcome = plan(), field(plan(), "Owner"), field(plan(), "Outcome")
+        self.refusals([
+            (edit(text, owner, ""), "field Owner is missing"),
+            (edit(text, owner, owner + owner), "field Owner is repeated"),
+            (edit(text, outcome + owner, owner + outcome), "out of order"),
+            (edit(text, owner, owner.replace("Owner", "Boss")), "unknown field Boss"),
+            (edit(text, field(text, "Steps"), "- **Steps:** TBD\n"), "Steps is a placeholder"),
+            (edit(text, field(text, "Steps"), "- **Steps:**\n"), "Steps has no text"),
+        ])
+        self.assertIsNone(validate_plan.check(text))  # Dependencies: none
+        for label in ("Kind", "Readiness", "Requirements", "Budget"):
+            for extra in ("  more", "\n  more", "TBD", "A second sentence.", "- KA2"):
+                with self.subTest(label=label, extra=extra):
+                    line = field(text, label)
+                    self.refused(edit(text, line, line + extra + "\n"), "packet X1: %s" % label)
+        self.assertIsNone(validate_plan.check(edit(text, outcome, outcome + "  more\n")))
+
+    def test_h_kind_readiness_budget(self):
+        text, budget = plan(), field(plan(), "Budget")
+        self.refusals([(edit(text, "Kind:** implementation", "Kind:** feature"), "Kind feature"),
+                       (edit(text, "candidate: the fixture", "ready"), "Readiness"),
+                       (edit(text, "1\u20132 agent-hours", "9\u20131 agent-hours"), "Budget range"),
+                       (edit(text, "1\u20132 agent-hours", "0\u20132 agent-hours"), "Budget range"),
+                       (edit(text, "1\u20132 agent-hours", "1-2 agent-hours"), "Budget is not"),
+                       (edit(text, "; about 10 added lines", ";"), "Budget is not")])
+        self.assertIsNone(validate_plan.check(edit(text, "candidate: the fixture", "blocked: the owner")))
+
+    def test_i_dependencies(self):
+        text, dependencies = plan(), field(plan(), "Dependencies")
+        second = "- **Dependencies:** X1\n"
+        self.refusals([
+            (edit(text, dependencies, "- **Dependencies:** WM2b.1\n"), "WM2b.1, which is not an earlier"),
+            (edit(text, dependencies, "- **Dependencies:** ZZ9\n"), "unknown dependency ZZ9"),
+            (edit(text, dependencies, "- **Dependencies:** X1\n"), "X1, which is not an earlier"),
+            (edit(text, second, "- **Dependencies:** none\n"), "depends_on names X1"),
+        ] + [(edit(text, second, second + extra + "\n"), "packet WM2b.1: Dependencies")
+             for extra in ("  X1", "X1, X2", "- X1", "  ZZ9", "  plain words", "\n  X1")])
+        self.assertIsNone(validate_plan.check(edit(text, second, "- **Dependencies:** X1, PLAN-XX-002/X1\n")))
+
+    def test_j_packet_text_and_block(self):
+        text, opening = plan(), "What the packet changes.\n\n"
+        stray = edit(text, "## 10. Verification", "### Stray heading\n\n## 10. Verification")
+        moved = edit(plan(first=""), "- **Evidence:** Text.\n", BLOCK % "[]" + "- **Evidence:** Text.\n")
+        self.refusals([(edit(text, opening, ""), "packet X1 opens with a field"),
+                       (edit(text, opening, "```\nx\n```\n\n"), "packet X1 opens with a field"),
+                       (moved, "block comes before the last field"),
+                       (stray, "not a packet's")])
+
+    def test_k_an_implementation_names_a_path(self):
+        text = edit(plan(), "Allowed paths:** `a.py`", "Allowed paths:** the paths")
+        self.refused(text, "packet X1: Allowed paths")
+        self.assertIsNone(validate_plan.check(edit(text, "Kind:** implementation", "Kind:** research")))
 
     def test_no_project_name_in_the_source(self):
         with open(validate_plan.__file__, encoding="utf-8") as handle:

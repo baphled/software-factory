@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)  # runner.*
 
 import profile  # noqa: E402
+from test_plans_install import standard_plan  # noqa: E402
 from runner.admission.reconcile.disposition import MIN_STATEMENT, TOPICS  # noqa: E402
 from runner.admission.reconcile.gate import PlanLayout  # noqa: E402
 from runner.admission.reconcile.records import RecordGrammar, load_packet  # noqa: E402
@@ -35,28 +36,13 @@ COMMIT = ("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t
 SESSION_ID = "0123abcd-1111-4222-8333-444455556666"
 PACKET_TYPE = "software-factory-work-packet-v1"
 
-PLAN_TEXT = """---
-id: PLAN-SF-001
-revision: r1
-status: approved
----
-# A fixture plan
-
-## 9. Packets
-
-### WM1 — First packet
-```json
+PLAN_TEXT = standard_plan("PLAN-SF-001", "r1", [("WM1", "First packet", "none", """```json
 {"allowed_paths": ["a.py"], "protected_paths": [], "deliverables_new": ["a.py"], "watched": ["b.py"], "depends_on": []}
 ```
-
-### WM2 — Second packet
-```json
+"""), ("WM2", "Second packet", "WM1", """```json
 {"allowed_paths": ["b.py"], "protected_paths": [], "deliverables_new": ["b.py"], "watched": [], "depends_on": ["WM1"]}
 ```
-
-## 10. Questions
-None.
-"""
+""")])
 
 
 def blank_text():
