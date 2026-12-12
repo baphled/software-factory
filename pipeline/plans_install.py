@@ -12,8 +12,9 @@ with the three `None` constants replaced), one copy of every PLAN named, and PLA
 (signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
-pin only with --ack-validator; the same bytes again need no ack. Name every plan on each run: the index lists the
-plans of the run. Exit 0 installed, 1 refused, 2 usage. Standard library only.
+pin only with --ack-validator; --as-written NAME (repeatable, a plan of the run) lists that plan's sha256 in the
+validator's AS_WRITTEN and names it under the index table; the same bytes again need no ack. Name every plan on
+each run: the index lists the plans of the run. Exit 0 installed, 1 refused, 2 usage. Standard library only.
 """
 import argparse
 import hashlib
@@ -72,10 +73,13 @@ def grammar(table):
     return values
 
 
-def rendered(source, plan_id, packet, section):
-    """validate_plan.py's source with its three None constants replaced by the grammar's texts."""
+def rendered(source, plan_id, packet, section, as_written=()):
+    """validate_plan.py's source with its three None constants replaced by the grammar's texts, and AS_WRITTEN by the
+    sorted sha256s of the plans accepted as written."""
     values = {"PLAN": plan_id, "PACKET": packet, "SECTION": section}
-    return re.sub(r"^(PLAN|PACKET|SECTION) = None$", lambda m: "%s = %r" % (m[1], values[m[1]]), source, flags=re.M)
+    source = re.sub(r"^(PLAN|PACKET|SECTION) = None$", lambda m: "%s = %r" % (m[1], values[m[1]]), source, flags=re.M)
+    return re.sub(r"^AS_WRITTEN = \(\)$", lambda _: "AS_WRITTEN = %r" % (tuple(sorted(as_written)),), source,
+                  flags=re.M)
 
 
 def passes(validator_raw, plan_raw):
@@ -118,8 +122,17 @@ def install(loaded, args, out=sys.stdout):
         re.compile(section)
     except (KeyError, TypeError, re.error):
         raise Refused("the policy's plan.section is not a compiling pattern") from None
+    bases = [os.path.basename(name) for name in args.plans]
+    listed = set()
+    for name in args.as_written:
+        if name not in bases:
+            raise Refused("%s is not a plan of this run" % name)
+        raw = read_or_none(args.plans[bases.index(name)])
+        if raw is None:
+            raise Refused("cannot read %s" % name)
+        listed.add(hashlib.sha256(raw).hexdigest())
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "validate_plan.py"), "rb") as handle:
-        installed_raw = rendered(handle.read().decode("utf-8"), plan_id, packet, section).encode("utf-8")
+        installed_raw = rendered(handle.read().decode("utf-8"), plan_id, packet, section, listed).encode("utf-8")
     evidence = values["evidence"]
     folder = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
     validator = os.path.join(folder, evidence["plan_validator"])
@@ -148,7 +161,10 @@ def install(loaded, args, out=sys.stdout):
     rows = ["| name | sha256 |", "| --- | --- |",
             "| `%s` | `%s` |" % (evidence["plan_validator"], hashlib.sha256(installed_raw).hexdigest())]
     rows += ["| `%s` | `%s` |" % (base, hashlib.sha256(raw).hexdigest()) for base, raw, _ in plans]
-    write(os.path.join(folder, evidence["plan_index"]), ("\n".join(rows) + "\n").encode("utf-8"))
+    text = "\n".join(rows) + "\n"
+    if args.as_written:
+        text += "\nAccepted as written (earlier checks only): %s\n" % ", ".join(sorted(set(args.as_written)))
+    write(os.path.join(folder, evidence["plan_index"]), text.encode("utf-8"))
     print("installed %s and %s in %s (%d plan(s))"
           % (evidence["plan_validator"], evidence["plan_index"], folder, len(plans)), file=out)
     return 0
@@ -160,6 +176,8 @@ def main(argv):
     parser.add_argument("worktree", help="a worktree of the project whose profile and policy are read")
     parser.add_argument("plans", nargs="+", metavar="PLAN", help="a plan file; installed under its basename")
     parser.add_argument("--ack-validator", action="store_true", help="install a validator that moves the pin")
+    parser.add_argument("--as-written", action="append", default=[], metavar="NAME",
+                        help="accept the named plan of this run by its exact bytes, with the earlier checks only")
     args = parser.parse_args(argv)
     try:
         install(profile.load(args.worktree), args)

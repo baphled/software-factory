@@ -16,9 +16,12 @@ sections (section 9 the same lines by pattern and by headings), the requirement 
 fifteen fields (five of them one line) and block.
 A `### <ID> — ` line is a heading wherever it is (the gate's reading); an empty or space-led title is refused, and so
 is any `\r`, which the gate's line patterns cannot read. Lines split on `\n` only, as the gate's `^` does.
-Standard library only.
+AS_WRITTEN is empty in this source; the installer writes into the installed copy the sha256 of each plan the owner
+names with --as-written. check() stops after the kept checks, before the standard's, on a text whose UTF-8 bytes hash
+to one of them. Standard library only.
 """
 import datetime
+import hashlib
 import json
 import re
 import sys
@@ -26,6 +29,7 @@ import sys
 PLAN = None
 PACKET = None
 SECTION = None
+AS_WRITTEN = ()
 
 KEYS = ("allowed_paths", "protected_paths", "deliverables_new", "watched", "depends_on")
 LIST_MAX = 32
@@ -152,6 +156,8 @@ def check(text):
             if dependency not in earlier:
                 raise ValueError("packet {0} depends on {1}, which is not an earlier packet".format(name, dependency))
         earlier.append(name)
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() in AS_WRITTEN:
+        return
     standard(text, packets_found)
 
 
