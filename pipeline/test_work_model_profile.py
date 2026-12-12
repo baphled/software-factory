@@ -88,7 +88,7 @@ class OwnWorkModelTest(unittest.TestCase):
     def test_e_the_policy_names_the_plan_approval_public_key_as_64_hex_digits(self):
         with open(os.path.join(ROOT, self.values['admission']['policy']), encoding='utf-8') as handle:
             key = json.load(handle).get('plan_approval_public_key')
-        self.assertRegex(key if isinstance(key, str) else '', r'[0-9a-f]{64}')
+        self.assertRegex(key if isinstance(key, str) else '', r'\A[0-9a-f]{64}\Z')
         self.assertEqual(len(bytes.fromhex(key)), 32)
 
 
