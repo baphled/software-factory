@@ -27,9 +27,10 @@ STAGES = os.path.join(ROOT, "stages")
 ENTRY = os.path.join(ROOT, "AGENTS.md")
 # The page (its file stem) and the step scripts it is the contract of; the first is the page's own.
 CONTRACT = "00-project-contract"  # what a project supplies: no step script (test_project_contract.py)
-PLAN_APPROVAL = "00-plan-approval"  # the steps before a delivery: signers/plan_approval.py, not a pipeline script
+PLAN_APPROVAL = "00-plan-approval"  # the steps before a delivery: signers/plan_approval.py, run by approve.sh
 UNNUMBERED = (PLAN_APPROVAL, CONTRACT)
 PAGES = {
+    "00-plan-approval": ("approve.sh",),
     "01-precheck": ("precheck.sh",),
     "02-ship": ("ship.sh", "new-delivery.sh"),
     "03-open-pr": ("open-pr.sh", "pi-review.sh", "review-status.sh"),
@@ -48,6 +49,7 @@ ENV_NAME = re.compile(r"`([A-Z][A-Z0-9_]{2,})(?:=[^`]*)?`")
 # Files besides a page's step scripts that may read what its Inputs name.
 ALSO = {
     "01-precheck": ("gates.py",),
+    "00-plan-approval": ("../signers/plan_approval.py", "../signers/attest.py"),
     "02-ship": ("build_record.py", "docs_precheck.py", "gates.py", "next_red.sh", "record_reads.py"),
     "06-wait-merge": ("gates.py",),
     "05-attest": ("../signers/attest.py", "record_delivery.py", "review_threads.sh"),
@@ -121,7 +123,8 @@ def section(text, heading):
 class StagesTest(unittest.TestCase):
     def test_the_pages_are_the_numbered_steps_in_order(self):
         found = [stem for stem in pages() if stem not in UNNUMBERED]
-        self.assertEqual(found, sorted(PAGES), "stages/ holds a page PAGES does not name, or lacks one")
+        self.assertEqual(found, sorted(stem for stem in PAGES if stem not in UNNUMBERED),
+                         "stages/ holds a page PAGES does not name, or lacks one")
         self.assertEqual([stem[:2] for stem in found], ["%02d" % number for number in range(1, len(found) + 1)])
 
     def test_every_step_script_has_a_page_and_every_page_names_its_scripts(self):

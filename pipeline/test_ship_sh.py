@@ -305,9 +305,42 @@ git ls-remote origin refs/heads/feature/x
     LINT_GATE=LINT_GATE)
 
 
+def packet_check():
+    """(guard line, closer line) of ship.sh's packet check: from its `have=` line to the `fi` that closes it at the
+    same indentation."""
+    with open(os.path.join(test_support.HERE, "ship.sh"), encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.lstrip().startswith("have=${FACTORY_SOURCE_PACKET_IDS"))
+    indent = " " * (len(lines[start]) - len(lines[start].lstrip()))  # the guard's own: the block it sits in
+    end = next(i for i, line in enumerate(lines) if i > start and line == indent + "fi")
+    return lines, start, end
+
+
+def work_model_profile(h):
+    """The example profile with the three work-model commands set, as text: `use_profile`'s `extra` cannot re-open
+    the fixture's [source] table after its [[gates]], so the keys go where test_profile.py's source_text puts them
+    and the file is installed by name."""
+    text = test_support.fixture_text(test_support.PROFILE)
+    for key in ("packet_ids", "load_packet", "check_approval"):
+        lines = [line for line in text.splitlines(True) if not line.startswith(key + " = ")]
+        assert len(lines) == len(text.splitlines(True)) - 1, key
+        text = "".join(lines)
+    text = text.replace("[source]\n", '[source]\npacket_ids = ["scripts/workmodel.py", "ids"]\n'
+                        'load_packet = ["scripts/workmodel.py", "load"]\n'
+                        'check_approval = ["scripts/workmodel.py", "check"]\n')
+    path = os.path.join(h.home, "tmp", "factory-work-model.toml")
+    with open(path, "w") as handle:
+        handle.write(text)
+    return path
+
+
 class ShipTest(HarnessTest):
     def ship(self, **extra):
         return self.h.run("ship.sh", self.h.wt, test_support.SLUG, self.h.message, "Pi", **extra)
+
+    def with_work_model(self):
+        """The fixture project with a profile whose source.packet_ids names packets: the packet check is on."""
+        self.h.use_profile(name=work_model_profile(self.h))
 
     def test_normal_case_commits_gates_and_pushes(self):
         run = self.ship()
@@ -336,6 +369,66 @@ class ShipTest(HarnessTest):
             self.assertEqual(handle.read(), url + "\n")
         with open(os.path.join(self.h.attempt, "admission.json")) as handle:
             self.assertEqual(json.load(handle)["record_type"], "example-project-metadata-v1")
+
+    def test_a_packet_delivery_without_its_packet_record_or_approval_is_refused_before_it_is_staged(self):
+        """(c) The profile names work-model commands and the delivery has neither record: ship refuses naming
+        new_packet.py and approve.sh, and nothing is staged or committed. Which record is missing is named."""
+        self.with_work_model()
+        packet = os.path.join(self.h.attempt, "packet.json")
+        for missing in ("packet.json", "plan-approval.json"):
+            with self.subTest(missing=missing):
+                with open(packet, "w") as handle:
+                    handle.write(json.dumps({"packet_id": test_support.PACKET}) + "\n")
+                path = os.path.join(self.h.attempt, missing)
+                if os.path.exists(path):
+                    os.remove(path)
+                run = self.ship()
+                self.assertEqual(run.code, 1, run.pin())
+                self.assertEqual(run.stderr, "ship: this delivery has no %s (the profile names work-model commands): "
+                                 "run pipeline/new_packet.py, the plan-review turn, then pipeline/approve.sh; "
+                                 "nothing committed\n" % missing, run.pin())
+                self.assertEqual(self.h.git(self.h.wt, "rev-parse", "HEAD"), self.h.next_sha)
+                self.assertNotIn("git add -A", run.trace)
+
+    def test_a_repair_delivery_ships_without_its_packet_record(self):
+        """(d) The same missing records with the profile's repair variable set: the delivery proceeds (the
+        repair of a red integration branch is the one exception)."""
+        self.with_work_model()
+        os.remove(os.path.join(self.h.attempt, "packet.json"))
+        url = "https://github.com/example/project/actions/runs/7"
+        self.assertEqual(self.ship(GH_RUNS=RED_RUN, GH_JOBS=RED_JOB, EXAMPLE_REPAIR_NEXT=url).pin(), REPAIRED)
+
+    def test_a_profile_that_names_no_packets_ships_without_a_packet(self):
+        """(e) The example profile's source.packet_ids is the empty array: no packet record, and ship proceeds
+        as it always has (the existing specs keep their records)."""
+        os.remove(os.path.join(self.h.attempt, "packet.json"))
+        self.assertEqual(self.ship().pin(), NORMAL)
+
+    def test_an_amend_never_reaches_the_packet_check(self):
+        """The check sits inside the new-mode block: an amend (a delivery already in flight, or a repair shipped
+        without a packet) is never re-blocked, so never left reset and refused."""
+        lines, start, end = packet_check()
+        opens = lines.index("if [[ $mode != amend ]]; then")
+        # the new-mode block's own closer: the first line that is exactly `fi` after the check
+        closes = next(i for i in range(end + 1, len(lines)) if lines[i] == "fi")
+        stage = lines.index('mkdir -p "$A"; git add -A')
+        self.assertTrue(opens < start < end < closes < stage, (opens, start, end, closes, stage))
+
+    def test_the_packet_check_is_safe_under_set_u_when_the_array_is_unset_or_empty(self):
+        """The guard reads the profile's array with the + form: an unset variable (an older loader) and a
+        declared-empty array (the example profile's export) both mean no commands, neither trips set -u. The
+        ship.sh lines between the guard's comment and its fi are evaluated as written."""
+        lines, start, end = packet_check()
+        guard = "\n".join(lines[start:end + 1])
+        base = {"FACTORY_CHECKS_REPAIR_ENV": "X", "FACTORY_RECORDS_PACKET_FILE": "packet.json",
+                "FACTORY_RECORDS_PLAN_APPROVAL_FILE": "plan-approval.json", "A": "/nonexistent"}
+        for shape, extra in (("unset", {}), ("empty", {"FACTORY_SOURCE_PACKET_IDS": "()"})):
+            with self.subTest(shape=shape):
+                declares = "".join("%s=%s\n" % item for item in extra.items())
+                script = "".join("%s=%s\n" % item for item in base.items()) + declares \
+                    + "set -euo pipefail\n" + guard + "\necho reached\n"
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=self.h.env())
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, "reached"), result.stderr)
 
     def test_the_push_runs_with_the_home_s_venv_on_its_path_from_a_home_whose_path_holds_a_space(self):
         """The venv goes on PATH for the push as one entry, a space in the home's path notwithstanding (the loader

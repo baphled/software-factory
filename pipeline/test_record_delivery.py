@@ -85,9 +85,12 @@ class DeliveryTest(HelperTestCase):
                 self.assertEqual(os.path.exists(self.note), False)
 
     def test_an_attempt_without_a_packet_record_writes_no_note(self):
-        with self.assertRaises(OSError):
-            self.deliver(attempt=self.project.tmp)
-        self.assertEqual(os.path.exists(self.note), False)
+        """(f) No packet record is no error (attest.sh runs this after the merge, and the release gate must
+        still run): the message, exit 0, nothing written."""
+        code, out, err = self.deliver(attempt=self.project.tmp)
+        note = os.path.join(self.project.tmp, self.records['delivery_file'])
+        self.assertEqual((code, out, err), (0, 'no packet record in %s: no delivery note\n' % self.project.tmp, ''))
+        self.assertEqual(os.path.exists(note), False)
 
     def test_another_profiles_names_give_another_note(self):
         def change(text):

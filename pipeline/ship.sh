@@ -51,6 +51,16 @@ if [[ $mode != amend ]]; then
     mkdir -p "$A"; echo "$repair" > "$A/$FACTORY_CHECKS_REPAIR_NOTE"
     echo "ship: repairing the red $integ run $repair (recorded in $FACTORY_CHECKS_REPAIR_NOTE)" >&2
   fi
+  # The work model: a profile that names packets (FACTORY_SOURCE_PACKET_IDS) delivers with its packet record and
+  # its plan approval beside it (new_packet.py, the plan-review turn, approve.sh). A repair delivery (above) and an
+  # amend (in flight, never re-blocked) ship without them. The + form keeps the array reference safe under set -u
+  # when the loader left it unset or empty.
+  have=${FACTORY_SOURCE_PACKET_IDS[*]+${#FACTORY_SOURCE_PACKET_IDS[@]}}
+  if (( ${have:-0} )) && [[ -z ${!FACTORY_CHECKS_REPAIR_ENV:-} ]]; then
+    for need in "$FACTORY_RECORDS_PACKET_FILE" "$FACTORY_RECORDS_PLAN_APPROVAL_FILE"; do
+      [[ -e $A/$need ]] || { echo "ship: this delivery has no $need (the profile names work-model commands): run pipeline/new_packet.py, the plan-review turn, then pipeline/approve.sh; nothing committed" >&2; exit 1; }
+    done
+  fi
 fi
 mkdir -p "$A"; git add -A
 python3 "$L/docs_precheck.py" "$wt" "$BASE" || { echo "ship: docs precheck failed: fix the lines above (nothing committed)" >&2; exit 1; }
