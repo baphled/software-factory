@@ -15,7 +15,7 @@ Every change here is one job there, made and checked by the stages in [workflow/
 | If | Read |
 |---|---|
 | a delivery is to start, or where one stands | `pipeline/new-delivery.sh SLUG` copies its glue files from `templates/`; `python3 -I pipeline/delivery_status.py [--all]` says its stage and next command |
-| a change sits uncommitted in a worktree | [01 precheck](stages/01-precheck.md), then [02 ship](stages/02-ship.md); `next` red: its repair variable |
+| a change sits uncommitted in a worktree | the decide named a packet: [00 plan approval](stages/00-plan-approval.md), "This repository" first (`pipeline/new_packet.py`, the plan-review turn, `pipeline/approve.sh`); then [01 precheck](stages/01-precheck.md), then [02 ship](stages/02-ship.md); `next` red: its repair variable |
 | the branch is pushed; its pull request, review or a reviewer or planner turn (`pi-review.sh --turn`) is to run | [03 the pull request and its review](stages/03-open-pr.md) |
 | `next` moved under an approved pull request | [04 rebase confirmation](stages/04-rebase-confirm.md) |
 | the review said APPROVE | [05 attest](stages/05-attest.md) |
