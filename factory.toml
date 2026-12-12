@@ -73,6 +73,7 @@ infrastructure = 'runner has received a shutdown signal|lost communication'  # l
 repair_env = "SOFTWARE_FACTORY_REPAIR_NEXT"    # the variable that lets a repair delivery start on a red branch
 repair_note = "next-red-repair.txt"            # under the delivery's folder: the red run it records
 size_budget = 600                              # added lines a pull request may change (deleted lines are free) (size_budget.py)
+size_budget_kinds = { feat = 1200 }            # a feat/* branch whose title type is feat gets 1200, not 600 (size_budget.py)
 size_moved_tests = ["runner/admission/test_*.py"]  # moved test files, which the budget does not count; new tests go in other files
 
 [icm]                                   # the documentation tree's rules (pipeline/checks/icm.py)
