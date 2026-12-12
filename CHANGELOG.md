@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.25.0](https://github.com/baphled/software-factory/compare/v1.24.1...v1.25.0) (2026-12-12)
+
+### Features
+
+* **checks:** per-kind size budget so a feat branch may add 1200 lines ([#126](https://github.com/baphled/software-factory/issues/126)) ([9697bce](https://github.com/baphled/software-factory/commit/9697bcef52a8af6a9daa05394aaec112681317d5))
+* **pipeline:** add new_packet.py, which makes a job's packet record ([#127](https://github.com/baphled/software-factory/issues/127)) ([5b20aa5](https://github.com/baphled/software-factory/commit/5b20aa5e2c183c435108496368ae2ba3eb580c7e))
+
 ## [1.24.1](https://github.com/baphled/software-factory/compare/v1.24.0...v1.24.1) (2026-12-11)
 
 ### Bug Fixes
