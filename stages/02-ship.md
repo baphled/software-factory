@@ -43,7 +43,9 @@ Do NOT load: the last delivery's files in `paths.work` (copy no glue file from t
    `pipeline/new_packet.py` and `pipeline/approve.sh`); a repair delivery ships without them.
 4. `git add -A`; `docs_precheck.py`; `build_record.py --pending`: the pending admission record.
 5. The `pre-commit` gates (a blocking failure stops here: nothing committed), then `commands.commit` with
-   MSGFILE and the pending admission record; then `build_record.py` writes the committed record and the records map.
+   MSGFILE, the pending admission record and its reference: the built-in commit ends its message with the profile's
+   trailer naming that record (a project's own commit command gets the same two variables and adds it itself);
+   then `build_record.py` writes the committed record and the records map.
 6. The `pre-push` gates in the profile's order (a blocking failure stops: not pushing; a gate with `blocking =
    false` is reported), then `commands.push`, the records map exported for the pre-push hook under
    `FACTORY_COMMANDS_RECORDS_ENV`.

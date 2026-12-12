@@ -8,7 +8,9 @@
 `run` runs the profile's [[gates]] of one phase (pre-commit, commit-msg, pre-push, precheck or ci), in the order
 written, in DIR (the current folder with --base).
 `command` runs one of the profile's [commands] (commit, push, merge, release, release_dry_run, free_disk); an
-empty table is the built-in: commit `git commit -q -F $FACTORY_MSG`, push `git push -f -u $FACTORY_REMOTE
+empty table is the built-in: commit `git commit -q -F $FACTORY_MSG` (plus one last line, `<TRAILER>: <META_REF>`,
+when ship.sh binds those two: the admission record named in the profile's commit trailer; never a second such
+line), push `git push -f -u $FACTORY_REMOTE
 $FACTORY_BRANCH`, merge `gh pr merge $FACTORY_PR --merge`; free_disk has none and does nothing.
 
 Where the profile comes from: profile.sh's factory_load exports FACTORY_RUN_JSON, the loaded profile's gates and
@@ -471,6 +473,36 @@ def run_gates(args, found, bound, stack):
     return 1 if failed else 0
 
 
+def trailed_message(bound):
+    """A private copy of the message file `$FACTORY_MSG` with `<TRAILER>: <META_REF>` as its last line, or None.
+
+    None (commit the message as it is) when the trailer is empty or either variable is unbound (a direct call), or when
+    the message already holds a line the admission publisher reads as the trailer (`^<trailer>: (.+)$`), so an amend
+    never adds a second. The copy sits beside the message file's real path, mode 0600; the caller removes it. An empty
+    reference or one holding a line break, an unreadable message or an unwritable copy is a refusal, before git runs.
+    """
+    trailer, reference, message = bound.get('TRAILER', ''), bound.get('META_REF'), bound.get('MSG')
+    if not trailer or reference is None or message is None:
+        return None
+    if not reference.strip() or re.search(r'[\r\n]', reference):
+        raise Stop(REFUSED, 'commit: META_REF %r is not one line naming the admission record' % reference)
+    try:
+        with open(message, encoding='utf-8') as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError) as error:
+        raise Stop(REFUSED, 'commit: the message %s cannot be read: %s' % (message, error)) from None
+    if re.search('^' + re.escape(trailer) + ': .+$', text, flags=re.M):
+        return None
+    folder = os.path.dirname(os.path.realpath(message))
+    try:
+        handle, path = tempfile.mkstemp(prefix='.commit-msg.', dir=folder)
+        with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as out:
+            out.write(text + ('' if text.endswith('\n') or not text else '\n') + '\n%s: %s\n' % (trailer, reference))
+    except OSError as error:
+        raise Stop(REFUSED, 'commit: the message copy cannot be written in %s: %s' % (folder, error)) from None
+    return path
+
+
 def run_command(args, found, bound):
     commands = found['commands']
     item = commands.get(args.name) if args.name in COMMANDS else None
@@ -483,10 +515,19 @@ def run_command(args, found, bound):
             raise Stop(USAGE, 'the profile gives %s no command and there is no built-in' % args.name)
         item = dict(BUILTIN[args.name])
     work = os.environ.get('FACTORY_PATHS_WORK', '')
+    trailed = None
+    if args.name == 'commit' and item.get('argv') == BUILTIN['commit']['argv']:
+        trailed = trailed_message(bound)  # the built-in names the admission record in the profile's trailer
+        if trailed:
+            item['argv'] = BUILTIN['commit']['argv'][:-1] + [trailed]  # a new list: BUILTIN's own is never changed
     step = Step('command', args.name, item, bound, work)
     if args.name == 'push':
         step.env = {key: step.expand(value, bound) for key, value in commands.get('push_env', {}).items()}
-    status, output = execute(step, args.worktree)
+    try:
+        status, output = execute(step, args.worktree)
+    finally:
+        if trailed:
+            os.unlink(trailed)  # committed or not, the copy goes
     with output:
         if args.capture:
             try:

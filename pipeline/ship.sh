@@ -69,7 +69,10 @@ python3 "$L/build_record.py" --pending "$wt" "$BASE" "$REF" "$A" "$source"
 AFILE=$A/$FACTORY_RECORDS_ADMISSION_FILE
 # What the gates and the commands may name ($FACTORY_BASE_SHA and the rest): bound here, never put in a shell.
 sec_dir=$(mktemp -d "$TMPDIR/security.XXXXXX")  # the scan creates its report under it and refuses an existing one
-vars=(--var "BASE_SHA=$BASE" --var "SLUG=$slug" --var "BRANCH=$branch" --var "MSG=$msg" --var "RECORD=$AFILE" --var "REPORT=$sec_dir/report")
+# META_REF and TRAILER: the admission record's reference and the profile's trailer name, so the built-in commit
+# names the record in the commit message (gates.py); a project's own commit command gets them bound too.
+vars=(--var "BASE_SHA=$BASE" --var "SLUG=$slug" --var "BRANCH=$branch" --var "MSG=$msg" --var "RECORD=$AFILE"
+      --var "REPORT=$sec_dir/report" --var "META_REF=$REF" --var "TRAILER=$FACTORY_RECORDS_METADATA_TRAILER")
 factory_gates --phase pre-commit --worktree . "${vars[@]}" || { echo "ship: a gate failed: nothing committed" >&2; exit 1; }
 factory_command commit --worktree . "${vars[@]}" || true  # whether it committed is read from HEAD below
 HEAD=$(git rev-parse HEAD); [[ $HEAD != "$BASE" ]] || { echo "commit failed" >&2; exit 1; }

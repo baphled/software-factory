@@ -32,6 +32,47 @@ class OwnAdmissionTest(unittest.TestCase):
         self.assertTrue(all(prefix.startswith(evidence['tree'] + '/') for prefix in prefixes), prefixes)
         self.assertIn(evidence['tree'] + '/' + evidence['attempts'].split('/')[0] + '/', prefixes)
 
+    def test_the_built_in_commit_names_the_record_in_this_profile_s_trailer_and_the_publisher_reads_it(self):
+        """This repository's profile gives no commit command, so ship.sh uses the built-in: its commit ends with the
+        trailer the publisher requires, naming a record that validates against the commit's parent."""
+        import re
+        import subprocess
+        import tempfile
+        from runner.admission.metadata import Grammar, metadata_reference, validate_record
+        values = load()[0]
+        grammar = Grammar.from_values(values)
+        reference = '%s/%s/one/admission.json' % (values['evidence']['ref_prefix'], values['evidence']['attempts'])
+        with tempfile.TemporaryDirectory() as tmp:
+            run = lambda *a: subprocess.run(['git', '-C', tmp, '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
+                                           capture_output=True, text=True, check=True).stdout.strip()
+            run('init', '-q'), run('config', 'commit.gpgsign', 'false'), run('config', 'user.name', 't'), \
+                run('config', 'user.email', 't@t')
+            run('commit', '-q', '--allow-empty', '-m', 'base')
+            with open(os.path.join(tmp, 'a.py'), 'w') as handle:
+                handle.write('x\n')
+            run('add', 'a.py')
+            run('config', 'user.name', 't'), run('config', 'user.email', 't@t')  # the built-in commit has no -c
+            parent = run('rev-parse', 'HEAD')
+            record = {'record_type': grammar.record_type, 'metadata_ref': reference, 'base_sha': parent,
+                      'docs_pack_manifest_sha256': '0' * 64,
+                      'attribution': {key: 'x' for key in ('agent', 'provider', 'model', 'harness', 'source')},
+                      'dropbox_reads': [], 'local_candidate': {'paths': {'a.py': {'sha256': '0' * 64, 'bytes': 1}}}}
+            with open(os.path.join(tmp, 'msg.txt'), 'w') as handle:
+                handle.write('a subject\n')
+            with open(os.path.join(tmp, 'record.json'), 'w') as handle:
+                handle.write(json.dumps(record))
+            env = dict(os.environ, FACTORY_RUN_JSON=json.dumps({'gates': [], 'commands': {'commit': {}}}),
+                       FACTORY_PATHS_WORK=tmp)
+            done = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'pipeline', 'gates.py'), 'command', 'commit',
+                                   '--worktree', tmp, '--var', 'MSG=' + os.path.join(tmp, 'msg.txt'),
+                                   '--var', 'META_REF=' + reference, '--var', 'TRAILER=' + values['records']['metadata_trailer']],
+                                  env=env, capture_output=True, text=True, timeout=60)
+            head = subprocess.run(['git', '-C', tmp, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+            message = run('log', '-1', '--format=%B')
+        self.assertEqual((done.returncode, head != parent), (0, True), done.stderr or message)
+        self.assertEqual((done.returncode, metadata_reference(message, grammar)), (0, reference))
+        self.assertEqual(validate_record(record, reference, parent, grammar)['a.py']['bytes'], 1)
+
     def test_the_publisher_s_reader_reads_a_record_at_the_reference_this_profile_builds(self):
         import re
         import tempfile
