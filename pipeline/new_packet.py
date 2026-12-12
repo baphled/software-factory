@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE : make a delivery's work-packet record (packet.json).
+
+The profile is read through profile.load of WORKTREE; the plan's live bytes come from the installed plans folder
+(`<evidence.root>/<evidence.tree>/<evidence.plans>/PLAN_FILE`) and are refused unless the installed validator (the
+copy in that folder, imported by path with its constants) passes them, with PACKET_ID one of its packet headings
+(the validator's `packets` gives the title and block). The record: record_type is the profile's
+records.packet_type, packet_id `<plan id>/<PACKET_ID>` from the front matter, title the heading's, plan_ref
+`<ref_prefix>/<plans>/<PLAN_FILE>`, plan_sha256 of the plan bytes, author_session PI_SESSION_ID (refused when
+unset or not a session id), the block's four path lists, one dependency entry per `depends_on` id -- the delivered
+attempt whose packet.json names `<plan id>/<id>` and which holds a delivery.json beside it, refused otherwise
+naming the id -- and release_disposition with every topic of disposition.TOPICS not-applicable under one fixed
+statement. The bytes are checked through records.load_packet with the plan ids the gate's PlanLayout reads (from
+the policy the profile's admission.policy names, read from the worktree) and written to
+`<attempts>/SLUG/packet.json`, mode 0600, whole or not at all (a temporary sibling linked into place): the SLUG
+folder is made when absent and must be a real folder directly inside the attempts folder (a symlink is refused), and
+an existing record is refused with its bytes kept. One stdout line: `packet <id> packet_sha256=<hex> plan_sha256=<hex>`. SLUG and
+PLAN_FILE carry no `/`, no `..` and no leading `-`. Exit 0 written, 1 refused, 2 usage, 4 no profile. Stdlib only.
+"""
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # pipeline/: the profile loader
+sys.path.insert(0, os.path.dirname(HERE))  # the repository root: runner.*
+
+import profile  # noqa: E402
+from runner.admission.reconcile.config import ReconcileError  # noqa: E402
+from runner.admission.reconcile.disposition import TOPICS  # noqa: E402
+from runner.admission.reconcile.gate import PlanLayout  # noqa: E402
+from runner.admission.reconcile.records import SESSION, RecordGrammar, load_packet  # noqa: E402
+
+STATEMENT = "This packet touches no release topic: it changes delivery tooling alone, so every topic is out of scope."
+USAGE = "usage: new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE"
+
+
+class Refused(Exception):
+    """Nothing is written: the message names why."""
+
+
+def _read(path, label):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError as error:
+        raise Refused("%s %s is unreadable: %s" % (label, path, error)) from None
+
+
+def _validator(folder, name):
+    spec = importlib.util.spec_from_file_location("installed_validate_plan", os.path.join(folder, name))
+    try:
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (OSError, SyntaxError, ValueError, AttributeError) as error:
+        raise Refused("%s does not load: %s" % (name, error)) from None
+    return module
+
+
+def _delivered(attempts, packet_file, delivery_file, wanted):
+    """The delivered attempt whose packet.json names WANTED and which holds a delivery.json beside it, or None."""
+    try:
+        names = sorted(os.listdir(attempts))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            raw = _read(os.path.join(attempts, name, packet_file), "packet record")
+            record = json.loads(raw.decode("utf-8"))
+        except (Refused, ValueError, UnicodeDecodeError):
+            continue  # a file in place of an attempt folder, or an unreadable packet record: not a match
+        if isinstance(record, dict) and record.get("packet_id") == wanted \
+                and os.path.isfile(os.path.join(attempts, name, delivery_file)):
+            return name
+    return None
+
+
+def _write_new(attempts, slug, name, payload):
+    """Write PAYLOAD as <attempts>/SLUG/NAME, a new file: the attempt folder must be a real folder inside the attempts
+    folder (a symlink there is refused, so nothing lands outside the evidence tree), and the record appears whole or not
+    at all (written to a temporary sibling, then linked into place, which refuses an existing record)."""
+    os.makedirs(attempts, exist_ok=True)
+    real = os.path.realpath(attempts)
+    folder = os.path.join(attempts, slug)
+    if os.path.islink(folder):
+        raise Refused("%s is a symbolic link: an attempt folder must be a real folder" % folder)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    if os.path.dirname(os.path.realpath(folder)) != real or os.path.islink(folder):
+        raise Refused("%s is not a folder directly inside %s" % (folder, attempts))
+    target = os.path.join(folder, name)
+    if os.path.dirname(os.path.realpath(target)) != os.path.realpath(folder):
+        raise Refused("%s is not a file directly inside %s" % (target, folder))
+    handle, temporary = tempfile.mkstemp(prefix="." + name + ".", dir=folder)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(payload)
+        os.link(temporary, target)  # fails when the record exists: an existing record is never replaced
+    except FileExistsError:
+        raise Refused("%s exists: a packet record is never replaced" % target) from None
+    finally:
+        os.unlink(temporary)
+
+
+def _dependencies(attempts, block, plan_id, prefix, attempts_name, packet_file, delivery_file):
+    entries = []
+    for dep in block["depends_on"]:
+        wanted = plan_id + "/" + dep
+        attempt = _delivered(attempts, packet_file, delivery_file, wanted)
+        if attempt is None:
+            raise Refused("dependency %s has no delivered attempt: no attempt's packet.json names it with a %s "
+                          "beside it" % (wanted, delivery_file))
+        where = "%s/%s/%s/" % (prefix, attempts_name, attempt)
+        entries.append({"packet_id": wanted, "packet_ref": where + packet_file, "delivery_ref": where + delivery_file})
+    return entries
+
+
+def make(loaded, worktree, slug, heading, plan_name, session):
+    """Build, check and write one packet record; the stdout line."""
+    values, evidence = loaded.values, loaded.values["evidence"]
+    root = os.path.expanduser(evidence["root"])
+    plans = os.path.join(root, evidence["tree"], evidence["plans"])
+    raw = _read(os.path.join(plans, plan_name), "plan")
+    validator = _validator(plans, evidence["plan_validator"])
+    try:
+        text = raw.decode("utf-8")
+        validator.check(text)
+    except (UnicodeDecodeError, ValueError) as error:
+        raise Refused("the installed validator refuses %s: %s" % (plan_name, error)) from None
+    found = {name: (title, block) for name, title, block in validator.packets(text)}
+    if heading not in found:
+        raise Refused("packet %s is not a packet of %s" % (heading, plan_name))
+    title, block = found[heading]
+    policy_name = values["admission"].get("policy", "")
+    if not policy_name:
+        raise Refused("the profile names no [admission] policy")
+    try:
+        policy = json.loads(_read(os.path.join(worktree, policy_name), "policy").decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise Refused("%s is not JSON" % policy_name) from None
+    try:
+        plan_ids = PlanLayout.from_policy(policy).ids(raw)
+    except ReconcileError as error:
+        raise Refused(str(error)) from None
+    packet_id = plan_ids[0] + "/" + heading
+    records = values["records"]
+    prefix, attempts_name = evidence["ref_prefix"].rstrip("/"), evidence["attempts"]
+    attempts = os.path.join(root, evidence["tree"], attempts_name)
+    record = {
+        "record_type": records["packet_type"], "packet_id": packet_id, "title": title,
+        "plan_ref": "%s/%s/%s" % (prefix, evidence["plans"], plan_name),
+        "plan_sha256": hashlib.sha256(raw).hexdigest(), "author_session": session,
+        "allowed_paths": block["allowed_paths"], "protected_paths": block["protected_paths"],
+        "deliverables_new": block["deliverables_new"], "watched": block["watched"],
+        "dependencies": _dependencies(attempts, block, plan_ids[0], prefix, attempts_name,
+                                      records["packet_file"], records["delivery_file"]),
+        "release_disposition": {topic: {"status": "not-applicable", "statement": STATEMENT} for topic in TOPICS},
+    }
+    payload = (json.dumps(record, sort_keys=True, indent=2) + "\n").encode("utf-8")
+    load_packet(payload, plan_ids, RecordGrammar.from_values(values))  # a thin statement is refused here too
+    _write_new(attempts, slug, records["packet_file"], payload)
+    return "packet %s packet_sha256=%s plan_sha256=%s" % (packet_id, hashlib.sha256(payload).hexdigest(),
+                                                          hashlib.sha256(raw).hexdigest())
+
+
+def main(argv):
+    """Exit status: 0 written, 1 refused, 2 usage, 4 no profile."""
+    if len(argv) != 4:
+        sys.stderr.write(USAGE + "\n")
+        return 2
+    worktree, slug, heading, plan_name = argv
+    for name in (slug, plan_name):
+        if not name or name in (".", "..") or "/" in name or ".." in name or name.startswith("-"):
+            sys.stderr.write("new_packet: SLUG and PLAN_FILE are plain names: no '/', no '.' or '..', no leading '-'\n%s\n"
+                             % USAGE)
+            return 2
+    session = os.environ.get("PI_SESSION_ID")
+    if session is None or not SESSION.fullmatch(session):
+        sys.stderr.write("new_packet: PI_SESSION_ID is unset or not a session id\n")
+        return 1
+    try:
+        loaded = profile.load(worktree)
+        line = make(loaded, worktree, slug, heading, plan_name, session)
+    except profile.Refusal as error:
+        sys.stderr.write("new_packet: " + " ".join(str(error).split()) + "\n")
+        return 4
+    except (Refused, OSError, ReconcileError) as error:
+        sys.stderr.write("new_packet: " + " ".join(str(error).split()) + "\n")
+        return 1
+    print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
