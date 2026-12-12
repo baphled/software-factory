@@ -133,6 +133,8 @@ SHADOW_SUFFIX = '-shadow'  # the shadow publisher's context is the live context 
 TRUSTED_ORIGINS = ('base', 'tip')
 TRUSTED_PATH = 'trusted path'  # a relative path of plain parts, none `.git`, no glob or pathspec magic
 ARGV = 'source command'  # an argv list: a relative .py file of the source checkout, then fixed arguments
+KIND_SIZES = 'size table'  # a table whose keys are branch prefixes (slugs) and whose values are positive SIZEs
+KIND_KEY = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
 
@@ -190,6 +192,7 @@ SCHEMA = {
                'commit_policy': Opt(REL_OR_EMPTY, ''), 'branch_pattern': Opt(REGEX, ''),
                'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, ''),
                'admission_bot_logins': Opt(List(LOGIN), ()), 'size_budget': Opt(SIZE, 0),
+               'size_budget_kinds': Opt(KIND_SIZES, {}),
                'size_moved_tests': Opt(List(GLOB), ())},
     'services': {'publisher': STR},  # empty means none
     'paths': {'links': ABS, 'work': ABS, 'scratch': ABS, 'tools': ABS, 'keys': Opt('abspath-or-empty', '')},
@@ -345,6 +348,18 @@ def _variables(node, where):
     return dict(node)
 
 
+def _kind_sizes(node, where):
+    """A table of branch prefix -> added-line limit: each prefix a lower-case slug, each limit 1 to MAX_BUDGET."""
+    if not isinstance(node, dict):
+        raise Bad('%s: expected a table of branch prefixes, got %s' % (where, _kind(node)))
+    for key, value in node.items():
+        if not KIND_KEY.fullmatch(key):
+            raise Bad('%s: %r is not a branch prefix (lower-case letters, digits, hyphens)' % (where, key))
+        if _check_size(value, '%s.%s' % (where, key)) == 0:
+            raise Bad('%s.%s: expected a positive integer of at most %d' % (where, key, MAX_BUDGET))
+    return dict(node)
+
+
 def _argv(node, where):
     """A source command: empty, or strings whose first is a relative path of the REL kind ending .py."""
     if not isinstance(node, list):
@@ -370,6 +385,8 @@ def validate(node, spec, where=''):
         return {} if node == {} else validate(node, spec.spec, where)
     if spec == STRINGS:
         return _variables(node, where)
+    if spec == KIND_SIZES:
+        return _kind_sizes(node, where)
     if spec == ARGV:
         return _argv(node, where)
     if isinstance(spec, str):
@@ -833,6 +850,8 @@ def assignments(profile):
         if spec == STRINGS:
             return ['%s=(%s)' % (prefix, ' '.join(shlex.quote('%s=%s' % (key, item))
                                                   for key, item in value.items()))]
+        if spec == KIND_SIZES:
+            return ['%s=(%s)' % (prefix, ' '.join(shlex.quote('%s=%d' % item) for item in value.items()))]
         if isinstance(spec, MayBeEmpty):
             if not value:
                 return ['%s_ARGV=()' % prefix]  # empty means the built-in

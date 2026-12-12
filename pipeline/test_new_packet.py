@@ -1,0 +1,303 @@
+"""Specs (a) to (i) for new_packet.py: the written record loads through the gate's own grammar with the plan ids
+the gate's PlanLayout reads and holds the specified fields (a); an existing record is refused with its bytes kept
+(b); an unset or non-UUID PI_SESSION_ID writes nothing (c); an undelivered dependency is refused and a delivered
+one resolves to the right refs (d); the printed digests are the written bytes' and the plan bytes' (e); a SLUG or
+PLAN_FILE with `/` or `..` is usage (f); the plan_ref is the profile's prefix and fits the grammar's plan pattern
+(g); a packet id the plan lacks (h) and a plan the installed validator refuses (i) are refused.
+
+Each spec runs the tool as a command on a scratch project as in test_plans_install.py: a committed profile naming
+this repository's admission-policy.json with a temporary evidence root, the installer run for a fixture plan of
+two packets, the second depending on the first. Nothing outside the temporary folder is written."""
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)  # runner.*
+
+import profile  # noqa: E402
+from runner.admission.reconcile.disposition import MIN_STATEMENT, TOPICS  # noqa: E402
+from runner.admission.reconcile.gate import PlanLayout  # noqa: E402
+from runner.admission.reconcile.records import RecordGrammar, load_packet  # noqa: E402
+
+BLANK = os.path.join(ROOT, "pipeline", "testdata", "blank-profile.toml")
+INSTALLER = os.path.join(ROOT, "pipeline", "plans_install.py")
+TOOL = os.path.join(ROOT, "pipeline", "new_packet.py")
+COMMIT = ("-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t")
+SESSION_ID = "0123abcd-1111-4222-8333-444455556666"
+PACKET_TYPE = "software-factory-work-packet-v1"
+
+PLAN_TEXT = """---
+id: PLAN-SF-001
+revision: r1
+status: approved
+---
+# A fixture plan
+
+## 9. Packets
+
+### WM1 — First packet
+```json
+{"allowed_paths": ["a.py"], "protected_paths": [], "deliverables_new": ["a.py"], "watched": ["b.py"], "depends_on": []}
+```
+
+### WM2 — Second packet
+```json
+{"allowed_paths": ["b.py"], "protected_paths": [], "deliverables_new": ["b.py"], "watched": [], "depends_on": ["WM1"]}
+```
+
+## 10. Questions
+None.
+"""
+
+
+def blank_text():
+    with open(BLANK, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def set_key(text, table, key, value):
+    """The profile's text with the `key = ...` line of `[table]` replaced."""
+    lines = text.split("\n")
+    start = next(i for i, line in enumerate(lines) if line.startswith("[%s]" % table))
+    for i in range(start + 1, len(lines)):
+        if re.match(r"^%s\s*=" % re.escape(key), lines[i]):
+            lines[i] = "%s = %s" % (key, json.dumps(value))
+            return "\n".join(lines)
+    raise KeyError("%s.%s is not one line of the blank profile" % (table, key))
+
+
+def git_env(home):
+    """A hermetic git: no global or system config, no FACTORY_HOME."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "FACTORY_HOME"}
+    env.update(HOME=home, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+class Project:
+    """A scratch checkout whose committed profile names this repository's admission-policy.json (the packet type
+    and the WM4 ref prefix set), home beside it; the installer and the tool run as commands on it."""
+
+    def __init__(self):
+        self.tmp = tempfile.mkdtemp(prefix="new-packet.")
+        self.worktree = os.path.join(self.tmp, "project")
+        self.home = os.path.join(self.worktree, ".factory")
+        self.user_home = os.path.join(self.tmp, "user-home")
+        os.makedirs(self.home, 0o700)
+        os.mkdir(self.user_home)
+        self.put(".factory/.gitignore", "*\n")
+        with open(os.path.join(ROOT, "admission-policy.json"), encoding="utf-8") as handle:
+            self.put("admission-policy.json", handle.read())
+        text = set_key(set_key(blank_text(), "evidence", "root", self.tmp), "evidence", "ref_prefix",
+                       "local:/evidence")
+        text = set_key(set_key(text, "admission", "policy", "admission-policy.json"),
+                       "records", "packet_type", PACKET_TYPE)
+        self.put("factory.toml", text)
+        self.git("init", "-q", "-b", "trunk")
+        self.git("add", "-A")
+        self.git(*COMMIT, "commit", "-q", "-m", "one")
+        self.put(".factory/source.toml", 'ref = "%s"\n' % self.git("rev-parse", "HEAD"))
+
+    def put(self, name, text):
+        with open(os.path.join(self.worktree, name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def git(self, *args):
+        done = subprocess.run(["git", "-C", self.worktree, *args], env=git_env(self.user_home), capture_output=True)
+        if done.returncode:
+            raise AssertionError("git %s failed: %s" % (" ".join(args), done.stderr.decode().strip()))
+        return done.stdout.decode().strip()
+
+    def install(self, plan_path):
+        env = git_env(self.user_home)
+        env["FACTORY_HOME"] = self.home
+        return subprocess.run([sys.executable, "-I", "-B", INSTALLER, self.worktree, plan_path],
+                              env=env, capture_output=True, text=True, check=False)
+
+    def run(self, slug, heading, plan="plan.md", session=SESSION_ID):
+        env = git_env(self.user_home)
+        env["FACTORY_HOME"] = self.home
+        env["PI_SESSION_ID"] = session
+        if session is None:
+            env.pop("PI_SESSION_ID", None)
+        return subprocess.run([sys.executable, "-I", "-B", TOOL, self.worktree, slug, heading, plan],
+                              env=env, capture_output=True, text=True, check=False)
+
+    def values(self):
+        return profile.load(self.worktree, self.home).values
+
+    def evidence_dir(self, name):
+        evidence = self.values()["evidence"]
+        return os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence[name])
+
+    def record_path(self, slug):
+        return os.path.join(self.evidence_dir("attempts"), slug, "packet.json")
+
+    def deliver(self, attempt, packet_id, with_delivery=True):
+        folder = os.path.join(self.evidence_dir("attempts"), attempt)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "packet.json"), "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"packet_id": packet_id}))
+        if with_delivery:
+            with open(os.path.join(folder, "delivery.json"), "w", encoding="utf-8") as handle:
+                handle.write("{}\n")
+
+    def remove(self):
+        shutil.rmtree(self.tmp, True)
+
+
+class Packet(unittest.TestCase):
+    """One spec, one scratch project with the fixture plan installed."""
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        plan = os.path.join(self.project.tmp, "plan.md")
+        with open(plan, "w", encoding="utf-8") as handle:
+            handle.write(PLAN_TEXT)
+        run = self.project.install(plan)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+
+    def record(self, slug):
+        with open(self.project.record_path(slug), "rb") as handle:
+            return handle.read()
+
+    def grammar_and_ids(self):
+        values = self.project.values()
+        with open(os.path.join(self.project.evidence_dir("plans"), "plan.md"), "rb") as handle:
+            plan_raw = handle.read()
+        with open(os.path.join(self.project.worktree, "admission-policy.json"), encoding="utf-8") as handle:
+            plan_ids = PlanLayout.from_policy(json.load(handle)).ids(plan_raw)
+        return values, RecordGrammar.from_values(values), plan_ids, plan_raw
+
+    def test_a_the_written_record_loads_and_holds_the_fields(self):
+        run = self.project.run("att-a", "WM1")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        raw = self.record("att-a")
+        self.assertEqual(stat.S_IMODE(os.stat(self.project.record_path("att-a")).st_mode), 0o600)
+        values, grammar, plan_ids, plan_raw = self.grammar_and_ids()
+        record = load_packet(raw, plan_ids, grammar)
+        evidence = values["evidence"]
+        self.assertEqual(record["record_type"], values["records"]["packet_type"])
+        self.assertEqual(record["packet_id"], "PLAN-SF-001/WM1")
+        self.assertEqual(record["title"], "First packet")
+        self.assertEqual(record["plan_ref"], evidence["ref_prefix"] + "/" + evidence["plans"] + "/plan.md")
+        self.assertEqual(record["plan_sha256"], hashlib.sha256(plan_raw).hexdigest())
+        self.assertEqual(record["author_session"], SESSION_ID)
+        for key, expected in (("allowed_paths", ["a.py"]), ("protected_paths", []), ("deliverables_new", ["a.py"]),
+                              ("watched", ["b.py"])):
+            self.assertEqual(record[key], expected)
+        self.assertEqual(record["dependencies"], [])
+        disposition = record["release_disposition"]
+        self.assertEqual(set(disposition), set(TOPICS))
+        self.assertTrue(all(item["status"] == "not-applicable"
+                            and len(item["statement"].strip()) >= MIN_STATEMENT for item in disposition.values()))
+
+    def test_b_an_existing_record_is_refused_and_kept(self):
+        self.assertEqual(self.project.run("att-b", "WM1").returncode, 0)
+        before = self.record("att-b")
+        self.assertEqual(self.project.run("att-b", "WM1").returncode, 1)
+        self.assertEqual(self.record("att-b"), before)
+
+    def test_b_a_symlinked_attempt_folder_is_refused_and_nothing_lands_outside(self):
+        outside = tempfile.mkdtemp(prefix="new-packet-outside.")
+        self.addCleanup(shutil.rmtree, outside, True)
+        os.makedirs(self.project.evidence_dir("attempts"), exist_ok=True)
+        os.symlink(outside, os.path.join(self.project.evidence_dir("attempts"), "escape"))
+        run = self.project.run("escape", "WM1")
+        self.assertEqual((run.returncode, os.listdir(outside)), (1, []))
+
+    def test_b_a_refusal_leaves_no_temporary_file(self):
+        self.assertEqual(self.project.run("att-t", "WM1").returncode, 0)
+        self.assertEqual(self.project.run("att-t", "WM1").returncode, 1)
+        folder = os.path.dirname(self.project.record_path("att-t"))
+        self.assertEqual(os.listdir(folder), ["packet.json"])
+        self.assertEqual(os.stat(self.project.record_path("att-t")).st_mode & 0o777, 0o600)
+
+    def test_c_the_author_session_is_demanded(self):
+        for slug, session in (("att-c0", None), ("att-c1", "not-a-uuid")):
+            with self.subTest(session=session):
+                run = self.project.run(slug, "WM1", session=session)
+                self.assertEqual((run.returncode, "PI_SESSION_ID" in run.stderr), (1, True))
+                self.assertFalse(os.path.exists(self.project.record_path(slug)))
+
+    def test_a_dot_slug_is_a_usage_error_and_writes_nothing(self):
+        root = os.path.dirname(os.path.dirname(self.project.record_path("att-x")))  # the attempts folder
+        listing = lambda: sorted(os.listdir(root)) if os.path.isdir(root) else None
+        before = listing()
+        for slug in (".", ".."):
+            with self.subTest(slug=slug):
+                run = self.project.run(slug, "WM1")
+                self.assertEqual((run.returncode, "plain names" in run.stderr), (2, True))
+                self.assertEqual(listing(), before)
+                self.assertFalse(os.path.exists(os.path.join(root, "packet.json")))
+
+    def test_d_dependencies_resolve_to_delivered_attempts(self):
+        run = self.project.run("att-d", "WM2")
+        self.assertEqual(run.returncode, 1)  # no attempt at all
+        self.project.deliver("dep-one", "PLAN-SF-001/WM1", with_delivery=False)
+        run = self.project.run("att-d", "WM2")
+        self.assertEqual(run.returncode, 1)  # packet.json without a delivery.json beside it
+        self.assertFalse(os.path.exists(self.project.record_path("att-d")))
+        self.project.deliver("dep-one", "PLAN-SF-001/WM1", with_delivery=True)
+        run = self.project.run("att-d", "WM2")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        values, grammar, plan_ids, _ = self.grammar_and_ids()
+        record = load_packet(self.record("att-d"), plan_ids, grammar)
+        prefix, attempts = values["evidence"]["ref_prefix"], values["evidence"]["attempts"]
+        self.assertEqual(record["dependencies"], [{"packet_id": "PLAN-SF-001/WM1",
+                                                   "packet_ref": "%s/%s/dep-one/packet.json" % (prefix, attempts),
+                                                   "delivery_ref": "%s/%s/dep-one/delivery.json" % (prefix, attempts)}])
+
+    def test_e_the_printed_digests_are_the_bytes(self):
+        run = self.project.run("att-e", "WM1")
+        self.assertEqual(run.returncode, 0)
+        self.assertEqual(run.stdout.count("\n"), 1)
+        found = re.fullmatch(r"packet (\S+) packet_sha256=([0-9a-f]{64}) plan_sha256=([0-9a-f]{64})\n", run.stdout)
+        self.assertTrue(found, run.stdout)
+        self.assertEqual(found[1], "PLAN-SF-001/WM1")
+        self.assertEqual(found[2], hashlib.sha256(self.record("att-e")).hexdigest())
+        with open(os.path.join(self.project.evidence_dir("plans"), "plan.md"), "rb") as handle:
+            self.assertEqual(found[3], hashlib.sha256(handle.read()).hexdigest())
+
+    def test_f_a_bad_slug_or_plan_name_is_usage(self):
+        for name, slug, plan in (("slash slug", "a/b", "plan.md"), ("dotdot slug", "..", "plan.md"),
+                                 ("slash plan", "att-f", "x/y.md"), ("dotdot plan", "att-f", ".."),
+                                 ("leading dash", "-x", "plan.md")):
+            with self.subTest(name=name):
+                run = self.project.run(slug, "WM1", plan=plan)
+                self.assertEqual(run.returncode, 2)
+                self.assertFalse(os.path.exists(self.project.record_path("att-f")))
+
+    def test_g_the_plan_ref_is_the_prefix_and_fits_the_grammar(self):
+        run = self.project.run("att-g", "WM1")
+        self.assertEqual(run.returncode, 0)
+        values, grammar, plan_ids, _ = self.grammar_and_ids()
+        record = load_packet(self.record("att-g"), plan_ids, grammar)
+        self.assertTrue(record["plan_ref"].startswith(values["evidence"]["ref_prefix"]))
+        self.assertIsNotNone(grammar.plan.fullmatch(record["plan_ref"]))
+
+    def test_h_a_packet_absent_from_the_plan_is_refused(self):
+        run = self.project.run("att-h", "WM9")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("WM9", run.stderr)
+        self.assertFalse(os.path.exists(self.project.record_path("att-h")))
+
+    def test_i_a_plan_the_validator_refuses_is_refused(self):
+        with open(os.path.join(self.project.evidence_dir("plans"), "bad.md"), "w", encoding="utf-8") as handle:
+            handle.write(PLAN_TEXT.replace("revision: r1", "revision: 2"))
+        run = self.project.run("att-i", "WM1", plan="bad.md")
+        self.assertEqual(run.returncode, 1)
+        self.assertFalse(os.path.exists(self.project.record_path("att-i")))
+
+
+if __name__ == "__main__":
+    unittest.main()

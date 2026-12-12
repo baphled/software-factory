@@ -70,6 +70,7 @@ budgets = ""                          # optional: a KEY=VALUE file of review bud
 budget_prefix = ""                    # optional: the budgets' common key prefix, e.g. PR_MAX for PR_MAX_LINES and PR_MAX_FILES
 change_kinds = ""                     # optional: `type=branchprefix` words, e.g. "feat=feature fix=fix"
 size_budget = 0                       # optional: the most added lines a pull request may change (deleted lines are free); 0 is none
+# size_budget_kinds = {}               # optional: branch prefix -> its own added-line limit, used when the title's type is that prefix too
 size_moved_tests = []                 # optional: path patterns of moved test files, which size_budget does not count
 # admission_bot_logins = ["blank-admission[bot]"]  # optional: logins whose status counts as the publisher's; set means non-empty
 
