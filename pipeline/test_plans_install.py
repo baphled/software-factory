@@ -137,11 +137,12 @@ class Project:
             handle.write(text)
         return path
 
-    def install(self, *plan_paths, ack=False):
+    def install(self, *plan_paths, ack=False, as_written=()):
         """The installer run as a command on this project: the completed run."""
         env = git_env(self.user_home)
         env["FACTORY_HOME"] = self.home
         argv = [sys.executable, "-I", "-B", INSTALLER, self.worktree] + list(plan_paths)
+        argv += ["--as-written=" + name for name in as_written]
         return subprocess.run(argv + (["--ack-validator"] if ack else []), env=env, capture_output=True,
                               text=True, check=False)
 
@@ -245,6 +246,74 @@ class Install(unittest.TestCase):
         with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
             row = [line for line in handle if "validate_plan.py" in line][0]
         self.assertEqual(re.search(r"[0-9a-f]{64}", row)[0], hashlib.sha256(second).hexdigest())
+
+    def validates(self, text):
+        """Exit status of the installed validator, run as a command on TEXT."""
+        path = self.project.source("probe.md", text)
+        return subprocess.run([sys.executable, "-I", "-B", os.path.join(self.project.plans_dir(), "validate_plan.py"),
+                               path], capture_output=True, check=False).returncode
+
+    def test_l_as_written_through_the_command(self):
+        old = PLAN_TEXT.replace("## 3. Discovery and evidence", "## 3. Findings")
+        plan = self.project.source("old.md", old)
+        run = self.project.install(plan)
+        self.assertEqual(run.returncode, 1)  # the standard refuses it
+        self.assertFalse(os.path.isdir(self.project.plans_dir()))
+        self.assertEqual(self.project.install(plan, as_written=["old.md"]).returncode, 0)
+        self.assertEqual(self.validates(old), 0)
+        self.assertEqual(self.validates(old + " "), 1)  # one byte changed
+        self.assertEqual(self.validates(old.replace('"depends_on": []', '"depends_on": ["Q"]')), 1)
+        broken = self.project.source("broken.md", old.replace('"depends_on": []', '"depends_on": ["Q"]'))
+        run = self.project.install(plan, broken, as_written=["old.md"], ack=True)
+        self.assertEqual(run.returncode, 1)  # a listed plan's neighbour is still judged; nothing is written
+        self.assertFalse(os.path.exists(os.path.join(self.project.plans_dir(), "broken.md")))
+        listed = self.project.source("kept.md", old.replace('"depends_on": []', '"depends_on": ["Q"]'))
+        run = self.project.install(listed, as_written=["kept.md"], ack=True)
+        self.assertEqual(run.returncode, 1)  # a listed plan still gets every kept check
+
+    def test_m_the_flag_renders_the_digest_and_the_index_line(self):
+        old = PLAN_TEXT.replace("## 3. Discovery and evidence", "## 3. Findings")
+        plan = self.project.source("old.md", old)
+        run = self.project.install(plan, as_written=["old.md"])
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        folder = self.project.plans_dir()
+        with open(os.path.join(folder, "validate_plan.py"), encoding="utf-8") as handle:
+            validator = handle.read()
+        digest = hashlib.sha256(old.encode("utf-8")).hexdigest()
+        self.assertIn("AS_WRITTEN = (%r,)" % digest, validator)
+        self.assertTrue(os.path.exists(os.path.join(folder, "old.md")))
+        with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        self.assertEqual(lines[-1], "Accepted as written (earlier checks only): old.md")
+        self.assertEqual(lines[-2], "")
+        # the same run without the flag writes nothing and is refused; the pin moves only with the ack
+        run = self.project.install(plan, ack=True)
+        self.assertEqual(run.returncode, 1)
+        self.assertTrue(os.path.exists(os.path.join(folder, "old.md")))
+        with open(os.path.join(folder, "validate_plan.py"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), validator)
+        good = self.project.source("plan.md", PLAN_TEXT)
+        run = self.project.install(good)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("--ack-validator", run.stderr)
+        self.assertEqual(self.project.install(good, as_written=["old.md"]).returncode, 1)  # not a plan of the run
+        self.assertEqual(self.project.install(good, plan, as_written=["old.md"]).returncode, 0)
+
+    def test_m_a_name_that_is_not_a_plan_of_the_run_writes_nothing(self):
+        plan = self.project.source("plan.md", PLAN_TEXT)
+        for name in ("other.md", "/x/plan.md"):
+            run = self.project.install(plan, as_written=[name])
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("not a plan of this run", run.stderr)
+            self.assertFalse(os.path.isdir(self.project.plans_dir()))
+
+    def test_p_no_flag_renders_an_empty_list_and_no_line(self):
+        self.assertEqual(self.project.install(self.project.source("plan.md", PLAN_TEXT)).returncode, 0)
+        folder = self.project.plans_dir()
+        with open(os.path.join(folder, "validate_plan.py"), encoding="utf-8") as handle:
+            self.assertIn("\nAS_WRITTEN = ()\n", handle.read())
+        with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
+            self.assertNotIn("Accepted as written", handle.read())
 
 
 if __name__ == "__main__":
