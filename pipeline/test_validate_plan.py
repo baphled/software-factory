@@ -1,4 +1,5 @@
 """validate_plan.py on literal plans: the module's ids equal the gate's, and each rule refuses what it guards."""
+import hashlib
 import json
 import os
 import re
@@ -45,6 +46,11 @@ class ValidatePlanTest(unittest.TestCase):
     def setUp(self):
         self.addCleanup(lambda: [setattr(validate_plan, n, None) for n in ("PLAN", "PACKET", "SECTION")])
         validate_plan.PLAN, validate_plan.PACKET, validate_plan.SECTION = ID, HEADING, SECTION
+
+    def listed(self, text):
+        """AS_WRITTEN holds the digest of TEXT's UTF-8 bytes, put back at the end of the spec."""
+        self.addCleanup(setattr, validate_plan, "AS_WRITTEN", validate_plan.AS_WRITTEN)
+        validate_plan.AS_WRITTEN = (hashlib.sha256(text.encode("utf-8")).hexdigest(),)
 
     def refused(self, text, fragment):
         with self.assertRaisesRegex(ValueError, fragment):
@@ -255,6 +261,18 @@ class ValidatePlanTest(unittest.TestCase):
         for count in (1, 40):
             body = "".join("Line %d.\n\n" % n for n in range(count))
             self.assertIsNone(validate_plan.check(edit(text, "A summary of one line.\n", body)))
+
+    def test_l2_a_listed_plan_passes_check_called_directly(self):
+        old = edit(plan(), "## 3. Discovery and evidence", "## 3. Findings")
+        self.assertEqual(validate_plan.AS_WRITTEN, ())
+        self.refused(old, "'## 3. Findings'")
+        self.listed(old)
+        self.assertIsNone(validate_plan.check(old))
+        self.assertEqual([name for name, _, _ in validate_plan.packets(old)], ["X1", "WM2b.1"])
+        self.refused(old + " ", "'## 3. Findings'")  # one byte more: judged by the standard again
+        broken = edit(old, '"depends_on": ["X1"]', '"depends_on": ["X9"]')
+        self.listed(broken)
+        self.refused(broken, "not an earlier packet")  # the kept checks still run on a listed plan
 
     def test_e_sections(self):
         text = plan()
