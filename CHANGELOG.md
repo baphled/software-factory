@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.28.0](https://github.com/baphled/software-factory/compare/v1.27.0...v1.28.0) (2026-12-13)
+
+### Features
+
+* **plans:** a plan written before the standard is accepted as written ([#134](https://github.com/baphled/software-factory/issues/134)) ([58e635a](https://github.com/baphled/software-factory/commit/58e635a96f6520fd2cc05280980f897ff33f3e30))
+
 ## [1.27.0](https://github.com/baphled/software-factory/compare/v1.26.0...v1.27.0) (2026-12-12)
 
 ### Features
