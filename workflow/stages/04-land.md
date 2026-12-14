@@ -9,7 +9,8 @@ One job: the checked change is on the tool's `next`, and the job says so. It rea
 Do NOT load: other jobs.
 
 ## Process
-1. Confirm no delivery is running: no open pull request, no ship or merge-wait process.
+1. Confirm no delivery of this repository is running: no open pull request of it, no ship, merge-wait or land run
+   for it. Another project's deliveries do not count.
 2. Rebase the branch on `origin/next`, run both test commands again, push the branch, open a pull request into `next`,
    and merge it when both checks (`Test (signers)`, `Test (pipeline)`) pass: wait until the checks EXIST and have
    finished (`gh pr checks` printing nothing means they have not started, not that they passed). No force push to `next` or `main`; no copy

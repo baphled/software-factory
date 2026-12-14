@@ -167,6 +167,12 @@ GATE = {'name': STR, 'argv': List(STR), 'phase': PHASE, 'blocking': BOOL, 'timeo
         'when_paths': Opt(List(STR), ()), 'env': Opt(STRINGS, {}), 'job': Opt(SCALAR, ''), 'each': Opt(EACH, ''),
         'trusted': Opt(List(TRUSTED_PATH), ()), 'trusted_from': Opt(TRUSTED_FROM, ''), **output_fields()}
 COMMAND = MayBeEmpty({'argv': List(STR), **output_fields()})
+# The ADR gate, defined once (checks/adr.py): a profile whose `adr.dir` is set runs a gate with exactly these words.
+ADR_GATE_REPOSITORY = {'argv': ('python3', '-I', 'pipeline/checks/adr.py', '--base', '$FACTORY_BASE_SHA',
+                                '--worktree', '$FACTORY_CANDIDATE'),
+                       'trusted_from': 'base', 'trusted': ('pipeline/checks/adr.py', 'pipeline/profile.py')}
+ADR_GATE_INSTALLED = {'argv': ('python3', '-I', '$FACTORY_PIPELINE/checks/adr.py', '--base', '$FACTORY_BASE_SHA',
+                               '--worktree', '.')}
 SCHEMA = {
     'schema': SCHEMA_TAG,
     'name': SCALAR,
@@ -186,6 +192,7 @@ SCHEMA = {
     # Optional, and absent from the blank profile, the example and this repository's own profile: a project that does
     # not declare it is valid for every loader, older ones included, which refuse an unknown table by name.
     'python': Opt({'requirements': Opt(POLICY_PATH, ''), 'imports': Opt(List(MODULE), ())}, {}),
+    'adr': Opt({'dir': Opt(POLICY_PATH, '')}, {}),  # the ADR folder checks/adr.py judges; empty means none
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,

@@ -909,10 +909,14 @@ class ProfileTest(unittest.TestCase):
                           repository['remote']), ('baphled/software-factory', 'next', 'main', 'origin'))
         checks = profile['checks']
         self.assertEqual((checks['workflow'], checks['red_job_prefix']), ('.github/workflows/ci-next.yml', 'Test ('))
-        self.assertEqual(set(checks['required']), job_names(workflow('ci.yml')) - {'PR body', 'Merge Admission Result'})  # the checks that gate a merge; the body check shows red, and `land-pr.sh` waits on it; the admission result is not required yet (branch protection is the owner's)
-        self.assertEqual(job_names(workflow('ci-next.yml')), set(checks['required']))  # the jobs a red next has
-        for name in checks['required']:
-            self.assertTrue(name.startswith(checks['red_job_prefix']), name)
+        # The checks that gate a merge are the pull request workflow's jobs bar the admission result (not required yet:
+        # branch protection is the owner's). The push workflow reports every one of them, so a pushed tip carries each
+        # context `next` requires; only its `Test (` jobs make a red next (`next_red.sh`), `PR body` does not.
+        self.assertEqual(set(checks['required']), job_names(workflow('ci.yml')) - {'Merge Admission Result'})
+        self.assertEqual(job_names(workflow('ci-next.yml')), set(checks['required']))
+        self.assertEqual({name for name in job_names(workflow('ci-next.yml')) if name.startswith(checks['red_job_prefix'])},
+                         {name for name in checks['required'] if name.startswith(checks['red_job_prefix'])})
+        self.assertIn('PR body', checks['required'])
 
 
 class TrackedTest(unittest.TestCase):
