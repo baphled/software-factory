@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.30.0](https://github.com/baphled/software-factory/compare/v1.29.0...v1.30.0) (2026-12-14)
+
+### Features
+
+* **factory:** keep this repository's evidence in Dropbox ([#140](https://github.com/baphled/software-factory/issues/140)) ([ec3da4c](https://github.com/baphled/software-factory/commit/ec3da4c0594c136eed95622dad3a2fa643eb8a03))
+* **profile:** the ADR profile rule and the evidence tree (KA3) ([#141](https://github.com/baphled/software-factory/issues/141)) ([995413f](https://github.com/baphled/software-factory/commit/995413f4f92506e7427dd9c6153e1ce1cf4fc640))
+
 ## [1.29.0](https://github.com/baphled/software-factory/compare/v1.28.0...v1.29.0) (2026-12-14)
 
 ### Features
