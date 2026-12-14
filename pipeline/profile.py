@@ -179,7 +179,8 @@ SCHEMA = {
     'repository': {'slug': SLUG, 'integration_branch': BRANCH, 'release_branch': BRANCH,
                    'release_worktree': ABS, 'remote': REMOTE_NAME},
     'evidence': {'root': ABS, 'tree': REL, 'attempts': REL, 'ref_prefix': STR, 'ref_pattern': REGEX,
-                 'plans': REL, 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
+                 'plans': REL, 'research': Opt(REL_OR_EMPTY, ''), 'notes': Opt(REL_OR_EMPTY, ''),
+                 'reports': Opt(REL_OR_EMPTY, ''), 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
                  'release_sets': REL, 'pack': REL, 'pack_manifest': REL,
                  'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),
                  'read_roots': Opt(List(SUB), ()),
@@ -433,6 +434,8 @@ def validate(node, spec, where=''):
         errors += _all_or_none(out['source'])
     if not errors and where == '' and 'gates' in out:
         errors += _gate_rules(out['gates'])
+    if not errors and where == '' and 'adr' in out and 'gates' in out:
+        errors += _adr_rule(out)
     if not errors and where == '' and 'icm' in out:
         errors += _icm_rules(out['icm'])
     if not errors and where == '' and 'admission' in out:
@@ -481,6 +484,23 @@ def _gate_rules(gates):
         if bool(item['trusted']) != bool(item['trusted_from']):
             errors.append('%s.trusted, %s.trusted_from: set both (the paths, and base or tip) or neither' % (where, where))
     return errors
+
+
+def _adr_rule(out):
+    """A profile that names an ADR folder runs the ADR gate: one gate is blocking, of phase pre-push or ci, with no
+    when_paths and no each, and holds one of the two constants word for word: its argv, its trusted paths and their
+    origin (none for the installed gate). Exact lists leave no room for `true`, --write-log, --head or --base HEAD."""
+    if not out['adr']['dir']:
+        return []
+    known = [(gate['argv'], gate.get('trusted', ()), gate.get('trusted_from', ''))
+             for gate in (ADR_GATE_REPOSITORY, ADR_GATE_INSTALLED)]
+    for gate in out['gates']:
+        if (gate['blocking'] and gate['phase'] in ('pre-push', 'ci') and not gate['when_paths'] and not gate['each']
+                and (gate['argv'], gate['trusted'], gate['trusted_from']) in known):
+            return []
+    return ['adr.dir: set, but no gate is the ADR gate: add a blocking gate of phase pre-push or ci, with no when_paths '
+            "and no each, whose argv, trusted and trusted_from are ADR_GATE_REPOSITORY's or ADR_GATE_INSTALLED's "
+            '(pipeline/profile.py), word for word']
 
 
 def shadow_context(live):

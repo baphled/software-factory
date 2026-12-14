@@ -39,6 +39,9 @@ def toml_for(directory, gate=''):
     with open(os.path.join(HERE, 'testdata', 'blank-profile.toml'), encoding='utf-8') as handle:
         out = handle.read()
     out = re.sub(r'\[adr\][^\n]*\ndir = ""[^\n]*\n\n', '' if directory is None else '[adr]\ndir = "%s"\n\n' % directory, out)
+    if directory and not gate:  # a profile that names a folder holds the gate (the profile rule); these specs call adr.py
+        gate = '\n[[gates]]\nname = "adr"\nphase = "pre-push"\nblocking = true\nargv = %s\n' % json.dumps(
+            profile.ADR_GATE_INSTALLED['argv'])
     return out.replace('gates = []', '') + gate if gate else out
 
 

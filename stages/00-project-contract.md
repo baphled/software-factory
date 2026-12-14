@@ -43,6 +43,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `evidence.ref_prefix` | required | text; a reference is prefix + `/` + a path under tree | `attest.sh`, `ship.sh`, `runner/common.py` |
 | `evidence.ref_pattern` | required | a Python regex of accepted references | `runner/common.py` |
 | `evidence.plans`, `evidence.release_sets` | required | folder under tree; file under plans | `release_gate.sh`, `release_gate.py` |
+| `evidence.research`, `evidence.notes`, `evidence.reports` | optional | folders under tree for research notes, curated notes and reports a person reads; empty (the default) means the folder is not made | `evidence_tree.py` |
 | `evidence.plan_validator`, `evidence.plan_index`, `evidence.packets_heading` | required | files under plans; the plan heading that lists packets | `signers/plan_approval.py` |
 | `evidence.pack`, `evidence.pack_manifest`, `evidence.active`, `evidence.required_reads`, `evidence.repair_hint`, `evidence.read_source` | required | the sealed pack folder, its seal, the file naming the seal's digest, paths read before every record (leading slash), the repair text, the read label | `record_reads.py` |
 | `evidence.pack_exempt` | optional | file name suffixes the seal does not list | `record_reads.py` |
@@ -84,7 +85,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `pipeline/checks/prepush_reconcile.py` | runs a project's pre-push gate for HEAD, then a follow-up command; the project passes every command as a JSON argv in its gate (`--packet-cmd`, `--gate-cmd`, `--then-cmd`, `--needs`, `--venv-bin`); the token reaches the gate's environment alone; the gate's exit code is the check's | the gate's own arguments |
 |  `admission.policy` | optional | a policy file in the repository (relative, plain names, no `.git`, no glob); empty means none. Setting it makes the loader refuse an empty `checks.required` and a derived shadow context (`checks.admission_context` plus `-shadow`) that equals the live context, `checks.admission_result` or a required check This repository sets it (`admission-policy.json`) with `records.signature_domain`, `records.packet_type` and `records.metadata_trailer`; the gate refuses a profile without them, and `pipeline/test_admission_self.py` builds `Rules.from_values` from both files. | none yet (`profile.py` validates) |
 | `admission.gate_cache` | optional | an absolute folder (`~` expanded) for the reconcile gate's cache; empty means a per-project folder under the user's cache. Never under the publisher's service home: hooks run the gate and agents are denied that home | none yet (`profile.py` validates) |
-| `adr.dir` | optional | the folder of the project's ADRs (relative, plain names, no `.git`, no glob); empty or a missing `adr` table means none. Read at `--base` and at `--head` by the ADR gate, `ADR_GATE_REPOSITORY` in `profile.py` (a repository's own gate) or `ADR_GATE_INSTALLED` (a project's), which freezes an accepted ADR; nothing runs the gate until a profile lists it, | `pipeline/checks/adr.py` (`ADR_GATE_REPOSITORY`, `ADR_GATE_INSTALLED` in `pipeline/profile.py`) |
+| `adr.dir` | optional | the folder of the project's ADRs (relative, plain names, no `.git`, no glob); empty or a missing `adr` table means none. Read at `--base` and at `--head` by the ADR gate, `ADR_GATE_REPOSITORY` in `profile.py` (a repository's own gate) or `ADR_GATE_INSTALLED` (a project's), which freezes an accepted ADR. The profile rule: a profile that sets `adr.dir` is refused unless one of its gates is that gate: blocking, of phase `pre-push` or `ci`, with no `when_paths` and no `each`, its `argv`, `trusted` and `trusted_from` those of one constant word for word (the installed gate has no trusted paths) | `pipeline/checks/adr.py` (`ADR_GATE_REPOSITORY`, `ADR_GATE_INSTALLED` in `pipeline/profile.py`) |
 | `python.requirements` | optional | a hash-pinned pip requirements file in the repository (relative, plain names; `pip install --require-hashes`), read from the profile's commit; empty means none. Set it, or `python.imports`, and the venv is required: `install.sh --project` builds `<home>/venv` from it and `gates.py run` refuses to start without it | `profile.py` (`profile.py python`, the reader the installer and the conformance check call), `gates.py` (`FACTORY_RUN_JSON`) |
 | `python.imports` | optional | module names (identifiers joined by dots) the venv must import: `install.sh` checks them after the install and `gates.py run` before the first gate; empty means none | `profile.py` (`profile.py python`, the reader the installer and the conformance check call), `gates.py` (`FACTORY_RUN_JSON`) |
 | `services.publisher` | required | the publisher's user unit; empty means none; `--check` wants `software-factory-publisher.service` | `wait-merge.sh` |
@@ -292,6 +293,21 @@ worktree). Without `--origin` the project keeps `next` in its entry files and th
 to run once a remote exists.
 `new-project.sh --check DIR` is the conformance report of an existing project: it lists each gap, one line each, exit 1 when
 there is one, and edits nothing (the venv rules are the only ones so far, above).
+
+### The evidence tree
+
+`pipeline/evidence_tree.py (--worktree DIR [--base SHA] | --file FACTORY_TOML) [--check]` makes a project's tree in
+the evidence store, `<evidence.root>/<evidence.tree>/`: the attempts and plans folders, each of `evidence.research`,
+`evidence.notes` and `evidence.reports` that is set, and the templates of `templates/evidence/` (today the tree's
+`README.md`). The profile is read at a commit (`--base`, else `HEAD`), never from the working file; `--file` reads
+one file, with no repository and no home. It never makes the root, replaces a file, follows a link out of the tree
+or deletes. `--check` writes nothing: exit 1 lists each missing folder and template, then the command that makes
+them, runnable from any folder. A missing root, or a folder that links out of the tree, is exit 2, nothing written.
+
+As a gate the check is reported, never blocking: `python3 -I $FACTORY_PIPELINE/evidence_tree.py --check --worktree .
+--base $FACTORY_BASE_SHA`, phase `pre-push`, `blocking = false`. The tree is outside git and outside CI, and no
+delivery needs it whole (`ship.sh` makes the delivery's own folder), so a store that has not synced a folder yet
+prints what is missing and the fix on each push, and stops nothing.
 
 ### Trusted gates
 
