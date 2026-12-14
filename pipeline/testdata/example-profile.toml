@@ -81,6 +81,9 @@ admission_bot_logins = ["example-admission[bot]"]  # optional: logins whose stat
 policy = "admission-policy.json"               # a policy file in the repository
 gate_cache = "~/.cache/example/gate"           # an absolute folder for the gate's cache
 
+[adr]                                         # optional table: left out by a project with no ADR folder
+dir = ""                                       # the ADR folder (relative path); empty means none, as here: no ADR gate
+
 [icm]                                          # optional table: all three keys set, or none
 entry = "AGENTS.md"                            # the page the documentation tree starts from
 stage_globs = ["stages/*.md"]                  # the stage pages, as path patterns
