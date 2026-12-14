@@ -2,6 +2,7 @@
 """adr.py: an accepted decision is frozen. Compares the ADR folder of --base with that of --head, by commit.
 
   adr.py --base SHA [--head REV] [--worktree DIR]
+  adr.py --write-log [--head REV] [--worktree DIR]
 
 SHA is a 40-hex commit id; REV defaults to HEAD; DIR (the current folder by default) is the top level of a worktree.
 The folder is the profile's `adr.dir` and the column limit its `docs.columns`, both read at SHA through `profile.load_at`,
@@ -18,7 +19,13 @@ regular file (a link or a submodule, at either end), two files with one number, 
 `template.md`, `README.md` or `NNNN-title.md` (a sub-folder too). A new ADR, or a proposed one whose first heading changes,
 fails when its log line, `* [ADR-NNNN](file) - title - [superseded by ADR-NNNN]`, is longer than `docs.columns`.
 Lines are compared without line endings and trailing spaces; a status is read case-blind with a trailing `<!-- ... -->`
-dropped. Not checked here: the decision log (`README.md`) and the Date line of a new ADR.
+dropped. The decision log is the folder's `README.md`: between its `<!-- toc -->` and `<!-- tocstop -->` lines, one line per
+ADR at REV, sorted by number, `* [ADR-NNNN](file) - first heading - [plain status]` (a file name holding `)` in angle
+brackets). The gate fails a log block at REV that differs from that, naming the log and its first differing line; a folder
+with no README.md at the base or at REV has no log to judge, and a README.md that was at the base is not deleted.
+`--write-log` rewrites that block in DIR's README.md (and nothing else) for the ADRs at REV, with the folder and column limit
+of the profile at REV; it refuses (exit 1, nothing written) a README.md that is missing or has no marker pair, an ADR
+without exactly one Status line, and a line longer than `docs.columns`. Not checked here: the Date line of a new ADR.
 
 Exits: 0 allowed, or REV is an ancestor of SHA (nothing on top of the base; prints so); 1 a rule broken, or the check cannot
 be made from the data (no `adr.dir` at the base, a profile the loader refuses, a short or unknown id, REV unknown or neither
@@ -45,7 +52,8 @@ STATUS = re.compile(r'\s*[-*]\s+Status:\s*(.*)', re.I)
 COMMENT = re.compile(r'\s*<!--.*?-->\s*$')
 SUPERSEDED = re.compile(r'superseded by (?:ADR-([0-9]{4})|\[ADR-([0-9]{4})\]\(<?(.*?)>?\))', re.I)
 SUPERSEDED_PLAIN = re.compile(r'superseded by ADR-([0-9]{4})')
-LONGEST = '[superseded by ADR-0000]'
+LONGEST = 'superseded by ADR-0000'
+TOC, TOCSTOP = '<!-- toc -->', '<!-- tocstop -->'
 
 
 class Cannot(Exception):
@@ -61,6 +69,11 @@ def git(worktree, *args):
         return profile.git(*args, cwd=worktree)
     except FileNotFoundError:
         raise Start('git was not found on PATH') from None
+
+
+def entry(name, title, status):
+    """The log line of ADR file `name`."""
+    return '* [ADR-%s](%s) - %s - [%s]' % (name[:4], '<%s>' % name if ')' in name else name, title, status)
 
 
 def lines_of(text):
@@ -137,7 +150,7 @@ def judge(read, folder, base, head, columns):
     state = {name: status_of(data) for name, data in text.items()}
 
     def log_line(name, lines):
-        line = '* [ADR-%s](%s) - %s - %s' % (name[:4], '<%s>' % name if ')' in name else name, title_of(lines), LONGEST)
+        line = entry(name, title_of(lines), LONGEST)
         if len(line) > columns:
             bad(name, 'its log line would be %d columns, over docs.columns %d: use a shorter title or file name' % (
                 len(line), columns))
@@ -199,14 +212,90 @@ def start(worktree):
         raise Start('--worktree %s is not the top level of a git worktree' % worktree)
 
 
+def commit_of(worktree, rev):
+    done = git(worktree, 'rev-parse', '--verify', '--quiet', rev + '^{commit}')
+    if done.returncode:
+        raise Cannot('--head %s is not a commit' % rev)
+    return done.stdout.decode().strip()
+
+
+def reader(worktree):
+    def read(blob):
+        shown = git(worktree, 'cat-file', 'blob', blob)
+        if shown.returncode:
+            raise Cannot('git cat-file failed: %s' % profile.last_line(shown.stderr))
+        return shown.stdout.decode('utf-8', 'replace')
+    return read
+
+
+def log_of(folder, tree, read):
+    """The log lines of the ADRs of `tree`, by number."""
+    out = []
+    for name in sorted(name for name in tree if NAME.fullmatch(name) and tree[name][0] in REGULAR):
+        data = read(tree[name][2])
+        if status_of(data) is None:
+            raise Cannot('%s/%s: not exactly one Status line: it cannot be logged' % (folder, name))
+        out.append(entry(name, title_of(lines_of(data)), status_of(data)))
+    return out
+
+
+def markers(lines):
+    """(toc index, tocstop index) of the log block's two marker lines, or None."""
+    top = next((i for i, line in enumerate(lines) if line == TOC), None)
+    stop = next((i for i, line in enumerate(lines) if line == TOCSTOP and top is not None and i > top), None)
+    return None if stop is None else (top, stop)
+
+
+def check_log(folder, base, tree, read):
+    """The problems of the log at `tree`: README.md is the log; with none at either end there is nothing to judge."""
+    path = folder + '/README.md'
+    if 'README.md' not in tree:
+        return [path + ': deleted: the log is part of the folder'] if 'README.md' in base else []
+    lines, want = lines_of(read(tree['README.md'][2])), log_of(folder, tree, read)
+    found = markers(lines)
+    if not found:
+        return ['%s: no %s and %s lines: add them, then run adr.py --write-log' % (path, TOC, TOCSTOP)]
+    have = lines[found[0] + 1:found[1]]
+    if have == want:
+        return []
+    at = first_difference(have, want) - 1
+    return ['%s:%d: the log differs from adr.py --write-log: found %r, expected %r: run adr.py --write-log' % (
+        path, found[0] + 2 + at, have[at] if at < len(have) else '(nothing)', want[at] if at < len(want) else '(nothing)')]
+
+
+def write_log(worktree, rev):
+    """Rewrite the log block of DIR's README.md for the ADRs at `rev`; Cannot, with nothing written, when it cannot."""
+    head = commit_of(worktree, rev)
+    try:
+        values, _ = profile.load_at(worktree, head)
+    except profile.Refusal as error:
+        raise Cannot('profile at %s: %s' % (rev, error)) from None
+    folder = values['adr']['dir']
+    if not folder:
+        raise Cannot('the profile at %s sets no adr.dir: nothing to write' % rev)
+    want = log_of(folder, entries(worktree, head, folder), reader(worktree))
+    for line in want:
+        if len(line) > values['docs']['columns']:
+            raise Cannot('%r is %d columns, over docs.columns %d: use a shorter title or file name' % (
+                line, len(line), values['docs']['columns']))
+    path = os.path.join(worktree, folder, 'README.md')
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise Cannot('%s/README.md is not a regular file: the log cannot be written' % folder)
+    with open(path, encoding='utf-8', newline='') as handle:
+        old = handle.read().splitlines(keepends=True)
+    found = markers([line.rstrip(' \r\n') for line in old])
+    if not found:
+        raise Cannot('%s/README.md has no %s and %s lines: nothing written' % (folder, TOC, TOCSTOP))
+    with open(path, 'w', encoding='utf-8', newline='') as handle:
+        handle.write(''.join(old[:found[0] + 1] + [line + '\n' for line in want] + old[found[1]:]))
+    return len(want)
+
+
 def run(worktree, base, rev):
     """(message, problems, adr count): the verdict of the change base..rev; Cannot when it cannot be made."""
     if not COMMIT_ID.fullmatch(base):
         raise Cannot('--base: expected a 40-hex commit id')
-    done = git(worktree, 'rev-parse', '--verify', '--quiet', rev + '^{commit}')
-    if done.returncode:
-        raise Cannot('--head %s is not a commit' % rev)
-    head = done.stdout.decode().strip()
+    head = commit_of(worktree, rev)
     if git(worktree, 'cat-file', '-e', base + '^{commit}').returncode:
         raise Cannot('base %s is not a commit here: fetch it' % base[:12])
     if git(worktree, 'merge-base', '--is-ancestor', base, head).returncode:
@@ -221,25 +310,25 @@ def run(worktree, base, rev):
     if not folder:
         raise Cannot('the profile at the base sets no adr.dir: nothing to check')
 
-    def read(blob):
-        shown = git(worktree, 'cat-file', 'blob', blob)
-        if shown.returncode:
-            raise Cannot('git cat-file failed: %s' % profile.last_line(shown.stderr))
-        return shown.stdout.decode('utf-8', 'replace')
-
-    tree = entries(worktree, head, folder)
-    return '', judge(read, folder, entries(worktree, base, folder), tree, values['docs']['columns']), \
-        sum(1 for name in tree if NAME.fullmatch(name))
+    read, tree, before = reader(worktree), entries(worktree, head, folder), entries(worktree, base, folder)
+    problems = judge(read, folder, before, tree, values['docs']['columns'])
+    return '', problems or check_log(folder, before, tree, read), sum(1 for name in tree if NAME.fullmatch(name))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='adr.py', description=__doc__.splitlines()[0], allow_abbrev=False)
-    parser.add_argument('--base', required=True)
+    parser.add_argument('--base')
+    parser.add_argument('--write-log', action='store_true')
     parser.add_argument('--head', default='HEAD')
     parser.add_argument('--worktree', default='.')
     args = parser.parse_args(argv)
+    if args.write_log == bool(args.base):
+        parser.error('exactly one of --base and --write-log')
     try:
         start(args.worktree)
+        if args.write_log:
+            print('{"log": %d}' % write_log(args.worktree, args.head))
+            return 0
         message, problems, count = run(args.worktree, args.base, args.head)
     except Start as error:
         print('adr check cannot start: %s' % error, file=sys.stderr)

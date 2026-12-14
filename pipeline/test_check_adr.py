@@ -3,7 +3,7 @@
 Each spec builds a temporary repository whose base commit holds eight ADRs (one per case the rules tell apart), makes
 one change, commits it and runs the check as a program: exit 0 allowed, 1 a rule broken or the data unusable. The rules
 and `adr.dir` come from the profile at --base; the ADRs come from commits, never the index. The letters are those of
-PLAN-SF-002's KA2a. Run as `python3 -B -m unittest discover -s pipeline -p 'test_check_adr.py'`.
+PLAN-SF-002's KA2a and KA2b. Run as `python3 -B -m unittest discover -s pipeline -p 'test_check_adr.py'`.
 """
 import importlib.util
 import json
@@ -17,6 +17,8 @@ import tomllib
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+LINKS = os.path.expanduser('~/Dropbox/software-factory/_tools/links.py')
+LOG = '# Log\n\nthe header\n\n<!-- toc -->\n<!-- tocstop -->\n\nthe footer\n'
 SCRIPT = os.path.join(HERE, 'checks', 'adr.py')
 GATES = os.path.join(HERE, 'gates.py')
 sys.path.insert(0, HERE)
@@ -52,7 +54,7 @@ class AdrTest(unittest.TestCase):
             self.git('config', key, value)
         self.write('factory.toml', toml_for('docs/adr'))
         self.write(D + 'template.md', '# Template\n')
-        self.write(D + 'README.md', '# Log\n')
+        self.write(D + 'README.md', LOG)
         for name, status in FILES.items():
             self.write(D + name, text(status, title=name[5:-3]))
         self.base = self.commit('base')
@@ -70,10 +72,18 @@ class AdrTest(unittest.TestCase):
         with open(os.path.join(self.root, path), encoding='utf-8') as handle:
             return handle.read()
 
-    def commit(self, message='step'):
+    def commit(self, message='step', log=True):
+        """Commit the working files; with `log`, then fold in the log `--write-log` writes for that commit (when it can)."""
         self.git('add', '-A')
         self.git('commit', '--allow-empty', '-qm', message)
+        if log and self.write_log().returncode == 0:
+            self.git('add', D + 'README.md')
+            self.git('commit', '--amend', '--no-edit', '-q')
         return self.git('rev-parse', 'HEAD')
+
+    def write_log(self, *extra):
+        return subprocess.run([sys.executable, '-I', '-B', SCRIPT, '--write-log', '--worktree', self.root, *extra],
+                              capture_output=True, text=True, timeout=60)
 
     def reset(self):
         self.git('reset', '-q', '--hard', self.base)
@@ -247,6 +257,103 @@ class AdrTest(unittest.TestCase):
                            ('* Status: accepted\n* Status: rejected', None)):
             self.assertEqual(module.status_of(body % line), want, line)
         self.assertIsNone(module.status_of('# T\n\n## Context\n* Status: accepted\n'))
+
+    # (l) the decision log --------------------------------------------------------------------------------------
+    def test_l_a_stale_log_fails_and_write_log_fixes_it_and_nothing_else(self):
+        self.write(D + '0010-tenth.md', text('proposed', title='tenth'))
+        self.commit(log=False)
+        self.fails('docs/adr/README.md:14')
+        self.assertIn('expected \'* [ADR-0010](0010-tenth.md) - tenth - [proposed]\'', self.run_check().stderr)
+        self.assertEqual(self.write_log().returncode, 0)
+        lines = self.read(D + 'README.md').split('\n')
+        self.assertEqual((lines[:5], lines[-4:]), (LOG.split('\n')[:5], LOG.split('\n')[-4:]))
+        self.assertEqual(lines[6:8], ['* [ADR-0002](0002-second.md) - second - [accepted]',
+                                      '* [ADR-0003](0003-third.md) - third - [proposed]'])
+        self.assertEqual(self.git('status', '--porcelain'), 'M docs/adr/README.md')
+        self.commit(log=False)
+        self.assertEqual(self.run_check().returncode, 0)
+        self.assertEqual(self.write_log().returncode, 0)
+        self.assertEqual(self.git('status', '--porcelain'), '')  # writing it again changes no byte
+
+    def test_l_a_name_holding_a_bracket_is_written_in_angle_brackets_and_resolves(self):
+        self.write(D + '0010-a).md', text('accepted', title='tenth'))
+        self.commit()
+        self.assertIn('* [ADR-0010](<0010-a).md>) - tenth - [accepted]', self.read(D + 'README.md'))
+        self.assertEqual(self.run_check().returncode, 0)
+        if os.path.exists(LINKS):
+            shutil.copytree(os.path.join(self.root, 'docs'), os.path.join(self.tmp, 'tree', 'docs'))
+            done = subprocess.run([sys.executable, '-I', '-B', LINKS, os.path.join(self.tmp, 'tree')],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_l_a_superseded_adr_is_logged_in_the_plain_form(self):
+        self.change('0001-first.md', 'superseded by [ADR-0002](0002-second.md)')
+        self.assertIn('* [ADR-0001](0001-first.md) - first - [superseded by ADR-0002]', self.read(D + 'README.md'))
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_l_a_log_without_markers_or_none_is_refused_and_nothing_is_written(self):
+        self.write(D + '0010-tenth.md', text())
+        self.write(D + 'README.md', '# Log\n')
+        self.commit(log=False)
+        done = self.write_log()
+        self.assertEqual((done.returncode, self.read(D + 'README.md')), (1, '# Log\n'))
+        self.fails('docs/adr/README.md')
+        os.remove(os.path.join(self.root, D + 'README.md'))
+        self.assertEqual((self.write_log().returncode, os.path.exists(os.path.join(self.root, D + 'README.md'))), (1, False))
+
+    def test_l_no_log_at_the_base_or_at_head_is_nothing_to_judge(self):
+        kept = self.base
+        self.git('rm', '-q', D + 'README.md')
+        self.base = self.commit(log=False)
+        self.write(D + '0010-tenth.md', text())
+        self.commit(log=False)
+        self.assertEqual(self.run_check().returncode, 0)
+        self.base = kept
+        self.reset()
+        self.git('rm', '-q', D + 'README.md')
+        self.commit(log=False)
+        self.fails('docs/adr/README.md: deleted')
+
+    # (q) the log's columns -------------------------------------------------------------------------------------
+    def test_q_a_line_of_120_passes_121_fails_and_write_log_keeps_to_the_limit(self):
+        line = '* [ADR-0010](0010-%s.md) - %s - [superseded by ADR-0000]'
+        part = (120 - len(line % ('', ''))) // 2
+        name, title = 't' * part, 't' * part
+        self.assertEqual(len(line % (name, title)), 120)
+        self.write(D + '0010-%s.md' % name, text(title=title))
+        self.commit()
+        self.assertEqual(self.run_check().returncode, 0, self.run_check().stderr)
+        self.assertTrue(all(len(row) <= 120 for row in self.read(D + 'README.md').split('\n')))
+        self.reset()
+        self.write(D + '0010-%s.md' % name, text(title=title + 't'))
+        self.commit()
+        done = self.run_check()
+        self.assertEqual(self.verdict(done, '121 columns, over docs.columns 120: use a shorter title or file name'), (1, True))
+        self.write(D + '0010-%s.md' % name, text(title='t' * 130))
+        self.commit(log=False)
+        before = self.read(D + 'README.md')
+        self.assertEqual((self.write_log().returncode, self.read(D + 'README.md')), (1, before))  # too long: nothing written
+
+    def test_q_write_log_itself_keeps_exactly_to_the_limit(self):
+        """--write-log has its own column guard: a line of exactly docs.columns is written; one more is refused."""
+        # A superseded ADR's written line carries the longest status, so it is the one that can reach the limit.
+        line = '* [ADR-0009](0009-%s.md) - %s - [superseded by ADR-0002]'
+        part = (120 - len(line % ('', ''))) // 2
+        self.assertEqual(len(line % ('t' * part, 't' * part)), 120)
+        self.reset()
+        self.write(D + '0009-%s.md' % ('t' * part), text('superseded by ADR-0002', title='t' * part))
+        self.commit(log=False)  # committed with a stale log: only --write-log may fix it
+        done = self.write_log()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        row = [row for row in self.read(D + 'README.md').split('\n') if 'ADR-0009' in row][0]
+        self.assertEqual(len(row), 120)
+        self.reset()
+        self.write(D + '0009-%s.md' % ('t' * (part + 1)), text('superseded by ADR-0002', title='t' * part))
+        self.commit(log=False)
+        before = self.read(D + 'README.md')
+        done = self.write_log()
+        self.assertEqual((done.returncode, self.read(D + 'README.md')), (1, before))
+        self.assertIn('121 columns, over docs.columns 120', done.stderr)
 
     # (m) the profile is the base's -----------------------------------------------------------------------------
     def test_m_the_profile_is_the_bases(self):
