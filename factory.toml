@@ -24,7 +24,7 @@ release_worktree = "~/Projects/software-factory-release"  # the checkout `make r
 remote = "origin"                       # the remote the integration branch is fetched from
 
 [evidence]
-root = "~/.local/share/software-factory"  # the local folder that holds the project's records
+root = "~/Dropbox/software-factory"     # the folder that holds the project's records: synced, beside the workspace
 tree = "evidence"                       # the project's folder under root
 attempts = "Metadata/attempts"          # under tree: one folder per delivery
 ref_prefix = "local:/evidence"         # a reference is ref_prefix + "/" + a path under tree; its path names the tree, as the reader opens it under root
