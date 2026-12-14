@@ -55,6 +55,9 @@
 !templates/*
 !templates/project/
 !templates/project/*
+# The templates evidence_tree.py copies into a project's tree in the evidence store.
+!templates/evidence/
+!templates/evidence/*.md
 !.github/
 !.github/workflows/
 !.github/workflows/*.yml
