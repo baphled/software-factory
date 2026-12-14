@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.29.0](https://github.com/baphled/software-factory/compare/v1.28.0...v1.29.0) (2026-12-14)
+
+### Features
+
+* **checks:** the ADR gate: an accepted decision is frozen (KA2a) ([#137](https://github.com/baphled/software-factory/issues/137)) ([1ef2089](https://github.com/baphled/software-factory/commit/1ef20890dc0e9598289ed064e09b967a0a14c3bb))
+* **checks:** the decision log is checked and written by the ADR gate (KA2b) ([#138](https://github.com/baphled/software-factory/issues/138)) ([564b015](https://github.com/baphled/software-factory/commit/564b01528e070c314685b4377ee351d0f9fc4708))
+* **profile:** the adr table and the ADR gate constants (KA2a, profile part) ([#136](https://github.com/baphled/software-factory/issues/136)) ([72b0cdd](https://github.com/baphled/software-factory/commit/72b0cddb4627db08d2a4087956cb13794c570fa9))
+
+### Bug Fixes
+
+* **ci:** the push workflow writes the PR body context that next requires ([#139](https://github.com/baphled/software-factory/issues/139)) ([b5e3b64](https://github.com/baphled/software-factory/commit/b5e3b64016e600a4fe66944bd98714e8085e9163))
+
 ## [1.28.0](https://github.com/baphled/software-factory/compare/v1.27.0...v1.28.0) (2026-12-13)
 
 ### Features
