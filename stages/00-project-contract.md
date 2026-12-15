@@ -7,15 +7,15 @@ contract is one file, the profile, and a runtime home beside the repository. Rea
 - The project's `factory.toml`, schema `factory-profile-v1`, on its integration branch. `profile.py` reads it from the
   fetched tip named by `<home>/source.toml` (`ref`, and `path` when not `factory.toml`), never from a worktree or a
   change under review. A key that is unknown, missing or of the wrong type is refused (exit 4) naming the key; nothing
-  is defaulted except an optional key. `profile.py template` prints the blank file; `pipeline/testdata/` holds it and
-  a filled example.
+  is defaulted except an optional key. `profile.py template` prints the blank file;
+  `pipeline/testdata/blank-profile.toml` holds it.
 - The runtime home: `.factory` beside the repository (the checkout root, or the bare repository), mode 0700, holding
   `source.toml`, the keys (`paths.keys` moves them out), `config.json`, `trusted-src/` and `state/`. It is untracked
   and ignored by its own `.gitignore` holding `*`. `pipeline/install.sh --project DIR --profile-ref REF` makes it.
   Its path holds neither whitespace nor `:`; another repository's home is refused. An agent never reads it.
 - Harness: the delivery agents are Pi sessions run by `pi-review.sh` and `open-pr.sh`; their names come from
-  `review.*` and the agent files under `~/.pi/agent`, which the factory does not copy. `signers/session_observation.py`
-  reads the harness session stores (Pi, Claude Code, OpenCode) and refuses an id found in two files. `git`, `gh`,
+  `review.*` and the agent files under `~/.pi/agent`, which the factory does not copy. The session observer reads
+  the harness session stores (Pi, Claude Code, OpenCode); stage 05 says how. `git`, `gh`,
   `bash`, `python3` 3.14 and `timeout` are on `PATH`.
 
 ### Profile keys
@@ -393,9 +393,9 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   content, only its length (2); 7 is a byte proxy, not tokens; one home per fact and no wikilinks outside a declared
   vault (8); that status lives on disk, and generated indexes only for projects that list `icm.indexes` (9); 6 only
   for a project that sets `icm.check_globs`, which this repository does not. These stay with the walk test in review.
-- This repository sets no `icm.step_max_bytes`: its stage pages `00-project-contract.md` (about 110,000 bytes with its
-  inputs) and `05-attest.md` (about 66,000) are over upstream's 32,000, so a cap tuned to pass would not be a budget.
-  `test_check_icm` records the two pages; splitting them is a later job.
+- This repository sets no `icm.step_max_bytes`: its stage page `00-project-contract.md` (about 79,600 bytes with its
+  inputs) is alone over upstream's 32,000, so a cap tuned to pass would not be a budget. `test_check_icm` records
+  that page; splitting it is a later job.
 - F1, script literals the profile has keys for: closed for the branch and remote, the commit, gate, push, free-disk
   and merge commands, the required checks and the failure patterns, the red-branch workflow and job prefix. `gates.py`
   runs the gates and commands from the profile, `wait-merge.sh` reads `checks.*`, `next_red.sh` reads

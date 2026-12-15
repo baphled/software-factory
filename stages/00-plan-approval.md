@@ -86,6 +86,9 @@ is not persisted and cannot be corroborated. That session is never the plan revi
 Do NOT load: the runtime home `.factory` (keys, config, state), the signer's body, another project's plans.
 
 ## Process
+0. Finding strings: by convention a finding's `severity` is `P0` to `P3` and its `status` is `resolved` or
+   `open`; plan approval and merge admission both check them, and refuse a P0 to P2 finding that is not
+   `resolved`.
 1. The off switch comes first: no command named and `source.modules` empty refuses "plan approval is off"; some
    commands named and not all refuses; nothing else is read or written.
 2. The signer checks the validator's pin and runs the validator on a copy of the plan bytes.
