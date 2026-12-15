@@ -1,4 +1,4 @@
-# <job name>: what changes and why
+# <YYYY-MM-DD>-<kind>-<description>: what changes and why
 
 Change:
 
