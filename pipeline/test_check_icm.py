@@ -1120,12 +1120,15 @@ class FactoryAdoptionTest(unittest.TestCase):
         self.assertEqual((list(table['numbered']), list(table['check_globs'])), (['stages/*.md', 'workflow/stages/*.md'], []))
         self.assertEqual(self.icm.check(FACTORY, table)['name_problems'], [])
 
-    def test_the_factory_sets_no_budget_and_two_stage_pages_are_over_upstream_s_32000_bytes(self):
+    def test_the_factory_sets_no_budget_and_one_stage_page_is_over_upstream_s_32000_bytes(self):
         """The recorded gap (stages/00-project-contract.md, 'Known gaps'): a cap tuned to pass is not a budget, so the
-        factory sets none. When these pages are split, this spec fails: set `step_max_bytes = 32000` and drop it."""
+        factory sets none. When this page is split, this spec fails: set `step_max_bytes = 32000` and drop it."""
         self.assertEqual(self.values['icm']['step_max_bytes'], 0)
         over = self.icm.check(FACTORY, dict(self.values['icm'], step_max_bytes=32000))['budget_problems']
-        self.assertEqual(sorted(line.split(':')[0] for line in over), ['stages/00-project-contract.md', 'stages/05-attest.md'])
+        self.assertEqual(sorted(line.split(':')[0] for line in over), ['stages/00-project-contract.md'])
+        attest = self.icm.check(FACTORY, dict(self.values['icm'], step_max_bytes=1))['budget_problems']
+        size = [int(line.split(': ')[1].split()[0]) for line in attest if line.startswith('stages/05-attest.md:')][0]
+        self.assertLess(size, 25000)
 
     def test_the_pages_start_with_a_heading_and_every_stage_page_holds_the_two_lines(self):
         table = self.values['icm']
