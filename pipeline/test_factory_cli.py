@@ -36,7 +36,7 @@ class FactoryCliTest(unittest.TestCase):
                               cwd=cwd or self.tmp.name)
 
     def env(self, **extra):
-        return dict(os.environ, HOME=self.home, FACTORY_PLAN_HOME=self.plan, GIT_CEILING_DIRECTORIES=self.tmp.name,
+        return dict(os.environ, HOME=self.home, FACTORY_PLAN_HOME=self.plan, GIT_CEILING_DIRECTORIES=os.path.dirname(self.tmp.name),
                     FACTORY_HOME=os.path.join(self.tmp.name, "none"), **extra)
 
     def test_no_software_word_or_an_unknown_verb_exits_2_with_the_usage(self):
@@ -58,7 +58,7 @@ class FactoryCliTest(unittest.TestCase):
 
     def test_resume_prints_the_project_line_before_the_jobs(self):
         out = self.run_cli("software", "resume").stdout
-        self.assertIn("== project ==\nproject: not checked\n", out)
+        self.assertIn("== project ==\nproject: not a repository\n", out)
         self.assertLess(out.index("== project =="), out.index("== jobs =="))
 
     def test_resume_prints_the_delivery_and_worktree_headings(self):
@@ -113,6 +113,19 @@ class FactoryCliTest(unittest.TestCase):
         run = self.run_cli("software", "resume")
         self.assertEqual(run.returncode, 0)
         self.assertIn("(job status unavailable)", run.stdout)
+
+    def test_resume_says_project_not_checked_and_exits_0_when_detect_fails(self):
+        pipeline = os.path.join(self.tmp.name, "repo", "pipeline")
+        os.makedirs(pipeline)
+        copy = os.path.join(pipeline, "factory.sh")
+        with open(copy, "w", encoding="utf-8") as handle:
+            handle.write(read(SCRIPT))
+        with open(os.path.join(pipeline, "factory_detect.py"), "w", encoding="utf-8") as handle:
+            handle.write("raise SystemExit(1)\n")
+        run = subprocess.run(["bash", copy, "software", "resume"], capture_output=True, text=True, env=self.env(),
+                             cwd=self.tmp.name)
+        self.assertEqual(run.returncode, 0)
+        self.assertIn("== project ==\nproject: not checked\n", run.stdout)
 
     def test_delivery_passes_a_bad_slug_to_new_delivery_which_exits_2(self):
         self.assertEqual(self.run_cli("software", "delivery", "-bad").returncode, 2)
