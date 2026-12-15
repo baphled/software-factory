@@ -7,7 +7,9 @@ Run the command, then read only what it names.
 
 | User says | Run | Then |
 |---|---|---|
-| `factory software resume` (or "resume", "pick up where we left off") | `factory software resume` | Read the three files it lists, in order. Say each job's and delivery's stage and its next command. Do nothing else until told. |
+| `factory software resume` (or "resume", "pick up where we left off") | `factory software resume` | Read the three files it lists, in order. If `ask: yes` and a `question:` line is printed, ask it once, and write nothing until the owner says yes (`FACTORY_SETUP=owner-session` prints `ask: no`). Say each job's and delivery's stage and its next command. Do nothing else until told. |
+| `factory software detect` | same | Read-only: report the `project:` state and next command. |
+| `factory software init --defaults FILE` | same, only after the owner says yes | Writes `factory.toml`, uncommitted, from reviewed defaults; never commit it yourself. |
 | `factory software status [--all]` | same | Report the stage and next command per delivery. |
 | `factory software jobs` | same | Report each planned job's state. |
 | `factory software delivery SLUG [WT]` | same | Run from the delivery's worktree (the profile is read from there); it copies the four glue files, refuses to overwrite. |

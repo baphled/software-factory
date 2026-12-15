@@ -294,6 +294,30 @@ to run once a remote exists.
 `new-project.sh --check DIR` is the conformance report of an existing project: it lists each gap, one line each, exit 1 when
 there is one, and edits nothing (the venv rules are the only ones so far, above).
 
+### Setting up an existing project
+
+A repository that already exists and has no `factory.toml` is set up in four steps, each one command and each its own
+review. `factory software detect` (also the first part of `resume`) names the state, read-only and offline, and prints
+`ask: yes` unless `FACTORY_SETUP=owner-session` is set; only that exact value skips the question, so an agent asks once
+per session before it writes anything.
+
+| `project:` state | What holds | Next |
+|---|---|---|
+| `not a repository` | the folder is in no repository, or in a bare root or `.git` folder (no worktree) | `factory software project NAME` (makes a new project) |
+| `no factory.toml` | the worktree has none | `factory software init --defaults FILE` |
+| `profile not at the reviewed ref` | the file is not yet in the remote copy of the integration branch | merge it through the project's own pull request, fetch, run `init` again |
+| `runtime home missing` | the home fails the loader's home checks (its interpreter is never run), has no `source.toml`, or its ref is not in the repository | `install.sh --project DIR --profile-ref REF` from the live checkout |
+| `venv gap` | the home's venv is missing, stale or cannot import a declared module | the same `install.sh` command |
+| `hooks missing` | a commit-msg, pre-commit or pre-push stub is absent from `core.hooksPath` (else `.git/hooks`) | `install_hooks.py WORKTREE --tip REF` |
+| `ready` | all of the above | `factory software resume` |
+
+`init` writes `factory.toml`, uncommitted, from `--defaults FILE`: a reviewed profile of another project that passes
+`profile.py check --file`. It fills only `name`, `repository.slug` and the two branches from git (`origin`'s
+owner/name; `next` and `main` when the repository has both, else its default branch), copies every other value as it
+is and prints them under "defaults, nothing guessed". It never overwrites a file or a link, commits, fetches or runs
+the installers; without `--defaults`, with no `origin`, or with a bad file it writes nothing and exits 1. Tests:
+`pipeline/test_factory_detect.py`, `pipeline/test_factory_init.py`.
+
 ### The evidence tree
 
 `pipeline/evidence_tree.py (--worktree DIR [--base SHA] | --file FACTORY_TOML) [--check]` makes a project's tree in
