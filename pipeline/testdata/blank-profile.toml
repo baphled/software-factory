@@ -72,6 +72,7 @@ branch_pattern = ""                   # optional: a Python regex the whole branc
 budgets = ""                          # optional: a KEY=VALUE file of review budgets (pipeline/checks/budget.py)
 budget_prefix = ""                    # optional: the budgets' common key prefix, e.g. PR_MAX for PR_MAX_LINES and PR_MAX_FILES
 change_kinds = ""                     # optional: `type=branchprefix` words, e.g. "feat=feature fix=fix"
+label_kinds = ""                      # optional: the kind words (space separated) a plan, packet, job or branch name starts with; empty means no check (pipeline/checks/plan_labels.py)
 size_budget = 0                       # optional: the most added lines a pull request may change (deleted lines are free); 0 is none
 # size_budget_kinds = {}               # optional: branch prefix -> its own added-line limit, used when the title's type is that prefix too
 size_moved_tests = []                 # optional: path patterns of moved test files, which size_budget does not count

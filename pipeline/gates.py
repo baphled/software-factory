@@ -105,10 +105,11 @@ BOUND_FROM_PROFILE = {'TOOLS': 'FACTORY_PATHS_TOOLS', 'WORK': 'FACTORY_PATHS_WOR
                       'CHECKS_BRANCH_PATTERN': 'FACTORY_CHECKS_BRANCH_PATTERN',
                       'CHECKS_BUDGETS': 'FACTORY_CHECKS_BUDGETS', 'CHECKS_BUDGET_PREFIX': 'FACTORY_CHECKS_BUDGET_PREFIX',
                       'CHECKS_CHANGE_KINDS': 'FACTORY_CHECKS_CHANGE_KINDS',
+                      'CHECKS_LABEL_KINDS': 'FACTORY_CHECKS_LABEL_KINDS',
                       'EVIDENCE_REF_PREFIX': 'FACTORY_EVIDENCE_REF_PREFIX',
                       'EVIDENCE_ATTEMPTS': 'FACTORY_EVIDENCE_ATTEMPTS',
                       'RECORDS_PROJECT_METADATA_TYPE': 'FACTORY_RECORDS_PROJECT_METADATA_TYPE'}
-CHECK_KEYS = ('commit_policy', 'branch_pattern', 'budgets', 'budget_prefix', 'change_kinds')
+CHECK_KEYS = ('commit_policy', 'branch_pattern', 'budgets', 'budget_prefix', 'change_kinds', 'label_kinds')
 VARIABLE = re.compile(r'\$(FACTORY_[A-Z0-9_]+)')
 VAR_NAME = re.compile(r'[A-Z][A-Z0-9_]*')
 OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')

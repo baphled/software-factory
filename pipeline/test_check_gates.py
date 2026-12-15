@@ -2,7 +2,7 @@
 
 `gates.py run --base SHA` reads the profile at SHA and binds `$FACTORY_PIPELINE` (the folder of the factory's
 pipeline, so a gate can name `checks/*.py`) and `$FACTORY_CHECKS_<KEY>` for the optional keys `commit_policy`,
-`branch_pattern`, `budgets`, `budget_prefix` and `change_kinds`: data, never a literal of the factory. Specs run on a
+`branch_pattern`, `budgets`, `budget_prefix`, `change_kinds` and `label_kinds`: data, never a literal of the factory. Specs run on a
 stub project (a temporary git repository) with no home and no network, as a hook or a CI job does.
 """
 import json
@@ -20,7 +20,7 @@ POLICY = {'rules': {'type-enum': [2, 'always', ['feat', 'fix']], 'scope-enum': [
 BRANCHES = r'^(feature|fix)/[a-z0-9]+(-[a-z0-9]+)*$'
 BUDGETS = 'DEMO_PR_MAX_LINES=40\nDEMO_PR_MAX_LINES_FEAT=80\nDEMO_PR_MAX_FILES=3\n'
 KEYS = {'commit_policy': 'policy.json', 'branch_pattern': BRANCHES, 'budgets': 'budgets.env',
-        'budget_prefix': 'DEMO_PR_MAX', 'change_kinds': 'feat=feature fix=fix'}
+        'budget_prefix': 'DEMO_PR_MAX', 'change_kinds': 'feat=feature fix=fix', 'label_kinds': 'feature fix'}
 
 
 def with_keys(text, **keys):
@@ -90,6 +90,19 @@ class ChecksAsGates(GateCase):
         self.git('checkout', '-q', '-b', 'fix/ok-name')
         self.assertEqual(self.run_phase('pre-push').returncode, 0)
         self.git('checkout', '-q', '-b', 'fix/Not_Ok')
+        self.assertEqual(self.run_phase('pre-push').returncode, 1)
+
+    def test_the_plain_labels_check_reads_its_kind_words_from_the_profile(self):
+        self.adopt(toml_gate('labels', ['python3', '-I', CHECKS + 'plan_labels.py', '--kinds',
+                                        '$FACTORY_CHECKS_LABEL_KINDS', '--current'], 'pre-push'))
+        self.git('checkout', '-q', '-b', 'fix/two-words')
+        self.assertEqual(self.run_phase('pre-push').returncode, 0)
+        self.git('checkout', '-q', '-b', 'chore/two-words')  # a kind the profile does not list
+        self.assertEqual(self.run_phase('pre-push').returncode, 1)
+
+    def test_the_plain_labels_gate_fails_when_the_profile_leaves_the_kinds_empty(self):
+        self.adopt(toml_gate('labels', ['python3', '-I', CHECKS + 'plan_labels.py', '--kinds',
+                                        '$FACTORY_CHECKS_LABEL_KINDS', '--current'], 'pre-push'), label_kinds='')
         self.assertEqual(self.run_phase('pre-push').returncode, 1)
 
     def test_budget_and_size_run_together_in_one_gate_and_a_change_over_its_kind_s_budget_fails(self):
