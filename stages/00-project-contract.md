@@ -296,6 +296,22 @@ to run once a remote exists.
 `new-project.sh --check DIR` is the conformance report of an existing project: it lists each gap, one line each, exit 1 when
 there is one, and edits nothing (the venv rules are the only ones so far, above).
 
+### Which project a verb serves
+
+`factory software resume`, `status` and `jobs` name their project from git, offline (`pipeline/factory_project.py`): the
+`owner/name` of `origin`, checked against `repository.slug` of the `factory.toml` on the integration branch (the
+worktree's declared remote and branch, else `origin/HEAD`, `next`, `main`). The folder name is never the identity. The
+home is `FACTORY_HOME`, else `<root>/.factory`; a second home for the slug is named as `home: PATH (also OTHER)`. The
+plan folder is `FACTORY_PLAN_HOME`, else the profile's `evidence.root`; `jobs` and `resume` run its status script
+only when `FACTORY_PLAN_HOME` is set or the project's home is installed (has `source.toml`), else they print
+`no jobs folder for SLUG`.
+
+`--project SLUG` (or `FACTORY_PROJECT`) names the project from any folder, found under `FACTORY_PROJECTS` (default
+`~/Projects`); of several matches it takes one holding a `.factory` home, a bare repository first. Each refusal is one
+line on stderr and exit 2: not a worktree, a bare repository, the home folder (`detect` and `init` treat it as "not a
+repository" and write nothing), no `origin`, an `origin` with no `owner/name`, no `factory.toml` on any candidate ref, a
+profile slug that differs from the origin's, a `--project` matching no repository, a git call over 20 seconds.
+
 ### Setting up an existing project
 
 A repository that already exists and has no `factory.toml` is set up in four steps, each one command and each its own

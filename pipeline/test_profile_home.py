@@ -217,6 +217,13 @@ class ProjectTest(unittest.TestCase):
         self.assertIn('has no %s at %s' % (PROFILE, project.head), str(raised.exception))
         self.assertIn('add one through the project\'s own review', str(raised.exception))
 
+    def test_a_missing_home_names_the_install_command_and_not_the_variable_it_would_have_us_set(self):
+        project = Project(with_profile=False)
+        self.addCleanup(project.remove)
+        shutil.rmtree(project.home)
+        with self.assertRaises(profile.Refusal) as raised: project.load()
+        self.assertIn('no home %s: run install.sh --project PROJECT' % project.home, str(raised.exception))
+
 
 class HelperBaseTest(unittest.TestCase):
     """The base itself, on which the helpers' specs rely: an exported FACTORY_HOME is unset for the test and restored

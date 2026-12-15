@@ -44,6 +44,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import factory_project  # noqa: E402
 import profile  # noqa: E402
 
 OVERRIDE = "FACTORY_SETUP"
@@ -146,14 +147,12 @@ def hook_fault(folder, hook):
 
 def detect(start):
     try:
-        common = profile.common_dir(start)
-    except profile.Refusal:
-        return Found("not a repository", "factory software project NAME   (makes a new project)")
-    top = answer(start, "rev-parse", "--show-toplevel")
-    if not top:
+        common, top, root = factory_project.locate(start)
+    except factory_project.NoWorktree:
         return Found("not a repository", "run it from a worktree of the project (not the bare root or the .git folder)",
                      "inside a repository but in no worktree")
-    root = profile.project_root(common)[0]
+    except profile.Refusal:
+        return Found("not a repository", "factory software project NAME   (makes a new project)")
     where = dict(top=top, common=common, root=root)
     toml = os.path.join(top, "factory.toml")
     if not os.path.lexists(toml):
