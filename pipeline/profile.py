@@ -206,6 +206,7 @@ SCHEMA = {
                'repair_env': VARIABLE_NAME, 'repair_note': REL,
                'commit_policy': Opt(REL_OR_EMPTY, ''), 'branch_pattern': Opt(REGEX, ''),
                'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, ''),
+               'label_kinds': Opt(STR, ''),
                'admission_bot_logins': Opt(List(LOGIN), ()), 'size_budget': Opt(SIZE, 0),
                'size_budget_kinds': Opt(KIND_SIZES, {}),
                'size_moved_tests': Opt(List(GLOB), ())},

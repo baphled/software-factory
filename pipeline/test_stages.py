@@ -16,6 +16,7 @@ with the scripts. The entry file is under 60 lines (test_layout.py holds it shor
 and links every page; it links no page that is missing. Nothing here reaches beyond the repository.
 """
 
+import glob
 import os
 import re
 import unittest
@@ -55,6 +56,15 @@ ALSO = {
     "05-attest": ("../signers/attest.py", "record_delivery.py", "review_threads.sh"),
     "07-release": ("release_cli.py", "release_gate.py", "release_cut.py", "../Makefile"),
 }
+WORKFLOW = os.path.join(ROOT, "workflow")
+DECIDE = os.path.join(WORKFLOW, "templates", "decide.md")
+# The closed list of command words a Check's backticked span may open with (plus a script name); a later packet adds one here.
+COMMAND_WORDS = ("make", "python3", "python", "git", "systemctl")
+SCRIPT_WORD = re.compile(r"^(?:pipeline/|\./)?[A-Za-z0-9_-]+\.(?:sh|py)$")
+FILE_SPAN = re.compile(r"^[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$")
+EXIT_FORM = re.compile(r"\b(?:Exit|exits) [0-9]+")
+SPAN = re.compile(r"`([^`\n]+)`")
+FORMS = "a backticked command, an exit code, or a backticked file with 'first line' or a second backticked literal"
 PROJECT_OWN = "scripts/"  # the delivering project's own scripts, which a pipeline script names by literal
 
 
@@ -118,6 +128,39 @@ def section(text, heading):
     start = text.index(heading)
     end = text.find("\n## ", start + len(heading))
     return text[start:] if end < 0 else text[start:end]
+
+
+def check_section(text):
+    """The text from `## Check` to the next `## ` heading, or to the end of the file; None when there is none."""
+    match = re.search(r"^## Check\s*$", text, re.M)
+    if not match:
+        return None
+    end = text.find("\n## ", match.end())
+    return text[match.end():] if end < 0 else text[match.end():end]
+
+
+def is_checkable(check):
+    """True when a Check holds a command span, an exit code, or a file span with 'first line' or a second span."""
+    spans = SPAN.findall(check)
+    for span in spans:
+        words = span.split()
+        if words and (words[0] in COMMAND_WORDS or SCRIPT_WORD.match(words[0])):
+            return True
+    if EXIT_FORM.search(check):
+        return True
+    files = [span for span in spans if FILE_SPAN.match(span)]
+    return bool(files) and ("first line" in check.lower() or len(spans) >= 2)
+
+
+def check_problem(name, text):
+    """None when the page's Check is checkable, else a message naming the page, the three forms and the command words."""
+    check = check_section(text)
+    if check is None:
+        return "%s has no ## Check section" % name
+    if is_checkable(check):
+        return None
+    return "%s: its ## Check names none of %s; command words: %s, or a script name ending .sh or .py" % (
+        name, FORMS, ", ".join(COMMAND_WORDS))
 
 
 class StagesTest(unittest.TestCase):
@@ -189,6 +232,46 @@ class StagesTest(unittest.TestCase):
         self.assertIn(ROUTE, entry)
         linked = set(re.findall(r"\]\(stages/([0-9]{2}-[a-z-]+)\.md\)", entry))
         self.assertEqual(linked, set(pages()), "the entry file links a missing page, or misses one")
+
+    def test_every_check_names_something_a_script_or_a_cold_agent_can_check(self):
+        paths = sorted(glob.glob(os.path.join(STAGES, "*.md")) + glob.glob(os.path.join(WORKFLOW, "stages", "*.md")))
+        self.assertTrue(paths)
+        problems = [check_problem(os.path.relpath(path, ROOT), read(path)) for path in paths]
+        self.assertEqual([problem for problem in problems if problem], [])
+
+    def test_a_check_with_none_of_the_three_forms_fails(self):
+        problem = check_problem("fixture.md", "## Check\nThe pull request merged. An example: `jobs/2026-12-08/`.\n")
+        self.assertIn("fixture.md", problem)
+        self.assertIn("exit code", problem)
+        self.assertIn("make", problem)
+
+    def test_a_span_opening_with_a_word_off_the_list_fails(self):
+        self.assertIsNotNone(check_problem("fixture.md", "## Check\nRun `cat landed.md` and read it.\n"))
+        self.assertIsNone(check_problem("fixture.md", "## Check\nRun `git status --porcelain`.\n"))
+
+    def test_a_whitespace_only_span_is_no_command_and_does_not_crash(self):
+        text = "## Check\nIt holds ` ` here.\n"
+        self.assertIn("fixture.md", check_problem("fixture.md", text))
+        self.assertIsNone(check_problem("fixture.md", text + "Exit 0.\n"))
+
+    def test_a_lone_file_span_fails_but_first_line_or_a_script_passes(self):
+        self.assertIsNotNone(check_problem("fixture.md", "## Check\nSee `landed.md`.\n"))
+        self.assertIsNone(check_problem("fixture.md", "## Check\nThe first line of `check.md` reads ok.\n"))
+        self.assertIsNone(check_problem("fixture.md", "## Check\nRun `pipeline/ship.sh`.\n"))
+
+    def test_a_pass_only_in_process_does_not_count(self):
+        text = "## Process\nIt exits 0 and `make check` passes.\n\n## Check\nIt looks fine.\n"
+        self.assertIsNotNone(check_problem("fixture.md", text))
+
+    def test_a_check_that_is_the_last_section_reads_to_the_end_of_the_file(self):
+        self.assertIsNone(check_problem("fixture.md", "## Process\nDo it.\n\n## Check\nLine one.\n\nExit 0 at the end.\n"))
+
+    def test_a_page_with_no_check_fails_naming_it(self):
+        self.assertIn("fixture.md", check_problem("fixture.md", "## Process\nExit 0.\n"))
+
+    def test_the_decide_template_asks_for_one_of_the_three_forms(self):
+        self.assertIn("How it is checked: a backticked command, an exit code, or a backticked file with its first line "
+                      "or a literal it must hold", read(DECIDE))
 
 
 if __name__ == "__main__":

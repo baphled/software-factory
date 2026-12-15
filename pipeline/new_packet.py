@@ -14,7 +14,8 @@ statement. The bytes are checked through records.load_packet with the plan ids t
 the policy the profile's admission.policy names, read from the worktree) and written to
 `<attempts>/SLUG/packet.json`, mode 0600, whole or not at all (a temporary sibling linked into place): the SLUG
 folder is made when absent and must be a real folder directly inside the attempts folder (a symlink is refused), and
-an existing record is refused with its bytes kept. One stdout line: `packet <id> packet_sha256=<hex> plan_sha256=<hex>`. SLUG and
+an existing record is refused with its bytes kept. With `checks.label_kinds` set the slug and the plan must carry plain labels (pipeline/checks/plan_labels.py): the first
+fault refuses, nothing written; empty, no check. One stdout line: `packet <id> packet_sha256=<hex> plan_sha256=<hex>`. SLUG and
 PLAN_FILE carry no `/`, no `..` and no leading `-`. Exit 0 written, 1 refused, 2 usage, 4 no profile. Stdlib only.
 """
 import hashlib
@@ -58,6 +59,23 @@ def _validator(folder, name):
     except (OSError, SyntaxError, ValueError, AttributeError) as error:
         raise Refused("%s does not load: %s" % (name, error)) from None
     return module
+
+
+def _labels(kinds_text, slug, text, plan_name):
+    """With `checks.label_kinds` set: the first fault of the slug, then of the plan, is a Refused (REQ-LBL-03). The
+    check module is imported by path, so it is the one the gate runs."""
+    if not kinds_text.strip():
+        return
+    spec = importlib.util.spec_from_file_location("plan_labels", os.path.join(HERE, "checks", "plan_labels.py"))
+    try:
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        kinds = module.parse_kinds(kinds_text)
+    except (OSError, SyntaxError, ValueError) as error:
+        raise Refused("checks.label_kinds cannot be used: %s" % error) from None
+    for what, faults in (("the slug", module.check_name(slug, kinds)), (plan_name, module.check_plan(text, kinds))):
+        if faults:
+            raise Refused("plain labels: %s: line %d: %s" % (what, faults[0][0], faults[0][1]))
 
 
 def _delivered(attempts, packet_file, delivery_file, wanted):
@@ -129,6 +147,7 @@ def make(loaded, worktree, slug, heading, plan_name, session):
         validator.check(text)
     except (UnicodeDecodeError, ValueError) as error:
         raise Refused("the installed validator refuses %s: %s" % (plan_name, error)) from None
+    _labels(values["checks"]["label_kinds"], slug, text, plan_name)
     found = {name: (title, block) for name, title, block in validator.packets(text)}
     if heading not in found:
         raise Refused("packet %s is not a packet of %s" % (heading, plan_name))

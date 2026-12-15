@@ -44,6 +44,12 @@ PLAN_TEXT = standard_plan("PLAN-SF-001", "r1", [("WM1", "First packet", "none", 
 ```
 """)])
 
+KINDS = "fix feature docs"
+LABELLED = PLAN_TEXT.replace("A fixture plan", "feature-fixture-plan: A fixture plan").replace(
+    "| REQ-XX-01 | A behaviour |", "| REQ-XX-01 | feature-fixture-row: A behaviour |").replace(
+    "\u2014 First packet", "\u2014 fix-first-packet: First packet").replace(
+    "\u2014 Second packet", "\u2014 docs-second-packet: Second packet")
+
 
 def blank_text():
     with open(BLANK, encoding="utf-8") as handle:
@@ -72,7 +78,7 @@ class Project:
     """A scratch checkout whose committed profile names this repository's admission-policy.json (the packet type
     and the WM4 ref prefix set), home beside it; the installer and the tool run as commands on it."""
 
-    def __init__(self):
+    def __init__(self, kinds=""):
         self.tmp = tempfile.mkdtemp(prefix="new-packet.")
         self.worktree = os.path.join(self.tmp, "project")
         self.home = os.path.join(self.worktree, ".factory")
@@ -86,6 +92,7 @@ class Project:
                        "local:/evidence")
         text = set_key(set_key(text, "admission", "policy", "admission-policy.json"),
                        "records", "packet_type", PACKET_TYPE)
+        text = set_key(text, "checks", "label_kinds", kinds)
         self.put("factory.toml", text)
         self.git("init", "-q", "-b", "trunk")
         self.git("add", "-A")
@@ -283,6 +290,66 @@ class Packet(unittest.TestCase):
         run = self.project.run("att-i", "WM1", plan="bad.md")
         self.assertEqual(run.returncode, 1)
         self.assertFalse(os.path.exists(self.project.record_path("att-i")))
+
+
+class PlainLabels(unittest.TestCase):
+    """With `checks.label_kinds` set, a coded plan or slug is refused before anything is written; with it empty the
+    tool behaves as before (the specs above run with it empty)."""
+
+    def project(self, plan_text, kinds=KINDS):
+        project = Project(kinds)
+        self.addCleanup(project.remove)
+        plan = os.path.join(project.tmp, "plan.md")
+        with open(plan, "w", encoding="utf-8") as handle:
+            handle.write(plan_text)
+        run = project.install(plan)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        return project
+
+    def nothing_written(self, project, slug):
+        self.assertFalse(os.path.exists(project.record_path(slug)))
+
+    def test_a_labelled_plan_and_slug_are_written(self):
+        project = self.project(LABELLED)
+        run = project.run("feature-demo-slug", "WM1")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertTrue(os.path.exists(project.record_path("feature-demo-slug")))
+
+    def test_a_dated_slug_is_written(self):
+        project = self.project(LABELLED)
+        self.assertEqual(project.run("2026-12-15-feature-demo-slug", "WM1").returncode, 0)
+
+    def test_a_coded_plan_is_refused_and_nothing_is_written(self):
+        project = self.project(PLAN_TEXT)
+        run = project.run("feature-demo-slug", "WM1")
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("line ", run.stderr)
+        self.assertEqual(len(run.stderr.splitlines()), 1)
+        self.nothing_written(project, "feature-demo-slug")
+
+    def test_a_coded_slug_is_refused_and_nothing_is_written(self):
+        project = self.project(LABELLED)
+        run = project.run("att-j", "WM1")
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("att-j", run.stderr)
+        self.nothing_written(project, "att-j")
+
+    def test_the_name_is_checked_before_the_plan(self):
+        project = self.project(PLAN_TEXT)
+        run = project.run("att-j", "WM1")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("att-j", run.stderr)
+        self.assertEqual(len(run.stderr.splitlines()), 1)
+
+    def test_the_key_empty_leaves_a_coded_plan_and_slug_alone(self):
+        project = self.project(PLAN_TEXT, kinds="")
+        self.assertEqual(project.run("att-k", "WM1").returncode, 0)
+
+    def test_malformed_kinds_refuse_and_write_nothing(self):
+        project = self.project(LABELLED, kinds="fix|.*")
+        run = project.run("feature-demo-slug", "WM1")
+        self.assertEqual(run.returncode, 1)
+        self.nothing_written(project, "feature-demo-slug")
 
 
 if __name__ == "__main__":

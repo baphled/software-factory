@@ -1,0 +1,196 @@
+"""factory.sh (`factory software VERB`): the one entry that loads the factory into a session. Each verb on a scratch
+HOME and a stub plan folder (FACTORY_PLAN_HOME), so nothing reads the real workspace. `resume` names the files to read
+and prints the job and delivery status; an unknown verb or no `software` word exits 2; `install` links the command, the
+`/factory` prompt and the skill under HOME, changes nothing on a second run and refuses a file that differs."""
+import os
+import subprocess
+import tempfile
+import unittest
+
+from test_support import HarnessTest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+SCRIPT = os.path.join(HERE, "factory.sh")
+PI = os.path.join(ROOT, "templates", "pi")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+class FactoryCliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = os.path.join(self.tmp.name, "home")
+        self.plan = os.path.join(self.tmp.name, "plan")
+        os.makedirs(os.path.join(self.plan, "_tools"))
+        os.makedirs(self.home)
+        with open(os.path.join(self.plan, "_tools", "status.py"), "w", encoding="utf-8") as handle:
+            handle.write("print('job-one\\t1 of 4 decided')\n")
+
+    def run_cli(self, *args, cwd=None, **extra):
+        return subprocess.run(["bash", SCRIPT, *args], capture_output=True, text=True, env=self.env(**extra),
+                              cwd=cwd or self.tmp.name)
+
+    def env(self, **extra):
+        return dict(os.environ, HOME=self.home, FACTORY_PLAN_HOME=self.plan, GIT_CEILING_DIRECTORIES=os.path.dirname(self.tmp.name),
+                    FACTORY_HOME=os.path.join(self.tmp.name, "none"), **extra)
+
+    def test_no_software_word_or_an_unknown_verb_exits_2_with_the_usage(self):
+        for args in ((), ("resume",), ("software", "bogus")):
+            run = self.run_cli(*args)
+            self.assertEqual(run.returncode, 2, args)
+            self.assertIn("factory software VERB", run.stderr)
+
+    def test_resume_is_the_default_and_names_the_files_and_the_job_status(self):
+        out = self.run_cli("software").stdout
+        for wanted in (os.path.join(ROOT, "AGENTS.md"), os.path.join(ROOT, "workflow", "CONTEXT.md"),
+                       os.path.join(self.plan, "AGENTS.md"), "job-one\t1 of 4 decided"):
+            self.assertIn(wanted, out)
+        self.assertEqual(self.run_cli("software", "resume").stdout, out)
+
+    def test_resume_without_a_profile_still_exits_0_and_says_so(self):
+        run = self.run_cli("software", "resume")
+        self.assertEqual((run.returncode, "no profile here" in run.stdout), (0, True))
+
+    def test_resume_prints_the_project_line_before_the_jobs(self):
+        out = self.run_cli("software", "resume").stdout
+        self.assertIn("== project ==\nproject: not a repository\n", out)
+        self.assertLess(out.index("== project =="), out.index("== jobs =="))
+
+    def test_resume_prints_the_delivery_and_worktree_headings(self):
+        out = self.run_cli("software", "resume").stdout
+        self.assertIn("== deliveries", out)
+        self.assertIn("== this worktree ==", out)
+
+    def test_resume_prints_no_secret(self):
+        run = self.run_cli("software", "resume", GH_TOKEN="ghp_dummy_secret_1", FACTORY_TOKEN="ftok_dummy_secret_2")
+        for value in ("ghp_dummy_secret_1", "ftok_dummy_secret_2"):
+            self.assertNotIn(value, run.stdout)
+            self.assertNotIn(value, run.stderr)
+
+    def test_a_failed_delivery_status_in_a_profile_worktree_is_not_called_no_profile(self):
+        repo = os.path.join(self.tmp.name, "repo")
+        os.makedirs(repo)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        with open(os.path.join(repo, "factory.toml"), "w", encoding="utf-8") as handle:
+            handle.write("not = [valid\n")
+        run = self.run_cli("software", "resume", cwd=repo)
+        self.assertEqual(run.returncode, 0)
+        self.assertIn("(delivery status failed)", run.stdout)
+        self.assertNotIn("no profile here", run.stdout)
+
+    def test_jobs_prints_the_plan_status_alone(self):
+        self.assertEqual(self.run_cli("software", "jobs").stdout, "job-one\t1 of 4 decided\n")
+
+    def test_status_and_project_pass_their_arguments_through(self):
+        status = self.run_cli("software", "status", "--bogus")
+        self.assertEqual((status.returncode, "usage: delivery_status.py" in status.stderr), (2, True))
+        project = self.run_cli("software", "project", "bad name", "--dry-run", "--root", self.tmp.name)
+        direct = subprocess.run(["bash", os.path.join(HERE, "new-project.sh"), "bad name", "--dry-run", "--root", self.tmp.name],
+                                capture_output=True, text=True, env=self.env(), cwd=self.tmp.name)
+        self.assertEqual((project.returncode, project.stdout, project.stderr),
+                         (direct.returncode, direct.stdout, direct.stderr))
+        self.assertNotEqual(project.returncode, 0)
+
+    def test_status_runs_delivery_status_for_the_current_directory(self):
+        run = self.run_cli("software", "status")
+        direct = subprocess.run(["python3", "-I", os.path.join(HERE, "delivery_status.py"), "--worktree", self.tmp.name],
+                                capture_output=True, text=True, env=self.env(), cwd=self.tmp.name)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (direct.returncode, direct.stdout, direct.stderr))
+
+    def test_project_passes_its_arguments_to_new_project(self):
+        run = self.run_cli("software", "project")
+        direct = subprocess.run(["bash", os.path.join(HERE, "new-project.sh")], capture_output=True, text=True,
+                                env=self.env(), cwd=self.tmp.name)
+        self.assertEqual((run.returncode, run.stderr), (direct.returncode, direct.stderr))
+
+    def test_check_runs_make_check_in_the_repo(self):
+        stub = os.path.join(self.tmp.name, "bin")
+        os.makedirs(stub)
+        with open(os.path.join(stub, "make"), "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\necho "stub-make $* in $(pwd)"\n')
+        os.chmod(os.path.join(stub, "make"), 0o755)
+        run = self.run_cli("software", "check", PATH=stub + os.pathsep + os.environ["PATH"])
+        self.assertEqual((run.returncode, run.stdout), (0, "stub-make check in %s\n" % ROOT))
+
+    def test_resume_says_job_status_is_unavailable_when_the_status_script_fails(self):
+        with open(os.path.join(self.plan, "_tools", "status.py"), "w", encoding="utf-8") as handle:
+            handle.write("raise SystemExit(1)\n")
+        run = self.run_cli("software", "resume")
+        self.assertEqual(run.returncode, 0)
+        self.assertIn("(job status unavailable)", run.stdout)
+
+    def test_resume_says_project_not_checked_and_exits_0_when_detect_fails(self):
+        pipeline = os.path.join(self.tmp.name, "repo", "pipeline")
+        os.makedirs(pipeline)
+        copy = os.path.join(pipeline, "factory.sh")
+        with open(copy, "w", encoding="utf-8") as handle:
+            handle.write(read(SCRIPT))
+        with open(os.path.join(pipeline, "factory_detect.py"), "w", encoding="utf-8") as handle:
+            handle.write("raise SystemExit(1)\n")
+        run = subprocess.run(["bash", copy, "software", "resume"], capture_output=True, text=True, env=self.env(),
+                             cwd=self.tmp.name)
+        self.assertEqual(run.returncode, 0)
+        self.assertIn("== project ==\nproject: not checked\n", run.stdout)
+
+    def test_delivery_passes_a_bad_slug_to_new_delivery_which_exits_2(self):
+        self.assertEqual(self.run_cli("software", "delivery", "-bad").returncode, 2)
+
+    def test_install_links_the_command_the_prompt_and_the_skill_and_a_second_run_changes_nothing(self):
+        links = {os.path.join(self.home, ".local", "bin", "factory"): SCRIPT,
+                 os.path.join(self.home, ".pi", "agent", "prompts", "factory.md"): os.path.join(PI, "factory.md"),
+                 os.path.join(self.home, ".pi", "agent", "skills", "software-factory", "SKILL.md"): os.path.join(PI, "SKILL.md")}
+        first = self.run_cli("software", "install")
+        self.assertEqual((first.returncode, first.stderr), (0, ""))
+        for dst, src in links.items():
+            self.assertEqual(os.path.realpath(dst), os.path.realpath(src), dst)
+        second = self.run_cli("software", "install")
+        self.assertEqual((second.returncode, second.stderr), (0, ""))
+        self.assertNotIn("linked", second.stdout)
+
+    def test_install_refuses_a_file_that_differs_and_force_replaces_it(self):
+        dst = os.path.join(self.home, ".pi", "agent", "prompts", "factory.md")
+        os.makedirs(os.path.dirname(dst))
+        with open(dst, "w", encoding="utf-8") as handle:
+            handle.write("mine\n")
+        run = self.run_cli("software", "install")
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(read(dst), "mine\n")
+        self.assertEqual(self.run_cli("software", "install", "--force").returncode, 0)
+        self.assertEqual(os.path.realpath(dst), os.path.realpath(os.path.join(PI, "factory.md")))
+
+    def test_force_on_a_directory_at_the_destination_exits_1(self):
+        dst = os.path.join(self.home, ".pi", "agent", "prompts", "factory.md")
+        os.makedirs(dst)
+        run = self.run_cli("software", "install", "--force")
+        self.assertEqual(run.returncode, 1)
+        self.assertTrue(os.path.isdir(dst))
+
+
+class DeliveryFromTheWorktreeTest(HarnessTest):
+    def test_delivery_with_only_a_slug_uses_the_profile_of_the_current_worktree(self):
+        run = subprocess.run(["bash", SCRIPT, "software", "delivery", "fresh"], capture_output=True, text=True,
+                             env=self.h.env(), cwd=self.h.wt)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        for name in ("body.md", "task.txt", "findings.json", "msg.txt"):
+            self.assertTrue(os.path.isfile(os.path.join(self.h.pipeline, "fresh-" + name)), name)
+
+
+class TemplatesTest(unittest.TestCase):
+    def test_the_slash_command_defaults_to_resume_and_runs_the_command(self):
+        text = read(os.path.join(PI, "factory.md"))
+        self.assertTrue(text.startswith("---\ndescription:"))
+        self.assertIn("factory software ${1:-resume}", text)
+
+    def test_the_skill_is_named_for_the_folder_it_is_linked_into(self):
+        text = read(os.path.join(PI, "SKILL.md"))
+        self.assertTrue(text.startswith("---\nname: software-factory\ndescription:"))
+        self.assertIn("factory software resume", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -67,6 +67,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `checks.commit_policy` | optional | a commitlint-style JSON file in the repository, empty for none; bound as `$FACTORY_CHECKS_COMMIT_POLICY` | `gates.py` (the gate runs `pipeline/checks/subject.py`) |
 | `checks.branch_pattern` | optional | a Python regex the whole branch name must match, empty for none; `$FACTORY_CHECKS_BRANCH_PATTERN` | `gates.py` (the gate runs `pipeline/checks/branch.py`) |
 | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` | optional | a `KEY=VALUE` budgets file; the keys' common prefix (`PREFIX_LINES`, `PREFIX_FILES`, each with a `_<TYPE>` override); `type=branchprefix` words | `gates.py` (the gate runs `pipeline/checks/budget.py` and `pipeline/checks/size.py`) |
+| `checks.label_kinds` | optional | the kind words (lower-case, space separated) a plan, packet, job or branch name starts with, empty for none; `$FACTORY_CHECKS_LABEL_KINDS` | `gates.py` (the gate runs `pipeline/checks/plan_labels.py`), `new_packet.py` |
 | `checks.real_failure`, `checks.infrastructure` | required | two regexes (`grep -aP`) | `wait-merge.sh` |
 | `checks.admission_bot_logins` | optional | GitHub logins (a `[bot]` suffix allowed) whose status counts as the publisher's; left out means none, set and empty is refused; never derived (the CI token cannot look an App up) | `admission_onboard.py` (`--check`, `--live`: the bot whose shadow status is awaited) |
 | `checks.size_budget`, `checks.size_budget_kinds`, `checks.size_moved_tests` | optional | the most added lines a pull request may change (deleted lines are free), 0 for no budget; a table of branch prefix (a slug) to its own limit, 1 to 999999, used when `--branch` and `--title` are given and both hold that prefix (empty: the flat budget); path patterns (`fnmatch`, `*` crosses `/`) of moved test files, which the budget does not count | `pipeline/checks/size_budget.py` |
@@ -167,6 +168,7 @@ so a change under review cannot loosen the rules that judge it. Each check's hea
 | `pipeline/checks/subject.py` | a commit subject (`--message-file` for a commit-msg hook, `--header` per commit): type, scope, case, lengths; Merge and Revert headers pass | `checks.commit_policy` |
 | `pipeline/checks/branch.py` | the whole branch name (`--branch NAME` or `--current`) against one regex | `checks.branch_pattern` |
 | `pipeline/checks/budget.py` | selects the line or path budget (`--files`) for the title's change kind, the branch prefix agreeing | `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` |
+| `pipeline/checks/plan_labels.py` | a plan (`--plan`), a job or attempt name (`--name`) or a branch (`--branch`, `--current`) carries a kind word and a plain description, never a bare code | `checks.label_kinds` |
 | `pipeline/checks/pr_body.py` | a pull request body (`--file`): every `## ` heading of `--template` (default What, Why, How it is checked, Not in this change) in order, each with text outside HTML comments; `open-pr.sh` runs it before opening a PR | none (this repository's `.github/pull_request_template.md` is the template) |
 | `pipeline/checks/size.py` | measures `--base`..`--head` (or `--live`, the working tree) against `--max-lines` and `--max-files` | the two numbers `pipeline/checks/budget.py` prints |
 | `pipeline/checks/size_budget.py` | adds the added lines of `--base`..`--head` (deleted lines are free; a rename counts as its additions) and compares them with the profile's own budget, read from the base commit; a path matching `checks.size_moved_tests` is not counted, a new test is; no budget, a binary file or a base that is no ancestor is exit 1; run as a `ci` gate: `python3 -I $FACTORY_PIPELINE/checks/size_budget.py --base $FACTORY_BASE_SHA --head HEAD [--branch NAME --title TITLE]`; the per-kind limit of `checks.size_budget_kinds` applies only when branch and title agree on the key | `checks.size_budget`, `checks.size_budget_kinds`, `checks.size_moved_tests` |
@@ -293,6 +295,39 @@ worktree). Without `--origin` the project keeps `next` in its entry files and th
 to run once a remote exists.
 `new-project.sh --check DIR` is the conformance report of an existing project: it lists each gap, one line each, exit 1 when
 there is one, and edits nothing (the venv rules are the only ones so far, above).
+
+### Setting up an existing project
+
+A repository that already exists and has no `factory.toml` is set up in four steps, each one command and each its own
+review. `factory software detect` (also the first part of `resume`) names the state, read-only and offline, and prints
+`ask: yes` unless `FACTORY_SETUP=owner-session` is set; only that exact value skips the question, so an agent asks once
+per session before it writes anything.
+
+| `project:` state | What holds | Next |
+|---|---|---|
+| `not a repository` | the folder is in no repository, or in a bare root or `.git` folder (no worktree) | `factory software project NAME` (makes a new project), or run it from a worktree of the project |
+| `no factory.toml` | the worktree has none | `factory software init --defaults FILE` |
+| `profile not at the reviewed ref` | the file is not yet in the remote copy of the integration branch | merge it through the project's own pull request, fetch, run `init` again |
+| `runtime home missing` | the home fails the loader's home checks (its interpreter is never run), has no `source.toml`, or its ref is not in the repository | `install.sh --project DIR --profile-ref REF` from the live checkout |
+| `venv gap` | the home's venv is missing, stale or cannot import a declared module | the same `install.sh` command |
+| `hooks missing` | a commit-msg, pre-commit or pre-push stub is not a regular file the user can execute in `core.hooksPath` (read as git reads a path, so `~/hooks` works; else `.git/hooks`); `why:` says which and how | `install_hooks.py WORKTREE --tip REF` |
+| `ready` | all of the above | `factory software resume` |
+
+`detect` exits 0 for every state, whatever the input: a FIFO, a folder or a link at `factory.toml`, a profile too
+deeply nested to parse, or a folder or non-program at `venv/bin/python` each give a state, never a traceback or a hang.
+
+`init` writes `factory.toml`, uncommitted, from `--defaults FILE`: a reviewed profile of another project that passes
+`profile.py check --file`; it reads `--defaults` only at `no factory.toml`. At `profile not at the reviewed ref` it
+refuses and exits 1; from `runtime home missing` onward it prints what remains and exits 0. It fills only `name`,
+`repository.slug` and the two branches from git, copies every other value as it is and prints them under "defaults,
+nothing guessed". The slug comes only from an `origin` URL whose path is exactly `OWNER/NAME` (an optional `.git`):
+`git@host:`, `ssh://[user@]host[:port]/` or `http(s)://[user@]host[:port]/`; a subgroup, `file://` or a local path is
+refused in one line that does not print the URL. Before it writes, the parsed new profile must equal FILE's in every
+leaf but those four, else it is refused. The file keeps FILE's line endings, has mode `0666` less the umask, is
+written beside its place, linked in (never replacing a file or a link) and then the temporary name is unlinked; a
+failure leaves neither file. In a bare root or `.git` folder it says it is in no worktree. It never commits, fetches
+or runs the installers; without `--defaults`, with no `origin`, or with a bad file it writes nothing and exits 1.
+Tests: `pipeline/test_factory_detect.py`, `pipeline/test_factory_init.py`.
 
 ### The evidence tree
 

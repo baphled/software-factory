@@ -27,6 +27,27 @@ who writes a plan is the project's own work model, set by its commands below and
 - **Values:** no bare `TBD`, `TODO`, `N/A`, `unknown` or `none` (`Dependencies` may be `none`); every requirement is
   named by a packet; `Dependencies` names earlier packets and holds the block's `depends_on`.
 
+### Plain labels
+Every plan, packet, requirement, job and branch is named with a kind word and a plain description, so a human
+reads what it is without a lookup. A bare code (`E1`, `REQ-X-01`, `PLAN-SF-008`) is never the only name.
+- **Kind words:** the project's `checks.label_kinds`, read from the profile and never written into a script. This
+  repository's are fix, feature, research, docs, refactor, chore and test.
+- **Grammar:** a label is `<kind>-<word>-<word>...`: the kind, then two or more lower-case words of letters and
+  digits joined by `-`, at least two of them letters only. A title or packet heading is `<label>` or
+  `<label>: <text>`; a requirement row's second cell starts `<label>: `; a job or attempt name is a label with an
+  optional `YYYY-MM-DD-` before it; a branch is `<kind>/<description>`.
+- **Forced codes:** the plan id, the packet id and the requirement id come from the project's policy and stay. The
+  label goes beside the code in its title, heading or row, and on the line of the code's first mention in the plan.
+  `Kind`, `Requirements` and `Dependencies` keep bare ids; the kind word lives in the title.
+- **Good:** `### E1 — fix-factory-polish-findings: the open findings`;
+  `| REQ-LBL-02 | feature-plain-labels-check: ... |`; `2026-12-15-feature-plain-labels-check`;
+  `feat/plain-labels-check`.
+- **Refused:** `### E1 — Close the open findings` (no kind); `fix-polish` (one word); `F1`; `factory-polish` (no kind
+  word); `feat/polish`.
+- **Check:** `pipeline/checks/plan_labels.py --kinds WORDS` with `--plan FILE`, `--name NAME`, `--branch NAME` or
+  `--current`. It exits 0, 1 with one `line N: ...` per fault, or 2 when it cannot run. `new_packet.py` runs the
+  plan and slug checks when `checks.label_kinds` is set. A project turns the gate on with that key.
+
 ### This repository
 
 This tool approves its own plan's work items the same way. A job's `decide.md` names one packet;
@@ -38,6 +59,10 @@ plan's digests; the plan-review turn
 reads the plan and the packet, and saves the reviewer's session id as `W/SLUG-plan-review.session`; then
 `pipeline/approve.sh WORKTREE SLUG FINDINGS` signs the receipt beside the packet. The prompt file carries the two
 digests `pipeline/new_packet.py` printed, which the reviewer's transcript must hold as literal terms.
+
+A packet's `author_session` must be a persisted Pi session. Run `new_packet.py` in a turn of
+`pipeline/pi-review.sh --turn` whose prompt runs only that command, never in a delegated subagent: a subagent's session
+is not persisted and cannot be corroborated. That session is never the plan reviewer's.
 
 ## Inputs
 - Arguments: the packet record's path (it sits directly in an attempt folder under the evidence tree); the reviewer's

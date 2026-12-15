@@ -21,6 +21,10 @@ Command: `pipeline/attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY 
   `FACTORY_PATHS_{LINKS,WORK}`; `signers/attest.py` and `record_delivery.py` read `[records]` again.
 - Environment: `PI_SESSION_ID`, the implementer's session (unset: the script stops; the reviewer's own: refused).
 
+`attest.sh` holds the merge wait of stage 06 (about 22 minutes) and can outlast an agent tool's time limit (a 600 s
+limit killed one mid-wait). Run it detached, its output in a file under the work folder, and read that file; or run it
+under a timeout longer than stage 06's wait. A run killed mid-wait is resumed as stage 06 says.
+
 Do NOT load: the runtime home `.factory` (keys, config, state: never read or listed), the signer's body.
 
 ## Process
