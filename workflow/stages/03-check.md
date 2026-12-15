@@ -15,6 +15,8 @@ Do NOT load: other jobs.
    the line it guards in a scratch copy and show the test fails.
 3. Create `check.md` in the job folder. Its first line is `pass`, or `fail: <why>`. Then one line per point with its
    evidence.
+4. On `fail`, only record it in `check.md`. The fix is the smallest edit to the stage page or gate, plus the check
+   that would have caught it, made in a job whose own `decide.md` `Fixes:` line names that page or gate.
 
 ## Outputs
 - `jobs/<date>-<name>/check.md`
