@@ -1,5 +1,18 @@
 # Software Factory Changelog
 
+## [1.31.0](https://github.com/baphled/software-factory/compare/v1.30.0...v1.31.0) (2026-12-15)
+
+### Features
+
+* **factory:** add `factory software detect` and `init` ([#143](https://github.com/baphled/software-factory/issues/143)) ([64bc98b](https://github.com/baphled/software-factory/commit/64bc98b2ddee0b388d708e5fa2fd4b5b43b2f541))
+* **factory:** add `factory software VERB` and the /factory slash command ([#142](https://github.com/baphled/software-factory/issues/142)) ([6ee8214](https://github.com/baphled/software-factory/commit/6ee8214ffd610f3b6536128031308fc54ae9f9f0))
+* **factory:** add the plain-labels rule, its check and its profile key ([#147](https://github.com/baphled/software-factory/issues/147)) ([b889b5e](https://github.com/baphled/software-factory/commit/b889b5ed1cdc5f068e69c9a7028df86a5fbcdd9b))
+* **stages:** hold every stage Check to a checkable form ([#144](https://github.com/baphled/software-factory/issues/144)) ([1dbbc83](https://github.com/baphled/software-factory/commit/1dbbc8356722d7519243c29664ecf3c2fcd2bfc8))
+
+### Bug Fixes
+
+* **factory:** close the detect and init findings; squash merge ([#145](https://github.com/baphled/software-factory/issues/145)) ([d13314d](https://github.com/baphled/software-factory/commit/d13314d0d6e2cfb03b16d52ea52da6629035e99a))
+
 ## [1.30.0](https://github.com/baphled/software-factory/compare/v1.29.0...v1.30.0) (2026-12-14)
 
 ### Features
