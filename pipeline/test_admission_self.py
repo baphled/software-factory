@@ -87,6 +87,10 @@ class OwnAdmissionTest(unittest.TestCase):
             reader = LocalDropbox(root, tuple(evidence['read_roots']), re.compile(evidence['ref_pattern']))
             self.assertEqual(reader.record(reference), {'a': 1})
 
+    def test_the_profile_merges_by_squash_pinned_to_the_reviewed_head(self):
+        self.assertEqual(list(load()[0]['commands']['merge']['argv']),
+                         ['gh', 'pr', 'merge', '$FACTORY_PR', '--squash', '--match-head-commit', '$FACTORY_HEAD_SHA'])
+
     def test_the_profile_names_the_bot_whose_statuses_count_and_the_factory_s_publisher_unit(self):
         import publisher_install
         values = load()[0]

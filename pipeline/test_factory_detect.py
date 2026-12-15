@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 EXAMPLE = os.path.join(HERE, "testdata", "example-profile.toml")
 DETECT = os.path.join(HERE, "factory_detect.py")
+HOOKS = ("commit-msg", "pre-commit", "pre-push")  # written out, so dropping one from the script cannot shrink the spec
 LOCAL_GIT = ("rev-parse", "config", "ls-tree", "cat-file", "show-ref", "symbolic-ref", "remote", "worktree", "ls-files", "check-ignore")
 
 
@@ -79,7 +80,7 @@ class Scratch:
 
     def run(self, script, *args, cwd=None, **extra):
         return subprocess.run([sys.executable, "-I", script, *args], cwd=cwd or self.work, env=self.env(**extra),
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, timeout=60)
 
     def detect(self, **extra):
         return self.run(DETECT, **extra)
@@ -146,6 +147,7 @@ class DetectTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0)
         self.assertEqual(run.stdout.splitlines()[0], "project: not a repository")
         self.assertIn("next: factory software project NAME", run.stdout)
+        self.assertNotIn("question:", run.stdout)
 
     def test_a_bare_root_or_the_git_folder_is_not_a_worktree_and_gets_no_question(self):
         for folder in (self.s.origin, os.path.join(self.s.work, ".git")):
@@ -169,13 +171,36 @@ class DetectTest(unittest.TestCase):
         with open(target, "w", encoding="utf-8") as handle:
             handle.write("not = [valid\n")
         self.assertEqual(self.s.state(), "profile not at the reviewed ref")
-        os.unlink(target)
+
+    def test_a_symlink_at_factory_toml_is_not_followed_even_when_its_target_is_valid_at_the_ref(self):
+        self.s.merge_profile()
+        target = os.path.join(self.s.work, "factory.toml")
         elsewhere = os.path.join(self.s.tmp, "elsewhere.toml")
-        with open(elsewhere, "w", encoding="utf-8") as handle:
-            handle.write(profile_text())
+        shutil.copy(target, elsewhere)
+        os.unlink(target)
         os.symlink(elsewhere, target)
+        self.assertEqual(self.s.state(), "profile not at the reviewed ref")
+
+    def test_a_fifo_a_folder_or_a_too_deeply_nested_profile_is_not_at_the_reviewed_ref_and_exits_0(self):
+        target = os.path.join(self.s.work, "factory.toml")
+        os.mkfifo(target)
+        run = self.s.detect()  # a FIFO would block the open for ever; run() stops it after 60 s
+        self.assertEqual((run.returncode, run.stdout.splitlines()[0], "Traceback" in run.stderr),
+                         (0, "project: profile not at the reviewed ref", False))
+        os.unlink(target)
+        os.mkdir(target)
+        self.assertEqual(self.s.state(), "profile not at the reviewed ref")
+        os.rmdir(target)
+        deep = "deep = " + "[" * 5000 + "]" * 5000 + "\n"
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(profile_text(deep))
         run = self.s.detect()
-        self.assertEqual(run.stdout.splitlines()[0], "project: profile not at the reviewed ref")
+        self.assertEqual((run.returncode, run.stdout.splitlines()[0], "Traceback" in run.stderr),
+                         (0, "project: profile not at the reviewed ref", False))
+        self.s.merge_profile(profile_text(deep))  # the same at the reviewed ref
+        run = self.s.detect()
+        self.assertEqual((run.returncode, run.stdout.splitlines()[0], "Traceback" in run.stderr),
+                         (0, "project: profile not at the reviewed ref", False))
 
     def test_a_profile_at_the_reviewed_ref_with_no_home_is_runtime_home_missing(self):
         self.s.merge_profile()
@@ -208,6 +233,22 @@ class DetectTest(unittest.TestCase):
         out = self.s.detect().stdout
         self.assertEqual(out.splitlines()[0], "project: venv gap")
         self.assertIn("venv: %s is missing" % os.path.join(self.s.work, ".factory", "venv"), out)
+
+    def test_a_folder_or_a_non_program_at_venv_bin_python_is_a_venv_gap_with_no_traceback(self):
+        self.s.merge_profile(profile_text('\n[python]\nimports = ["no_such_module_zz"]\n'))
+        home = self.s.make_home()
+        python = os.path.join(home, "venv", "bin", "python")
+        os.makedirs(python)  # a folder is searchable, so `os.access(X_OK)` alone says it can run
+        run = self.s.detect()
+        self.assertEqual((run.returncode, run.stdout.splitlines()[0], "Traceback" in run.stderr), (0, "project: venv gap", False))
+        self.assertIn("is missing", run.stdout)
+        os.rmdir(python)
+        with open(python, "w", encoding="utf-8") as handle:
+            handle.write("#!/no/such/interpreter\n")
+        os.chmod(python, 0o755)
+        run = self.s.detect()
+        self.assertEqual((run.returncode, run.stdout.splitlines()[0], "Traceback" in run.stderr), (0, "project: venv gap", False))
+        self.assertIn("cannot run", run.stdout)
 
     def test_a_venv_that_cannot_import_a_declared_module_or_holds_a_stale_record_is_a_venv_gap(self):
         self.s.merge_profile(profile_text('\n[python]\nimports = ["no_such_module_zz"]\nrequirements = "req.txt"\n'),
@@ -252,8 +293,42 @@ class DetectTest(unittest.TestCase):
         self.assertEqual(self.s.state(), "hooks missing")  # .git/hooks is still empty
         self.s.git("config", "core.hooksPath", folder)
         self.assertEqual(self.s.state(), "ready")
-        os.unlink(os.path.join(folder, "pre-push"))
-        self.assertEqual(self.s.state(), "hooks missing")
+
+    def test_a_core_hooks_path_with_a_tilde_is_read_as_git_reads_it(self):
+        self.s.merge_profile()
+        self.s.make_venv(self.s.make_home())
+        self.s.make_hooks(os.path.join(self.s.home, "hooks"))
+        self.s.git("config", "core.hooksPath", "~/hooks")
+        self.assertEqual(self.s.state(), "ready")
+
+    def test_each_missing_hook_is_hooks_missing_and_named(self):
+        self.s.ready()
+        folder = os.path.join(self.s.work, ".git", "hooks")
+        for hook in HOOKS:
+            path = os.path.join(folder, hook)
+            os.rename(path, path + ".off")
+            out = self.s.detect().stdout
+            self.assertEqual(out.splitlines()[0], "project: hooks missing", hook)
+            self.assertIn("%s: not a file in %s" % (hook, folder), out)
+            os.rename(path + ".off", path)
+        self.assertEqual(self.s.state(), "ready")
+
+    def test_a_hook_that_is_not_executable_or_not_a_file_is_hooks_missing_because_git_ignores_it(self):
+        self.s.ready()
+        folder = os.path.join(self.s.work, ".git", "hooks")
+        for hook in HOOKS:
+            path = os.path.join(folder, hook)
+            os.chmod(path, 0o644)
+            out = self.s.detect().stdout
+            self.assertEqual(out.splitlines()[0], "project: hooks missing", hook)
+            self.assertIn("%s: not executable in %s" % (hook, folder), out)
+            os.chmod(path, 0o755)
+            os.rename(path, path + ".off")
+            os.mkdir(path)
+            self.assertEqual(self.s.state(), "hooks missing", hook)
+            os.rmdir(path)
+            os.rename(path + ".off", path)
+        self.assertEqual(self.s.state(), "ready")
 
     def test_everything_in_place_is_ready(self):
         self.s.ready()
@@ -285,6 +360,14 @@ class DetectTest(unittest.TestCase):
     def test_the_question_is_asked_for_a_state_that_needs_setting_up_unless_overridden(self):
         out = self.s.detect().stdout
         self.assertIn("question: Set the factory up in this project? it writes factory.toml, uncommitted", out)
+        self.assertNotIn("question:", self.s.detect(FACTORY_SETUP="owner-session").stdout)
+
+    def test_the_other_states_ask_a_question_that_says_nothing_is_written(self):
+        self.s.merge_profile()
+        out = self.s.detect().stdout
+        self.assertEqual(out.splitlines()[0], "project: runtime home missing")
+        self.assertIn("question: Set the factory up in this project? nothing is written; the commands that remain are "
+                      "printed\n", out + "\n")
         self.assertNotIn("question:", self.s.detect(FACTORY_SETUP="owner-session").stdout)
 
     def test_two_runs_print_the_same_and_nothing_is_written(self):

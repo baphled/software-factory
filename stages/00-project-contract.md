@@ -303,20 +303,29 @@ per session before it writes anything.
 
 | `project:` state | What holds | Next |
 |---|---|---|
-| `not a repository` | the folder is in no repository, or in a bare root or `.git` folder (no worktree) | `factory software project NAME` (makes a new project) |
+| `not a repository` | the folder is in no repository, or in a bare root or `.git` folder (no worktree) | `factory software project NAME` (makes a new project), or run it from a worktree of the project |
 | `no factory.toml` | the worktree has none | `factory software init --defaults FILE` |
 | `profile not at the reviewed ref` | the file is not yet in the remote copy of the integration branch | merge it through the project's own pull request, fetch, run `init` again |
 | `runtime home missing` | the home fails the loader's home checks (its interpreter is never run), has no `source.toml`, or its ref is not in the repository | `install.sh --project DIR --profile-ref REF` from the live checkout |
 | `venv gap` | the home's venv is missing, stale or cannot import a declared module | the same `install.sh` command |
-| `hooks missing` | a commit-msg, pre-commit or pre-push stub is absent from `core.hooksPath` (else `.git/hooks`) | `install_hooks.py WORKTREE --tip REF` |
+| `hooks missing` | a commit-msg, pre-commit or pre-push stub is not a regular file the user can execute in `core.hooksPath` (read as git reads a path, so `~/hooks` works; else `.git/hooks`); `why:` says which and how | `install_hooks.py WORKTREE --tip REF` |
 | `ready` | all of the above | `factory software resume` |
 
+`detect` exits 0 for every state, whatever the input: a FIFO, a folder or a link at `factory.toml`, a profile too
+deeply nested to parse, or a folder or non-program at `venv/bin/python` each give a state, never a traceback or a hang.
+
 `init` writes `factory.toml`, uncommitted, from `--defaults FILE`: a reviewed profile of another project that passes
-`profile.py check --file`. It fills only `name`, `repository.slug` and the two branches from git (`origin`'s
-owner/name; `next` and `main` when the repository has both, else its default branch), copies every other value as it
-is and prints them under "defaults, nothing guessed". It never overwrites a file or a link, commits, fetches or runs
-the installers; without `--defaults`, with no `origin`, or with a bad file it writes nothing and exits 1. Tests:
-`pipeline/test_factory_detect.py`, `pipeline/test_factory_init.py`.
+`profile.py check --file`; it reads `--defaults` only at `no factory.toml`. At `profile not at the reviewed ref` it
+refuses and exits 1; from `runtime home missing` onward it prints what remains and exits 0. It fills only `name`,
+`repository.slug` and the two branches from git, copies every other value as it is and prints them under "defaults,
+nothing guessed". The slug comes only from an `origin` URL whose path is exactly `OWNER/NAME` (an optional `.git`):
+`git@host:`, `ssh://[user@]host[:port]/` or `http(s)://[user@]host[:port]/`; a subgroup, `file://` or a local path is
+refused in one line that does not print the URL. Before it writes, the parsed new profile must equal FILE's in every
+leaf but those four, else it is refused. The file keeps FILE's line endings, has mode `0666` less the umask, is
+written beside its place, linked in (never replacing a file or a link) and then the temporary name is unlinked; a
+failure leaves neither file. In a bare root or `.git` folder it says it is in no worktree. It never commits, fetches
+or runs the installers; without `--defaults`, with no `origin`, or with a bad file it writes nothing and exits 1.
+Tests: `pipeline/test_factory_detect.py`, `pipeline/test_factory_init.py`.
 
 ### The evidence tree
 

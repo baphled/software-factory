@@ -86,6 +86,16 @@ class FactoryCliTest(unittest.TestCase):
     def test_jobs_prints_the_plan_status_alone(self):
         self.assertEqual(self.run_cli("software", "jobs").stdout, "job-one\t1 of 4 decided\n")
 
+    def test_status_and_project_pass_their_arguments_through(self):
+        status = self.run_cli("software", "status", "--bogus")
+        self.assertEqual((status.returncode, "usage: delivery_status.py" in status.stderr), (2, True))
+        project = self.run_cli("software", "project", "bad name", "--dry-run", "--root", self.tmp.name)
+        direct = subprocess.run(["bash", os.path.join(HERE, "new-project.sh"), "bad name", "--dry-run", "--root", self.tmp.name],
+                                capture_output=True, text=True, env=self.env(), cwd=self.tmp.name)
+        self.assertEqual((project.returncode, project.stdout, project.stderr),
+                         (direct.returncode, direct.stdout, direct.stderr))
+        self.assertNotEqual(project.returncode, 0)
+
     def test_status_runs_delivery_status_for_the_current_directory(self):
         run = self.run_cli("software", "status")
         direct = subprocess.run(["python3", "-I", os.path.join(HERE, "delivery_status.py"), "--worktree", self.tmp.name],

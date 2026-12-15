@@ -39,6 +39,10 @@ reads the plan and the packet, and saves the reviewer's session id as `W/SLUG-pl
 `pipeline/approve.sh WORKTREE SLUG FINDINGS` signs the receipt beside the packet. The prompt file carries the two
 digests `pipeline/new_packet.py` printed, which the reviewer's transcript must hold as literal terms.
 
+A packet's `author_session` must be a persisted Pi session. Run `new_packet.py` in a turn of
+`pipeline/pi-review.sh --turn` whose prompt runs only that command, never in a delegated subagent: a subagent's session
+is not persisted and cannot be corroborated. That session is never the plan reviewer's.
+
 ## Inputs
 - Arguments: the packet record's path (it sits directly in an attempt folder under the evidence tree); the reviewer's
   Pi session id; the verdict (`ACCEPT` only); the findings file (a JSON list of `{id, severity, status}`); the
