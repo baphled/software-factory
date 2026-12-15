@@ -17,8 +17,10 @@ FACTORY_SETUP (printed only as the fixed text `FACTORY_SETUP=owner-session`) and
                                                        source.toml, or its ref is not in the repository
                           venv gap                     the rules of `new-project.sh --check`, applied to the profile at
                                                        the commit source.toml names (no fetch)
-                          hooks missing                a commit-msg, pre-commit or pre-push stub is not in the hooks
-                                                       folder (`core.hooksPath`, else <git dir>/hooks)
+                          hooks missing                a commit-msg, pre-commit or pre-push stub is not a regular file
+                                                       the user can execute in the hooks folder (`core.hooksPath`,
+                                                       read as git reads a path, so `~/hooks` works; else <git dir>/hooks);
+                                                       git ignores a hook that is not executable
                           ready
   why: DETAIL           only when the state has one
   next: COMMAND         what to run next
@@ -27,12 +29,15 @@ FACTORY_SETUP (printed only as the fixed text `FACTORY_SETUP=owner-session`) and
   question: TEXT        only with `ask: yes` and a state that is neither `ready` nor `not a repository`: ask it once per
                         session, and write nothing without a yes
 
-Exit 0 for every state; 2 for bad arguments. Standard library only, beside profile.py.
+Exit 0 for every state, whatever the input: a FIFO, a folder or a link at factory.toml, a profile too deeply nested to
+parse, a folder or a non-program at <home>/venv/bin/python each give a state, never a traceback or a hang. 2 for bad
+arguments. Standard library only, beside profile.py.
 """
 import argparse
 import hashlib
 import os
 import shlex
+import stat
 import subprocess
 import sys
 from typing import NamedTuple
@@ -79,8 +84,10 @@ def resolve(common, ref):
 
 def declared_branch(toml):
     """(remote, integration branch) the worktree's factory.toml names; the file is opened without following a link."""
-    fd = os.open(toml, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(toml, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # a FIFO must not block the open
     with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise profile.Refusal("factory.toml is not a regular file")
         data = profile.parse(handle.read(profile.MAX_PROFILE_BYTES + 1), "factory.toml", "the worktree")
     repository = data["repository"]
     remote, branch = repository["remote"], repository["integration_branch"]
@@ -99,12 +106,16 @@ def venv_gaps(root, home, python, sha):
     """The gaps in the home's venv, in the words of new_project.venv_gaps; empty when it conforms."""
     fix = "run install.sh --project %s" % shlex.quote(root)
     interpreter = os.path.join(home, "venv", "bin", "python")
-    if not os.access(interpreter, os.X_OK):
+    if not (os.path.isfile(interpreter) and os.access(interpreter, os.X_OK)):
         return ["venv: %s is missing: %s" % (os.path.join(home, "venv"), fix)]
     gaps = []
     for name in python.get("imports", ()):
         probe = "import importlib, sys; importlib.import_module(sys.argv[1])"
-        if subprocess.run([interpreter, "-I", "-c", probe, name], capture_output=True).returncode:
+        try:
+            failed = subprocess.run([interpreter, "-I", "-c", probe, name], capture_output=True).returncode
+        except OSError:  # not a program (exec format error, a bad interpreter line)
+            return gaps + ["venv: %s cannot run: %s" % (interpreter, fix)]
+        if failed:
             gaps.append("venv: it cannot import %s, which the profile declares: %s" % (name, fix))
     try:
         with open(os.path.join(home, "venv-installed.txt"), encoding="utf-8") as handle:
@@ -117,10 +128,20 @@ def venv_gaps(root, home, python, sha):
 
 
 def hooks_folder(top, common):
-    configured = answer(top, "config", "--get", "core.hooksPath")
+    configured = answer(top, "config", "--type=path", "--get", "core.hooksPath")
     if not configured:
         return os.path.join(common, "hooks")
     return configured if os.path.isabs(configured) else os.path.join(top, configured)
+
+
+def hook_fault(folder, hook):
+    """Why git would not run this hook, or "" when it would: only a regular file the user can execute runs."""
+    path = os.path.join(folder, hook)
+    if not os.path.isfile(path):
+        return "%s: not a file in %s" % (hook, folder)
+    if not os.access(path, os.X_OK):
+        return "%s: not executable in %s" % (hook, folder)
+    return ""
 
 
 def detect(start):
@@ -142,7 +163,7 @@ def detect(start):
         remote, integration = declared_branch(toml)
         ref = "refs/remotes/%s/%s" % (remote, integration)
         profile_at(common, resolve(common, ref), profile.DEFAULT_PATH, root)
-    except (profile.Refusal, OSError, KeyError, TypeError, ValueError) as error:
+    except (profile.Refusal, OSError, KeyError, TypeError, ValueError, RecursionError) as error:
         return Found(NOT_AT_REF, "open factory.toml as the project's own pull request; after it merges, fetch and run "
                      "`factory software init` again", " ".join(str(error).split())[:200], **where)
     where["ref"] = ref
@@ -164,10 +185,11 @@ def detect(start):
     if gaps:
         return Found("venv gap", install, " | ".join(gaps), **where)
     folder = hooks_folder(top, common)
-    missing = [hook for hook in HOOKS if not os.path.isfile(os.path.join(folder, hook))]
-    if missing:
+    faults = [hook_fault(folder, hook) for hook in HOOKS]
+    faults = [fault for fault in faults if fault]
+    if faults:
         return Found("hooks missing", "pipeline/install_hooks.py %s --tip %s" % (shlex.quote(top), ref),
-                     "%s: not in %s" % (", ".join(missing), folder), **where)
+                     "; ".join(faults), **where)
     return Found("ready", "factory software resume", **where)
 
 

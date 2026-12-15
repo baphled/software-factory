@@ -101,7 +101,7 @@ keys = ""                               # empty means <home>/keys; else an absol
 
 [commands]                              # empty means the built-in; argv runs without a shell
 commit = {}
-merge = {}
+merge = {argv = ["gh", "pr", "merge", "$FACTORY_PR", "--squash", "--match-head-commit", "$FACTORY_HEAD_SHA"], output = "tail:1"}  # next is linear: a merge commit is refused
 push = {}                               # the built-in: git push -u origin <branch>
 free_disk = {}
 records_env = "SOFTWARE_FACTORY_ADMISSION_RECORDS"  # the variable that names the records file during a push

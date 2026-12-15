@@ -2,15 +2,35 @@
 with a remote and a scratch HOME. init writes factory.toml uncommitted, fills only what git shows, copies every other
 value from --defaults, never overwrites, never commits and never uses the network."""
 import os
+import stat
 import subprocess
+import sys
+import tomllib
 import unittest
+from unittest import mock
 
+import factory_init
 from test_factory_detect import EXAMPLE, Scratch, profile_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INIT = os.path.join(HERE, "factory_init.py")
 CLI = os.path.join(HERE, "factory.sh")
 WRITES = ("fetch", "push", "commit", "pull", "ls-remote", "clone", "add", "merge", "checkout", "config")
+
+
+FIXED = {"name": "widget", "repository.slug": "acme/widget", "repository.integration_branch": "next",
+         "repository.release_branch": "main"}
+URL = "https://example.test/acme/widget.git"
+
+
+def leaves(data, prefix=""):
+    found = {}
+    for key, value in data.items():
+        if isinstance(value, dict) and value:
+            found.update(leaves(value, prefix + key + "."))
+        else:
+            found[prefix + key] = value
+    return found
 
 
 def read(path):
@@ -26,6 +46,12 @@ class InitTest(unittest.TestCase):
         self.defaults = os.path.join(self.s.tmp, "defaults.toml")
         with open(self.defaults, "w", encoding="utf-8") as handle:
             handle.write(profile_text())
+        self.set_url(URL)  # init takes the slug only from an OWNER/NAME URL, never a local path
+
+    def set_url(self, url):
+        """Fetch URL `url`; a push to it still reaches the scratch bare repository."""
+        self.s.git("remote", "set-url", "origin", url)
+        self.s.git("remote", "set-url", "--push", "origin", self.s.origin)
 
     def init(self, *args, **extra):
         return self.s.run(INIT, *args, **extra)
@@ -36,9 +62,16 @@ class InitTest(unittest.TestCase):
             run = self.init("--defaults", self.defaults, cwd=folder)
             self.assertEqual(run.returncode, 1, folder)
             self.assertEqual(sorted(os.listdir(folder)), before)
+            self.assertIn("in no worktree", run.stderr, folder)
+            self.assertNotIn("not in a git repository", run.stderr, folder)
+
+    def test_after_no_factory_toml_a_bad_defaults_is_not_read_and_init_exits_0(self):
+        self.s.merge_profile()
+        run = self.init("--defaults", os.path.join(self.s.tmp, "absent.toml"))
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertTrue(run.stdout.startswith("project: "), run.stdout)
 
     def test_init_writes_factory_toml_uncommitted_with_only_git_values_changed(self):
-        self.s.git("remote", "set-url", "origin", "https://example.test/acme/widget.git")
         run = self.init("--defaults", self.defaults)
         self.assertEqual(run.returncode, 0, run.stderr)
         text = read(self.toml)
@@ -46,12 +79,14 @@ class InitTest(unittest.TestCase):
         self.assertIn('slug = "acme/widget"', text)
         self.assertIn('integration_branch = "next"', text)
         self.assertIn('release_branch = "main"', text)
+        written, wanted = leaves(tomllib.loads(text)), leaves(tomllib.loads(profile_text()))
+        self.assertEqual({key: value for key, value in written.items() if key in FIXED}, FIXED)
+        self.assertEqual({key: value for key, value in written.items() if key not in FIXED},
+                         {key: value for key, value in wanted.items() if key not in FIXED})  # not one more key filled
         original = profile_text().splitlines()
-        changed = [(a, b) for a, b in zip(original, text.splitlines()) if a != b]
-        self.assertLessEqual(len(changed), 4)
         self.assertEqual(len(original), len(text.splitlines()))
-        for before, after in changed:
-            self.assertEqual(before.split("=")[0].strip(), after.split("=")[0].strip())
+        self.assertEqual([a.split("=")[0].strip() for a, b in zip(original, text.splitlines()) if a != b],
+                         ["name", "slug"])  # the branches are next and main in the defaults already
         self.assertEqual(self.s.git("status", "--porcelain"), "?? factory.toml")
         self.assertEqual(self.s.git("rev-list", "--count", "HEAD"), "1")
 
@@ -103,15 +138,51 @@ class InitTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.toml))
 
     def test_a_token_in_the_remote_url_is_never_printed(self):
-        self.s.git("remote", "set-url", "origin", "https://user:tok_SECRET_9@example.test/acme/widget.git")
+        self.set_url("https://user:tok_SECRET_9@example.test/acme/widget.git")
         for args in (("--defaults", self.defaults), ("--defaults", os.path.join(self.s.tmp, "absent.toml"))):
             run = self.init(*args, GH_TOKEN="ghp_dummy_secret_1")
             self.assertNotIn("tok_SECRET_9", run.stdout + run.stderr)
             self.assertNotIn("ghp_dummy_secret_1", run.stdout + run.stderr)
-        self.s.git("remote", "set-url", "origin", "https://user:tok_SECRET_9@example.test/")
-        run = self.init("--defaults", self.defaults)
-        self.assertEqual(run.returncode, 1)
-        self.assertNotIn("tok_SECRET_9", run.stdout + run.stderr)
+        os.unlink(self.toml)
+        for url, said in (("https://user:tok_SECRET_9@example.test/", "names no owner/name"),
+                          ("https://user:tok_SECRET_9@example.test/a/b/widget.git", "names no owner/name"),
+                          ("https://user:tok_SECRET_9@example.test/acme-/wi..dget.git", "refused by the schema")):
+            self.set_url(url)
+            run = self.init("--defaults", self.defaults)  # no factory.toml: it is refused in from_git or the schema
+            self.assertEqual(run.returncode, 1, url)
+            self.assertIn(said, run.stderr, url)
+            self.assertNotIn("tok_SECRET_9", run.stdout + run.stderr)
+            self.assertFalse(os.path.lexists(self.toml))
+
+    def test_a_url_that_is_not_exactly_owner_and_name_is_refused_and_not_printed(self):
+        for url in ("https://example.test/group/sub/widget.git", "git@example.test:group/sub/widget.git",
+                    "file://" + self.s.origin, self.s.origin, "ssh://git@example.test/acme/widget/extra",
+                    "https://example.test/acme", "example.test:widget", "https://example.test/acme/widget.git/x"):
+            self.set_url(url)
+            run = self.init("--defaults", self.defaults)
+            self.assertEqual(run.returncode, 1, url)
+            self.assertIn("names no owner/name", run.stderr, url)
+            self.assertNotIn("example.test", run.stdout + run.stderr)
+            self.assertNotIn(self.s.tmp, run.stdout + run.stderr)
+            self.assertEqual(sorted(os.listdir(self.s.work)), [".git"], url)
+
+    def test_the_three_url_forms_with_an_optional_dot_git_give_the_slug(self):
+        for url in ("git@example.test:acme/widget.git", "git@example.test:acme/widget",
+                    "ssh://git@example.test:2222/acme/widget.git", "ssh://example.test/acme/widget",
+                    "http://u:p@example.test:8080/acme/widget", "https://example.test/acme/widget.git"):
+            self.set_url(url)
+            run = self.init("--defaults", self.defaults)
+            self.assertEqual(run.returncode, 0, (url, run.stderr))
+            self.assertIn('slug = "acme/widget"', read(self.toml), url)
+            os.unlink(self.toml)
+
+    def test_values_the_schema_refuses_are_refused_and_nothing_is_written(self):
+        for url in ("https://example.test/acme-/widget.git", "https://example.test/acme/wid..get.git"):
+            self.set_url(url)
+            run = self.init("--defaults", self.defaults)
+            self.assertEqual(run.returncode, 1, url)
+            self.assertIn("refused by the schema", run.stderr, url)
+            self.assertEqual(sorted(os.listdir(self.s.work)), [".git"], url)
 
     def test_an_existing_factory_toml_is_never_overwritten(self):
         with open(self.toml, "w", encoding="utf-8") as handle:
@@ -146,6 +217,63 @@ class InitTest(unittest.TestCase):
             self.assertEqual((run.returncode, run.stderr.count("\n"), "Traceback" in run.stderr), (1, 1, False))
         os.chmod(self.s.work, 0o700)
         self.assertEqual([n for n in os.listdir(self.s.work) if n.startswith(".factory.toml")], [])
+
+    def test_a_failed_link_leaves_neither_the_temporary_file_nor_factory_toml(self):
+        with mock.patch.object(factory_init.os, "link", side_effect=PermissionError(1, "Operation not permitted")):
+            with self.assertRaises(factory_init.Refused):
+                factory_init.write(self.s.work, self.defaults)
+        self.assertEqual(sorted(os.listdir(self.s.work)), [".git"])
+
+    def test_a_factory_toml_that_appears_meanwhile_is_not_replaced_and_leaves_no_temporary_file(self):
+        def appear(_source, target):
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write("# mine\n")
+            raise FileExistsError(17, "File exists")
+        with mock.patch.object(factory_init.os, "link", side_effect=appear):
+            with self.assertRaises(factory_init.Refused):
+                factory_init.write(self.s.work, self.defaults)
+        self.assertEqual((sorted(os.listdir(self.s.work)), read(self.toml)), ([".git", "factory.toml"], "# mine\n"))
+
+    def test_a_value_that_holds_a_decoy_table_is_left_alone_and_the_real_table_is_filled(self):
+        text = profile_text().replace("""intro = 'Exact-head review of {name} PR #{pr} "{title}". TIME BUDGET: {budget} minutes; you will be stopped at 25.'""",
+                                      'intro = """Exact-head review of {name} PR #{pr} "{title}". TIME BUDGET: {budget} minutes; you will be stopped at 25.\n'
+                                      '[repository]\nslug = "decoy/decoy"\n"""')
+        self.assertIn("decoy/decoy", text)
+        with open(self.defaults, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        run = self.init("--defaults", self.defaults)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        data = tomllib.loads(read(self.toml))
+        self.assertEqual(data["repository"]["slug"], "acme/widget")
+        self.assertIn('slug = "decoy/decoy"', data["review"]["intro"] if "review" in data else read(self.toml))
+
+    def test_a_fill_that_changes_a_fifth_value_is_refused_and_nothing_is_written(self):
+        real = factory_init.fill
+        with mock.patch.object(factory_init, "fill", lambda text, values: real(text, values).replace(
+                'rebase_agent = "QA-Engineer"', 'rebase_agent = "Other"')):
+            with self.assertRaises(factory_init.Refused) as caught:
+                factory_init.write(self.s.work, self.defaults)
+        self.assertIn("review.rebase_agent", str(caught.exception))
+        self.assertEqual(sorted(os.listdir(self.s.work)), [".git"])
+
+    def test_the_line_endings_of_the_defaults_are_kept(self):
+        with open(self.defaults, "wb") as handle:
+            handle.write(profile_text().replace("\n", "\r\n").encode())
+        run = self.init("--defaults", self.defaults)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        with open(self.toml, "rb") as handle:
+            blob = handle.read()
+        self.assertEqual(blob.count(b"\n"), blob.count(b"\r\n"))
+        self.assertEqual(blob.count(b"\r\n"), profile_text().count("\n"))
+
+    def test_the_file_mode_is_0666_less_the_umask(self):
+        for mask in (0o022, 0o077, 0o002):
+            run = subprocess.run(["sh", "-c", 'umask %s && exec "$0" "$@"' % format(mask, "03o"), sys.executable, "-I", INIT,
+                                  "--defaults", self.defaults], cwd=self.s.work, env=self.s.env(), capture_output=True,
+                                 text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(stat.S_IMODE(os.stat(self.toml).st_mode), 0o666 & ~mask, oct(mask))
+            os.unlink(self.toml)
 
     def test_init_uses_no_network_and_never_commits_or_changes_git(self):
         head, refs = self.s.git("rev-parse", "HEAD"), self.s.git("for-each-ref")

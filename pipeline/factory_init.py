@@ -3,10 +3,12 @@
 
 Writes one file, `factory.toml`, into the worktree, uncommitted: the text of --defaults FILE (a reviewed profile, which
 must pass `profile.py check --file`) with only the values git shows replaced: `name` and `repository.slug` from the
-remote `origin`, and the two branches (`next` and `main` when the repository has both, else its default branch,
+remote `origin` (a URL whose path is exactly OWNER/NAME: `git@host:`, `ssh://[user@]host[:port]/` or
+`http(s)://[user@]host[:port]/`; any other URL is refused, never guessed), and the two branches (`next` and `main` when the repository has both, else its default branch,
 `refs/remotes/origin/HEAD`, for each). Every other value is FILE's, listed under "defaults, nothing guessed". The file
-is written beside its place and linked in, so an existing file, or a symlink, is never replaced and a failure leaves
-nothing. Never commits, fetches or pushes; never runs install.sh (it refuses a linked worktree) or install_hooks.py.
+is written beside its place and linked in (then the temporary name is unlinked), so an existing file, or a symlink, is
+never replaced and a failure leaves nothing. Before it is linked in, the parsed text must equal FILE's in every leaf
+but the four git values; its line endings are FILE's and its mode is 0666 less the umask. Never commits, fetches or pushes; never runs install.sh (it refuses a linked worktree) or install_hooks.py.
 
 Called again once the profile is at the reviewed ref, it writes nothing and prints what remains: `install.sh --project
 DIR --profile-ref REF` for the live checkout, then `install_hooks.py WORKTREE --tip REF`; at `ready` it says so.
@@ -28,7 +30,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import factory_detect  # noqa: E402
 import profile  # noqa: E402
 
-TAIL = re.compile(r"[:/]([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?/?$")
+OWNER_NAME = r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?"
+HOST = r"[A-Za-z0-9][A-Za-z0-9.-]*"
+USER = r"[^@/\s]+@"
+# the three forms whose path is exactly OWNER/NAME; matched whole, so a subgroup, file:// or a local path is no match
+FORMS = (re.compile(r"(?:%s)?%s:%s" % (USER, HOST, OWNER_NAME)),
+         re.compile(r"ssh://(?:%s)?%s(?::[0-9]+)?/%s" % (USER, HOST, OWNER_NAME)),
+         re.compile(r"https?://(?:%s)?%s(?::[0-9]+)?/%s" % (USER, HOST, OWNER_NAME)))
 SHOWN = 100
 NOTE = "defaults, nothing guessed: every other value is copied from %s; review them before the profile goes in"
 
@@ -61,9 +69,9 @@ def from_git(top):
     url = factory_detect.answer(top, "remote", "get-url", "origin")
     if not url:
         raise Refused("the repository has no remote 'origin': add it, then run init again")
-    found = TAIL.search(url)
+    found = next(filter(None, (form.fullmatch(url) for form in FORMS)), None)
     if not found:
-        raise Refused("the remote 'origin' names no owner/name (its URL is not printed)")
+        raise Refused("the remote 'origin' names no owner/name (its URL is not printed); fix it with git remote set-url origin")
     owner, name = found.groups()
     both = all(exists(top, "refs/remotes/origin/" + word) or exists(top, "refs/heads/" + word)
                for word in ("next", "main"))
@@ -80,7 +88,7 @@ def from_git(top):
 def fill(text, values):
     """The text with each (section, key) -> value replaced once, comments kept; Refused when a key is not found once."""
     section, seen, out = "", set(), []
-    for line in text.splitlines():
+    for line in text.splitlines(keepends=True):
         header = re.match(r"\s*\[([^\]]+)\]", line)
         if header:
             section = header.group(1).strip()
@@ -92,7 +100,7 @@ def fill(text, values):
         out.append(line)
     if seen != set(values):
         raise Refused("--defaults has no %s to fill" % ", ".join(sorted(".".join(k).strip(".") for k in set(values) - seen)))
-    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+    return "".join(out)
 
 
 def leaves(data, prefix=""):
@@ -103,25 +111,44 @@ def leaves(data, prefix=""):
             yield prefix + key, value
 
 
+def refuse_unless_only_git_values_differ(filled, data, values):
+    """Refused unless the parsed text equals FILE's data in every leaf but the git values, which it holds exactly."""
+    try:
+        written = dict(leaves(profile.parse(filled.encode(), "factory.toml", "the new profile")))
+    except profile.Refusal as error:
+        raise Refused("values from git are refused by the schema: %s" % " ".join(str(error).split())) from None
+    expected = dict(leaves(data))
+    expected.update({".".join(part for part in key if part): value for key, value in values.items()})
+    differs = sorted(key for key in set(written) | set(expected) if written.get(key, expected) != expected.get(key, written))
+    if differs:
+        raise Refused("the filled profile differs from --defaults in %s, not only in the values from git: nothing "
+                      "written" % ", ".join(differs))
+
+
 def write(top, defaults):
     if not defaults:
         raise Refused("init needs --defaults FILE, a reviewed profile whose values are copied: nothing is guessed")
     text, data = read_defaults(defaults)
     slug, name, integration, release = from_git(top)
-    filled = fill(text, {("", "name"): name, ("repository", "slug"): slug,
-                         ("repository", "integration_branch"): integration, ("repository", "release_branch"): release})
+    values = {("", "name"): name, ("repository", "slug"): slug, ("repository", "integration_branch"): integration,
+              ("repository", "release_branch"): release}
+    filled = fill(text, values)
     try:
         profile.validate_profile(profile.parse(filled.encode(), "factory.toml", "the new profile"), "factory.toml",
                                  "the new profile")
     except profile.Refusal as error:
         raise Refused("values from git are refused by the schema: %s" % " ".join(str(error).split())) from None
+    refuse_unless_only_git_values_differ(filled, data, values)
     target = os.path.join(top, "factory.toml")
     try:
         fd, temporary = tempfile.mkstemp(dir=top, prefix=".factory.toml.")
     except OSError as error:
         raise Refused("cannot write factory.toml: %s" % (error.strerror or error)) from None
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        mask = os.umask(0)
+        os.umask(mask)
+        os.fchmod(fd, 0o666 & ~mask)  # mkstemp makes it 0600
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(filled)
         os.link(temporary, target)  # never replaces: an existing file or link is an error
     except FileExistsError:
@@ -164,7 +191,7 @@ def main(argv=None):
     try:
         found = factory_detect.detect(args.worktree)
         if found.state == "not a repository":
-            raise Refused("%s is not in a git repository: nothing written" % args.worktree)
+            raise Refused("%s is %s: nothing written" % (args.worktree, found.why or "not in a git repository"))
         target = os.path.join(found.top, "factory.toml")
         if os.path.islink(target):
             raise Refused("factory.toml is a symlink: not replaced, nothing written")
