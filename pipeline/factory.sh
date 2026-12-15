@@ -4,30 +4,45 @@
 #   detect              name this project's state (read-only, offline) and the next command (factory_detect.py)
 #   init --defaults F   write factory.toml from the reviewed profile F, uncommitted; print the rest (factory_init.py)
 #   status [--all]      where each delivery stands and its next command (delivery_status.py)
-#   jobs                where each planned job stands (Dropbox _tools/status.py)
+#   jobs                where each planned job stands (the project's plan folder, _tools/status.py)
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
 #   project ARGS...     make or check a project (new-project.sh)
 #   check               run the factory's own tests (make check)
 #   install [--force]   link the command, the /factory prompt and the skill under $HOME (idempotent)
+# resume, status and jobs name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
 # Read-only except init, delivery, project and install. Exit 1: install or init refused. Exit 2: bad arguments.
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")"); repo=$(dirname "$here")
-plan=${FACTORY_PLAN_HOME:-$HOME/Dropbox/software-factory}
-usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [[ ${1:-} == software ]] || usage
 shift; verb=${1:-resume}; [[ $# -gt 0 ]] && shift
+proj=${FACTORY_PROJECT:-}; rest=()
+while [[ $# -gt 0 ]]; do  # --project SLUG is for the verbs that read the project
+  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|jobs)$ ]]; then proj=$2; shift 2
+  else rest+=("$1"); shift; fi
+done
+set -- ${rest[@]+"${rest[@]}"}
+# runs_plan: the plan's script runs only for FACTORY_PLAN_HOME or an installed home (source.toml, no tracked file)
+runs_plan() { local h; h=$(resolve home); [[ -f $plan/_tools/status.py && ( -n ${FACTORY_PLAN_HOME:-} ||
+  ( -f $h/source.toml && -z $(git -C "$h" ls-files -- . 2>/dev/null | head -c1) ) ) ]]; }
+# resolve KEY: the project's value (slug, plan, worktree), or its one-line refusal on stderr and exit 2
+resolve() { python3 -I "$here/factory_project.py" ${proj:+--project "$proj"} --start "$PWD" --print "$1" 2>&1; }
 case $verb in
   resume)
+    refusal=; plan=$(resolve plan) && work=$(resolve worktree) || { refusal=$plan; plan=; }
+    [[ -n $plan ]] && { note=$(resolve note); [[ -z $note ]] || echo "$note" >&2; }
     echo "== software-factory: read first =="
     echo "$repo/AGENTS.md   (routes to stages/ by what just happened)"
     echo "$repo/workflow/CONTEXT.md   (the stages that make a change)"
-    echo "$plan/AGENTS.md   (the plan, jobs and evidence)"
+    [[ -n $plan ]] && echo "$plan/AGENTS.md   (the plan, jobs and evidence)"
     echo; echo "== project =="
     python3 -I "$here/factory_detect.py" 2>&1 || echo "project: not checked"
-    echo; echo "== jobs =="
-    (cd "$plan" && python3 -I _tools/status.py) || echo "(job status unavailable)"
+    echo; echo "== jobs =="  # a project with no profile still gets this heading, then its one refusal line
+    [[ -z $refusal ]] || { echo "$refusal" >&2; exit 2; }
+    if runs_plan; then (cd "$plan" && python3 -I _tools/status.py) || echo "(job status unavailable)"
+    else echo "no jobs folder for $(resolve slug)"; fi
     echo; echo "== deliveries (this worktree's profile) =="
-    if ! python3 -I "$here/delivery_status.py" --worktree "$PWD" 2>&1; then
+    if ! python3 -I "$here/delivery_status.py" --worktree "$work" 2>&1; then
       top=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)
       if [[ -n $top && -f $top/factory.toml ]]; then echo "(delivery status failed)"
       else echo "(no profile here: run from a worktree with factory.toml)"; fi
@@ -37,8 +52,12 @@ case $verb in
     git -C "$PWD" status --short 2>/dev/null | head -10 || true ;;
   detect) exec python3 -I "$here/factory_detect.py" "$@" ;;
   init) exec python3 -I "$here/factory_init.py" "$@" ;;
-  status) exec python3 -I "$here/delivery_status.py" --worktree "$PWD" "$@" ;;
-  jobs) cd "$plan" && exec python3 -I _tools/status.py "$@" ;;
+  status) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
+    note=$(resolve note); [[ -z $note ]] || echo "$note" >&2
+    exec python3 -I "$here/delivery_status.py" --worktree "$work" "$@" ;;
+  jobs) plan=$(resolve plan) || { echo "$plan" >&2; exit 2; }
+    runs_plan || { echo "no jobs folder for $(resolve slug)"; exit 0; }
+    cd "$plan" && exec python3 -I _tools/status.py "$@" ;;
   delivery) [[ $# -eq 1 ]] && set -- "$1" "$PWD"; exec "$here/new-delivery.sh" "$@" ;;
   project) exec "$here/new-project.sh" "$@" ;;
   install)

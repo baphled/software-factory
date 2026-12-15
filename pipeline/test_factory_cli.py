@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
+from test_factory_project import SLUG, Scratch
 from test_support import HarnessTest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,24 +21,24 @@ def read(path):
         return handle.read()
 
 
-class FactoryCliTest(unittest.TestCase):
+class FactoryCliTest(Scratch):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.home = os.path.join(self.tmp.name, "home")
-        self.plan = os.path.join(self.tmp.name, "plan")
+        super().setUp()
+        self.plan = os.path.join(self.tmp, "plan")
         os.makedirs(os.path.join(self.plan, "_tools"))
-        os.makedirs(self.home)
+        self.repo = self.plain()
         with open(os.path.join(self.plan, "_tools", "status.py"), "w", encoding="utf-8") as handle:
             handle.write("print('job-one\\t1 of 4 decided')\n")
 
     def run_cli(self, *args, cwd=None, **extra):
         return subprocess.run(["bash", SCRIPT, *args], capture_output=True, text=True, env=self.env(**extra),
-                              cwd=cwd or self.tmp.name)
+                              cwd=cwd or self.repo)
 
     def env(self, **extra):
-        return dict(os.environ, HOME=self.home, FACTORY_PLAN_HOME=self.plan, GIT_CEILING_DIRECTORIES=os.path.dirname(self.tmp.name),
-                    FACTORY_HOME=os.path.join(self.tmp.name, "none"), **extra)
+        return super().env(**dict(dict(FACTORY_PLAN_HOME=self.plan, FACTORY_HOME=os.path.join(self.tmp, "none")), **extra))
+
+    def nowhere(self):
+        return os.makedirs(os.path.join(self.tmp, "nowhere"), exist_ok=True) or os.path.join(self.tmp, "nowhere")
 
     def test_no_software_word_or_an_unknown_verb_exits_2_with_the_usage(self):
         for args in ((), ("resume",), ("software", "bogus")):
@@ -52,14 +53,71 @@ class FactoryCliTest(unittest.TestCase):
             self.assertIn(wanted, out)
         self.assertEqual(self.run_cli("software", "resume").stdout, out)
 
-    def test_resume_without_a_profile_still_exits_0_and_says_so(self):
-        run = self.run_cli("software", "resume")
-        self.assertEqual((run.returncode, "no profile here" in run.stdout), (0, True))
+    def test_every_project_reading_verb_refuses_a_folder_in_no_project_in_one_line(self):
+        for verb in ("resume", "status", "jobs"):
+            run = self.run_cli("software", verb, cwd=self.nowhere())
+            self.assertEqual(run.returncode, 2, verb)
+            self.assertEqual(len(run.stderr.splitlines()), 1, run.stderr)
+            self.assertIn("not a git worktree", run.stderr)
+            self.assertNotIn("job-one", run.stdout)
+            self.assertNotIn("Traceback", run.stderr)
+
+    def test_resume_in_no_project_prints_the_files_and_the_state_then_the_refusal_and_no_more(self):
+        run = self.run_cli("software", "resume", cwd=self.nowhere())
+        self.assertIn("== project ==\nproject: not a repository\n", run.stdout)
+        self.assertNotIn("job-one", run.stdout)
+        self.assertNotIn("== deliveries", run.stdout)
+        self.assertEqual((run.returncode, len(run.stderr.splitlines())), (2, 1))
 
     def test_resume_prints_the_project_line_before_the_jobs(self):
         out = self.run_cli("software", "resume").stdout
-        self.assertIn("== project ==\nproject: not a repository\n", out)
+        self.assertIn("== project ==\nproject: ", out)
         self.assertLess(out.index("== project =="), out.index("== jobs =="))
+
+    def test_a_repository_with_no_profile_is_not_a_factory_project_and_gives_no_set_factory_home_hint(self):
+        bare = self.plain(name="akilii", url="git@github.com:acme/akilii.git", profile=False)
+        for verb in ("status", "jobs"):
+            run = self.run_cli("software", verb, cwd=bare)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("not a factory project: acme/akilii", run.stderr)
+            self.assertNotIn("FACTORY_HOME", run.stderr)
+
+    def test_in_the_home_folder_init_writes_nothing_and_resume_offers_nothing(self):
+        self.git(self.home, "init", "-q")
+        run = self.run_cli("software", "init", "--defaults", os.path.join(HERE, "testdata", "example-profile.toml"),
+                           cwd=self.home)
+        self.assertEqual((run.returncode, os.listdir(self.home)), (1, [".git"]))
+        self.assertNotIn("question:", self.run_cli("software", "resume", cwd=self.home).stdout)
+
+    def test_jobs_runs_the_profiles_plan_script_only_when_the_projects_home_is_installed(self):
+        def put(folder, *names):
+            os.makedirs(os.path.join(folder, "_tools"), exist_ok=True)
+            for name in names:
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
+                    handle.write("print('from-the-profile')\n" if name.endswith(".py") else "")
+        def seen(verb, **env):
+            return self.run_cli("software", verb, FACTORY_PLAN_HOME="", **env).stdout
+        put(os.path.join(self.home, "evidence"), "_tools/status.py")
+        self.assertNotIn("from-the-profile", seen("jobs") + seen("resume"))
+        self.assertEqual(seen("jobs"), "no jobs folder for %s\n" % SLUG)
+        installed = os.path.join(self.tmp, "installed")
+        put(installed, "source.toml")
+        self.assertEqual(seen("jobs", FACTORY_HOME=installed), "from-the-profile\n")
+        # a committed source.toml beside factory.toml is the repo's own file, not an installed home
+        home = os.path.join(self.repo, ".factory")
+        put(os.path.join(home, "evidence"), "_tools/status.py")
+        put(home, "source.toml")
+        self.git(self.repo, "add", ".factory/source.toml")
+        self.git(self.repo, "commit", "-q", "-m", "x")
+        self.assertNotIn("from-the-profile", seen("jobs", FACTORY_HOME="") + seen("resume", FACTORY_HOME=""))
+
+    def test_project_names_the_project_from_a_folder_in_none(self):
+        for verb in ("jobs", "status"):
+            run = self.run_cli("software", verb, "--project", SLUG, cwd=self.nowhere())
+            self.assertNotIn("not a git worktree", run.stderr, verb)
+        for run in (self.run_cli("software", "jobs", cwd=self.nowhere(), FACTORY_PROJECT=SLUG),
+                    self.run_cli("software", "jobs", "--project", SLUG, cwd=self.nowhere())):
+            self.assertEqual(run.stdout, "job-one\t1 of 4 decided\n")
 
     def test_resume_prints_the_delivery_and_worktree_headings(self):
         out = self.run_cli("software", "resume").stdout
@@ -73,12 +131,7 @@ class FactoryCliTest(unittest.TestCase):
             self.assertNotIn(value, run.stderr)
 
     def test_a_failed_delivery_status_in_a_profile_worktree_is_not_called_no_profile(self):
-        repo = os.path.join(self.tmp.name, "repo")
-        os.makedirs(repo)
-        subprocess.run(["git", "init", "-q", repo], check=True)
-        with open(os.path.join(repo, "factory.toml"), "w", encoding="utf-8") as handle:
-            handle.write("not = [valid\n")
-        run = self.run_cli("software", "resume", cwd=repo)
+        run = self.run_cli("software", "resume")
         self.assertEqual(run.returncode, 0)
         self.assertIn("(delivery status failed)", run.stdout)
         self.assertNotIn("no profile here", run.stdout)
@@ -89,27 +142,27 @@ class FactoryCliTest(unittest.TestCase):
     def test_status_and_project_pass_their_arguments_through(self):
         status = self.run_cli("software", "status", "--bogus")
         self.assertEqual((status.returncode, "usage: delivery_status.py" in status.stderr), (2, True))
-        project = self.run_cli("software", "project", "bad name", "--dry-run", "--root", self.tmp.name)
-        direct = subprocess.run(["bash", os.path.join(HERE, "new-project.sh"), "bad name", "--dry-run", "--root", self.tmp.name],
-                                capture_output=True, text=True, env=self.env(), cwd=self.tmp.name)
+        project = self.run_cli("software", "project", "bad name", "--dry-run", "--root", self.tmp)
+        direct = subprocess.run(["bash", os.path.join(HERE, "new-project.sh"), "bad name", "--dry-run", "--root", self.tmp],
+                                capture_output=True, text=True, env=self.env(), cwd=self.tmp)
         self.assertEqual((project.returncode, project.stdout, project.stderr),
                          (direct.returncode, direct.stdout, direct.stderr))
         self.assertNotEqual(project.returncode, 0)
 
     def test_status_runs_delivery_status_for_the_current_directory(self):
         run = self.run_cli("software", "status")
-        direct = subprocess.run(["python3", "-I", os.path.join(HERE, "delivery_status.py"), "--worktree", self.tmp.name],
-                                capture_output=True, text=True, env=self.env(), cwd=self.tmp.name)
+        direct = subprocess.run(["python3", "-I", os.path.join(HERE, "delivery_status.py"), "--worktree", self.repo],
+                                capture_output=True, text=True, env=self.env(), cwd=self.repo)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (direct.returncode, direct.stdout, direct.stderr))
 
     def test_project_passes_its_arguments_to_new_project(self):
         run = self.run_cli("software", "project")
         direct = subprocess.run(["bash", os.path.join(HERE, "new-project.sh")], capture_output=True, text=True,
-                                env=self.env(), cwd=self.tmp.name)
+                                env=self.env(), cwd=self.tmp)
         self.assertEqual((run.returncode, run.stderr), (direct.returncode, direct.stderr))
 
     def test_check_runs_make_check_in_the_repo(self):
-        stub = os.path.join(self.tmp.name, "bin")
+        stub = os.path.join(self.tmp, "bin")
         os.makedirs(stub)
         with open(os.path.join(stub, "make"), "w", encoding="utf-8") as handle:
             handle.write('#!/bin/sh\necho "stub-make $* in $(pwd)"\n')
@@ -125,15 +178,17 @@ class FactoryCliTest(unittest.TestCase):
         self.assertIn("(job status unavailable)", run.stdout)
 
     def test_resume_says_project_not_checked_and_exits_0_when_detect_fails(self):
-        pipeline = os.path.join(self.tmp.name, "repo", "pipeline")
+        pipeline = os.path.join(self.tmp, "repo", "pipeline")
         os.makedirs(pipeline)
         copy = os.path.join(pipeline, "factory.sh")
         with open(copy, "w", encoding="utf-8") as handle:
             handle.write(read(SCRIPT))
         with open(os.path.join(pipeline, "factory_detect.py"), "w", encoding="utf-8") as handle:
             handle.write("raise SystemExit(1)\n")
+        with open(os.path.join(pipeline, "factory_project.py"), "w", encoding="utf-8") as handle:
+            handle.write("import sys\nprint(sys.argv[-1])\n")
         run = subprocess.run(["bash", copy, "software", "resume"], capture_output=True, text=True, env=self.env(),
-                             cwd=self.tmp.name)
+                             cwd=self.tmp)
         self.assertEqual(run.returncode, 0)
         self.assertIn("== project ==\nproject: not checked\n", run.stdout)
 

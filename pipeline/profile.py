@@ -546,12 +546,13 @@ def freeze(value):
 
 # ---- git and the home ---------------------------------------------------------------------------
 
-def git(*args, cwd=None, input=None):
-    """Run git without the caller's GIT_DIR-family redirects (they would send every call elsewhere); `input` is stdin."""
+def git(*args, cwd=None, input=None, timeout=None):
+    """Run git without the caller's GIT_DIR-family redirects (they would send every call elsewhere); `input` is stdin; `timeout` bounds the run (subprocess.TimeoutExpired)."""
     env = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECTS}
     env['GIT_TERMINAL_PROMPT'] = '0'
     env['GIT_NO_REPLACE_OBJECTS'] = '1'  # a replace ref in the repository must not change what a commit holds
-    return subprocess.run(['git'] + (['-C', cwd] if cwd else []) + list(args), capture_output=True, env=env, input=input)
+    return subprocess.run(['git'] + (['-C', cwd] if cwd else []) + list(args), capture_output=True, env=env, input=input,
+                          timeout=timeout)
 
 
 def last_line(text):
@@ -564,11 +565,11 @@ def under(path, root):
     return path == root or path.startswith(root + os.sep)
 
 
-def common_dir(worktree):
+def common_dir(worktree, timeout=None):
     """The absolute git common dir of a worktree, or a refusal when it is not in a repository."""
     if not os.path.isdir(worktree):
         raise Refusal('%s is not a git worktree: not a directory' % worktree)
-    result = git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=worktree)
+    result = git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=worktree, timeout=timeout)
     if result.returncode:
         raise Refusal('%s is not a git worktree: %s' % (worktree, last_line(result.stderr)))
     return os.path.realpath(result.stdout.decode().strip())
@@ -678,7 +679,7 @@ def check_home(home, worktree_paths, root, layout):
     if os.path.lexists(home) and not os.path.isdir(home):
         raise Refusal('home %s is not a folder' % home)
     if not os.path.isdir(home):
-        raise Refusal('no home %s: run install.sh --project PROJECT (or set FACTORY_HOME)' % home)
+        raise Refusal('no home %s: run install.sh --project PROJECT' % home)
     main = root if layout == 'plain' else None
     inside = [path for path in worktree_paths if under(home, path)]
     for path in inside:
@@ -771,10 +772,10 @@ def resolve_commit(common, ref):
     return resolved.stdout.decode().strip(), remote, branch
 
 
-def read_blob(common, commit, path, project):
+def read_blob(common, commit, path, project, timeout=None):
     """The bytes of the regular file at path in commit; no file, or not a regular file, is refusal (c)."""
     fix = "add one through the project's own review (profile.py template prints a starting file)"
-    entry = git('ls-tree', '-l', '-z', commit, '--', path, cwd=common)
+    entry = git('ls-tree', '-l', '-z', commit, '--', path, cwd=common, timeout=timeout)
     if entry.returncode:
         raise Refusal('cannot read %s at %s in %s: %s' % (path, commit, common, last_line(entry.stderr)))
     fields = entry.stdout.split(b'\0')[0].split(b'\t')[0].split()
@@ -786,7 +787,7 @@ def read_blob(common, commit, path, project):
                       % (project, path, commit, 'symlink' if mode == '120000' else kind, fix))
     if int(size) > MAX_PROFILE_BYTES:
         raise Refusal('%s at %s is %s bytes, over the %d byte bound' % (path, commit, size, MAX_PROFILE_BYTES))
-    blob = git('cat-file', 'blob', '%s:%s' % (commit, path), cwd=common)
+    blob = git('cat-file', 'blob', '%s:%s' % (commit, path), cwd=common, timeout=timeout)
     if blob.returncode:
         raise Refusal('cannot read %s at %s in %s: %s' % (path, commit, common, last_line(blob.stderr)))
     return blob.stdout
