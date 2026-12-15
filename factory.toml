@@ -10,10 +10,11 @@
 
 schema = "factory-profile-v1"
 name = "software-factory"               # the project's short name, for messages
-gates = [                               # the first two are reported, not required: the documentation tree's rules; then the weakened tests and CI steps
+gates = [                               # the first two are reported, not required: the documentation tree's rules; then the weakened tests and CI steps; profile-compat blocks at precheck, and plan-labels blocks the push (a precheck copy has a detached HEAD, so it has no branch to check)
   { name = "icm", argv = ["python3", "-I", "pipeline/checks/icm.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/icm.py", "pipeline/checks/dataview.py", "pipeline/profile.py", "_tools/links.py"], trusted_from = "base", timeout = 120 },
   { name = "gate-integrity", argv = ["python3", "-I", "pipeline/checks/gate_integrity.py", "--base", "$FACTORY_BASE_SHA", "--head", "HEAD", "--paths", "test_*.py,.github/workflows/*"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/gate_integrity.py"], trusted_from = "base" },
   { name = "profile-compat", argv = ["python3", "-I", "pipeline/checks/profile_compat.py", "--release-ref", "refs/remotes/origin/main", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = true, trusted = ["pipeline/checks/profile_compat.py"], trusted_from = "base" },
+  { name = "plan-labels", argv = ["python3", "-I", "pipeline/checks/plan_labels.py", "--kinds", "$FACTORY_CHECKS_LABEL_KINDS", "--current", "--worktree", "$FACTORY_CANDIDATE"], phase = "pre-push", blocking = true, trusted = ["pipeline/checks/plan_labels.py"], trusted_from = "base" },
 ]
 
 [repository]
@@ -75,6 +76,7 @@ repair_note = "next-red-repair.txt"            # under the delivery's folder: th
 size_budget = 600                              # added lines a pull request may change (deleted lines are free) (size_budget.py)
 size_budget_kinds = { feat = 1200 }            # a feat/* branch whose title type is feat gets 1200, not 600 (size_budget.py)
 size_moved_tests = ["runner/admission/test_*.py"]  # moved test files, which the budget does not count; new tests go in other files
+label_kinds = "fix feature feat research docs refactor chore test"  # the kind words a plan, job or branch label starts with (plan_labels.py); feat is a commit type, kept for the feat/* budget
 
 [icm]                                   # the documentation tree's rules (pipeline/checks/icm.py)
 entry = "AGENTS.md"                     # the page every stage page must be reachable from

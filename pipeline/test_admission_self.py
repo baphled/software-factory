@@ -143,6 +143,17 @@ class OwnAdmissionTest(unittest.TestCase):
                          (repository['slug'], repository['remote'], repository['integration_branch'],
                           repository['release_branch'], ('api',)))
 
+    def test_the_profile_opts_in_to_plain_labels_with_a_blocking_gate_on_the_branch(self):
+        values = load()[0]
+        self.assertEqual(values['checks']['label_kinds'].split(),
+                         ['fix', 'feature', 'feat', 'research', 'docs', 'refactor', 'chore', 'test'])
+        gate = next(item for item in values['gates'] if item['name'] == 'plan-labels')
+        self.assertEqual((gate['phase'], gate['blocking'], gate['trusted'], gate['trusted_from']),
+                         ('pre-push', True, ('pipeline/checks/plan_labels.py',), 'base'))
+        self.assertEqual(gate['argv'], ('python3', '-I', 'pipeline/checks/plan_labels.py', '--kinds',
+                                        '$FACTORY_CHECKS_LABEL_KINDS', '--current', '--worktree',
+                                        '$FACTORY_CANDIDATE'))
+
 
 if __name__ == '__main__':
     unittest.main()
