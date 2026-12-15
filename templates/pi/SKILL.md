@@ -1,0 +1,23 @@
+---
+name: software-factory
+description: Load and drive the software factory. Use for "factory software ...", "resume the factory" or pipeline work.
+---
+
+Run the command, then read only what it names.
+
+| User says | Run | Then |
+|---|---|---|
+| `factory software resume` (or "resume", "pick up where we left off") | `factory software resume` | Read the three files it lists, in order. Say each job's and delivery's stage and its next command. Do nothing else until told. |
+| `factory software status [--all]` | same | Report the stage and next command per delivery. |
+| `factory software jobs` | same | Report each planned job's state. |
+| `factory software delivery SLUG [WT]` | same | Run from the delivery's worktree (the profile is read from there); it copies the four glue files, refuses to overwrite. |
+| `factory software project ...` | same | Arguments go to `new-project.sh`; read `stages/00-project-contract.md` first. |
+| `factory software check` | same | Run the factory's own tests; quote the output before claiming green. |
+| `factory software install` | same | Links the command, the `/factory` prompt and this skill under `$HOME`; `--force` replaces a differing file. |
+
+Rules:
+- `factory` is `~/.local/bin/factory`, made by `pipeline/factory.sh software install` from a checkout.
+  If it is missing, run that from the live checkout.
+- Run it from the worktree the work belongs to; the profile is read from there.
+- The repo's `AGENTS.md` wins over this skill.
+  Delivery rules still apply: no hand commits, no hand-signing, no edits to `CHANGELOG.md` or `VERSION`.
