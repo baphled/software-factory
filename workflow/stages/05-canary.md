@@ -22,4 +22,5 @@ Do NOT load: other jobs.
 - a merged project pull request, and a `Canary` section in `landed.md`
 
 ## Check
-The pull request merged with every gate and review as normal. An example: `jobs/2026-12-08-canary-1/`.
+`landed.md` holds a `Canary` section naming the merged pull request, which merged with every gate and review as normal.
+An example: `jobs/2026-12-11-feat-size-budget/`.
