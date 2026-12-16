@@ -133,6 +133,8 @@ HEADING_FORM = re.compile(r'#{1,6} [^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x0
 LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
 MAX_BUDGET = 999999
+RELEASE_AUTO = 'release mode'
+RELEASE_AUTO_FORM = re.compile(r'off|on-merge|daily|batch\((?:[1-9]|[1-9][0-9])\)')  # matched whole
 SHADOW_SUFFIX = '-shadow'  # the shadow publisher's context is the live context plus this
 TRUSTED_ORIGINS = ('base', 'tip')
 TRUSTED_PATH = 'trusted path'  # a relative path of plain parts, none `.git`, no glob or pathspec magic
@@ -194,6 +196,9 @@ SCHEMA = {
     # not declare it is valid for every loader, older ones included, which refuse an unknown table by name.
     'python': Opt({'requirements': Opt(POLICY_PATH, ''), 'imports': Opt(List(MODULE), ())}, {}),
     'adr': Opt({'dir': Opt(POLICY_PATH, '')}, {}),  # the ADR folder checks/adr.py judges; empty means none
+    # Optional, so a project that does not declare it (and every older loader) is unchanged. Off by default: the
+    # owner turns automatic releases on in the project's own reviewed profile.
+    'release': Opt({'auto': Opt(RELEASE_AUTO, 'off'), 'live_checkout': Opt('abspath-or-empty', '')}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -291,6 +296,8 @@ def _check(value, kind, key):
         if not isinstance(value, bool):
             fail('a boolean')
         return value
+    if kind == RELEASE_AUTO and not (isinstance(value, str) and RELEASE_AUTO_FORM.fullmatch(value)):
+        fail('off, on-merge, daily or batch(N) with N from 1 to 99')
     if not isinstance(value, str):
         fail('a string')
     if kind == SCHEMA_TAG and value != SCHEMA_TAG:
@@ -441,9 +448,26 @@ def validate(node, spec, where=''):
         errors += _icm_rules(out['icm'])
     if not errors and where == '' and 'admission' in out:
         errors += _admission_rules(out, node)
+    if not errors and where == '' and 'release' in out:
+        errors += _release_rules(out)
     if errors:
         raise Bad(*errors)
     return out
+
+
+def _inside(path, folder):
+    return path == folder or path.startswith(folder.rstrip('/') + '/')
+
+
+def _release_rules(out):
+    """The live checkout is a folder of its own: never the evidence folder or the release worktree, nor inside one."""
+    live = out['release']['live_checkout']
+    errors = []
+    for name, folder in (('evidence root', out['evidence']['root']),
+                         ('release worktree', out['repository']['release_worktree'])):
+        if live and _inside(os.path.normpath(live), os.path.normpath(folder)):
+            errors.append('release.live_checkout: %s is the %s or inside it' % (live, name))
+    return errors
 
 
 COMMAND_KEYS = ('packet_ids', 'load_packet', 'check_approval')
