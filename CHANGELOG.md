@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.33.0](https://github.com/baphled/software-factory/compare/v1.32.0...v1.33.0) (2026-12-16)
+
+### Features
+
+* **ci:** stop re-running tests on a PR body edit; add a parallel local runner ([#156](https://github.com/baphled/software-factory/issues/156)) ([4e99e65](https://github.com/baphled/software-factory/commit/4e99e6521fe1a9d5bec56506199f06efa37bc394))
+
+### Bug Fixes
+
+* **factory:** accept a repeated software word and say the verb alone ([#155](https://github.com/baphled/software-factory/issues/155)) ([43d9913](https://github.com/baphled/software-factory/commit/43d99132a75c5d38a2911f0203ad801a2ef27261))
+
 ## [1.32.0](https://github.com/baphled/software-factory/compare/v1.31.0...v1.32.0) (2026-12-16)
 
 ### Features
