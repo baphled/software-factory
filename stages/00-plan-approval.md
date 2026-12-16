@@ -31,7 +31,10 @@ who writes a plan is the project's own work model, set by its commands below and
 Every plan, packet, requirement, job and branch is named with a kind word and a plain description, so a human
 reads what it is without a lookup. A bare code (`E1`, `REQ-X-01`, `PLAN-SF-008`) is never the only name.
 - **Kind words:** the project's `checks.label_kinds`, read from the profile and never written into a script. This
-  repository's are fix, feature, research, docs, refactor, chore and test.
+  repository's are fix, feature, feat, research, docs, refactor, chore and test (`feat` is a commit type, kept for
+  the `feat/*` size budget).
+- **Branch prefix:** a branch's prefix is its commit type: `feat/` means the change's kind is feature, `fix/` fix,
+  `docs/` docs. A plan names the branch by its commit type.
 - **Grammar:** a label is `<kind>-<word>-<word>...`: the kind, then two or more lower-case words of letters and
   digits joined by `-`, at least two of them letters only. A title or packet heading is `<label>` or
   `<label>: <text>`; a requirement row's second cell starts `<label>: `; a job or attempt name is a label with an

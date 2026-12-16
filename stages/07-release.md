@@ -31,6 +31,12 @@ what they check), other releases' records, `.factory`.
    (`git merge --no-ff`, `git push --no-verify`), waits for the Release workflow, verifies the bot's
    `chore(release)` commit and tag; then always restores the protection with a read-back and seals a record.
 
+3. After a release, the live checkout's owner advances the linked live checkout (`~/Projects/software-factory`)
+   to the new tag, then reinstalls (an agent never edits it):
+   `git fetch origin --tags && git checkout --detach vX.Y.Z`, then `pipeline/install.sh` and
+   `factory software install --force`. Until then the live pipeline runs the old tag and can refuse a profile key
+   the new tag added (the cause of PR #148's second review).
+
 ## Outputs
 - The merge, the tag, `VERSION` and `CHANGELOG.md` (the bot's). The gate's log folder (`due.jsonl`, `dry-run.log`,
   `release.log`); the tool's sealed record under `<attempts>/`, `<day>-release-<outcome>-<...>`.
