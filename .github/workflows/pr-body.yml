@@ -1,0 +1,27 @@
+# The `PR body` check, alone, so that it can run on `edited` (attest.sh edits the body after the tests are green)
+# while ci.yml's test jobs do not. Its own concurrency group: an edit never cancels a test run. Never conditional:
+# a required check that is skipped or not started is not a pass.
+name: pr-body
+on:
+  pull_request:
+    branches: [next]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+concurrency:
+  group: pr-body-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  body:
+    name: PR body
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.md"
+          python3 -I pipeline/checks/pr_body.py --file "$RUNNER_TEMP/body.md" --template .github/pull_request_template.md

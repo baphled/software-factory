@@ -1,5 +1,7 @@
 # A pull request to next runs the test commands of README.md on Python 3.14, the Python the README names for them.
-# The job names are the checks factory.toml requires for a merge; every action is pinned to a commit id.
+# The job names are the checks factory.toml requires for a merge (`PR body` is in pr-body.yml, which also runs on
+# `edited`: attest.sh edits the body, and an edit must not re-run or cancel the tests of an unchanged head); every
+# action is pinned to a commit id.
 # A test job keeps no token in its checkout.
 # "Merge Admission Result" only reports whether the admission publisher has reported (factory.toml: it passes with a
 # notice while the profile names no publisher logins); it is not a required check.
@@ -7,7 +9,7 @@ name: ci
 on:
   pull_request:
     branches: [next]
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 concurrency:
@@ -39,19 +41,6 @@ jobs:
           python-version: '3.14'
       - run: python3 -B -m unittest discover -s pipeline -p 'test_*.py'
       - run: python3 -B -m unittest discover -s runner/admission -t . -p 'test_*.py'
-  body:
-    name: PR body
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - env:
-          BODY: ${{ github.event.pull_request.body }}
-        run: |
-          printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.md"
-          python3 -I pipeline/checks/pr_body.py --file "$RUNNER_TEMP/body.md" --template .github/pull_request_template.md
   admission:
     name: Merge Admission Result
     needs: [signers, pipeline]
