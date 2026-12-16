@@ -148,6 +148,13 @@ class FactoryCliTest(Scratch):
         self.assertIn("(delivery status failed)", run.stdout)
         self.assertNotIn("no profile here", run.stdout)
 
+    def test_release_due_is_in_the_usage_and_runs_the_report_for_the_project_worktree(self):
+        self.assertIn("release-due [--json] [--offline]", self.run_cli("software", "bogus").stderr)
+        run = self.run_cli("software", "release-due", "--offline", "--project", SLUG, cwd=self.nowhere())
+        direct = subprocess.run(["python3", "-I", os.path.join(HERE, "release_due.py"), "--worktree", self.repo, "--offline"],
+                                capture_output=True, text=True, env=self.env(), cwd=self.nowhere())
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (direct.returncode, direct.stdout, direct.stderr))
+
     def test_jobs_prints_the_plan_status_alone(self):
         self.assertEqual(self.run_cli("software", "jobs").stdout, "job-one\t1 of 4 decided\n")
 

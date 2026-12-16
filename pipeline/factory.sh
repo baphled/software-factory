@@ -4,23 +4,24 @@
 #   detect              name this project's state (read-only, offline) and the next command (factory_detect.py)
 #   init --defaults F   write factory.toml from the reviewed profile F, uncommitted; print the rest (factory_init.py)
 #   status [--all] [--forge]  where each delivery stands and its next command (delivery_status.py)
+#   release-due [--json] [--offline]  is a release due, and how big (release_due.py; reads, never fetches)
 #   jobs                where each planned job stands (the project's plan folder, _tools/status.py)
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
 #   project ARGS...     make or check a project (new-project.sh)
 #   check               run the factory's own tests (make check)
 #   install [--force]   link the command, the /factory prompt and the skill under $HOME (idempotent)
-# resume, status and jobs name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
+# resume, status, jobs and release-due name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
 # Read-only except init, delivery, project and install. Exit 1: install or init refused. Exit 2: bad arguments.
 # A leading repeated `software` (`factory software software VERB`, from the /factory prompt) is dropped once.
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")"); repo=$(dirname "$here")
-usage() { sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [[ ${1:-} == software ]] || usage
 shift; if [[ ${1:-} == software ]]; then shift; fi
 verb=${1:-resume}; [[ $# -gt 0 ]] && shift
 proj=${FACTORY_PROJECT:-}; rest=()
 while [[ $# -gt 0 ]]; do  # --project SLUG is for the verbs that read the project
-  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|jobs)$ ]]; then proj=$2; shift 2
+  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|jobs|release-due)$ ]]; then proj=$2; shift 2
   else rest+=("$1"); shift; fi
 done
 set -- ${rest[@]+"${rest[@]}"}
@@ -57,6 +58,8 @@ case $verb in
   status) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
     note=$(resolve note); [[ -z $note ]] || echo "$note" >&2
     exec python3 -I "$here/delivery_status.py" --worktree "$work" "$@" ;;
+  release-due) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
+    exec python3 -I "$here/release_due.py" --worktree "$work" "$@" ;;
   jobs) plan=$(resolve plan) || { echo "$plan" >&2; exit 2; }
     runs_plan || { echo "no jobs folder for $(resolve slug)"; exit 0; }
     cd "$plan" && exec python3 -I _tools/status.py "$@" ;;
