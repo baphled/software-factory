@@ -28,11 +28,13 @@ class StatusTest(HarnessTest):
         with open(os.path.join(folder, "delivery.json"), "w") as handle:
             json.dump({"commit": "a" * 40}, handle)
 
-    def status(self, *args):
+    def status(self, *args, notes=False):
+        """(exit code, stdout lines, stderr); the store, branch and forge lines are dropped unless `notes`."""
         tool = os.path.join(self.h.tool, "pipeline", "delivery_status.py")
         done = subprocess.run([sys.executable, "-B", "-I", tool, *args], env=self.h.env(), capture_output=True,
                               text=True, timeout=60)
-        return done.returncode, done.stdout.splitlines(), done.stderr
+        lines = [line for line in done.stdout.splitlines() if notes or not line.startswith(delivery_status.NOTES)]
+        return done.returncode, lines, done.stderr
 
     def rows(self, *args):
         code, lines, err = self.status("--worktree", self.h.wt, *args)
@@ -104,14 +106,14 @@ class StatusTest(HarnessTest):
         self.put("a-attest.log", "admission=failure not yet\n")
         self.put("a.num", "7\n")
         [row] = self.rows()
-        self.assertEqual(row[:2], ["a", "attested, not merged (PR 7): admission=failure not yet"])
+        self.assertEqual(row[:2], ["a", "attested, not merged (PR 7): admission=failure not yet [attested, not on branch (waiting)]"])
         self.assertIn("wait-merge.sh %s 7" % self.h.wt, row[2])
 
     def test_a_merged_line_in_the_attest_log_finishes_the_delivery(self):
         self.put("a-attest.log", "admission=success ok\nMERGED " + "b" * 40 + "\n")
         self.put("live-body.md")
         self.assertEqual([row[0] for row in self.rows()][:1], ["live"])
-        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged"], ["live", "task missing"]])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, no delivery note]"], ["live", "task missing"]])
 
     def test_a_delivery_note_in_the_attempts_folder_finishes_the_delivery(self):
         self.put("a-review.out", APPROVE)
@@ -144,7 +146,7 @@ class StatusTest(HarnessTest):
     def test_a_merge_log_holding_a_merged_line_finishes_the_delivery(self):
         self.put("a-review.out", APPROVE)
         self.put("a-merge.log", "waiting\nMERGED " + "c" * 40 + "\n")
-        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged"]])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, no delivery note]"]])
 
     def test_a_merge_log_with_no_merged_line_does_not(self):
         self.put("a-review.out", APPROVE)
@@ -227,8 +229,8 @@ class StatusTest(HarnessTest):
         self.put("a-msg.txt")
         os.utime(os.path.join(self.h.pipeline, "a-msg.txt"), (1, 1))
         self.put("b-msg.txt")
-        self.assertEqual([row[3] for row in self.rows()][1:], ["0h ago"])
-        self.assertEqual(self.rows()[0][3][-5:], "d ago")
+        self.assertEqual([row[3] for row in self.rows("--all")][1:], ["0h ago"])
+        self.assertEqual(self.rows("--all")[0][3][-5:], "d ago")
 
     def test_it_writes_nothing_to_the_work_folder(self):
         self.put("a-body.md")
