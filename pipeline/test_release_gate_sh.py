@@ -351,6 +351,23 @@ class ReleaseGateTest(HarnessTest):
     def test_nothing_due_exits_zero_after_the_fetch_and_the_check(self):
         self.assertEqual(self.gate(self.h.wt).pin(), NOTHING_DUE)
 
+    def test_an_absent_sets_file_is_no_set_due_and_the_gate_exits_zero(self):
+        os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "RELEASE-SETS.json"))
+        before = self.records()
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, run.stdout.splitlines()),
+                         (0, ["release gate: no release set is complete and unreleased"]))
+        self.assertIn("release gate: no release sets file at", run.stderr)
+        self.assertIn("no set is due", run.stderr)
+        self.assertEqual(self.records(), before)
+
+    def test_an_unreadable_sets_file_still_stops_the_gate(self):
+        with open(os.path.join(self.h.tree, "Knowledge", "Plans", "RELEASE-SETS.json"), "w") as handle:
+            handle.write("not json")
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 2)
+        self.assertIn("release gate: unreadable input:", run.stderr)
+
     def test_an_integration_branch_without_the_tool_is_refused_before_any_wait_or_the_release_worktree(self):
         """The gate stops at its own check of the integration ref: no check run is polled, the release worktree is
         neither switched nor fast-forwarded, no log folder is made and no export either."""

@@ -200,6 +200,64 @@ class MainTest(unittest.TestCase):
         self.assertEqual((code, out), (2, []))
         self.assertIn('release gate: unreadable input:', err)
 
+    def test_an_absent_sets_file_means_no_set_is_due_with_a_note_and_no_output(self):
+        os.remove(self.sets)
+        before = os.listdir(self.attempts) if os.path.isdir(self.attempts) else []
+        code, out, err = self.gate('--worktree', self.repo)
+        self.assertEqual((code, out), (0, []))
+        self.assertEqual(err, 'release gate: no release sets file at %s: no set is due\n' % self.sets)
+        self.assertEqual(os.listdir(self.attempts) if os.path.isdir(self.attempts) else [], before)
+
+    def test_an_absent_sets_file_and_an_absent_attempts_folder_still_mean_nothing_due(self):
+        os.remove(self.sets)
+        self.assertFalse(os.path.exists(self.attempts))
+        self.assertEqual(self.gate('--worktree', self.repo)[:2], (0, []))
+
+    def test_a_dangling_link_in_place_of_the_sets_file_is_absent(self):
+        os.remove(self.sets)
+        os.symlink(os.path.join(self.project.tmp, 'nowhere.json'), self.sets)
+        code, out, err = self.gate('--worktree', self.repo)
+        self.assertEqual((code, out), (0, []))
+        self.assertIn('no release sets file at', err)
+
+    def test_a_present_file_that_cannot_be_used_still_exits_two(self):
+        loop = self.sets + '.loop'
+        cases = {'malformed': 'not json', 'no sets key': '{}'}
+        for name, text in cases.items():
+            with self.subTest(name):
+                with open(self.sets, 'w', encoding='utf-8') as handle:
+                    handle.write(text)
+                code, out, err = self.gate('--worktree', self.repo)
+                self.assertEqual((code, out), (2, []))
+                self.assertIn('release gate: unreadable input:', err)
+        os.remove(self.sets)
+        with self.subTest('a folder'):
+            os.mkdir(self.sets)
+            code, out, err = self.gate('--worktree', self.repo)
+            self.assertEqual((code, out), (2, []))
+            self.assertIn('release gate: unreadable input:', err)
+            os.rmdir(self.sets)
+        with self.subTest('a symlink loop'):
+            os.symlink(loop, self.sets)
+            os.symlink(self.sets, loop)
+            code, out, err = self.gate('--worktree', self.repo)
+            self.assertEqual((code, out), (2, []))
+            self.assertIn('release gate: unreadable input:', err)
+
+    def test_a_file_that_cannot_be_read_for_permission_exits_two(self):
+        if os.geteuid() == 0:
+            self.skipTest('root reads anything')
+        os.chmod(self.sets, 0)
+        self.addCleanup(os.chmod, self.sets, 0o600)
+        code, out, err = self.gate('--worktree', self.repo)
+        self.assertEqual((code, out), (2, []))
+        self.assertIn('release gate: unreadable input:', err)
+
+    def test_an_empty_sets_list_means_nothing_due(self):
+        with open(self.sets, 'w', encoding='utf-8') as handle:
+            json.dump({'sets': []}, handle)
+        self.assertEqual(self.gate('--worktree', self.repo), (0, [], ''))
+
     def test_a_project_without_a_profile_exits_four_naming_the_fix(self):
         project = Project(with_profile=False)
         self.addCleanup(project.remove)

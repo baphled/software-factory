@@ -9,7 +9,8 @@ its delivery file name. The project's identity is its profile (pipeline/profile.
 of the repository the program is asked about: `--worktree`, else `--repo` when given, else the working directory
 (which may be a bare repository). The sets file, the attempts folder, the repository, both branches and their
 remote are the profile's unless an argument names another. Prints one JSON line per due set. Exit 0 nothing due,
-10 at least one set due, 2 unreadable input or usage, 4 no profile.
+10 at least one set due, 2 unreadable input or usage, 4 no profile. An absent sets file (a dangling link included)
+is "no set is due": one note on standard error and exit 0; a file that is present but unreadable or malformed is 2.
 """
 import argparse
 import glob
@@ -87,8 +88,12 @@ def main(argv=None):
         if getattr(args, name) is None:
             setattr(args, name, value)
     try:
-        with open(args.sets, encoding="utf-8") as handle:
-            sets = json.load(handle)["sets"]
+        try:
+            with open(args.sets, encoding="utf-8") as handle:
+                sets = json.load(handle)["sets"]
+        except FileNotFoundError:
+            print("release gate: no release sets file at %s: no set is due" % args.sets, file=sys.stderr)
+            return 0
         delivered = deliveries(args.attempts, loaded["records"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print("release gate: unreadable input: %s" % exc, file=sys.stderr)
