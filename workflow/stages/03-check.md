@@ -4,12 +4,13 @@ One job: an agent that did not make the change confirms it does what `decide.md`
 
 ## Inputs
 - Working (this run): `decide.md`, `change.md`, the uncommitted change in the tool's repository
-- Reference (every run): the test commands in the tool's `README.md`
+- Reference (every run): the test commands in the tool's `README.md`; `make fast` for a local re-run
 
 Do NOT load: other jobs.
 
 ## Process
-1. Read `decide.md`, then the diff. Re-run the tests yourself.
+1. Read `decide.md`, then the diff. Re-run the tests yourself with `make fast`
+   (the author's one full `make check` is in `change.md`; CI's `Test (pipeline)` stays the full gate).
 2. Check each point of `decide.md`. For a changed script, compare today's recorded behaviour with the new one.
    Run the real artifact (the script, the command, the profile), not only its tests; for each added test, break
    the line it guards in a scratch copy and show the test fails.
