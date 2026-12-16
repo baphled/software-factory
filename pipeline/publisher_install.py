@@ -8,8 +8,8 @@
   publisher_install.py --projects-repair [--home DIR] [--go]
 
 Run by the owner only (plan step 3). Without --go it stops after the checks and the list of changed files, so the owner
-reads them first. Refused (exit 1, nothing changed), in this order: a harness settings file (the three defaults, or
-each --settings) that does not exist or does not name the service home (the deny rule); a checkout that is not clean or
+reads them first. Refused (exit 1, nothing changed), in this order: a harness settings file (the three defaults, where Pi's
+is the guard extension that holds its rule, or each --settings) that does not exist or does not name the service home (the deny rule); a checkout that is not clean or
 whose HEAD is not the commit; a tag that is not the commit; a commit that is not on `main` of the fetched mirror; a
 file of `runner/` or the profile loader whose git objects do not hash (trusted_base.py reads them); requirements
 without hashes. Then it writes `releases/<commit>.partial/`, a sha256 list, renames it to `releases/<commit>/` read-
@@ -45,7 +45,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser('~/.local/share/software-factory/publisher')
-SETTINGS = ('~/.claude/settings.json', '~/.config/opencode/opencode.json', '~/.pi/agent/settings.json')
+SETTINGS = ('~/.claude/settings.json', '~/.config/opencode/opencode.json', '~/.pi/agent/extensions/factory-home-guard.ts')
 UNIT_DIR = '~/.config/systemd/user'
 PATHS = ['runner', 'pipeline/profile.py']
 REQUIREMENTS = 'runner/requirements-admission.txt'
