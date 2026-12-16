@@ -306,6 +306,15 @@ plan folder is `FACTORY_PLAN_HOME`, else the profile's `evidence.root`; `jobs` a
 only when `FACTORY_PLAN_HOME` is set or the project's home is installed (has `source.toml`), else they print
 `no jobs folder for SLUG`.
 
+`status` and `resume` also read the project's evidence store (`pipeline/evidence_store.py`: `evidence.root` and each
+`evidence.read_roots` entry), read-only and offline. A delivery is matched to its attempt folder by slug, date and
+slug, a `<slug>-*` or `*-<slug>` alias, an attest pointer, then a pull request number; the newest folder wins. A store
+an attest pointer names outside the root is a stale duplicate: it is named once, read after the root and never
+changed. A merge is looked for on the local integration ref as last fetched. `--forge` is the one network call:
+`gh pr view N`, GET only; a missing, logged-out (401) or rate-limited (429) `gh` prints one line and the offline
+result stands. Until the C1 packet merges, `profile.load` still fetches the integration ref, so `status` is not
+network-free end to end.
+
 `--project SLUG` (or `FACTORY_PROJECT`) names the project from any folder, found under `FACTORY_PROJECTS` (default
 `~/Projects`); of several matches it takes one holding a `.factory` home, a bare repository first. Each refusal is one
 line on stderr and exit 2: not a worktree, a bare repository, the home folder (`detect` and `init` treat it as "not a

@@ -3,7 +3,7 @@
 #   resume              print the session brief: rules to read, the project's state, job status, deliveries, worktree
 #   detect              name this project's state (read-only, offline) and the next command (factory_detect.py)
 #   init --defaults F   write factory.toml from the reviewed profile F, uncommitted; print the rest (factory_init.py)
-#   status [--all]      where each delivery stands and its next command (delivery_status.py)
+#   status [--all] [--forge]  where each delivery stands and its next command (delivery_status.py)
 #   jobs                where each planned job stands (the project's plan folder, _tools/status.py)
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
 #   project ARGS...     make or check a project (new-project.sh)
