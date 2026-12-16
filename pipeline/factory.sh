@@ -11,11 +11,13 @@
 #   install [--force]   link the command, the /factory prompt and the skill under $HOME (idempotent)
 # resume, status and jobs name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
 # Read-only except init, delivery, project and install. Exit 1: install or init refused. Exit 2: bad arguments.
+# A leading repeated `software` (`factory software software VERB`, from the /factory prompt) is dropped once.
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")"); repo=$(dirname "$here")
 usage() { sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [[ ${1:-} == software ]] || usage
-shift; verb=${1:-resume}; [[ $# -gt 0 ]] && shift
+shift; if [[ ${1:-} == software ]]; then shift; fi
+verb=${1:-resume}; [[ $# -gt 0 ]] && shift
 proj=${FACTORY_PROJECT:-}; rest=()
 while [[ $# -gt 0 ]]; do  # --project SLUG is for the verbs that read the project
   if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|jobs)$ ]]; then proj=$2; shift 2
