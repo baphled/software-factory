@@ -33,8 +33,11 @@ MAKEFILE = os.path.join(ROOT, 'Makefile')
 PROFILE = os.path.join(ROOT, 'factory.toml')
 LOADER = os.path.join(HERE, 'profile.py')
 WORKFLOW_FILES = ('ci.yml', 'ci-next.yml', 'release.yml')
+# The pull request workflow that reports `PR body` alone: it runs on `edited` too (attest.sh edits the body), which
+# ci.yml does not, so an edit never re-runs or cancels the tests of a head that has not changed.
+BODY_FILE = 'pr-body.yml'
 NEW_FILES = ('.releaserc.json', 'Makefile', 'factory.toml', 'package.json', 'package-lock.json') + tuple(
-    '.github/workflows/' + name for name in WORKFLOW_FILES)
+    '.github/workflows/' + name for name in WORKFLOW_FILES + (BODY_FILE,))
 BOT_FILES = ('VERSION', 'CHANGELOG.md')  # the release bot commits them: they must not be ignored
 # semantic-release and its plugins, at the exact versions package.json pins and package-lock.json locks.
 RELEASE_PACKAGES = {'semantic-release': '26.0.2', '@semantic-release/changelog': '7.0.0',
@@ -84,7 +87,7 @@ TEST_COMMANDS = test_commands()
 
 def workflow_texts():
     """Every workflow file's text, by name."""
-    return {name: read(os.path.join(WORKFLOWS, name)) for name in WORKFLOW_FILES}
+    return {name: read(os.path.join(WORKFLOWS, name)) for name in WORKFLOW_FILES + (BODY_FILE,)}
 
 
 def workflow(name):
@@ -162,13 +165,31 @@ class WorkflowTest(unittest.TestCase):
                 self.assertIsNotNone(pinned, (name, line))
 
     def test_a_pull_request_to_next_and_a_push_to_next_run_the_tests_and_only_a_push_to_main_releases(self):
-        self.assertEqual(trigger(workflow('ci.yml')), {'pull_request': {'branches': ['next'], 'types': ['opened', 'edited', 'synchronize', 'reopened', 'ready_for_review']}})
+        self.assertEqual(trigger(workflow('ci.yml')), {'pull_request': {'branches': ['next'], 'types': ['opened', 'synchronize', 'reopened', 'ready_for_review']}})
+        self.assertEqual(trigger(workflow(BODY_FILE)), {'pull_request': {'branches': ['next'], 'types': ['opened', 'edited', 'synchronize', 'reopened', 'ready_for_review']}})
         self.assertEqual(trigger(workflow('ci-next.yml')), {'push': {'branches': ['next']}})
         release = trigger(workflow('release.yml'))
         self.assertEqual(release, {'push': {'branches': ['main']}})
         self.assertNotIn('pull_request', release)
         for name in WORKFLOW_FILES:
             self.assertNotIn('pull_request_target', workflow_texts()[name], name)
+
+    def test_the_body_check_has_a_workflow_of_its_own_that_never_skips_it_and_does_not_share_the_tests_concurrency(self):
+        """A required check must come from a workflow that fires on every event that can change what it judges. `PR body`
+        judges the body (so `edited` runs it) and `Test (...)` judge the head (so `edited` must not run them, or must
+        cancel them): the two live in two workflows, each job unconditional, with separate concurrency groups."""
+        wf, tests = workflow(BODY_FILE), workflow('ci.yml')
+        self.assertEqual(set(wf['jobs']), {'body'})
+        self.assertEqual(wf['jobs']['body']['name'], 'PR body')
+        self.assertNotIn('if', wf['jobs']['body'])
+        self.assertNotIn('body', tests['jobs'])
+        for job_id, job in tests['jobs'].items():
+            self.assertNotIn('edited', json.dumps(job), job_id)
+        self.assertNotEqual(wf['concurrency']['group'], tests['concurrency']['group'])
+        self.assertEqual(wf['permissions'], {'contents': 'read'})
+        checkout = next(step for step in wf['jobs']['body']['steps'] if 'actions/checkout' in step.get('uses', ''))
+        self.assertIs(checkout['with']['persist-credentials'], False)
+        self.assertIn('pipeline/checks/pr_body.py', json.dumps(wf['jobs']['body']['steps']))
 
     def test_every_workflow_reads_only_except_the_release_job_which_writes_what_a_release_needs(self):
         writing = {}
@@ -912,7 +933,7 @@ class ProfileTest(unittest.TestCase):
         # The checks that gate a merge are the pull request workflow's jobs bar the admission result (not required yet:
         # branch protection is the owner's). The push workflow reports every one of them, so a pushed tip carries each
         # context `next` requires; only its `Test (` jobs make a red next (`next_red.sh`), `PR body` does not.
-        self.assertEqual(set(checks['required']), job_names(workflow('ci.yml')) - {'Merge Admission Result'})
+        self.assertEqual(set(checks['required']), (job_names(workflow('ci.yml')) | job_names(workflow(BODY_FILE))) - {'Merge Admission Result'})
         self.assertEqual(job_names(workflow('ci-next.yml')), set(checks['required']))
         self.assertEqual({name for name in job_names(workflow('ci-next.yml')) if name.startswith(checks['red_job_prefix'])},
                          {name for name in checks['required'] if name.startswith(checks['red_job_prefix'])})
