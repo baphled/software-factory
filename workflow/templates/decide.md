@@ -8,6 +8,9 @@ Touches:
 
 How it is checked: a backticked command, an exit code, or a backticked file with its first line or a literal it must hold
 
+Fixes: none (the stage page or gate this change fixes, written at stage 01 by the agent that writes this
+file; `none` when it fixes no failure)
+
 Owner decision: none
 
 Owner's answer:
