@@ -29,6 +29,7 @@ released line.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -324,6 +325,154 @@ class ReleaseGateTest(HarnessTest):
 
     def records(self):
         return sorted(os.listdir(os.path.join(self.h.tree, "Metadata", "attempts")))
+
+    def auto(self, mode, commit="feat: a feature"):
+        """The project's profile with `release.auto` set, and one releasable commit on the integration branch that
+        the release branch lacks; no release set is complete, so only the policy can release."""
+        self.h.use_profile(extra='\n[release]\nauto = "%s"\n' % mode)
+        clone = os.path.join(self.h.home, "next-mover")
+        self.h.git(clone, "commit", "-q", "--allow-empty", "-m", commit)
+        self.h.git(clone, "push", "-q", "origin", "next")
+        self.h.git(self.h.root, "fetch", "-q", "origin")
+        sets = os.path.join(self.h.tree, "Knowledge", "Plans", "RELEASE-SETS.json")
+        if os.path.exists(sets):
+            os.remove(sets)
+        # The forge stub has no pull-request list: answer "none open" and leave every other call to it.
+        gh = os.path.join(self.h.home, "bin", "gh")
+        if os.path.exists(gh + ".forge"):
+            return
+        os.rename(gh, gh + ".forge")
+        with open(gh, "w") as handle:
+            handle.write('#!/bin/bash\n[[ "$*" == "api repos/"*"/pulls?"* ]] && { echo "${GH_PULLS:-[]}"; exit 0; }\n'
+                         'exec "$0.forge" "$@"\n')
+        os.chmod(gh, 0o755)
+
+    def tags(self):
+        return self.h.git(self.origin, "tag", "-l")
+
+    def test_auto_off_never_releases_and_never_asks_the_policy(self):
+        self.auto("off")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags(), run.stdout.splitlines()),
+                         (0, "", ["release gate: no release set is complete and unreleased"]))
+        self.assertFalse([line for line in run.trace if "release_policy" in line])
+
+    def test_a_profile_without_the_release_table_never_releases_on_its_own(self):
+        self.h.git(os.path.join(self.h.home, "next-mover"), "commit", "-q", "--allow-empty", "-m", "feat: a feature")
+        self.h.git(os.path.join(self.h.home, "next-mover"), "push", "-q", "origin", "next")
+        self.h.git(self.h.root, "fetch", "-q", "origin")
+        os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "RELEASE-SETS.json"))
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, ""))
+        self.assertFalse([line for line in run.trace if "release_policy" in line])
+
+    def test_on_merge_releases_through_the_same_dry_run_and_release_when_every_precondition_holds(self):
+        self.auto("on-merge")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, "v0.1.0"), run.pin())
+        self.assertIn("RELEASED: v0.1.0", run.stdout)
+        self.assertEqual(sorted(os.listdir(self.log_folder())), ["dry-run.log", "due.jsonl", "release.log"])
+        with open(os.path.join(self.log_folder(), "due.jsonl")) as handle:
+            answer = json.load(handle)
+        self.assertEqual((answer["mode"], answer["go"]), ("on-merge", True))
+        self.assertIn("policy_commit", answer)
+
+    def test_on_merge_with_red_checks_does_not_release(self):
+        self.auto("on-merge")
+        run = self.gate(self.h.wt, GH_CHECK_RUNS=RED)
+        self.assertEqual((run.code, self.tags()), (0, ""))
+        self.assertIn("release gate: no automatic release (release not due: ci ", run.stdout)
+        self.assertEqual(self.h.git(self.h.main_wt, "log", "-1", "--format=%s"), "base")
+
+    def test_batch_waits_for_n_releasable_commits(self):
+        self.auto("batch(3)")  # the tool's own commit and this one: two releasable commits
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags(), run.stdout.strip()),
+                         (0, "", "release gate: no automatic release (batch(3): 2 releasable commits; 3 are needed)"))
+        self.h.git(os.path.join(self.h.home, "next-mover"), "commit", "-q", "--allow-empty", "-m", "fix: a third")
+        self.h.git(os.path.join(self.h.home, "next-mover"), "push", "-q", "origin", "next")
+        self.h.git(self.h.root, "fetch", "-q", "origin")
+        self.assertEqual((self.gate(self.h.wt).code, self.tags()), (0, "v0.1.0"))
+
+    def test_daily_with_no_release_tag_waits(self):
+        self.auto("daily")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, ""))
+        self.assertIn("daily: no release tag", run.stdout)
+
+    def test_a_failed_release_pauses_the_next_automatic_one_until_a_release_succeeds(self):
+        self.auto("on-merge")
+        failed = self.gate(self.h.wt, GH_RUNS=RUN_FAILED)
+        self.assertEqual(failed.code, 2)
+        self.assertTrue([n for n in self.records() if "-release-failed-" in n])
+        tags = self.tags()
+        paused = self.gate(self.h.wt)
+        self.assertEqual((paused.code, self.tags()), (0, tags))
+        self.assertIn("paused: the newest release record", paused.stdout)
+        self.assertNotIn("RELEASE DUE", paused.stdout)
+
+    def test_a_pending_record_pauses_it(self):
+        self.auto("on-merge")
+        os.makedirs(os.path.join(self.h.tree, "Metadata", "attempts", "2026-12-07-release-pending-example"))
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, ""))
+        self.assertIn("is pending", run.stdout)
+
+    def test_a_held_lock_skips_an_automatic_release_too(self):
+        self.auto("on-merge")
+        self.hold()
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags(), run.stdout.splitlines()[-1]),
+                         (0, "", "release gate: another release is running; skipped"))
+
+    def stub_policy(self, body):
+        """The gate's copy of release_policy.py replaced by a Python script that runs `body`."""
+        path = os.path.join(self.h.pipeline, "release_policy.py")
+        if os.path.islink(path):
+            os.remove(path)
+        with open(path, "w") as handle:
+            handle.write("import sys, pathlib\n" + body + "\n")
+        os.chmod(path, 0o755)
+
+    def test_the_policy_is_asked_only_after_the_tips_checks_have_finished(self):
+        """The push checks start at the merge and the due check counts a running one as not green, so asking first
+        would almost never say go: with a check still running the gate ends exit 2 and never asks."""
+        self.auto("on-merge")
+        marker = os.path.join(self.h.home, "asked")
+        self.stub_policy("pathlib.Path(%r).touch()" % marker)
+        run = self.gate(self.h.wt, GH_PENDING="2")
+        self.assertEqual((run.code, os.path.exists(marker)), (2, False))
+        self.assertIn("still running after 45 minutes", run.stderr)
+        self.assertFalse(os.path.exists(self.log_folder()))
+
+    def test_a_no_go_leaves_no_log_folder_and_a_go_names_the_policy_commit(self):
+        self.auto("batch(9)")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, os.listdir(self.log_folder()) if os.path.exists(self.log_folder()) else []),
+                         (0, []))
+        self.auto("on-merge")
+        self.assertEqual(self.gate(self.h.wt).code, 0)
+        with open(os.path.join(self.log_folder(), "due.jsonl")) as handle:
+            answer = json.load(handle)
+        self.assertIsInstance(answer["policy_commit"], str)
+
+    def test_a_policy_that_cannot_decide_or_refuses_the_profile_leaves_a_notice_and_its_exit(self):
+        for code in (2, 4):
+            shutil.rmtree(self.log_folder(), ignore_errors=True)
+            self.auto("on-merge")
+            self.stub_policy("print('release policy: stubbed', file=sys.stderr); sys.exit(%d)" % code)
+            run = self.gate(self.h.wt)
+            self.assertEqual((run.code, self.tags()), (code, ""))
+            with open(os.path.join(self.log_folder(), "notice.txt")) as handle:
+                self.assertIn("the policy could not decide (exit %d)" % code, handle.read())
+            with open(os.path.join(self.log_folder(), "policy.log")) as handle:
+                self.assertIn("release policy: stubbed", handle.read())
+            self.assertNotIn("due.jsonl", os.listdir(self.log_folder()))
+
+    def test_a_due_set_still_releases_whatever_the_policy_says(self):
+        self.h.use_profile(extra='\n[release]\nauto = "off"\n')
+        self.deliver()
+        self.assertEqual((self.gate(self.h.wt).code, self.tags()), (0, "v0.1.0"))
 
     def test_a_due_set_is_released_by_the_tool_from_the_release_worktree(self):
         self.deliver()

@@ -835,5 +835,37 @@ class RefusalTest(HarnessCase):
         self.assertIn('select(.context=="%s")' % checks['admission_context'], status[0])
 
 
+class ReleaseTableTest(unittest.TestCase):
+    """The blank profile shows the optional [release] table as a comment: it still loads, and what it shows is valid."""
+
+    def text(self):
+        return test_support.fixture_text('blank-profile.toml')
+
+    def test_the_commented_table_is_shown_and_the_profile_loads_with_auto_off(self):
+        import tomllib
+        import profile
+        text = self.text()
+        for line in ('# [release]', '# auto = "off"', '# live_checkout = ""'):
+            self.assertIn(line, text)
+        self.assertNotIn('\n[release]', text)
+        self.assertEqual(profile.validate(tomllib.loads(text), profile.SCHEMA)['release'],
+                         {'auto': 'off', 'live_checkout': ''})
+
+    def test_uncommenting_the_table_gives_a_valid_profile(self):
+        import tomllib
+        import profile
+        text = self.text()
+        for line in ('[release]', 'auto = "off"', 'live_checkout = ""'):
+            text = text.replace('# ' + line, line, 1)
+        self.assertIn('\n[release]', text)
+        self.assertEqual(profile.validate(tomllib.loads(text), profile.SCHEMA)['release']['auto'], 'off')
+
+    def test_no_line_of_the_table_passes_120_columns(self):
+        lines = [line for line in self.text().splitlines() if line.startswith(('# [release]', '# auto =',
+                                                                              '# live_checkout ='))]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual([len(line) for line in lines if len(line) > 120], [])
+
+
 if __name__ == '__main__':
     unittest.main()

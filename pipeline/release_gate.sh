@@ -9,6 +9,12 @@
 # and a run that finds it held ends "release gate: another release is running; skipped" with exit 0. A dry run or
 # release that fails any other way leaves <log>/notice.txt (the exit, the record, the next command); the exit is the
 # tool's all the same.
+# Automatic releases: when no release set is due and the profile's release.auto is not off (the default), the gate waits
+# for the tip's checks (as for a set: the push CI starts at the merge, and the due check counts a running check as not
+# green), then asks release_policy.py; only a go from it (the policy on, the due check passing, no failed or unfinished
+# release before, the mode's rule) goes on to the same dry run, lock and release as a due set. A no is one line, exit 0
+# and no log folder; "cannot tell" (2) or a refused profile (4) leaves <log>/notice.txt and is the gate's exit. The
+# policy answer, with the reviewed commit that carried it, is the log's due.jsonl.
 # The project is the worktree's profile (profile.sh, profile.py), or the home's when no worktree is given and
 # FACTORY_HOME names one: the repository, the branches and their remote, the evidence folder with its attempts and
 # plans, the release sets file, the release worktree and the scratch folder. attest.sh passes the worktree of the
@@ -28,9 +34,35 @@ SETS=$D/$FACTORY_EVIDENCE_PLANS/$FACTORY_EVIDENCE_RELEASE_SETS; MAIN_WT=$FACTORY
 REMOTE=$FACTORY_REPOSITORY_REMOTE; NEXT_REF=refs/remotes/$REMOTE/$FACTORY_REPOSITORY_INTEGRATION_BRANCH
 MAIN=$FACTORY_REPOSITORY_RELEASE_BRANCH; MAIN_REF=refs/remotes/$REMOTE/$MAIN
 args=(); [[ -n ${1:-} ]] && args=(--worktree "$1")
+# wait_checks: up to 45 minutes until every check run on the integration tip has finished (0), else 1.
+wait_checks() {
+  local pending _ R=${GH_REPO:-$FACTORY_REPOSITORY_SLUG}
+  TIP=$(git -C "$ROOT" rev-parse "$NEXT_REF")
+  for _ in $(seq 1 90); do
+    pending=$(gh api "repos/$R/commits/$TIP/check-runs" --jq '[.check_runs[]|select(.status!="completed")]|length' 2>/dev/null || echo err)
+    [[ $pending == 0 ]] && return 0; sleep 30
+  done
+  return 1
+}
 git -C "$ROOT" fetch -q "$REMOTE" "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" "$MAIN" || { echo "release gate: fetch failed" >&2; exit 2; }
 due=$(python3 -B "$L/release_gate.py" "${args[@]}" --sets "$SETS" --attempts "$D/$FACTORY_EVIDENCE_ATTEMPTS" --repo "$ROOT"); rc=$?
-[[ $rc -eq 0 ]] && { echo "release gate: no release set is complete and unreleased"; exit 0; }
+POLICY=0
+if [[ $rc -eq 0 && ${FACTORY_RELEASE_AUTO:-off} != off ]]; then
+  wait_checks || { echo "release gate: checks on $TIP still running after 45 minutes; run release_gate.sh again" >&2; exit 2; }
+  ERR=$(mktemp "$FACTORY_PATHS_SCRATCH/policy-err.XXXXXX") || exit 2
+  due=$(python3 -B "$L/release_policy.py" "${args[@]}" 2>"$ERR"); rc=$?; POLICY_ERR=$(cat "$ERR" 2>/dev/null); rm -f "$ERR"
+  if [[ $rc -eq 0 ]]; then
+    printf 'release gate: no automatic release (%s)\n' "$(printf '%s' "$due" | python3 -c 'import json,sys; print(json.load(sys.stdin)["why"])')"; exit 0
+  elif [[ $rc -ne 10 ]]; then
+    LOG=$D/$FACTORY_EVIDENCE_ATTEMPTS/$(date -u +%Y-%m-%d)-release-gate; mkdir -p "$LOG"
+    printf '%s\n%s\n' "$due" "$POLICY_ERR" > "$LOG/policy.log"
+    printf 'release gate: the policy could not decide (exit %s)\nrecord: none\nnext: read %s\n' "$rc" "$LOG/policy.log" > "$LOG/notice.txt"
+    echo "release gate: the policy could not decide (exit $rc); see $LOG/policy.log" >&2; exit "$rc"
+  fi
+  POLICY=1
+elif [[ $rc -eq 0 ]]; then
+  echo "release gate: no release set is complete and unreleased"; exit 0
+fi
 [[ $rc -eq 10 ]] || exit "$rc"
 # Nothing is released without the tool: a due set on an integration branch that holds no pipeline/release_cli.py is
 # refused here, before any check is waited for and before the release worktree is touched.
@@ -39,12 +71,7 @@ LOG=$D/$FACTORY_EVIDENCE_ATTEMPTS/$(date -u +%Y-%m-%d)-release-gate; mkdir -p "$
 echo "RELEASE DUE:"; printf '%s\n' "$due"
 # The candidate is the integration tip; its push CI starts at the merge, so wait (up to 45 minutes) until every check run
 # on it has finished before the dry run, instead of refusing a candidate that is merely still running.
-TIP=$(git -C "$ROOT" rev-parse "$NEXT_REF"); R=${GH_REPO:-$FACTORY_REPOSITORY_SLUG}
-for _ in $(seq 1 90); do
-  pending=$(gh api "repos/$R/commits/$TIP/check-runs" --jq '[.check_runs[]|select(.status!="completed")]|length' 2>/dev/null || echo err)
-  [[ $pending == 0 ]] && break; sleep 30
-done
-[[ $pending == 0 ]] || { echo "release gate: checks on $TIP still running after 45 minutes; run release_gate.sh again" >&2; exit 2; }
+[[ $POLICY -eq 1 ]] || wait_checks || { echo "release gate: checks on $TIP still running after 45 minutes; run release_gate.sh again" >&2; exit 2; }
 cd "$MAIN_WT" || exit 2
 [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "release gate: release worktree is dirty; not releasing" >&2; exit 2; }
 git switch -q "$MAIN" && git merge -q --ff-only "$MAIN_REF" || { echo "release gate: release worktree cannot fast-forward to $REMOTE/$MAIN" >&2; exit 2; }
