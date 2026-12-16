@@ -115,6 +115,16 @@ class Install(unittest.TestCase):
             handle.write('{}')
         self.refused()
 
+    def test_the_default_pi_entry_is_the_guard_extension_and_one_lacking_the_home_is_refused(self):
+        self.assertEqual(installer.SETTINGS[2], '~/.pi/agent/extensions/factory-home-guard.ts')
+        self.assertNotIn('~/.pi/agent/settings.json', installer.SETTINGS)
+        guard = self.path('factory-home-guard.ts')
+        with open(guard, 'w') as handle:
+            handle.write('export default {}')
+        with self.assertRaises(installer.Refused) as caught:
+            installer.deny_rules(self.home, list(self.settings[:2]) + [guard])
+        self.assertIn(guard, str(caught.exception))
+
     def test_a_missing_settings_file_is_refused(self):
         self.refused(settings=self.settings[:2] + [self.path('absent.json')])
 
