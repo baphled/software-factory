@@ -16,7 +16,12 @@ Do NOT load: other jobs, the delivering project's governance pack, the old job f
 3. If a delivery script changes, first record what it does today against the unchanged script: the commands it runs,
    in order, for its normal case and one failure.
 4. Write or change the test first and watch it fail for the right reason. Then make the smallest change.
-5. Run both test commands from the tool's README.md (the Reference input).
+5. While you work, run the tests with `make fast` (`pipeline/run_tests.py`; about 2 minutes against 7 to 9 for the
+   full run). It runs the same three suites, each pipeline spec file in its own process, four at a time, and leaves
+   out only `pipeline/test_check_differential.py` unless something under `pipeline/checks/` or `pipeline/profile.py`,
+   or that spec or the two helper specs it imports, changed against `origin/next`; `ALL=1 make fast` runs that spec too.
+   When the change is finished, run the full `make check` (the README's three commands) once, and only then ship.
+   Run it detached and poll its log. After a fix, run `make fast`, then the full `make check` again.
 6. Create `change.md` in the job folder: what changed, which files, the test result, and for a changed script that its
    behaviour today is unchanged.
 
@@ -25,7 +30,7 @@ Do NOT load: other jobs, the delivering project's governance pack, the old job f
 - `jobs/<date>-<name>/change.md`
 
 ## Check
-Both test commands pass, and `git status --porcelain` in the worktree is empty. For a change to this workspace
-(edited in place), `python3 -I _tools/links.py` prints `0 broken`; run it in the tool's worktree too when the tool
-changed (`python -I _tools/links.py` there). The next stage is done by a different
-agent.
+`make fast` passes while you work, the one full `make check` passes after the last edit, and `git status --porcelain`
+in the worktree is empty. For a change to this workspace (edited in place), `python3 -I _tools/links.py` prints
+`0 broken`; run it in the tool's worktree too when the tool changed (`python -I _tools/links.py` there). The next
+stage is done by a different agent.
