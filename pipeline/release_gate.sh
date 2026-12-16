@@ -5,7 +5,10 @@
 # repository.release_worktree): a dry run first, then the release. Exits 0 when nothing is due, when the dry run
 # finds nothing to release, or when the release succeeded; otherwise the tool's exit (2 refused, 4 no profile,
 # 6 protection restore mismatch). Every release log goes to <attempts>/<date>-release-gate/. RELEASE_GATE_DRY=1
-# stops after the dry run.
+# stops after the dry run. One release runs at a time: the tool takes a lock shared with `make release` (release_cli.py),
+# and a run that finds it held ends "release gate: another release is running; skipped" with exit 0. A dry run or
+# release that fails any other way leaves <log>/notice.txt (the exit, the record, the next command); the exit is the
+# tool's all the same.
 # The project is the worktree's profile (profile.sh, profile.py), or the home's when no worktree is given and
 # FACTORY_HOME names one: the repository, the branches and their remote, the evidence folder with its attempts and
 # plans, the release sets file, the release worktree and the scratch folder. attest.sh passes the worktree of the
@@ -46,20 +49,35 @@ cd "$MAIN_WT" || exit 2
 [[ -z $(git status --porcelain --untracked-files=no) ]] || { echo "release gate: release worktree is dirty; not releasing" >&2; exit 2; }
 git switch -q "$MAIN" && git merge -q --ff-only "$MAIN_REF" || { echo "release gate: release worktree cannot fast-forward to $REMOTE/$MAIN" >&2; exit 2; }
 TOOL=$(mktemp -d "$FACTORY_PATHS_SCRATCH/release-tool.XXXXXX"); git -C "$ROOT" archive "$NEXT_REF" pipeline | tar -x -C "$TOOL"
+LOCKED='^release: another release is running'
+# notice EXIT LOG STEP: leave <log>/notice.txt, written under a temporary name and renamed, so it is whole or absent.
+notice() {
+  local code=$1 file=$2 step=$3 record next tmp
+  record=$(sed -n 's/^release record: //p' "$file" 2>/dev/null | tail -1)
+  [[ -n $record ]] || record=$(ls -d "$D/$FACTORY_EVIDENCE_ATTEMPTS"/*-release-pending-* 2>/dev/null | tail -1)
+  if [[ $code -eq 6 && -n $record ]]; then next="make release-restore RECORD=$record"; else next="read $file"; fi
+  tmp=$(mktemp "$LOG/.notice.XXXXXX") || return 0
+  { printf 'release gate: the %s failed (exit %s)\nrecord: %s\nnext: %s\n' "$step" "$code" "${record:-none}" "$next" > "$tmp" \
+      && mv -f "$tmp" "$LOG/notice.txt"; } 2>/dev/null || rm -f "$tmp"
+}
 release() { python3 -B "$TOOL/pipeline/release_cli.py" --worktree "$MAIN_WT" "$@"; }
 release --dry-run > "$LOG/dry-run.log" 2>&1; rc=$?
+[[ $rc -eq 2 ]] && grep -q "$LOCKED" "$LOG/dry-run.log" && { echo "release gate: another release is running; skipped"; exit 0; }
 tail -5 "$LOG/dry-run.log"
-[[ $rc -eq 0 ]] || { echo "release gate: dry run refused (exit $rc); see $LOG/dry-run.log" >&2; exit "$rc"; }
+[[ $rc -eq 0 ]] || { echo "release gate: dry run refused (exit $rc); see $LOG/dry-run.log" >&2; notice "$rc" "$LOG/dry-run.log" "dry run"; exit "$rc"; }
 # The tool's dry run answers "nothing to release" (exit 0) when the range holds no releasable commit: stop there.
 grep -q '^release: nothing to release' "$LOG/dry-run.log" && { echo "release gate: nothing to release"; exit 0; }
 [[ ${RELEASE_GATE_DRY:-0} == 1 ]] && { echo "release gate: dry run only (RELEASE_GATE_DRY=1)"; exit 0; }
 release > "$LOG/release.log" 2>&1; rc=$?
+[[ $rc -eq 2 ]] && grep -q "$LOCKED" "$LOG/release.log" && { echo "release gate: another release is running; skipped"; exit 0; }
 tail -8 "$LOG/release.log"
 # Said one way or the other: a failed release never prints the released line (it used to, with an empty tag).
 if [[ $rc -eq 0 ]]; then
   git -C "$ROOT" fetch -q --tags "$REMOTE" "$MAIN"
+  rm -f "$LOG/notice.txt"  # a notice of an earlier failure the same day is stale now
   echo "RELEASED: $(git -C "$ROOT" describe --tags --abbrev=0 "$MAIN_REF" 2>/dev/null)"
 else
   echo "release gate: release failed (exit $rc); see $LOG/release.log" >&2
+  notice "$rc" "$LOG/release.log" "release"
 fi
 exit "$rc"

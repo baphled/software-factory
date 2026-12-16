@@ -28,15 +28,27 @@ a pending record is all or nothing: what it adds is written into a copy of the r
 the copy takes the record's place only once it is complete, so an OSError part-way leaves the record pending and
 as it was.
 
-Exit codes: 0 a release, a dry run or nothing to release, 2 a refused release, 4 no profile, 6 a protection
-restore mismatch.
+One run at a time: a release, a dry run and a restore of one project share an exclusive, non-blocking ``flock`` on
+``<paths.work>/<slug>-release.lock`` (the slug with ``/`` replaced by ``-``), taken once the profile has loaded and
+before anything is read, and given back after the seal (after the restore of protection) on every path. The kernel
+drops it when the process ends, so a killed run leaves no stale lock and a live one is never broken; the file is
+never deleted and holds the holder's pid and start time for the refusal "release: another release is running (pid
+N since T): nothing done" (exit 2, no record).
+
+Exit codes: 0 a release, a dry run or nothing to release, 2 a refused release or a held lock, 4 no profile, 6 a
+protection restore mismatch.
 """
 import argparse
+import contextlib
+import dataclasses
+import errno
+import fcntl
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -51,6 +63,72 @@ from release_transport import ProtectionUnavailable, Transport, TransportError, 
 RELEASE_RUN = "Release"
 POLL_INTERVAL, POLL_TIMEOUT = 30, 2700
 DRY_PUT = "dry-run-put.json"  # the lift payload a dry run would apply
+LOCK_SLUG = re.compile(r"[A-Za-z0-9._-]+")  # what a slug may be once its "/" is a "-": one safe file name part
+
+
+class LockError(RuntimeError):
+    """The run lock cannot be taken: held by another run (``held``) or not takeable at all."""
+
+    def __init__(self, message, held=False):
+        super().__init__(message)
+        self.held = held
+
+
+@dataclasses.dataclass(frozen=True)
+class LockedContext(rc.Context):
+    """The release context with the folder the run lock lives in (the profile's ``paths.work``)."""
+    work: str = ""
+
+
+def with_work(ctx, work):
+    """``ctx`` as a ``LockedContext`` over the folder ``work``."""
+    return LockedContext(**{field.name: getattr(ctx, field.name) for field in dataclasses.fields(rc.Context)},
+                         work=work)
+
+
+def _holder(fd):
+    """What the holder wrote into the lock file, for the refusal's message: "pid N since T" (unknown when unreadable)."""
+    try:
+        text = os.pread(fd, 200, 0).decode("utf-8", "replace")
+    except OSError:
+        text = ""
+    found = re.fullmatch(r"pid (\d+) since (\S+)\n?", text)
+    return "pid %s since %s" % found.groups() if found else "pid unknown since unknown"
+
+
+@contextlib.contextmanager
+def run_lock(work, slug):
+    """Hold the project's run lock for the ``with`` block: ``<work>/<slug>-release.lock`` (``/`` of the slug a ``-``),
+    made with its folder when missing, opened without following a symlink, taken exclusively without waiting.
+    Raises ``LockError`` (``held`` when another run has it) before anything is read. Dropped on any exit; the file
+    stays."""
+    name = str(slug).replace("/", "-")
+    if not LOCK_SLUG.fullmatch(name):
+        raise LockError("cannot take the release lock: %r is not a project slug" % (slug,))
+    path = os.path.join(work, name + "-release.lock")
+    try:
+        os.makedirs(work, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        raise LockError("cannot take the release lock %s: %s" % (path, error.strerror or error)) from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise LockError("cannot take the release lock %s: not a regular file" % path)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):
+                raise LockError("cannot take the release lock %s: %s" % (path, error.strerror)) from None
+            raise LockError("another release is running (%s): nothing done" % _holder(fd), held=True) from None
+        try:
+            started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, ("pid %d since %s\n" % (os.getpid(), started)).encode("ascii"), 0)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def expected_assets(worktree):
@@ -104,10 +182,11 @@ def wait_for_release(ctx, merge_sha, sleep, interval=POLL_INTERVAL, timeout=POLL
 
 def build_context(worktree, home=None, now=None):
     """A release ``Context`` for the release worktree: its profile (the loader's refusal propagates, exit 4),
-    the live transport over gh, the git runner bound to the worktree and the UTC clock."""
+    the live transport over gh, the git runner bound to the worktree, the UTC clock and the run lock's folder."""
     loaded = profile.load(worktree, home)
     clock = now or (lambda: datetime.now(timezone.utc))
-    return rc.Context.from_profile(loaded, Transport(gh_runner()), rgit.git_runner(worktree), clock)
+    ctx = rc.Context.from_profile(loaded, Transport(gh_runner()), rgit.git_runner(worktree), clock)
+    return with_work(ctx, loaded["paths.work"])
 
 
 def _finalize_dry(ctx, staging, candidate, failed):
@@ -272,6 +351,40 @@ def main(argv=None):
     except (profile.Refusal, OSError) as error:
         print("release: %s" % error, file=sys.stderr)
         return profile.REFUSED
+    try:
+        with run_lock(getattr(ctx, "work", None) or "", ctx.repo):
+            return _run(args, ctx)
+    except LockError as error:
+        print("release: %s" % error, file=sys.stderr)
+        return 2
+
+
+# A release or dry-run record is named <day>-release-<...>; the gate's own log folder <day>-release-gate and a
+# delivery's folder are not records.
+RELEASE_RECORD = re.compile(r"\d{4}-\d\d-\d\d-release-(?!gate$).+")
+
+
+def _records(ctx):
+    """The release records in the attempts folder with their modification times (empty when it cannot be listed)."""
+    try:
+        names = [name for name in os.listdir(ctx.attempts) if RELEASE_RECORD.fullmatch(name)]
+        return {name: os.stat(os.path.join(ctx.attempts, name)).st_mtime_ns for name in names}
+    except (OSError, TypeError):
+        return {}
+
+
+def _say_record(ctx, before):
+    """A failed run's record is the release folder it made or replaced, however it ended up named: print it on stderr
+    as the success path does on stdout, so the release gate's notice can name it. A delivery's folder, made beside
+    the records by another run, is never named."""
+    after = _records(ctx)
+    made = sorted(name for name in after if before.get(name) != after[name])
+    if made:
+        print("release record:", os.path.join(ctx.attempts, made[-1]), file=sys.stderr)
+
+
+def _run(args, ctx):
+    """The restore, the dry run or the release, with the run lock held; returns the process exit code."""
     if args.restore is not None:
         if not args.restore:
             print("release-restore needs RECORD=<dir>", file=sys.stderr)
@@ -285,6 +398,7 @@ def main(argv=None):
             print("release-restore failed:", error, file=sys.stderr)
             return 2
         return 0
+    before = _records(ctx)
     try:
         assets = expected_assets(args.worktree)
         candidate = args.boundary or ctx.transport.api(ctx.repo, ctx.integration_branch)[1]
@@ -297,10 +411,12 @@ def main(argv=None):
         return 0
     except rc.RestoreMismatch as error:
         print("RESTORE MISMATCH (exit 6):", error, file=sys.stderr)
+        _say_record(ctx, before)
         return 6
     except (rc.ReleaseError, rgit.ReleaseGitError, prot.ProtectionError, rec.RecordError,
             TransportError) as error:
         print("release refused:", error, file=sys.stderr)
+        _say_record(ctx, before)
         return 2
     print("release record:", path)
     return 0

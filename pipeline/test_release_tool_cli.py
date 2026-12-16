@@ -13,12 +13,19 @@ Dry-run runs the prepare checks over a real temporary record directory and write
 touching protection. ``main`` is driven with ``build_context`` replaced by a context over fakes, so nothing
 reaches GitHub, a real home or a real evidence folder."""
 import contextlib
+import dataclasses
 import errno
+import fcntl
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
+import signal
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -509,21 +516,25 @@ def write_json(path, body):
         json.dump(body, handle)
 
 
-class MainExitSpec(unittest.TestCase):
+class _MainBase(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.attempts = os.path.join(self.tmp, "attempts")
         os.makedirs(self.attempts)
+        self.work = os.path.join(self.tmp, "work")  # the profile's paths.work: made by the lock when missing
 
     def _fake(self, transport=None, git=None):
         self.transport, self.git = transport or FakeTransport(), git or FakeGit()
-        return context(self.transport, self.git, self.attempts)
+        return cli.with_work(context(self.transport, self.git, self.attempts), self.work)
 
     def _main(self, argv, ctx, cut_result="/record", cut_error=None, loader=None, real=False):
         """main() with the context given in place of the loaded one; unless `real`, cut and dry_run are replaced
         so that only what main() does around them is exercised."""
         out, err = io.StringIO(), io.StringIO()
+        if isinstance(ctx, mock.Mock):
+            ctx.work = self.work
+            ctx.repo = ctx.repo if isinstance(ctx.repo, str) else "o/r"
         cut = mock.Mock(return_value=cut_result, side_effect=cut_error)
         dry_run = mock.Mock(return_value="/dry")
         with mock.patch.object(cli, "build_context", side_effect=loader, return_value=ctx), \
@@ -539,6 +550,8 @@ class MainExitSpec(unittest.TestCase):
     def _run(self, cut_result=None, cut_error=None):
         return self._main([], self._fake(), cut_result, cut_error)[0]
 
+
+class MainExitSpec(_MainBase):
     def test_a_failed_call_to_the_forge_exits_2_not_a_traceback(self):
         ctx = mock.Mock()
         ctx.transport.api.side_effect = TransportError("gh failed")
@@ -665,11 +678,12 @@ class MainExitSpec(unittest.TestCase):
         self.assertEqual(code, 6)
         self.assertIn("RESTORE MISMATCH (exit 6): protection not restored; first differing field: allow_deletions", err)
         self.assertEqual(self.transport.puts, [])  # nothing was put, so nothing was put back either
+        self.assertIn("release record: " + os.path.join(self.attempts, "2026-11-30-release-v1.16.0") + "\n", err)
         self.assertEqual(read_json(os.path.join(self.attempts, "2026-11-30-release-v1.16.0"), SEAL)["observed"],
                          {"candidate": CANDIDATE, "outcome": "released", "protection": "mismatch"})
 
     def test_restore_does_not_read_the_candidate(self):
-        ctx = mock.Mock()
+        ctx = mock.Mock(work=self.work, repo="o/r")
         with mock.patch.object(cli, "build_context", return_value=ctx), \
                 mock.patch.object(cli, "restore_from_record", return_value="restored"):
             self.assertEqual(cli.main(["--restore", "/r"]), 0)
@@ -751,7 +765,7 @@ class MainExitSpec(unittest.TestCase):
         self.assertIn("RESTORE MISMATCH (exit 6): drift", err)
 
     def test_an_empty_restore_record_exits_2_and_does_not_release(self):
-        ctx = mock.Mock()
+        ctx = mock.Mock(work=self.work, repo="o/r")
         with mock.patch.object(cli, "build_context", return_value=ctx), \
                 mock.patch.object(cli.rc, "cut") as cut, mock.patch.object(cli, "restore_from_record") as restore, \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -805,6 +819,221 @@ class MainExitSpec(unittest.TestCase):
         self.assertEqual(self.transport.puts, [])
 
 
+HOLDER = """
+import sys, time
+import release_cli as cli
+with cli.run_lock(sys.argv[1], sys.argv[2]):
+    print("held", flush=True)
+    time.sleep(60)
+"""
+LOCK_LINE = re.compile(r"release: another release is running \(pid (\d+) since (\d{4}-\d\d-\d\dT[\d:]+Z)\): nothing done\n")
+
+
+class RunLockSpec(_MainBase):
+    """One release run at a time per project: a release, a dry run and a restore share an exclusive, non-blocking
+    flock on ``<paths.work>/<slug>-release.lock``, taken before anything is read and released on every path."""
+
+    def setUp(self):
+        super().setUp()
+        self.lock = os.path.join(self.work, "o-r-release.lock")
+        self.holders = []
+        self.addCleanup(self.stop_holders)
+
+    def stop_holders(self):
+        for holder in self.holders:
+            holder.kill()
+            holder.wait()
+            holder.stdout.close()
+
+    def hold(self):
+        """A second process that takes the lock and keeps it; returns it once it says it holds it."""
+        holder = subprocess.Popen([sys.executable, "-B", "-c", HOLDER, self.work, "o/r"], stdout=subprocess.PIPE,
+                                  text=True, cwd=os.path.dirname(os.path.abspath(__file__)))
+        self.holders.append(holder)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        return holder
+
+    def free(self):
+        """True iff the lock can be taken now (and is given back)."""
+        fd = os.open(self.lock, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+        return True
+
+    def test_a_second_run_while_a_first_holds_the_lock_is_refused_with_no_record_and_exit_2(self):
+        holder = self.hold()
+        code, cut, out, err = self._main([], self._fake(), real=True)
+        self.assertEqual((code, out), (2, ""))
+        found = LOCK_LINE.fullmatch(err)
+        self.assertTrue(found, err)
+        self.assertEqual(int(found.group(1)), holder.pid)
+        self.assertEqual(os.listdir(self.attempts), [])
+        self.assertEqual((self.transport.puts, self.git.calls), ([], []))  # nothing was read, let alone lifted
+
+    def test_a_dry_run_and_a_restore_take_the_same_lock(self):
+        self.hold()
+        for argv in (["--dry-run"], ["--restore", self.tmp]):
+            with self.subTest(argv=argv):
+                with mock.patch.object(cli, "restore_from_record") as restore:
+                    code, _, _, err = self._main(argv, self._fake(), real=True)
+                    restore.assert_not_called()
+                self.assertEqual(code, 2)
+                self.assertRegex(err, LOCK_LINE)
+                self.assertEqual((os.listdir(self.attempts), self.git.calls), ([], []))
+
+    def test_a_holder_killed_by_sigterm_or_sigkill_frees_the_lock(self):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(signal=sig.name):
+                holder = self.hold()
+                self.assertEqual(self._main([], self._fake(), real=True)[0], 2)
+                holder.send_signal(sig)
+                holder.wait()
+                self.assertTrue(self.free())
+                self.attempts = os.path.join(self.tmp, "attempts-" + sig.name)  # a version is released once
+                os.makedirs(self.attempts)
+                self.assertEqual(self._main([], self._fake(), real=True)[0], 0)
+
+    def test_a_stale_lock_file_with_no_holder_is_taken_whatever_it_says(self):
+        os.makedirs(self.work)
+        with open(self.lock, "w") as handle:
+            handle.write("pid 1 since 2020-01-01T00:00:00Z\n")
+        self.assertEqual(self._main([], self._fake(), real=True)[0], 0)
+
+    def test_the_lock_holds_the_pid_and_start_time_and_is_never_deleted(self):
+        self.assertEqual(self._main([], self._fake(), real=True)[0], 0)
+        self.assertTrue(os.path.exists(self.lock))
+        self.assertTrue(self.free())
+        with cli.run_lock(self.work, "o/r"):
+            with open(self.lock, encoding="utf-8") as handle:
+                self.assertRegex(handle.read(), r"\Apid %d since \d{4}-\d\d-\d\dT[\d:]+Z\n\Z" % os.getpid())
+        self.assertTrue(os.path.exists(self.lock))
+
+    def test_the_lock_is_released_on_success_refusal_exception_and_a_second_interrupt(self):
+        for name, error in (("success", None), ("refusal", rc.ReleaseError("red ci")),
+                            ("restore mismatch", rc.RestoreMismatch("drift")),
+                            ("second interrupt", rc.ReleaseError("second interrupt during the release wait"))):
+            with self.subTest(path=name):
+                self._main([], self._fake(), cut_error=error)
+                self.assertTrue(self.free())
+        with self.subTest(path="exception"):
+            with self.assertRaises(RuntimeError):
+                self._main([], self._fake(), cut_error=RuntimeError("boom"))
+            self.assertTrue(self.free())
+        with self.subTest(path="restore"):
+            self._main(["--restore", "/r"], self._fake(), real=True)
+            self.assertTrue(self.free())
+
+    def test_the_lock_is_held_while_the_release_runs_and_released_after_the_seal_and_the_restore(self):
+        events, held = [], []
+        real_flock = fcntl.flock
+        transport = FakeTransport()
+        real_put = transport.put_protection
+
+        def put(repo, branch, payload):
+            held.append(not self.free())
+            events.append("put")
+            return real_put(repo, branch, payload)
+
+        def flock(fd, how):
+            if how & fcntl.LOCK_UN:
+                events.append("unlock after seal" if os.path.isdir(os.path.join(
+                    self.attempts, "2026-11-30-release-v1.16.0")) else "unlock")
+            elif how & fcntl.LOCK_EX and not events:
+                events.append("lock")
+            return real_flock(fd, how)
+
+        transport.put_protection = put
+        with mock.patch.object(cli.fcntl, "flock", flock):
+            self.assertEqual(self._main([], self._fake(transport), real=True)[0], 0)
+        self.assertEqual(events, ["lock", "put", "put", "unlock after seal"])  # lift, restore, seal, unlock
+        self.assertEqual(held, [True, True])
+
+    def test_the_lock_is_taken_before_the_pending_record_is_looked_for(self):
+        os.makedirs(os.path.join(self.attempts, "2026-11-29-release-pending-" + TIP[:12]))
+        self.hold()
+        code, _, _, err = self._main([], self._fake(), real=True)
+        self.assertEqual(code, 2)
+        self.assertRegex(err, LOCK_LINE)  # the held lock is what is said, not the pending record
+
+    def _failing_cut(self, name):
+        """A cut that leaves the release record `name` and a delivery's folder beside it, then refuses."""
+        def cut(ctx, candidate, assets, wait):
+            record = os.path.join(self.attempts, name)
+            os.makedirs(record, exist_ok=True)
+            os.utime(record, ns=(2 * 10 ** 18, 2 * 10 ** 18))
+            os.makedirs(os.path.join(self.attempts, "zz-feature-other-delivery"))  # sorts after every dated record
+            os.makedirs(os.path.join(self.attempts, "2026-11-30-release-gate"), exist_ok=True)  # the gate's log folder
+            raise rc.ReleaseError("red")
+        return cut
+
+    def test_a_failed_run_names_the_release_record_it_made_never_a_deliverys_folder(self):
+        name = "2026-11-30-release-failed-" + CANDIDATE[:12]
+        with mock.patch.object(cli.rc, "cut", self._failing_cut(name)):
+            code, _, _, err = self._main([], self._fake(), real=True)
+        self.assertEqual(code, 2)
+        self.assertIn("release record: " + os.path.join(self.attempts, name) + "\n", err)
+        self.assertNotIn("zz-feature-other-delivery", err)
+        self.assertNotIn("release-gate", err)
+
+    def test_a_record_replaced_in_place_by_a_second_failed_run_is_named_again(self):
+        name = "2026-11-30-release-dryrun-failed-" + CANDIDATE[:12]
+        os.makedirs(os.path.join(self.attempts, name))
+        os.utime(os.path.join(self.attempts, name), ns=(10 ** 18, 10 ** 18))
+        with mock.patch.object(cli.rc, "cut", self._failing_cut(name)):
+            code, _, _, err = self._main([], self._fake(), real=True)
+        self.assertIn("release record: " + os.path.join(self.attempts, name) + "\n", err)
+
+    def test_a_missing_work_folder_is_made(self):
+        self.assertFalse(os.path.exists(self.work))
+        self.assertEqual(self._main([], self._fake(), real=True)[0], 0)
+        self.assertTrue(os.path.isfile(self.lock))
+        self.assertEqual(stat.S_IMODE(os.stat(self.lock).st_mode) & 0o077, 0)
+
+    def test_an_unwritable_work_folder_exits_2_before_anything_is_read(self):
+        with open(self.work, "w") as handle:  # a file where the folder should be
+            handle.write("x")
+        code, _, out, err = self._main([], self._fake(), real=True)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("release: cannot take the release lock", err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual((os.listdir(self.attempts), self.git.calls, self.transport.puts), ([], [], []))
+
+    def test_a_slug_outside_the_pattern_is_refused_before_anything_is_read(self):
+        for repo in ("o/r s", "o/r;x", "", "o/\u00e9", "o/r\n"):
+            with self.subTest(repo=repo):
+                ctx = self._fake()
+                ctx = cli.with_work(rc.Context(**dict({f.name: getattr(ctx, f.name) for f in
+                                    dataclasses.fields(rc.Context)}, repo=repo)), self.work)
+                code, _, _, err = self._main([], ctx, real=True)
+                self.assertEqual(code, 2)
+                self.assertIn("release: cannot take the release lock", err)
+                self.assertEqual((self.git.calls, self.transport.puts, os.listdir(self.attempts)), ([], [], []))
+
+    def test_a_symlink_at_the_lock_path_is_refused_and_its_target_is_left_alone(self):
+        os.makedirs(self.work)
+        target = os.path.join(self.tmp, "victim")
+        with open(target, "w") as handle:
+            handle.write("keep")
+        os.symlink(target, self.lock)
+        code, _, _, err = self._main([], self._fake(), real=True)
+        self.assertEqual(code, 2)
+        self.assertIn("release: cannot take the release lock", err)
+        with open(target) as handle:
+            self.assertEqual(handle.read(), "keep")
+        self.assertEqual((self.git.calls, os.listdir(self.attempts)), ([], []))
+
+    def test_a_folder_at_the_lock_path_is_refused(self):
+        os.makedirs(self.lock)
+        code, _, _, err = self._main([], self._fake(), real=True)
+        self.assertEqual(code, 2)
+        self.assertIn("release: cannot take the release lock", err)
+        self.assertEqual(self.git.calls, [])
+
+
 class BuildContextSpec(unittest.TestCase):
     def setUp(self):
         self.project = Project()
@@ -816,6 +1045,7 @@ class BuildContextSpec(unittest.TestCase):
                          ("example/blank", "trunk", "stable", "origin"))
         self.assertEqual((ctx.required, ctx.pr_only), (("unit",), ("blank/admission",)))
         self.assertEqual(ctx.attempts, self.project.evidence_path(self.project.values["evidence"]["attempts"]))
+        self.assertEqual(ctx.work, self.project.load()["paths.work"])
         self.assertEqual(ctx.git(["rev-parse", "--show-toplevel"]).stdout, self.project.worktree)
         self.assertEqual(ctx.now().utcoffset(), timedelta(0))
 
