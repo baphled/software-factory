@@ -3,7 +3,13 @@
 # Any failing check stops the wait at once (exit 2), except the admission status's mirroring check and the
 # shadow context (the admission context plus `-shadow`, from profile.py), which is advisory.
 # Exits: 0 merged, 2 real check failure, 3 admission publisher down, 4 not merged in time, 5 persistent admission
-# failure, 6 unresolved review conversations.
+# failure, 6 unresolved review conversations, 7 the PR was merged at a head other than this worktree's.
+# A PR that is already MERGED at this worktree's head (by hand, by another process) ends the wait at once, exit 0,
+# before the publisher is asked; the caller (attest.sh) then runs its post-merge steps once, as after any merge.
+# The admission status can flap (2026-12-16: pending/success on a ~20 s cycle, success for ~4 s), so a poll can miss
+# every success: while the checks are green and the status is pending, it is read each WAIT_MERGE_RETRY seconds (1)
+# in place of the sleep, and the merge command runs on a success, or on a pending after a success was seen. A failed
+# status never merges; the merge command's own --match-head-commit stays the head's guard.
 # The publisher unit decides how the service is asked. services.publisher naming the factory's own unit
 # (software-factory-publisher.service): the unit's state is read (masked, or not active: exit 3) and then
 # `python -B -m runner.admission.health <repository slug>`; every health failure (down, a failing project, an unknown
@@ -26,6 +32,22 @@ context=${FACTORY_CHECKS_ADMISSION_CONTEXT//\\/\\\\}; context=${context//\"/\\\"
 # sequences into them).
 FACTORY_REQUIRED_LIST=$(printf '%s\n' ${FACTORY_CHECKS_REQUIRED[@]+"${FACTORY_CHECKS_REQUIRED[@]}"}); export FACTORY_REQUIRED_LIST
 cd "$wt"; H=$(git rev-parse HEAD)
+S=unknown
+# Already merged: at this head, the wait is over (exit 0, same last lines as a merge made here); at another head, it is
+# not this delivery's merge (exit 7), so no delivery note is made for it.
+exit_if_merged() {
+  local view final; view=$(gh pr view "$pr" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"' 2>/dev/null) || return 0
+  [[ $view == MERGED* ]] || return 0
+  if [[ ${view#MERGED } != "$H" ]]; then
+    echo "PR $pr is MERGED at head ${view#MERGED }, not at $H: not this delivery's merge" >&2; exit 7
+  fi
+  echo "PR $pr is already MERGED at $H" >&2
+  echo "admission=$S"
+  final=$(gh pr view "$pr" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"') || final=
+  [[ $final == MERGED\ * ]] || { echo "PR $pr is MERGED but its merge commit cannot be read" >&2; exit 4; }
+  echo "$final"; exit 0
+}
+exit_if_merged
 # The merge-admission status is published by a local service. If it is down
 # nothing will ever arrive, so check it first and try one restart rather than
 # polling into a timeout (2026-11-21: it had been dead for five hours). A project
@@ -65,8 +87,34 @@ fi
 # Poll interval and iteration count are overridable so the test runs in seconds; the defaults are the
 # long-standing values (90 polls x 15 s).
 POLL=${WAIT_MERGE_POLL:-15}; ITERS=${WAIT_MERGE_ITERS:-90}
-S=unknown; admission_failures=0
+RETRY=${WAIT_MERGE_RETRY:-1}; [[ $RETRY =~ ^[1-9][0-9]*$ ]] || RETRY=1
+admission_failures=0; seen_success=0
+# The admission status's state for HEAD, `unknown` when there is none or the forge does not answer.
+admission_state() {
+  gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].state // \"unknown\"" 2>/dev/null || echo unknown
+}
+# The profile's merge command, then whether the PR is merged.
+try_merge() {
+  factory_command merge --worktree . --var "PR=$pr" --var "HEAD_SHA=$H" || true  # whether it merged is read below
+  [[ $(gh pr view "$pr" --json state --jq .state) == MERGED ]]
+}
+# Sleep POLL seconds. With the checks green and the status pending, sleep RETRY at a time and read the status each
+# time (only its state), merging on a success: the poll interval alone can miss a short success. Returns 0 merged.
+sleep_or_merge() {
+  local steps=0 k state
+  [[ $POLL =~ ^[0-9]+$ ]] && steps=$((POLL / RETRY))  # a fractional poll keeps the plain sleep
+  if [[ $P != 0 || $SS != pending || $steps -lt 1 ]]; then sleep "$POLL"; return 1; fi
+  for ((k = 0; k < steps; k++)); do
+    sleep "$RETRY"
+    state=$(admission_state)
+    [[ $state == success ]] || continue
+    seen_success=1
+    if try_merge; then S="success $SD"; return 0; fi
+  done
+  return 1
+}
 for i in $(seq "$ITERS"); do
+  exit_if_merged
   checks=$(gh pr checks "$pr" 2>&1 || true)
   # Only the profile's required checks gate the merge; other jobs can lag.
   P=$(printf '%s\n' "$checks" | awk -F'\t' 'BEGIN { n = split(ENVIRON["FACTORY_REQUIRED_LIST"], r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") need[r[i]] = 1 } $2!="pass" && ($1 in need)' | wc -l)
@@ -79,7 +127,7 @@ for i in $(seq "$ITERS"); do
     echo "advisory: $FACTORY_CHECKS_ADMISSION_SHADOW_CONTEXT is failing (the trial publisher disagrees); not gating the merge" >&2; shadow_said=1
   fi
   # State and description are fetched separately: the description is free text and must not be parsed with the state.
-  SS=$(gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].state // \"unknown\"" 2>/dev/null || echo unknown)
+  SS=$(admission_state)
   SD=$(gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].description // \"\"" 2>/dev/null || true)
   S="$SS $SD"
   # FAIL FAST (owner rule 2026-11-30): a failed check is read at once, never waited on or blindly rerun.
@@ -115,11 +163,11 @@ for i in $(seq "$ITERS"); do
     echo "admission=$S"
     exit 5
   fi
-  if [[ $P == 0 && $SS == success ]]; then
-    factory_command merge --worktree . --var "PR=$pr" --var "HEAD_SHA=$H" || true  # whether it merged is read below
-    [[ $(gh pr view "$pr" --json state --jq .state) == MERGED ]] && break
+  [[ $SS == success ]] && seen_success=1
+  if [[ $P == 0 ]] && { [[ $SS == success ]] || [[ $seen_success == 1 && $SS == pending ]]; }; then
+    try_merge && break
   fi
-  sleep "$POLL"
+  sleep_or_merge && break
 done
 echo "admission=$S"
 final=$(gh pr view "$pr" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"')

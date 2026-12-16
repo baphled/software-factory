@@ -112,6 +112,12 @@ class NewUnitTest(PublisherUnitTest):
         self.assertIn('unit %s is not active: Dec 10 unit failed: boom' % NEW, result.stderr)
         self.assertEqual([c for c in self.systemctl_calls() if ' start ' in c], [])
 
+    def test_a_pr_already_merged_at_the_head_ends_the_wait_even_with_the_unit_masked(self):
+        open(os.path.join(self.tmp, 'merged'), 'w').close()
+        result = self.run_script(UNIT_ENABLED='masked')
+        self.assertEqual((result.returncode, result.stdout.strip().splitlines()[-1]), (0, 'MERGED ' + self.head))
+        self.assertEqual(self.systemctl_calls(), [])
+
     def test_exit_four_stays_not_merged_in_time(self):
         self.assertEqual(self.run_script('pending', 'rescanning', iters=3).returncode, 4)
 

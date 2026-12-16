@@ -14,12 +14,17 @@ after a stop.
   patterns (Perl-compatible, as `grep -P` reads them; a leading `(?i)` means any case).
 - The profile's merge command, `commands.merge`, run by `gates.py` with `$FACTORY_PR` and `$FACTORY_HEAD_SHA`; when
   empty, the built-in `gh pr merge PR --merge`.
-- Environment: `WAIT_MERGE_POLL` (15 s), `WAIT_MERGE_ITERS` (90): about 22 minutes; `FACTORY_PUBLISHER_HOME`
+- Environment: `WAIT_MERGE_POLL` (15 s), `WAIT_MERGE_ITERS` (90): about 22 minutes; `WAIT_MERGE_RETRY` (1 s: the
+  step of the short read while admission is pending, below); `FACTORY_PUBLISHER_HOME`
   (default `~/.local/share/software-factory/publisher`), the publisher's home that `health` reads.
 
 Do NOT load: the CI logs by hand (the script prints the failing lines), `.factory`.
 
 ## Process
+0. Reads the PR once, before anything else and at the start of every poll. `MERGED` at this
+   HEAD (by hand, by another process): the wait ends at once, exit 0, no publisher is asked and no merge is run;
+   stage 05 then writes the delivery note and starts the release gate once, as after any merge. `MERGED` at another
+   head: exit 7, the two heads named; it is not this delivery's merge, so no note is made for it.
 1. Loads the profile. The factory's own unit named: masked, not active, or `python -B -m runner.admission.health
    SLUG --home HOME` not exit 0 (down, a silent worker, an unknown project, `policy_unacknowledged: pinned <a> tip
    <b>`): exit 3 at once, the reason printed, never exit 4; that unit is never started here. Another named unit (the
@@ -31,7 +36,11 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
 4. Checks green: `review_threads.sh PR` (an open conversation: exit 6); the publisher alive
    (the same check as step 1; else exit 3).
 5. Admission `failure` for 20 polls with the checks green: exit 5. `success`: the merge command runs, and
-   `MERGED` ends the wait.
+   `MERGED` ends the wait. The publisher's status can flap (2026-12-16: `pending` and `success` on a 20 s cycle,
+   `success` for 4 s), so a 15 s poll can miss every success. With the checks green and the status `pending`, the
+   status is read every `WAIT_MERGE_RETRY` seconds in place of the sleep, and the merge command runs on a
+   `success`; a `pending` after a `success` was seen also runs it. This stays inside the poll and the timeout.
+   A `failure` never runs the merge command; the command's own head match (`--match-head-commit`) is untouched.
 6. Prints `admission=<state> <description>`, then `<state> <merge commit>`.
 
 ## Outputs
@@ -43,5 +52,6 @@ failure: fix it (stage 02 in `amend` mode, then stage 03 again). Exit 3: the adm
 failing or `policy_unacknowledged` (the line names why; `systemctl --user status <unit>`, `health SLUG`, then run
 again). Exit 4, two meanings: the script's own, not merged in
 time (run again); or no profile, said before any poll (a worktree with no profile: the loader's refusal).
+Exit 7: the PR is merged at a head other than this worktree's: do not record a delivery for it; read the PR.
 Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review
 conversations open: fix or reply, resolve them, run again.

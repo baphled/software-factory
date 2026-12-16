@@ -49,10 +49,13 @@ ADMISSION_STATE = ('gh api repos/example/project/commits/NEXT/status '
                    '--jq [.statuses[]|select(.context=="example/merge-admission")][0].state // "unknown"')
 ADMISSION_DESCRIPTION = ('gh api repos/example/project/commits/NEXT/status '
                          '--jq [.statuses[]|select(.context=="example/merge-admission")][0].description // ""')
+PR_STATE = 'gh pr view 7 --json state,headRefOid --jq "\\(.state) \\(.headRefOid)"'  # asked first, then at each poll
+# A pending status with the checks green is read every second in place of the 15 s sleep (wait-merge.sh).
+RETRY_READS = "\n".join(["sleep 1", ADMISSION_STATE] * 15)
 PUBLISHER_DOWN = "ADMISSION PUBLISHER DOWN: "  # journalctl says nothing: the script's line ends in a space
 LINES = dict(ATTEST_ARGV=ATTEST_ARGV, GRAPHQL=GRAPHQL, SIGN_REVIEW=SIGN_REVIEW, SIGN_EXECUTION=SIGN_EXECUTION,
              ADMISSION_STATE=ADMISSION_STATE, ADMISSION_DESCRIPTION=ADMISSION_DESCRIPTION,
-             PUBLISHER_DOWN=PUBLISHER_DOWN, LOOKUP="\n".join(LOOKUP), LOADER="\n".join(LOADER))
+             PUBLISHER_DOWN=PUBLISHER_DOWN, PR_STATE=PR_STATE, RETRY_READS=RETRY_READS, LOOKUP="\n".join(LOOKUP), LOADER="\n".join(LOADER))
 
 NORMAL = record("""\
 exit 0
@@ -77,7 +80,9 @@ gh pr edit 7 --body-file ~/evidence/example/Metadata/attempts/fixture-packet/bod
 wait-merge.sh ~/Projects/example.git/wt-ship 7
 @LOOKUP@
 git rev-parse HEAD
+@PR_STATE@
 systemctl --user is-active example-admission.service
+@PR_STATE@
 gh pr checks 7
 @ADMISSION_STATE@
 @ADMISSION_DESCRIPTION@
@@ -115,14 +120,16 @@ gh pr edit 7 --body-file ~/evidence/example/Metadata/attempts/fixture-packet/bod
 wait-merge.sh ~/Projects/example.git/wt-ship 7
 @LOOKUP@
 git rev-parse HEAD
+@PR_STATE@
 systemctl --user is-active example-admission.service
+@PR_STATE@
 gh pr checks 7
 @ADMISSION_STATE@
 @ADMISSION_DESCRIPTION@
 review_threads.sh 7 example/project
 @GRAPHQL@
 systemctl --user is-active example-admission.service
-sleep 15
+@RETRY_READS@
 gh pr view 7 --json state,mergeCommit --jq "\\(.state) \\(.mergeCommit.oid)"
 """, **LINES)
 
@@ -164,6 +171,7 @@ gh pr edit 7 --body-file ~/evidence/example/Metadata/attempts/fixture-packet/bod
 wait-merge.sh ~/Projects/example.git/wt-ship 7
 @LOOKUP@
 git rev-parse HEAD
+@PR_STATE@
 systemctl --user is-active example-admission.service
 systemctl --user reset-failed example-admission.service
 systemctl --user start example-admission.service

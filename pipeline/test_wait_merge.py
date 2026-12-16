@@ -26,17 +26,29 @@ echo "gh $*" >> "$STUB_DIR/calls.log"
 case "$1 $2" in
   "api graphql") printf '%s' "$THREADS";;
   "pr checks") printf '%b' "${CHECKS-Lint & Format\tpass\nTest (ubuntu-latest)\tpass\nBuild\tpass\n}";;
-  "pr merge") touch "$STUB_DIR/merged"; echo "gh merged $*";;
+  "pr merge")
+    # As the forge does: refused unless the status read last was success; MERGE_REFUSALS refuses the first n merges.
+    left=$(cat "$STUB_DIR/refusals" 2>/dev/null || echo 0)
+    if [[ $left -gt 0 ]]; then echo $((left - 1)) > "$STUB_DIR/refusals"; echo "gh: merge refused" >&2; exit 1; fi
+    if [[ $(cat "$STUB_DIR/last_state" 2>/dev/null) != success ]]; then echo "gh: not mergeable" >&2; exit 1; fi
+    touch "$STUB_DIR/merged"; echo "gh merged $*";;
   "run list") echo 11;;
   "run view") printf '%s\n' "$RUN_LOG";;
   "run rerun") ;;
   "pr view")
-    if [[ "$*" == *"--json state --jq .state"* ]]; then [[ -e $STUB_DIR/merged ]] && echo MERGED || echo OPEN
+    if [[ "$*" == *headRefOid* ]]; then [[ -e $STUB_DIR/merged ]] && echo "MERGED ${PR_HEAD:-$HEAD}" || echo "OPEN ${PR_HEAD:-$HEAD}"
+    elif [[ "$*" == *"--json state --jq .state"* ]]; then [[ -e $STUB_DIR/merged ]] && echo MERGED || echo OPEN
     else [[ -e $STUB_DIR/merged ]] && echo "MERGED $HEAD" || echo "OPEN "; fi;;
   "api repos/example/blank/commits/$HEAD/status")
     case "$*" in
       *'[0].description'*) echo "$ADMISSION_DESCRIPTION";;
-      *'[0].state'*) echo "$ADMISSION_STATE";;
+      *'[0].state'*)
+        # STATES, when set, is a file of one state per line: each read takes the next, the last one stays.
+        if [[ -s $STUB_DIR/states ]]; then
+          state=$(head -n 1 "$STUB_DIR/states")
+          [[ $(wc -l < "$STUB_DIR/states") -gt 1 ]] && sed -i 1d "$STUB_DIR/states"
+        else state=$ADMISSION_STATE; fi
+        echo "$state" > "$STUB_DIR/last_state"; echo "$state";;
     esac;;
   *) echo "gh stub: no answer for: $*" >&2; exit 1;;
 esac
@@ -131,6 +143,17 @@ class WaitMergeTest(unittest.TestCase):
                               env=self.env(ADMISSION_STATE=state, ADMISSION_DESCRIPTION=description,
                                            WAIT_MERGE_ITERS=str(iters), THREADS=threads, **extra))
 
+    def merge_calls(self):
+        return [call for call in self.calls() if call.startswith('gh pr merge')]
+
+    def states(self, *states, refusals=0):
+        """The admission state read by each call of the stub, in order (the last one stays), and how many of the
+        first merges the forge refuses."""
+        with open(os.path.join(self.tmp, 'states'), 'w') as handle:
+            handle.write('\n'.join(states) + '\n')
+        with open(os.path.join(self.tmp, 'refusals'), 'w') as handle:
+            handle.write(str(refusals))
+
     def calls(self):
         with open(os.path.join(self.tmp, 'calls.log')) as handle:
             return handle.read().splitlines()
@@ -172,6 +195,96 @@ class WaitMergeTest(unittest.TestCase):
     def test_a_short_admission_failure_does_not_stop_the_wait(self):
         result = self.run_script('failure', 'rescanning', iters=19)
         self.assertEqual(result.returncode, 4)
+
+
+class FlappingAdmissionTest(WaitMergeTest):
+    """The publisher's status flapped pending/success on a ~20 s cycle with success for ~4 s (2026-12-16, PR 160), so
+    a 15 s poll never saw success. The stub's forge refuses a merge unless the status read last was success."""
+
+    def test_a_success_between_two_polls_is_caught_by_the_short_retry_while_pending(self):
+        self.states('pending', 'pending', 'pending', 'success')
+        result = self.run_script(iters=1, WAIT_MERGE_POLL='5', WAIT_MERGE_RETRY='1')
+        self.assertEqual((result.returncode, result.stdout.strip().splitlines()[-1]), (0, 'MERGED ' + self.head))
+        self.assertEqual(len(self.merge_calls()), 1)
+
+    def test_the_retry_is_bounded_by_the_poll_and_the_timeout(self):
+        self.states('pending')
+        result = self.run_script(iters=2, WAIT_MERGE_POLL='3', WAIT_MERGE_RETRY='1')
+        status = [call for call in self.calls() if '[0].state' in call]
+        self.assertEqual((result.returncode, len(status), self.merge_calls()), (4, 2 + 2 * 3, []))
+
+    def test_a_pending_after_a_seen_success_tries_the_merge_again(self):
+        self.states('success', 'pending', 'success', refusals=1)  # refused once; the pending poll in between
+        result = self.run_script(iters=4)
+        self.assertEqual((result.returncode, len(self.merge_calls())), (0, 3))  # success, pending (tried), success
+
+    def test_a_pending_without_a_seen_success_never_runs_the_merge(self):
+        self.states('pending')
+        self.assertEqual((self.run_script(iters=4).returncode, self.merge_calls()), (4, []))
+
+    def test_a_failure_never_merges_even_after_a_success_was_seen(self):
+        self.states('success', 'failure', refusals=99)
+        result = self.run_script(iters=5, WAIT_MERGE_POLL='3')
+        self.assertEqual((result.returncode, len(self.merge_calls())), (4, 1))  # only the one on the success
+
+    def test_a_failure_in_the_retry_window_never_merges(self):
+        self.states('pending', 'failure', 'failure', 'failure')
+        result = self.run_script(iters=1, WAIT_MERGE_POLL='3')
+        self.assertEqual((result.returncode, self.merge_calls()), (4, []))
+
+    def test_a_retry_never_runs_when_a_required_check_is_not_passing(self):
+        self.states('pending', 'success')
+        result = self.run_script(iters=1, WAIT_MERGE_POLL='3', CHECKS='unit\tpending\n')
+        self.assertEqual((result.returncode, self.merge_calls()), (4, []))
+
+
+class AlreadyMergedTest(WaitMergeTest):
+    """A PR merged by hand or by another process: the wait ends at once when the merged head is the one waited for."""
+
+    def merged_by_hand(self):
+        open(os.path.join(self.tmp, 'merged'), 'w').close()
+
+    def test_a_pr_merged_at_the_head_exits_zero_at_once_without_polling_or_merging(self):
+        self.merged_by_hand()
+        result = self.run_script('pending', 'rescanning')
+        self.assertEqual((result.returncode, result.stdout.strip().splitlines()[-1]), (0, 'MERGED ' + self.head))
+        self.assertEqual([call for call in self.calls() if call.startswith(('gh pr checks', 'gh pr merge'))
+                          or '/status' in call], [])
+        self.assertIn('already MERGED at ' + self.head, result.stderr)
+
+    def test_a_pr_merged_at_another_head_exits_seven_and_names_both(self):
+        self.merged_by_hand()
+        other = 'f' * 40
+        result = self.run_script(PR_HEAD=other)
+        self.assertEqual((result.returncode, result.stdout), (7, ''))
+        self.assertIn('MERGED at head %s, not at %s' % (other, self.head), result.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_a_pr_merged_while_waiting_ends_the_wait_at_the_next_poll(self):
+        self.states('pending')
+        sleeper = os.path.join(self.bindir, 'sleep')
+        base_merged = os.path.join(self.tmp, 'merged')
+        write_executable(sleeper, '#!/bin/bash\ntouch "%s"\nexit 0\n' % base_merged)  # merged by hand during the sleep
+        result = self.run_script(iters=5)
+        self.assertEqual((result.returncode, result.stdout.strip().splitlines()[-1]), (0, 'MERGED ' + self.head))
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_a_merged_pr_whose_merge_commit_cannot_be_read_is_not_exit_zero_with_an_empty_line(self):
+        self.merged_by_hand()
+        with open(os.path.join(self.bindir, 'gh')) as handle:
+            text = handle.read()
+        write_executable(os.path.join(self.bindir, 'gh'),
+                         text.replace('#!/bin/bash\n', '#!/bin/bash\n[[ "$*" == *state,mergeCommit* ]] && exit 1\n', 1))
+        result = self.run_script()
+        self.assertEqual((result.returncode, result.stdout.count('MERGED')), (4, 0))
+
+    def test_a_fractional_poll_keeps_the_plain_sleep(self):
+        self.states('pending')
+        result = self.run_script(iters=1, WAIT_MERGE_POLL='0.5')
+        self.assertEqual((result.returncode, 'arithmetic' in result.stderr), (4, False))
+
+    def test_a_pr_that_is_open_is_not_taken_for_merged(self):
+        self.assertEqual(self.run_script('pending', 'rescanning', iters=2).returncode, 4)
 
 
 class ProfileCommandsTest(WaitMergeTest):
