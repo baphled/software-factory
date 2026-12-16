@@ -6,10 +6,9 @@ Command: `pipeline/attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY 
 
 ## Inputs
 - Arguments: the worktree at the reviewed head; SLUG; the pull request number; REVIEWER_SESSION, the id in
-  `$W/$K.sid`; FINDINGS, the path of a JSON file (a list of `{id, severity, status}`; `signers/attest.py` only
-  requires a list. By convention `severity` is `P0` to `P3` and `status` is `resolved` or `open`; only plan
-  approval (`signers/plan_approval.py`) checks the three strings and refuses to sign a P0 to P2 finding that is
-  not `resolved`; `[]` from `templates/`); SUMMARY and
+  `$W/$K.sid`; FINDINGS, the path of a JSON file (a list of `{id, severity, status}`; the signer only requires a
+  list, but merge admission refuses a P0 to P2 finding whose status is not `resolved`: by convention `severity` is
+  `P0` to `P3` and `status` is `resolved` or `open`; `[]` from `templates/findings.json`); SUMMARY and
   ORACLE, texts (not files): the review's summary and its negative-oracle evidence;
   BODYFILE, the pull request's body file (`$W/$K-body.md`).
 - Files: a delivery's evidence folder, `<attempts>/SLUG/`, is `FACTORY_EVIDENCE_ROOT` / `FACTORY_EVIDENCE_TREE` /
@@ -18,7 +17,7 @@ Command: `pipeline/attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY 
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_HOME` (the signer's Python is its
   `venv`; its keys sign), `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`,
   `FACTORY_RECORDS_{AGENT_REVIEW_FILE,REVIEW_EXECUTION_FILE,REVIEW_TRAILER,DELIVERY_FILE}`, `FACTORY_REPOSITORY_SLUG`,
-  `FACTORY_PATHS_{LINKS,WORK}`; `signers/attest.py` and `record_delivery.py` read `[records]` again.
+  `FACTORY_PATHS_{LINKS,WORK}`; the signer and `record_delivery.py` read `[records]` again.
 - Environment: `PI_SESSION_ID`, the implementer's session (unset: the script stops; the reviewer's own: refused).
 
 `attest.sh` holds the merge wait of stage 06 (about 22 minutes) and can outlast an agent tool's time limit (a 600 s
@@ -30,7 +29,8 @@ Do NOT load: the runtime home `.factory` (keys, config, state: never read or lis
 ## Process
 1. Loads the profile; `review_threads.sh PR`: one unresolved conversation, exit 1, nothing signed.
 2. `signers/attest.py review`, then `execution` (the home's venv): both sessions are observed against the local
-   session store first, as its docstring says; the review record, then the receipt, is signed.
+   session store first, as its docstring says; the observer reads the harness session stores (Pi, Claude Code,
+   OpenCode) and refuses an id found in two files; the review record, then the receipt, is signed.
 3. BODYFILE: drops every old trailer line, appends `<FACTORY_RECORDS_REVIEW_TRAILER>: <the record's reference>`;
    `gh pr edit --body-file`.
 4. `wait-merge.sh WORKTREE PR` (stage 06); its exit is this script's when not 0.

@@ -156,6 +156,18 @@ class DetectTest(unittest.TestCase):
             self.assertEqual(run.stdout.splitlines()[0], "project: not a repository", folder)
             self.assertNotIn("question:", run.stdout)
 
+    def test_a_bare_root_says_what_the_resolver_says_about_it(self):
+        import factory_project
+        with self.assertRaises(factory_project.NoWorktree) as raised: factory_project.locate(self.s.origin)
+        self.assertIn("bare repository", str(raised.exception))
+        self.assertIn("why: inside a repository but in no worktree", self.s.run(DETECT, cwd=self.s.origin).stdout)
+
+    def test_the_home_folder_is_not_a_project_and_offers_nothing(self):
+        self.s.git("init", "-q", cwd=self.s.home)
+        out = self.s.run(DETECT, cwd=self.s.home).stdout
+        self.assertEqual(out.splitlines()[0], "project: not a repository")
+        for absent in ("question:", "init --defaults"): self.assertNotIn(absent, out)
+
     def test_a_repository_with_no_factory_toml(self):
         out = self.s.detect().stdout
         self.assertEqual(out.splitlines()[0], "project: no factory.toml")

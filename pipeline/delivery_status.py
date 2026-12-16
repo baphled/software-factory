@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print where each delivery stands and the next command, from the files of the profile's work folder alone.
 
-    python3 -I delivery_status.py [--all] [--worktree DIR]
+    python3 -I delivery_status.py [--all] [--forge] [--worktree DIR]
 
 The work folder is the profile's `paths.work` (profile.py: the worktree's, or FACTORY_HOME's without --worktree). A
 delivery is every `<slug>-<suffix>` or `<slug>.<sid|num|patch>` file there that a step script writes or reads (the
@@ -20,10 +20,16 @@ _tools/status.py prints one per job. The stage is the furthest step whose output
 The delivery note is looked up under `<attempts>/<slug>/` and `<attempts>/*-<slug>/`, and a MERGED line is looked for
 in the attest logs and `<slug>-merge.log`. A delivery whose key is a short form of its attempt's name cannot be shown
 merged from the files, so it lists as live; once its newest file is older than STALE_DAYS (ATTESTED_STALE_DAYS when
-attested) its row reads `stale (Nd): ...` and is listed only with --all, counted otherwise. Nothing is written, anywhere. Standard
-library only, beside profile.py.
+attested) its row reads `stale (Nd): ...` and is listed only with --all, counted otherwise.
+
+When the profile's evidence store exists (evidence_store.py), each delivery is matched to its attempt by slug,
+`<date>-<slug>`, alias, attest pointer or pull request number; the row's fifth column says which store answered and
+how, a flag in brackets names drift (`merged, no delivery note`, `pointer names another root`, `attested, not on
+branch (waiting)`), rows of another project are counted (--all lists them), and a stale duplicate store is named once.
+A pull request number found in the integration branch's local subjects (`... (#N)`) shows a delivery merged. --forge
+alone asks GitHub (`gh pr view N`, GET only) for each known number. Nothing is written, anywhere. Standard library only,
+beside profile.py.
 """
-import glob
 import os
 import re
 import stat
@@ -32,6 +38,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import evidence_store  # noqa: E402
 import profile  # noqa: E402
 
 SUFFIX = (r"(?:body\.md|task\.txt|findings\.json|msg\.txt|ship\d*\.log|review\.txt|review\d*\.out|rereview\d*\.out"
@@ -57,6 +64,13 @@ STALE_DAYS = 3
 # An attested delivery waits for CI and the merge, which takes 3 to 6 days for real ones, so it is stale later.
 ATTESTED_STALE_DAYS = 7
 STALE = "stale"
+SILENT_SECONDS = 3600  # a review output with no verdict that has not changed for an hour is not running
+NO_VERDICT = "review output has no verdict"
+PLAN_TURN = "plan turn saved"
+PR_TEXT = re.compile(r"(?:\bPR #?|/pull/|pull request #)([0-9]{1,9})\b")
+# a pull request, issue or commit page of a repository: the repository the delivery's text names
+REPO_TEXT = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:pull|issues|commit)/")
+NOTES = ("evidence store", "no evidence store", "stale duplicate store", "no local ref", "gh ")
 MERGED = re.compile(r"^MERGED [0-9a-f]{7,}", re.M)
 VERDICT_LINES = 12  # the reply opens with the verdict; a harness warning or two may come first
 FINISHED = "merged"
@@ -99,8 +113,10 @@ def slugs(work, pattern):
 
 
 def verdict(work, slug, files):
-    """The newest review output's verdict: APPROVE, REJECT, TIMED OUT, or "" when there is none yet."""
-    outputs = [name for name in files if name.startswith(slug + "-") and REVIEW.match(name)]
+    """The newest review output's verdict: APPROVE, REJECT, TIMED OUT, NO VERDICT (none readable and the file has not
+    changed for an hour), or "" when there is none yet. A plan review (`<slug>-plan*`) is not the delivery's review."""
+    outputs = [name for name in files if name.startswith(slug + "-") and REVIEW.match(name)
+               and not name.startswith(slug + "-plan")]
     if not outputs:
         return None
     newest = max(outputs, key=lambda name: (files[name], name))
@@ -110,36 +126,20 @@ def verdict(work, slug, files):
     lines = [line for line in text.splitlines() if line.strip()][:VERDICT_LINES]
     found = VERDICT.search("\n".join(lines))
     if not found:
-        return ""
+        return "NO VERDICT" if time.time() - files[newest] / 1e9 > SILENT_SECONDS else ""
     said = found.group(1) or found.group(2).upper()
     return "APPROVE" if said == "ACCEPT" else said
 
 
-def merged(work, slug, files, attempts):
-    """True when a delivery note exists under the attempt `<slug>` or `<date>-<slug>`, or an attest log or
-    `<slug>-merge.log` of the delivery has a MERGED line."""
-    if os.path.isfile(os.path.join(attempts, slug, "delivery.json")):
-        return True
-    # glob.escape: a slug is a file-name word, but `[` or `*` in one must match itself, not other attempts
-    pattern = os.path.join(glob.escape(attempts), "*-" + glob.escape(slug), "delivery.json")
-    if any(os.path.isfile(path) for path in glob.glob(pattern)):
-        return True
-    logs = [name for name in files if ATTEST.match(name) or name == MERGE_LOG % slug]
-    return any(MERGED.search(text_of(os.path.join(work, name))) for name in logs)
-
-
 def number(work, slug):
     """The pull request number from `<slug>.num`, or an empty string."""
-    return text_of(os.path.join(work, slug + ".num"), 20).strip()
+    return evidence_store.number_of(text_of(os.path.join(work, slug + ".num"), 20).strip())
 
 
-def stage(work, slug, files, attempts, worktree):
-    """(stage, next command) of one delivery, from its files alone."""
+def stage(work, slug, files, worktree, pr):
+    """(stage, next command) of one delivery, from its files alone; `pr` is its pull request number, or ''."""
     wt = worktree or "WORKTREE"
-    pr = number(work, slug)
     shown = " (PR %s)" % pr if pr else ""
-    if merged(work, slug, files, attempts):
-        return FINISHED, "nothing"
     logs = [name for name in files if ATTEST.match(name)]
     if logs:
         newest = max(logs, key=lambda name: (files[name], name))
@@ -155,6 +155,8 @@ def stage(work, slug, files, attempts, worktree):
                                            "pipeline/open-pr.sh %s %s TITLE BUDGET_MINUTES" % (wt, slug, slug, slug, wt))
     if said == "TIMED OUT":
         return "review timed out", "pipeline/review-status.sh %s, then open-pr.sh again" % slug
+    if said == "NO VERDICT":
+        return NO_VERDICT, "pipeline/review-status.sh %s" % slug
     if said == "":
         return "review running", "pipeline/review-status.sh %s" % slug
     body, task = slug + "-body.md" in files, slug + "-task.txt" in files
@@ -168,7 +170,7 @@ def stage(work, slug, files, attempts, worktree):
     if slug + "-msg.txt" in files:
         return "message written", "pipeline/ship.sh %s %s %s-msg.txt SOURCE" % (wt, slug, slug)
     if any(name.startswith(slug + "-plan") and name.endswith(".out") for name in files):
-        return "plan turn saved", "write %s-msg.txt (new-delivery.sh %s), then ship.sh" % (slug, slug)
+        return PLAN_TURN, "write %s-msg.txt (new-delivery.sh %s), then ship.sh" % (slug, slug)
     return CLOSED, "nothing"
 
 
@@ -176,27 +178,101 @@ def stale_after(state):
     """Days after which a row in this state is stale, or None when the state never goes stale."""
     if state.startswith("attested, not merged"):
         return ATTESTED_STALE_DAYS
-    waiting = ("review approved", "review rejected", "review running", "review timed out")
+    waiting = ("review approved", "review rejected", "review running", "review timed out", NO_VERDICT, PLAN_TURN,
+               "message written")
     if state.startswith(waiting) or state.endswith(" missing"):
         return STALE_DAYS
     return None
 
 
+def logs_of(work, slug, files):
+    """[(name, text)] of the delivery's attest logs and merge log, each read once."""
+    return [(name, text_of(os.path.join(work, name))) for name in sorted(files)
+            if ATTEST.match(name) or name == MERGE_LOG % slug]
+
+
+def pointers_of(logs, attempts):
+    """[(store folder, attempt name)] the attest logs name: `wrote <store>/<attempts>/<name>/<file>`."""
+    found = re.compile(r"wrote (/[^\s\x00]+?)/%s/([A-Za-z0-9][A-Za-z0-9._-]*)/" % re.escape(attempts))
+    return sorted({pair for _, text in logs for pair in found.findall(text)})
+
+
+class Reading:
+    """What one run knows besides the work folder: the project, its stores, the branch's merged numbers, the forge."""
+
+    def __init__(self, project, store, branch, states, attempts):
+        self.project, self.store, self.branch, self.states, self.attempts = project, store, branch, states, attempts
+
+
+def examine(work, slug, files, logs, reading, worktree):
+    """(stage, next command, notes) of one delivery: the file reading, reconciled with the store, the branch and
+    the forge. Flags go in brackets after the stage; none changes what the stage means."""
+    store, flags, notes = reading.store, [], []
+    own = number(work, slug)
+    texts = [text for _, text in logs]
+    wanted = ([own] if own else []) + [n for t in texts for n in dict.fromkeys(PR_TEXT.findall(t))]
+    pairs = pointers_of(logs, reading.attempts)
+    got = store.match(slug, list(dict.fromkeys(wanted)), {name for _, name in pairs})
+    record = store.record(got[0]) if got else evidence_store.Record(False, set(), [])
+    numbers = list(dict.fromkeys(wanted + record.numbers))
+    pr = own or (wanted[-1] if wanted else "") or (record.numbers[-1] if record.numbers else "")
+    state, nxt = stage(work, slug, files, worktree, pr)
+    forge = reading.states.get(pr, "")
+    logged = any(MERGED.search(text) for text in texts)
+    branch = reading.branch is not None and any(n in reading.branch for n in numbers)
+    later = [n for n in record.numbers if n != own]
+    noted = store.note_pr(slug) if store.stores and not pr else ""
+    if noted or (state.startswith(PLAN_TURN) and later):
+        state, nxt = "continued as PR #%s" % (noted or later[-1]), "nothing"
+    elif record.delivery or logged or branch or forge == "merged":
+        state, nxt = FINISHED, "nothing"
+        if store.stores and not record.delivery:
+            flags.append("merged on forge, no note" if forge == "merged" and not (logged or branch)
+                         else "merged, no delivery note")
+    elif forge in ("open", "closed"):
+        flags.append("forge: " + forge)
+    if record.delivery and forge == "open":
+        flags.append("note exists, status says running")
+    if any(not store.is_own(base, reading.attempts) for base, _ in pairs) and (store.stores or store.foreign):
+        flags.append("pointer names another root")
+    if state.startswith("attested, not merged") and reading.branch is not None and pr and pr not in reading.branch:
+        flags.append("attested, not on branch (waiting)")
+    if got:
+        notes.append("store %s (%s)" % (got[0].store, got[1]))
+    named = {repo for text in [text_of(os.path.join(work, name), evidence_store.MAX_RECORD)
+                               for name in sorted(files) if name.endswith("-body.md")] + texts
+             for repo in REPO_TEXT.findall(text)}
+    if record.repos:
+        who = "this" if reading.project in record.repos else "other"
+    elif (got and got[0].role != "stale duplicate") or any(store.is_own(base, reading.attempts) for base, _ in pairs):
+        who = "this"
+    elif any(base in store.foreign for base, _ in pairs):
+        who = "other"
+    elif reading.project in named:
+        who = "this"
+    else:
+        who = "other" if named else "unowned"
+    if who != "this":
+        notes.append("other project" if who == "other" else "unowned")
+    return state + (" [%s]" % ", ".join(flags) if flags else ""), nxt, notes, who, numbers
+
+
 def main(argv):
     args = list(argv[1:])
-    show_all = "--all" in args
-    if show_all:
-        args.remove("--all")
+    flags = {flag: flag in args for flag in ("--all", "--forge")}
+    args = [arg for arg in args if arg not in flags]
+    show_all, ask_forge = flags["--all"], flags["--forge"]
+    usage = "usage: delivery_status.py [--all] [--forge] [--worktree DIR]"
     worktree = ""
     if "--worktree" in args:
         at = args.index("--worktree")
         if at + 1 >= len(args):
-            print("usage: delivery_status.py [--all] [--worktree DIR]", file=sys.stderr)
+            print(usage, file=sys.stderr)
             return 2
         worktree = args[at + 1]
         del args[at:at + 2]
     if args:
-        print("usage: delivery_status.py [--all] [--worktree DIR]", file=sys.stderr)
+        print(usage, file=sys.stderr)
         return 2
     try:
         loaded = profile.load(worktree or None)
@@ -205,30 +281,60 @@ def main(argv):
         return profile.REFUSED
     work = loaded["paths"]["work"]
     evidence = loaded["evidence"]
-    attempts = os.path.join(evidence["root"], evidence["tree"], evidence["attempts"])
     found = slugs(work, glue(loaded["gates"]))
     if not found:
         print("no deliveries in %s: start one with new-delivery.sh SLUG" % work)
         return 0
-    finished, hidden, now = 0, 0, time.time()
+    project = loaded["repository"]["slug"]
+    logs = {slug: logs_of(work, slug, found[slug]) for slug in found}
+    pairs = {slug: pointers_of(logs[slug], evidence["attempts"]) for slug in found}
+    store = evidence_store.Evidence(loaded.values, {base for each in pairs.values() for base, _ in each})
+    branch = evidence_store.merged_numbers(loaded.common, loaded["repository"]["remote"],
+                                           loaded["repository"]["integration_branch"])
+    states, problem = {}, ""
+    if ask_forge:
+        known = {number(work, slug) for slug in found} | {n for slug in found for _, text in logs[slug]
+                                                          for n in PR_TEXT.findall(text)}
+        states, problem = evidence_store.forge(sorted(known - {""}), project)
+    reading = Reading(project, store, branch, states, evidence["attempts"])
+    finished, hidden, others, now = 0, 0, 0, time.time()
     for slug in sorted(found):
-        state, nxt = stage(work, slug, found[slug], attempts, worktree)
-        if state in (FINISHED, CLOSED):
+        state, nxt, notes, who, _ = examine(work, slug, found[slug], logs[slug], reading, worktree)
+        if who == "other":
+            others += 1
+            if not show_all:
+                continue
+        if state.startswith((FINISHED, "continued as", CLOSED)):
             finished += 1
             if not show_all:
                 continue
         days = (now - max(found[slug].values()) / 1e9) / 86400
-        limit = stale_after(state)
+        limit = stale_after(state.split(" [")[0])  # a flag never changes what a stage means
         if limit is not None and days > limit:
             state = "%s (%dd): %s" % (STALE, int(days), state)
             hidden += 1
             if not show_all:
                 continue
-        print("%s\t%s\t%s\t%s" % (slug, state, nxt, age(found[slug], now)))
+        print("\t".join([slug, state, nxt, age(found[slug], now)] + ["; ".join(notes)] * bool(notes)))
     if finished and not show_all:
         print("(%d finished deliveries not listed; --all lists them)" % finished)
     if hidden and not show_all:
         print("(%d stale deliveries not listed; --all lists them)" % hidden)
+    if others and not show_all:
+        print("(%d deliveries of other projects not listed; --all lists them)" % others)
+    if not store.stores:
+        print("no evidence store (looked in %s)" % evidence_store.shown(os.path.join(
+            evidence["root"], evidence["tree"], evidence["attempts"])))
+    elif len([one for one in store.stores if one.role != "stale duplicate"]) > 1:  # one root is in each row's column 5
+        print("evidence stores: %s" % ", ".join("%s (%s)" % (one.label, one.role) for one in store.stores
+                                                if one.role != "stale duplicate"))
+    for one in (one for one in store.stores if one.role == "stale duplicate"):
+        count = sum(1 for each in pairs.values() for base, _ in each if evidence_store.shown(base) == one.label)
+        print("stale duplicate store: %s (%d pointers; read-only, nothing deleted)" % (one.label, count))
+    if branch is None:
+        print("no local ref for the integration branch: merges are not checked against it")
+    if problem:
+        print(problem)
     return 0
 
 

@@ -7,15 +7,15 @@ contract is one file, the profile, and a runtime home beside the repository. Rea
 - The project's `factory.toml`, schema `factory-profile-v1`, on its integration branch. `profile.py` reads it from the
   fetched tip named by `<home>/source.toml` (`ref`, and `path` when not `factory.toml`), never from a worktree or a
   change under review. A key that is unknown, missing or of the wrong type is refused (exit 4) naming the key; nothing
-  is defaulted except an optional key. `profile.py template` prints the blank file; `pipeline/testdata/` holds it and
-  a filled example.
+  is defaulted except an optional key. `profile.py template` prints the blank file;
+  `pipeline/testdata/blank-profile.toml` holds it.
 - The runtime home: `.factory` beside the repository (the checkout root, or the bare repository), mode 0700, holding
   `source.toml`, the keys (`paths.keys` moves them out), `config.json`, `trusted-src/` and `state/`. It is untracked
   and ignored by its own `.gitignore` holding `*`. `pipeline/install.sh --project DIR --profile-ref REF` makes it.
   Its path holds neither whitespace nor `:`; another repository's home is refused. An agent never reads it.
 - Harness: the delivery agents are Pi sessions run by `pi-review.sh` and `open-pr.sh`; their names come from
-  `review.*` and the agent files under `~/.pi/agent`, which the factory does not copy. `signers/session_observation.py`
-  reads the harness session stores (Pi, Claude Code, OpenCode) and refuses an id found in two files. `git`, `gh`,
+  `review.*` and the agent files under `~/.pi/agent`, which the factory does not copy. The session observer reads
+  the harness session stores (Pi, Claude Code, OpenCode); stage 05 says how. `git`, `gh`,
   `bash`, `python3` 3.14 and `timeout` are on `PATH`.
 
 ### Profile keys
@@ -296,6 +296,31 @@ to run once a remote exists.
 `new-project.sh --check DIR` is the conformance report of an existing project: it lists each gap, one line each, exit 1 when
 there is one, and edits nothing (the venv rules are the only ones so far, above).
 
+### Which project a verb serves
+
+`factory software resume`, `status` and `jobs` name their project from git, offline (`pipeline/factory_project.py`): the
+`owner/name` of `origin`, checked against `repository.slug` of the `factory.toml` on the integration branch (the
+worktree's declared remote and branch, else `origin/HEAD`, `next`, `main`). The folder name is never the identity. The
+home is `FACTORY_HOME`, else `<root>/.factory`; a second home for the slug is named as `home: PATH (also OTHER)`. The
+plan folder is `FACTORY_PLAN_HOME`, else the profile's `evidence.root`; `jobs` and `resume` run its status script
+only when `FACTORY_PLAN_HOME` is set or the project's home is installed (has `source.toml`), else they print
+`no jobs folder for SLUG`.
+
+`status` and `resume` also read the project's evidence store (`pipeline/evidence_store.py`: `evidence.root` and each
+`evidence.read_roots` entry), read-only and offline. A delivery is matched to its attempt folder by slug, date and
+slug, a `<slug>-*` or `*-<slug>` alias, an attest pointer, then a pull request number; the newest folder wins. A store
+an attest pointer names outside the root is a stale duplicate: it is named once, read after the root and never
+changed. A merge is looked for on the local integration ref as last fetched. `--forge` is the one network call:
+`gh pr view N`, GET only; a missing, logged-out (401) or rate-limited (429) `gh` prints one line and the offline
+result stands. Until the C1 packet merges, `profile.load` still fetches the integration ref, so `status` is not
+network-free end to end.
+
+`--project SLUG` (or `FACTORY_PROJECT`) names the project from any folder, found under `FACTORY_PROJECTS` (default
+`~/Projects`); of several matches it takes one holding a `.factory` home, a bare repository first. Each refusal is one
+line on stderr and exit 2: not a worktree, a bare repository, the home folder (`detect` and `init` treat it as "not a
+repository" and write nothing), no `origin`, an `origin` with no `owner/name`, no `factory.toml` on any candidate ref, a
+profile slug that differs from the origin's, a `--project` matching no repository, a git call over 20 seconds.
+
 ### Setting up an existing project
 
 A repository that already exists and has no `factory.toml` is set up in four steps, each one command and each its own
@@ -393,9 +418,9 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   content, only its length (2); 7 is a byte proxy, not tokens; one home per fact and no wikilinks outside a declared
   vault (8); that status lives on disk, and generated indexes only for projects that list `icm.indexes` (9); 6 only
   for a project that sets `icm.check_globs`, which this repository does not. These stay with the walk test in review.
-- This repository sets no `icm.step_max_bytes`: its stage pages `00-project-contract.md` (about 110,000 bytes with its
-  inputs) and `05-attest.md` (about 66,000) are over upstream's 32,000, so a cap tuned to pass would not be a budget.
-  `test_check_icm` records the two pages; splitting them is a later job.
+- This repository sets no `icm.step_max_bytes`: its stage page `00-project-contract.md` (about 79,600 bytes with its
+  inputs) is alone over upstream's 32,000, so a cap tuned to pass would not be a budget. `test_check_icm` records
+  that page; splitting it is a later job.
 - F1, script literals the profile has keys for: closed for the branch and remote, the commit, gate, push, free-disk
   and merge commands, the required checks and the failure patterns, the red-branch workflow and job prefix. `gates.py`
   runs the gates and commands from the profile, `wait-merge.sh` reads `checks.*`, `next_red.sh` reads

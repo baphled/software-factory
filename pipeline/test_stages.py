@@ -273,6 +273,14 @@ class StagesTest(unittest.TestCase):
         self.assertIn("How it is checked: a backticked command, an exit code, or a backticked file with its first line "
                       "or a literal it must hold", read(DECIDE))
 
+    def test_the_fix_line_is_in_the_template_and_named_by_stages_01_and_03(self):
+        template = read(DECIDE)
+        self.assertRegex(template, r"(?m)^How it is checked:.*\n\nFixes: none")
+        for page in ("01-decide.md", "03-check.md"):
+            path = os.path.join(WORKFLOW, "stages", page)
+            self.assertTrue(os.path.isfile(path), path + " is missing")
+            self.assertIn("Fixes:", read(path), page + " does not name Fixes:")
+
 
 if __name__ == "__main__":
     unittest.main()
