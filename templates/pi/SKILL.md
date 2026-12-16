@@ -17,6 +17,8 @@ The verb is what follows `factory software`: `/factory VERB` takes the verb alon
 | `factory software delivery SLUG [WT]` | same | Run from the delivery's worktree (the profile is read from there); it copies the four glue files, refuses to overwrite. |
 | `factory software project ...` | same | Arguments go to `new-project.sh`; read `stages/00-project-contract.md` first. |
 | `factory software check` | same | Run the factory's own tests; quote the output before claiming green. |
+| `factory software release-due [--json]` | same | Read-only: say whether a release is due, with the reasons. Never set `release.auto`; only the owner does. |
+| `factory software release-sync [--report]` | same, only when the owner asks | Moves the live checkout to the release tag and reinstalls; off while `release.live_checkout` is empty. `--report` only reads. |
 | `factory software install` | same | Links the command, the `/factory` prompt and this skill under `$HOME`; `--force` replaces a differing file. |
 
 Rules:
