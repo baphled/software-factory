@@ -7,12 +7,18 @@ DRY_RUN ?= 0
 export DRY_RUN BOUNDARY RECORD   # the recipes read them from the environment, so the shell never re-parses them;
 # make itself still expands a $(...) given on the make command line, which is the caller's own authority
 
-.PHONY: check release release-restore
+.PHONY: check fast release release-restore
 
 check:
 	python3 -B -m unittest discover -s signers -p 'test_*.py'
 	python3 -B -m unittest discover -s pipeline -p 'test_*.py'
 	python3 -B -m unittest discover -s runner/admission -t . -p 'test_*.py'
+
+# `make fast` is the same three suites for local use: spec files in parallel (JOBS, default 4), and the slow
+# differential spec only when it or what it depends on changed (pipeline/checks/, profile.py, its helper
+# specs) or ALL=1. CI runs `check`'s commands, never this.
+fast:
+	python3 -B pipeline/run_tests.py --jobs $${JOBS:-4} $$([ "$${ALL:-0}" = 1 ] && echo --all)
 
 # A release is next merged --no-ff into main and pushed to main by the release tool, pipeline/release_cli.py,
 # which reads this repository's profile (factory.toml) for the branches, the remote and the folder of the record.
