@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.32.0](https://github.com/baphled/software-factory/compare/v1.31.0...v1.32.0) (2026-12-16)
+
+### Features
+
+* **factory:** check the evidence store in status and resume ([#153](https://github.com/baphled/software-factory/issues/153)) ([b8c33fe](https://github.com/baphled/software-factory/commit/b8c33fe97d82af541837e66a0a28bae150787032))
+
+### Bug Fixes
+
+* **factory:** infer the project in factory software and refuse a folder in none ([#152](https://github.com/baphled/software-factory/issues/152)) ([0657e22](https://github.com/baphled/software-factory/commit/0657e22ae31281d9cdecd55548b11b9b7fdc53db))
+* **installer:** read Pi's deny rule from its guard extension ([#151](https://github.com/baphled/software-factory/issues/151)) ([9ec0afa](https://github.com/baphled/software-factory/commit/9ec0afaaa5d0baa5477c465d5bfa0a32d66af14f))
+
 ## [1.31.0](https://github.com/baphled/software-factory/compare/v1.30.0...v1.31.0) (2026-12-15)
 
 ### Features
