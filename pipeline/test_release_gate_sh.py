@@ -29,6 +29,7 @@ released line.
 """
 import json
 import os
+import time
 import shutil
 import subprocess
 import sys
@@ -617,6 +618,28 @@ class ReleaseGateTest(HarnessTest):
             notice = handle.read()
         self.assertEqual(notice, "release gate: the release failed (exit 6)\nrecord: %s\n"
                                  "next: make release-restore RECORD=%s\n" % (record_dir, record_dir))
+
+    def test_a_release_starts_the_live_sync_detached_only_when_the_profile_names_a_live_checkout(self):
+        self.deliver()
+        self.assertEqual(self.gate(self.h.wt).code, 0)
+        self.assertNotIn("sync.log", os.listdir(self.log_folder()))  # off: nothing started
+
+    def test_a_live_checkout_that_is_not_a_checkout_is_refused_by_the_sync_the_release_started(self):
+        plain = os.path.join(self.h.home, "not-a-checkout")
+        os.makedirs(plain)
+        self.h.use_profile(extra='\n[release]\nlive_checkout = "%s"\n' % plain)
+        self.deliver()
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, "v0.1.0"), run.pin())
+        self.assertIn("RELEASED: v0.1.0", run.stdout)
+        path = os.path.join(self.log_folder(), "sync.log")
+        deadline, seen = time.time() + 30, ""
+        while time.time() < deadline and "not a git checkout" not in seen:
+            time.sleep(0.1)
+            if os.path.exists(path):
+                with open(path) as handle:
+                    seen = handle.read()
+        self.assertIn("not a git checkout", seen)
 
     def test_a_success_the_same_day_clears_the_notice_of_an_earlier_failure(self):
         self.deliver()

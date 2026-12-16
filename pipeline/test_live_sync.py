@@ -1,0 +1,397 @@
+"""live_sync.py: after a release the live checkout moves to the new tag and reinstalls, or says why not.
+
+Every spec runs on temp repositories only: a bare origin at <tmp>/example/project.git (its last two path parts are the
+slug the profile names), a clone of it as the live checkout, two tags on main (v1.0.0 and v1.1.0) and a fake
+pipeline/install.sh and pipeline/factory.sh in the tree that log what they ran and where HEAD stood. Nothing reads or
+writes the real live checkout, the real attempts folder or the real home.
+"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import threading
+import sys
+import tempfile
+import time
+import unittest
+
+import live_sync
+import release_cli
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SLUG = "example/project"
+INSTALL = '#!/bin/bash\necho "install.sh at $(git describe --tags --always)" >> "$LS_LOG"\n%s'
+FACTORY = '#!/bin/bash\necho "factory.sh $* at $(git describe --tags --always)" >> "$LS_LOG"\n%s'
+
+
+def git_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "FACTORY_"))}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", GIT_AUTHOR_NAME="t",
+               GIT_AUTHOR_EMAIL="t@localhost", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@localhost")
+    return env
+
+
+class Fixture(unittest.TestCase):
+    install_tail = ""
+    factory_tail = ""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="live-sync-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        os.makedirs(os.path.join(self.tmp, "noproc"))  # the host's own deliveries must not defer a spec
+        self.addCleanup(setattr, live_sync, "PROC", live_sync.PROC)
+        live_sync.PROC = os.path.join(self.tmp, "noproc")
+        self.origin = os.path.join(self.tmp, "example", "project.git")
+        self.seed = os.path.join(self.tmp, "seed")
+        self.live = os.path.join(self.tmp, "live")
+        self.log = os.path.join(self.tmp, "ls.log")
+        os.makedirs(os.path.dirname(self.origin))
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", self.origin)
+        self.git(self.tmp, "clone", "-q", self.origin, self.seed)
+        self.git(self.seed, "checkout", "-q", "-b", "main")
+        os.makedirs(os.path.join(self.seed, "pipeline"))
+        self.write(self.seed, "pipeline/install.sh", INSTALL % self.install_tail)
+        self.write(self.seed, "pipeline/factory.sh", FACTORY % self.factory_tail)
+        self.write(self.seed, "app.txt", "one\n")
+        self.write(self.seed, "other.txt", "one\n")
+        self.release("v1.0.0")
+        self.git(self.tmp, "clone", "-q", self.origin, self.live)
+        self.git(self.live, "checkout", "-q", "--detach", "v1.0.0")
+        self.write(self.seed, "app.txt", "two\n")
+        self.release("v1.1.0")  # the live checkout has not fetched this one
+        self.attempts = os.path.join(self.tmp, "evidence", "tree", "attempts")
+        self.cfg = live_sync.Config(slug=SLUG, live=self.live, remote="origin", release_branch="main",
+                                    work=os.path.join(self.tmp, "work"), attempts=self.attempts,
+                                    evidence_root=os.path.join(self.tmp, "evidence"))
+        os.environ["LS_LOG"] = self.log
+        self.addCleanup(os.environ.pop, "LS_LOG", None)
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, env=git_env(), check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def write(self, root, relative, text):
+        path = os.path.join(root, relative)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        if relative.endswith(".sh"):
+            os.chmod(path, 0o755)
+
+    def release(self, tag, message=None):
+        self.git(self.seed, "add", "-A")
+        self.git(self.seed, "commit", "-q", "--allow-empty", "-m", message or "chore(release): " + tag)
+        self.git(self.seed, "tag", tag)
+        self.git(self.seed, "push", "-q", "origin", "main", tag)
+
+    def sync(self, tag="v1.1.0", wait=0, **changes):
+        """live_sync.sync with the printed lines; the run lock must be free afterwards, whatever happened."""
+        cfg = self.cfg._replace(**changes) if changes else self.cfg
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = live_sync.sync(cfg, tag, wait=wait)
+        with release_cli.run_lock(cfg.work, SLUG):
+            pass  # raises LockError when the sync left the lock held
+        return code, out.getvalue()
+
+    def head(self):
+        return self.git(self.live, "describe", "--tags", "--always")
+
+    def notices(self):
+        found = []
+        for folder in sorted(os.listdir(self.attempts)) if os.path.isdir(self.attempts) else []:
+            path = os.path.join(self.attempts, folder, "notice.txt")
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as handle:
+                    found.append((folder, handle.read()))
+        return found
+
+    def logged(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as handle:
+            return handle.read().splitlines()
+
+    def only_notice(self):
+        found = self.notices()
+        self.assertEqual(len(found), 1, found)
+        return found[0][1]
+
+
+class MoveTest(Fixture):
+    def test_a_clean_checkout_moves_to_the_tag_then_installs_in_order(self):
+        code, out = self.sync()
+        self.assertEqual((code, self.head()), (0, "v1.1.0"), out)
+        self.assertEqual(self.logged(), ["install.sh at v1.1.0", "factory.sh software install --force at v1.1.0"])
+        self.assertEqual(self.notices(), [])
+        folder = [n for n in os.listdir(self.attempts) if n.endswith("-release-sync-v1.1.0")]
+        self.assertEqual(len(folder), 1)
+        with open(os.path.join(self.attempts, folder[0], "sync.out"), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        self.assertTrue(all(line[:4].isdigit() and "Z " in line for line in lines), lines)  # a time on each line
+        self.assertTrue(any("install.sh" in line for line in lines))
+
+    def test_a_non_conflicting_edit_is_carried_and_no_stash_exists(self):
+        self.write(self.live, "other.txt", "mine\n")
+        code, out = self.sync()
+        self.assertEqual((code, self.head()), (0, "v1.1.0"), out)
+        with open(os.path.join(self.live, "other.txt"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+        self.assertEqual(self.git(self.live, "stash", "list"), "")
+        self.assertEqual(subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/stash"], cwd=self.live,
+                                        env=git_env(), capture_output=True).returncode, 1)
+
+    def test_a_conflicting_edit_refuses_with_the_checkout_unchanged_and_names_the_file(self):
+        self.write(self.live, "app.txt", "mine\n")
+        code, out = self.sync()
+        self.assertEqual((code, self.head()), (2, "v1.0.0"), out)
+        self.assertIn("app.txt", self.only_notice())
+        with open(os.path.join(self.live, "app.txt"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+        self.assertEqual(self.logged(), [])  # no install ran
+        self.assertEqual(self.git(self.live, "stash", "list"), "")
+
+    def test_already_at_the_tag_says_so_and_changes_nothing(self):
+        self.assertEqual(self.sync("v1.0.0")[0], 0)
+        code, out = self.sync("v1.0.0")
+        self.assertEqual((code, out.strip().splitlines()[-1]), (0, "live checkout: at v1.0.0"))
+        self.assertEqual(self.logged(), [])
+
+    def test_a_success_clears_the_notice_of_an_earlier_failure(self):
+        self.write(self.live, "app.txt", "mine\n")
+        self.assertEqual(self.sync()[0], 2)
+        self.git(self.live, "checkout", "--", "app.txt")
+        self.assertEqual(self.sync()[0], 0)
+        self.assertEqual(self.notices(), [])
+
+
+class RefusalTest(Fixture):
+    def refused(self, code, out, *words):
+        self.assertEqual(code, 2, out)
+        notice = self.only_notice()
+        for word in words:
+            self.assertIn(word, notice)
+        self.assertEqual(self.logged(), [])
+        self.assertEqual(self.head(), "v1.0.0")
+
+    def test_a_folder_that_is_not_a_git_checkout_is_refused(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        code, out = self.sync(live=plain)
+        self.assertEqual(code, 2, out)
+        self.assertIn("not a git checkout", self.only_notice())
+
+    def test_a_linked_worktree_is_refused(self):
+        linked = os.path.join(self.tmp, "linked")
+        self.git(self.live, "worktree", "add", "-q", "--detach", linked)
+        code, out = self.sync(live=linked)
+        self.assertEqual(code, 2, out)
+        self.assertIn("linked worktree", self.only_notice())
+
+    def test_an_origin_of_another_project_is_refused(self):
+        self.git(self.live, "remote", "set-url", "origin", os.path.join(self.tmp, "other", "thing.git"))
+        code, out = self.sync()
+        self.refused(code, out, "other/thing", SLUG)
+
+    def test_a_tag_that_is_not_a_release_tag_is_refused(self):
+        code, out = self.sync("v1.2.3;x")
+        self.refused(code, out, "does not match")
+        self.assertTrue(all(";" not in name for name in os.listdir(self.attempts)))
+
+    def test_a_tag_that_is_not_on_the_release_branch_is_refused(self):
+        self.git(self.seed, "checkout", "-q", "-b", "side")
+        self.git(self.seed, "commit", "-q", "--allow-empty", "-m", "side work")
+        self.git(self.seed, "tag", "v9.9.9")
+        self.git(self.seed, "push", "-q", "origin", "side", "v9.9.9")
+        code, out = self.sync("v9.9.9")
+        self.refused(code, out, "not on main")
+
+    def test_a_tag_that_does_not_exist_is_refused(self):
+        code, out = self.sync("v7.7.7")
+        self.refused(code, out, "v7.7.7")
+
+    def test_a_live_checkout_inside_the_evidence_root_is_refused(self):
+        inside = os.path.join(self.tmp, "evidence", "live")
+        shutil.copytree(self.live, inside, symlinks=True)
+        code, out = self.sync(live=inside)
+        self.assertEqual(code, 2, out)
+        self.assertIn("evidence", self.only_notice())
+
+    def test_a_failed_fetch_writes_the_notice_and_leaves_the_checkout_unchanged(self):
+        self.git(self.live, "remote", "set-url", "origin", os.path.join(self.tmp, "gone", "example", "project"))
+        code, out = self.sync()
+        self.refused(code, out, "fetch")
+
+
+class InstallTest(Fixture):
+    def test_an_install_failure_writes_the_notice_with_the_previous_tag_and_both_commands(self):
+        os.environ["LS_FAIL"] = "1"
+        self.addCleanup(os.environ.pop, "LS_FAIL", None)
+        self.git(self.seed, "checkout", "-q", "main")
+        self.write(self.seed, "pipeline/install.sh", INSTALL % '[[ -z ${LS_FAIL:-} ]] || exit 3\n')
+        self.release("v1.2.0")
+        code, out = self.sync("v1.2.0")
+        self.assertEqual((code, self.head()), (2, "v1.2.0"), out)  # moved; no rollback
+        notice = self.only_notice()
+        for word in ("moved", "v1.0.0", "v1.2.0", "pipeline/install.sh", "factory.sh software install --force",
+                     "exit 3"):
+            self.assertIn(word, notice)
+        self.assertEqual(self.logged(), ["install.sh at v1.2.0"])  # the second command never ran after the first failed
+
+    def test_an_install_script_missing_at_the_tag_writes_the_notice(self):
+        self.git(self.seed, "rm", "-q", "pipeline/install.sh")
+        self.release("v1.2.0")
+        code, out = self.sync("v1.2.0")
+        self.assertEqual((code, self.head(), self.logged()), (2, "v1.2.0", []), out)
+        self.assertIn("install.sh", self.only_notice())
+
+    def test_a_failing_factory_install_writes_the_notice(self):
+        self.git(self.seed, "checkout", "-q", "main")
+        self.write(self.seed, "pipeline/factory.sh", FACTORY % "exit 5\n")
+        self.release("v1.2.0")
+        code, out = self.sync("v1.2.0")
+        self.assertEqual((code, self.head()), (2, "v1.2.0"), out)
+        self.assertIn("exit 5", self.only_notice())
+
+def fake_proc(root, pid, argv):
+    os.makedirs(os.path.join(root, str(pid)))
+    with open(os.path.join(root, str(pid), "cmdline"), "wb") as handle:
+        handle.write(b"".join(item.encode() + b"\0" for item in argv))
+
+
+class HookTest(Fixture):
+    def test_a_moved_checkout_is_never_reported_unchanged(self):
+        hook = os.path.join(self.live, ".git", "hooks", "post-checkout")
+        with open(hook, "w") as handle:
+            handle.write("#!/bin/sh\nexit 1\n")
+        os.chmod(hook, 0o755)
+        code, out = self.sync("v1.1.0")
+        self.assertEqual((code, self.head()), (0, "v1.1.0"), out)  # moved, so it goes on to the install
+        self.assertIn("git exited 1 after moving", out)
+        self.assertNotIn("unchanged", out)
+        self.assertEqual(len(self.logged()), 2)
+
+
+class DeferTest(Fixture):
+    def test_a_running_delivery_script_defers_with_a_pending_notice_and_moves_nothing(self):
+        script = os.path.join(self.tmp, "ship.sh")
+        self.write(self.tmp, "ship.sh", "#!/bin/bash\nsleep 30\n")
+        child = subprocess.Popen(["bash", script], env=git_env())
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        live_sync.PROC = "/proc"
+        deadline = time.time() + 5
+        while not live_sync.delivery_running() and time.time() < deadline:
+            time.sleep(0.05)
+        code, out = self.sync()
+        self.assertEqual((code, self.head()), (0, "v1.0.0"), out)
+        self.assertIn("sync pending", self.only_notice())
+        self.assertEqual(self.logged(), [])
+
+    def test_every_delivery_script_the_plan_names_is_seen_running(self):
+        for name in ("ship.sh", "attest.sh", "wait-merge.sh", "precheck.sh", "rebase-confirm.sh", "pi-review.sh"):
+            proc = os.path.join(self.tmp, "proc-" + name)
+            fake_proc(proc, 7, ["bash", "/links/" + name, "wt"])
+            self.assertTrue(live_sync.delivery_running(proc), name)
+
+    def test_a_held_release_lock_defers_with_a_pending_notice(self):
+        with release_cli.run_lock(self.cfg.work, SLUG):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = live_sync.sync(self.cfg, "v1.1.0", wait=0)
+        self.assertEqual((code, self.head()), (0, "v1.0.0"), out.getvalue())
+        self.assertIn("sync pending", self.only_notice())
+
+    def test_a_delivery_that_ends_during_the_wait_lets_the_sync_go_on(self):
+        fake_proc(live_sync.PROC, 21, ["bash", "/links/wait-merge.sh", "wt"])
+        timer = threading.Timer(1.5, shutil.rmtree, [os.path.join(live_sync.PROC, "21")])
+        timer.start()
+        self.addCleanup(timer.cancel)
+        code, out = self.sync(wait=20)
+        self.assertEqual((code, self.head()), (0, "v1.1.0"), out)
+
+    def test_proc_command_lines_are_read_as_nul_separated_arguments(self):
+        proc = os.path.join(self.tmp, "proc")
+        fake_proc(proc, 11, ["bash", "/tmp/my dir/ship.sh", "arg\nwith newline"])
+        self.assertTrue(live_sync.delivery_running(proc))
+        shutil.rmtree(proc)
+        fake_proc(proc, 12, ["vim", "notes ship.sh"])  # a file name with a space is not the script
+        fake_proc(proc, 13, ["bash", "-c", "echo\nattest.sh"])  # nor is a word inside an argument
+        fake_proc(proc, 14, ["python3", "other.py", "wait-merge.sh"])
+        self.assertFalse(live_sync.delivery_running(proc))
+        fake_proc(proc, 15, ["/home/u/.cache/software-factory/attest.sh", "wt"])
+        self.assertTrue(live_sync.delivery_running(proc))
+
+class OffTest(Fixture):
+    def test_an_empty_live_checkout_is_a_no_op(self):
+        code, out = self.sync(live="")
+        self.assertEqual((code, out.strip()), (0, "live sync: off"))
+        self.assertFalse(os.path.exists(self.attempts))
+        self.assertEqual(self.head(), "v1.0.0")
+
+
+class SignalTest(Fixture):
+    install_tail = 'echo "install.sh started" >> "$LS_LOG"\nsleep 60\n'
+
+    def start(self, **env):
+        code = ("import json,sys,live_sync\n"
+                "live_sync.PROC = sys.argv[3]\n"
+                "cfg = live_sync.Config(**json.loads(sys.argv[1]))\n"
+                "sys.exit(live_sync.sync(cfg, 'v1.1.0', wait=int(sys.argv[2])))\n")
+        child = subprocess.Popen([sys.executable, "-B", "-c", code, json.dumps(self.cfg._asdict()), env.pop("wait", "0"),
+                                  live_sync.PROC],
+                                 cwd=HERE, env=dict(git_env(), LS_LOG=self.log, **env), stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.kill)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.stderr.close)
+        return child
+
+    def test_sigterm_during_the_install_writes_the_notice_and_frees_the_lock(self):
+        child = self.start()
+        deadline = time.time() + 20
+        while "install.sh started" not in self.logged() and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertIn("install.sh started", self.logged())
+        child.send_signal(signal.SIGTERM)
+        self.assertEqual(child.wait(timeout=20), 2, child.stderr.read())
+        self.assertEqual(self.head(), "v1.1.0")  # moved, and the notice says the install was cut short
+        self.assertIn("interrupted", self.only_notice())
+        with release_cli.run_lock(self.cfg.work, SLUG):
+            pass
+
+
+class ReportTest(Fixture):
+    def test_the_report_says_where_the_live_checkout_stands_against_the_latest_tag(self):
+        self.git(self.live, "fetch", "-q", "--tags", "origin")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            live_sync.report(self.cfg)
+        self.assertEqual(out.getvalue().splitlines()[0], "live checkout: v1.0.0 (latest v1.1.0)")
+        self.assertEqual(self.head(), "v1.0.0")  # reading moves nothing
+
+    def test_the_report_is_off_when_no_live_checkout_is_set(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            live_sync.report(self.cfg._replace(live=""))
+        self.assertEqual(out.getvalue().strip(), "live sync: off")
+
+    def test_the_report_shows_only_the_newest_notice(self):
+        for day, text in (("2026-12-01", "old one"), ("2026-12-05", "new one")):
+            folder = os.path.join(self.attempts, day + "-release-sync-v1.0.0")
+            os.makedirs(folder)
+            with open(os.path.join(folder, "notice.txt"), "w", encoding="utf-8") as handle:
+                handle.write("release sync: %s\n" % text)
+        os.utime(os.path.join(self.attempts, "2026-12-01-release-sync-v1.0.0", "notice.txt"), (1, 1))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            live_sync.report(self.cfg)
+        self.assertIn("new one", out.getvalue())
+        self.assertNotIn("old one", out.getvalue())
+
+if __name__ == "__main__":
+    unittest.main()

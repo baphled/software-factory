@@ -15,6 +15,7 @@
 # release before, the mode's rule) goes on to the same dry run, lock and release as a due set. A no is one line, exit 0
 # and no log folder; "cannot tell" (2) or a refused profile (4) leaves <log>/notice.txt and is the gate's exit. The
 # policy answer, with the reviewed commit that carried it, is the log's due.jsonl.
+# After RELEASED, a profile with release.live_checkout set starts live_sync.py detached (REQ-AUTO-08).
 # The project is the worktree's profile (profile.sh, profile.py), or the home's when no worktree is given and
 # FACTORY_HOME names one: the repository, the branches and their remote, the evidence folder with its attempts and
 # plans, the release sets file, the release worktree and the scratch folder. attest.sh passes the worktree of the
@@ -27,7 +28,8 @@
 # commit and its tag are the tool's; a separate record of each is under the attempts folder. A due set on an
 # integration branch that holds no pipeline/release_cli.py is refused first: nothing is waited for or touched.
 set -uo pipefail
-. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "${1:-}"
+SELF=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")  # before any cd: BASH_SOURCE may be relative
+. "$SELF/profile.sh"; factory_load "${1:-}"
 ROOT=$FACTORY_PROJECT_ROOT; L=$FACTORY_PATHS_LINKS  # the repository; the scripts
 D=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE     # the evidence folder
 SETS=$D/$FACTORY_EVIDENCE_PLANS/$FACTORY_EVIDENCE_RELEASE_SETS; MAIN_WT=$FACTORY_REPOSITORY_RELEASE_WORKTREE
@@ -102,7 +104,14 @@ tail -8 "$LOG/release.log"
 if [[ $rc -eq 0 ]]; then
   git -C "$ROOT" fetch -q --tags "$REMOTE" "$MAIN"
   rm -f "$LOG/notice.txt"  # a notice of an earlier failure the same day is stale now
-  echo "RELEASED: $(git -C "$ROOT" describe --tags --abbrev=0 "$MAIN_REF" 2>/dev/null)"
+  TAG=$(git -C "$ROOT" describe --tags --abbrev=0 "$MAIN_REF" 2>/dev/null)
+  echo "RELEASED: $TAG"
+  # Off while release.live_checkout is empty; otherwise live_sync.py moves that checkout to the tag and reinstalls,
+  # detached (it waits for a running delivery, so the gate never does), logging to <log>/sync.log.
+  if [[ -n ${FACTORY_RELEASE_LIVE_CHECKOUT:-} && -n $TAG ]]; then
+    setsid python3 -B "$SELF/live_sync.py" --worktree "$MAIN_WT" --tag "$TAG" \
+      > "$LOG/sync.log" 2>&1 < /dev/null &
+  fi
 else
   echo "release gate: release failed (exit $rc); see $LOG/release.log" >&2
   notice "$rc" "$LOG/release.log" "release"

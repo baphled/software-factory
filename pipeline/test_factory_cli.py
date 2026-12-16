@@ -155,6 +155,23 @@ class FactoryCliTest(Scratch):
                                 capture_output=True, text=True, env=self.env(), cwd=self.nowhere())
         self.assertEqual((run.returncode, run.stdout, run.stderr), (direct.returncode, direct.stdout, direct.stderr))
 
+    def test_release_sync_is_in_the_usage_and_runs_live_sync_for_the_project_worktree(self):
+        self.assertIn("release-sync [--tag vX.Y.Z]", self.run_cli("software", "bogus").stderr)
+        run = self.run_cli("software", "release-sync", "--project", SLUG, cwd=self.nowhere())
+        direct = subprocess.run(["python3", "-I", os.path.join(HERE, "live_sync.py"), "--worktree", self.repo],
+                                capture_output=True, text=True, env=self.env(), cwd=self.nowhere())
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (direct.returncode, direct.stdout, direct.stderr))
+
+    def test_resume_prints_a_release_section_and_status_adds_no_line_when_it_fails(self):
+        resume = self.run_cli("software", "resume").stdout
+        self.assertIn("== release ==\n", resume)
+        self.assertLess(resume.index("== deliveries"), resume.index("== release =="))
+        self.assertLess(resume.index("== release =="), resume.index("== this worktree =="))
+        bare = self.run_cli("software", "status")
+        direct = subprocess.run(["python3", "-I", os.path.join(HERE, "delivery_status.py"), "--worktree", self.repo],
+                                capture_output=True, text=True, env=self.env(), cwd=self.repo)
+        self.assertEqual((bare.returncode, bare.stdout), (direct.returncode, direct.stdout))  # failed: no extra lines
+
     def test_jobs_prints_the_plan_status_alone(self):
         self.assertEqual(self.run_cli("software", "jobs").stdout, "job-one\t1 of 4 decided\n")
 
