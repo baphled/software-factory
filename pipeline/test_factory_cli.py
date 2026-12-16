@@ -46,6 +46,18 @@ class FactoryCliTest(Scratch):
             self.assertEqual(run.returncode, 2, args)
             self.assertIn("factory software VERB", run.stderr)
 
+    def test_a_leading_repeated_software_word_is_dropped_and_only_one(self):
+        self.assertEqual(self.run_cli("software", "software").stdout, self.run_cli("software").stdout)
+        for verb, extra in (("resume", ()), ("jobs", ()), ("status", ("--bogus",))):
+            doubled = self.run_cli("software", "software", verb, *extra)
+            single = self.run_cli("software", verb, *extra)
+            self.assertEqual((doubled.returncode, doubled.stdout, doubled.stderr),
+                             (single.returncode, single.stdout, single.stderr), verb)
+        for args in (("software", "software", "bogus"), ("software", "software", "software", "resume")):
+            run = self.run_cli(*args)
+            self.assertEqual(run.returncode, 2, args)
+            self.assertIn("factory software VERB", run.stderr)
+
     def test_resume_is_the_default_and_names_the_files_and_the_job_status(self):
         out = self.run_cli("software").stdout
         for wanted in (os.path.join(ROOT, "AGENTS.md"), os.path.join(ROOT, "workflow", "CONTEXT.md"),
@@ -239,12 +251,21 @@ class TemplatesTest(unittest.TestCase):
     def test_the_slash_command_defaults_to_resume_and_runs_the_command(self):
         text = read(os.path.join(PI, "factory.md"))
         self.assertTrue(text.startswith("---\ndescription:"))
-        self.assertIn("factory software ${1:-resume}", text)
+        self.assertIn("${@:-resume}", text)
+        self.assertIn("factory software VERB [ARGS]", text)
+
+    def test_the_slash_command_says_the_argument_is_the_verb_and_a_leading_software_is_dropped(self):
+        text = read(os.path.join(PI, "factory.md"))
+        self.assertIn("`/factory detect`", text)
+        self.assertIn("starts with `software`, drop it", text)
+        self.assertNotIn("factory software ${", text)
 
     def test_the_skill_is_named_for_the_folder_it_is_linked_into(self):
         text = read(os.path.join(PI, "SKILL.md"))
         self.assertTrue(text.startswith("---\nname: software-factory\ndescription:"))
         self.assertIn("factory software resume", text)
+        self.assertIn("`/factory VERB`", text)
+        self.assertIn("a leading `software` is dropped", text)
 
 
 if __name__ == "__main__":

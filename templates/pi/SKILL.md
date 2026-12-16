@@ -4,6 +4,8 @@ description: Load and drive the software factory. Use for "factory software ..."
 ---
 
 Run the command, then read only what it names.
+The verb is what follows `factory software`: `/factory VERB` takes the verb alone, and a leading `software` is dropped
+(`factory software software VERB` also works, but never write it).
 
 | User says | Run | Then |
 |---|---|---|
