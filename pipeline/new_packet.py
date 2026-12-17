@@ -15,8 +15,11 @@ the policy the profile's admission.policy names, read from the worktree) and wri
 `<attempts>/SLUG/packet.json`, mode 0600, whole or not at all (a temporary sibling linked into place): the SLUG
 folder is made when absent and must be a real folder directly inside the attempts folder (a symlink is refused), and
 an existing record is refused with its bytes kept. With `checks.label_kinds` set the slug and the plan must carry plain labels (pipeline/checks/plan_labels.py): the first
-fault refuses, nothing written; empty, no check. One stdout line: `packet <id> packet_sha256=<hex> plan_sha256=<hex>`. SLUG and
-PLAN_FILE carry no `/`, no `..` and no leading `-`. Exit 0 written, 1 refused, 2 usage, 4 no profile. Stdlib only.
+fault refuses, nothing written; empty, no check. One stdout line: `packet <title> (<id>) packet_sha256=<hex> plan_sha256=<hex>`, the title
+as written with control characters made spaces; a second line, `the PR needs open-pr.sh --title TEXT: <why>`, when
+neither the heading words nor the label words fit the PR title limit measured with the longest allowed type, or
+`checks.commit_policy` (read from WORKTREE, pr_title.py) cannot be used: advice only, the record and the exit are the
+same. SLUG and PLAN_FILE carry no `/`, no `..` and no leading `-`. Exit 0 written, 1 refused, 2 usage, 4 no profile. Stdlib only.
 """
 import hashlib
 import importlib.util
@@ -29,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # pipeline/: the profile loader
 sys.path.insert(0, os.path.dirname(HERE))  # the repository root: runner.*
 
+import pr_title  # noqa: E402
 import profile  # noqa: E402
 from runner.admission.reconcile.config import ReconcileError  # noqa: E402
 from runner.admission.reconcile.disposition import TOPICS  # noqa: E402
@@ -179,9 +183,15 @@ def make(loaded, worktree, slug, heading, plan_name, session):
     }
     payload = (json.dumps(record, sort_keys=True, indent=2) + "\n").encode("utf-8")
     load_packet(payload, plan_ids, RecordGrammar.from_values(values))  # a thin statement is refused here too
+    # Advice only, decided before the write so that no fault follows a written record: the commit policy is the
+    # worktree's, and one that cannot be used, or words that do not fit, only add the second line.
+    commit_policy = values["checks"]["commit_policy"]
+    advice = pr_title.advice(os.path.join(worktree, commit_policy) if commit_policy else "", title, packet_id)
     _write_new(attempts, slug, records["packet_file"], payload)
-    return "packet %s packet_sha256=%s plan_sha256=%s" % (packet_id, hashlib.sha256(payload).hexdigest(),
-                                                          hashlib.sha256(raw).hexdigest())
+    line = "packet %s (%s) packet_sha256=%s plan_sha256=%s" % (pr_title.plain(title), packet_id,
+                                                               hashlib.sha256(payload).hexdigest(),
+                                                               hashlib.sha256(raw).hexdigest())
+    return line if advice is None else line + "\n" + advice
 
 
 def main(argv):
