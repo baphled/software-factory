@@ -83,7 +83,7 @@ SHIP_AFTER_THE_COMMIT = [
     "make check-documentation BASE_SHA=NEXT", LINT_GATE, "golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)", SHIP_SECURITY,
     "python3 -B scripts/security_gate.py --base NEXT --output "
     "~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report",
-    "git diff --name-only NEXT HEAD", "git push -f -u origin feature/x", "git ls-remote origin refs/heads/feature/x"]
+    "git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none NEXT HEAD --", "git push -f -u origin feature/x", "git ls-remote origin refs/heads/feature/x"]
 AFTER_SHIP = ["git rev-parse HEAD", "git log -1 --format=%P HEAD", "git diff NEXT HEAD", "git patch-id --stable"]
 PI_CALL = logged("timeout", "--signal=TERM", "--kill-after=30", "900", "pi", "-p", "--session-id",
                  "reviewer-session-0002", "--name", "QA-Engineer", "--model", "router/smart", "--thinking", "high",

@@ -43,8 +43,9 @@ name under paths.work) receives the whole output. Then strip_colour, filter (a P
 and output (full, quiet, tail:N, head:N) say what is printed, as bytes, with no decoding. A failed gate with an
 error_output (same forms) prints that of the raw output instead (no filter). on_timeout and on_error (with {exit})
 are printed before the output, when they apply, and after it when the output is full and unfiltered (the way a shell
-script prints its output and then its message). `when_paths`: the gate runs only when `git diff --name-only
-$FACTORY_BASE_SHA HEAD` lists one of them whole (a diff that fails runs the gate).
+script prints its output and then its message). `when_paths`: the gate runs only when `git diff --raw -z --no-renames
+$FACTORY_BASE_SHA HEAD` lists one of them whole (exact strings, no glob; both sides of a rename, and a mode or
+type change, count; a diff that fails or names a path that is not UTF-8 runs the gate).
 
 `trusted` and `trusted_from` (base or tip) make a gate run from a private copy of those paths at one commit, not from
 the change, every copy of the phase made before its first gate runs (trusted_base.py says how, and what is refused: exit 4, never a run from the working tree). $FACTORY_CANDIDATE
@@ -449,10 +450,40 @@ def report(step, status, output, header=False):
 
 
 def listed(base, cwd):
-    """The paths `git diff --name-only BASE HEAD` lists, whole; None when the diff fails (every gate then runs)."""
-    done = subprocess.run(['git', 'diff', '--name-only', base, 'HEAD'], cwd=cwd, stdin=subprocess.DEVNULL,
-                          capture_output=True, check=False)
-    return set(done.stdout.decode('utf-8', 'replace').split('\n')) if done.returncode == 0 else None
+    """The paths `git diff --raw -z --no-renames BASE HEAD` lists, whole: every added, deleted, modified and
+    type- or mode-changed path, and both sides of a rename or copy (renames are not followed, so a rename into docs/
+    still lists the code path it removed). None when the diff fails, or names a path that is not UTF-8 or a record
+    that is not understood: every gate then runs, never fewer."""
+    if base.startswith('-'):
+        return None  # an option, not a revision: never handed to git
+    env = {key: value for key, value in without_repository_variables(os.environ).items()
+           if not key.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_')) and key not in (
+               'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT')}
+    env.update(GIT_NO_REPLACE_OBJECTS='1', GIT_TERMINAL_PROMPT='0')
+    try:
+        done = subprocess.run(['git', 'diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--ignore-submodules=none',
+                               base, 'HEAD', '--'], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                              check=False, env=env)
+    except OSError:
+        return None  # git missing or the folder unusable
+    if done.returncode:
+        return None
+    tokens = done.stdout.split(b'\0')
+    if tokens and tokens[-1] == b'':
+        tokens.pop()
+    paths, at = set(), 0
+    while at < len(tokens):
+        meta = tokens[at].split(b' ')  # :old-mode new-mode old-id new-id STATUS
+        count = 2 if len(meta) == 5 and meta[4][:1] in (b'R', b'C') else 1
+        if len(meta) != 5 or not meta[0].startswith(b':') or at + count >= len(tokens):
+            return None
+        for name in tokens[at + 1:at + 1 + count]:
+            try:
+                paths.add(name.decode('utf-8'))
+            except UnicodeDecodeError:
+                return None
+        at += 1 + count
+    return paths
 
 
 def commits_of(base, cwd):
