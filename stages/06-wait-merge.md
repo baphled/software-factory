@@ -31,6 +31,13 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    old status service) not active: one restart, 8 s, then exit 3 when still down. No unit named: none is asked about.
 2. Each poll: `gh pr checks PR` (only the checks in `checks.required` gate the merge; any failed check other than
    the admission ones is read at once); the admission status of HEAD (its state and its description).
+2a. A required job left pending: the run's jobs are read while a required check is not passing. When no job of a
+   run of HEAD is running, every one still open is a required one, at least one job finished, and
+   `WAIT_MERGE_STUCK_MINUTES` (10, the workflows' `timeout-minutes`) have passed since the last finish, the run is
+   cancelled and re-run once (`gh run rerun --failed`). The second stall is timed from that re-run: it stops the
+   wait, exit 4, naming the job. A job still pending never merges. A failed read of a run means not stuck; a
+   refused re-run stops the wait (exit 4, named). A running job is never re-run. The count lives in one run of
+   the script: running the wait again may re-run once more.
 3. A failed check: the failed runs' logs are read at once. A real failure in them, no infrastructure line, or a
    second failure: exit 2 with the failing lines; infrastructure trouble alone earns one rerun.
 4. Checks green: `review_threads.sh PR` (an open conversation: exit 6); the publisher alive
@@ -52,6 +59,7 @@ failure: fix it (stage 02 in `amend` mode, then stage 03 again). Exit 3: the adm
 failing or `policy_unacknowledged` (the line names why; `systemctl --user status <unit>`, `health SLUG`, then run
 again). Exit 4, two meanings: the script's own, not merged in
 time (run again); or no profile, said before any poll (a worktree with no profile: the loader's refusal).
+Exit 4 also: a required job stayed pending after its one re-run (the line `STUCK CHECK (<job>)`).
 Exit 7: the PR is merged at a head other than this worktree's: do not record a delivery for it; read the PR.
 Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review
 conversations open: fix or reply, resolve them, run again.
