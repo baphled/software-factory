@@ -58,6 +58,14 @@
 # The pi slash command and skill that `factory software install` links.
 !templates/pi/
 !templates/pi/*.md
+!templates/pi/*.json
+!templates/pi/agents/
+!templates/pi/agents/*.md
+!templates/pi/extensions/
+!templates/pi/extensions/*.ts
+!templates/pi/extensions/*.mts
+!templates/pi/commands/
+!templates/pi/commands/*.md
 # The templates evidence_tree.py copies into a project's tree in the evidence store.
 !templates/evidence/
 !templates/evidence/*.md
