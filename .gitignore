@@ -68,6 +68,20 @@
 !.github/actions/merge-admission-result/
 !.github/actions/merge-admission-result/action.yml
 !.github/pull_request_template.md
+# The spec files under specs/, at any depth: markdown and json only.
+!specs/
+!specs/**/
+!specs/**/*.md
+!specs/**/*.json
+# Credential-like names stay ignored (case-insensitive: git has no flag, so each letter is bracketed).
+specs/**/*[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]*
+specs/**/*[Ss][Ee][Cc][Rr][Ee][Tt]*
+specs/**/*[Tt][Oo][Kk][Ee][Nn]*
+specs/**/*[Kk][Ee][Yy]*
+specs/**/*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]*
+specs/**/*[Pp][Aa][Ss][Ss][Ww][Dd]*
+specs/**/*[Pp][Rr][Ii][Vv][Aa][Tt][Ee]*
+specs/**/*.[Pp][Ee][Mm]
 __pycache__/
 *.pyc
 node_modules/
