@@ -62,7 +62,14 @@ Check `git status` shows nothing else before every commit.
 ```sh
 pipeline/install.sh          # idempotent; refuses to overwrite a file that differs from the repo copy
 pipeline/install.sh --force  # replaces a differing file with the link; no copy is kept
+pipeline/factory.sh software install --force  # the `factory` command, the prompt and the skill, from this checkout
+pipeline/publisher_install.py --release vX.Y.Z --commit SHA --go  # the publisher's service home (owner only)
 ```
+
+Install only from the live checkout, never from another worktree. That is the checkout named by the profile's
+`release.live_checkout` (`~/Projects/software-factory` here), for the factory and for the publisher alike. The live
+checkout carries no local edits: land every change by pull request, then let the release move it. The commands above
+run as written, from that checkout; each script is executable.
 
 The scripts are linked into the folder the project's profile names (`paths.links`), or `~/.cache/software-factory`
 when no profile names one. A folder the scripts were linked into before the tool was renamed is moved to that
