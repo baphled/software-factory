@@ -1,5 +1,19 @@
 # Software Factory Changelog
 
+## [1.34.0](https://github.com/baphled/software-factory/compare/v1.33.0...v1.34.0) (2026-12-17)
+
+### Features
+
+* **release:** add factory software release-due, a read-only check of whether a release is due ([#158](https://github.com/baphled/software-factory/issues/158)) ([8b1488c](https://github.com/baphled/software-factory/commit/8b1488cf82c6363df12fe5d4dbe676afe606695a))
+* **release:** hold one run lock across make release and the gate ([#159](https://github.com/baphled/software-factory/issues/159)) ([3de1091](https://github.com/baphled/software-factory/commit/3de10918d3f5054302ea507377fd277c3fb54c3c))
+* **release:** let the profile turn on unattended releases, off by default ([#160](https://github.com/baphled/software-factory/issues/160)) ([7c43fe8](https://github.com/baphled/software-factory/commit/7c43fe8efd49d1fbd6f09f6b1f2b233f6e825e15))
+* **release:** move the live checkout to the new tag after a release, or say why not ([#162](https://github.com/baphled/software-factory/issues/162)) ([ae6c6ba](https://github.com/baphled/software-factory/commit/ae6c6bacbf01ecdc67ca1ae89bb62577106e2e2f))
+
+### Bug Fixes
+
+* **release:** treat an absent RELEASE-SETS.json as no set due ([#157](https://github.com/baphled/software-factory/issues/157)) ([33df274](https://github.com/baphled/software-factory/commit/33df274e814930a7ffb220b8049a07f5a6320007))
+* **wait-merge:** merge inside a flapping admission window, stop on a merged PR ([#161](https://github.com/baphled/software-factory/issues/161)) ([2bd393f](https://github.com/baphled/software-factory/commit/2bd393fd3d52723d01e752f233bbd8d01576cdfd))
+
 ## [1.33.0](https://github.com/baphled/software-factory/compare/v1.32.0...v1.33.0) (2026-12-16)
 
 ### Features
