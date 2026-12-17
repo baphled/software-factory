@@ -13,7 +13,9 @@ signing or install object: a command of the pipeline (plans_install, approve.sh,
 (plan-approval, plan approval, PLAN-INDEX, go-ahead, ack-validator, as-written), the installer, or a form of the verb
 sign. The phrase `agents never` counts as the first kind. The phrase `agents never` followed by `run` is a fault alone.
 Phrases that stay are blanked first: owner-only, owner only, its owner, owner alone, owner-session, `signing key`, and
-the owner's words. No marker exempts a sentence. Standard library only; no home, no network.
+the owner's words. A prohibition aimed at that person is blanked too (the NEGATED pattern below spells out the three
+forms). A sentence that held one is also a fault when what remains still holds a signing object. No marker exempts a
+sentence. Standard library only; no home, no network.
 
 Exits: 0 (one OK line on stdout); 1 (one `path:line: sentence` per fault on stderr, after every file is read);
 2 a file cannot be read or parsed.
@@ -36,12 +38,25 @@ OBJECT = re.compile(r'plans_install|approve\.sh|attest\.sh|attest\.py|plan-appro
                     r'|\bsign(?:s|ed|ing|ature|atures)?\b', re.IGNORECASE)
 NEVER = re.compile(r'\bagents never\b', re.IGNORECASE)
 NEVER_RUN = re.compile(r'\bagents never run\b', re.IGNORECASE)
+_VERB = r'(?:sign|run|install)(?:s|ed|ing)?|ran'
+_STOP = (r'(?:but|and|or|then|until|unless|before|after|when|once|while|if|so|without|yet|except|because|since'
+         r'|though|although)')
+_REST = r'(?:(?!,|:|\s+' + _STOP + r'\s).)*'
+# Forms: `owner` + never/does not/doesn't/need not/must not/will not + sign|run|install; `owner` + sign|run|install
+# + nothing; no|nothing + up to six words + waits on|for the owner. A span runs to the sentence end or the first
+# comma or colon, or a joining word such as but, and, then, until, unless, before, when, if or because. The `no`
+# form starts the sentence.
+NEGATED = re.compile(r'\bowner\s+(?:never|does\s+not|doesn[\'\u2019]t|need\s+not|must\s+not|will\s+not)\s+(?:'
+                     + _VERB + r')\b'
+                     + _REST + r'|\bowner\s+(?:' + _VERB + r')\s+nothing\b' + _REST
+                     + r'|\A[\s*>#-]*(?:no|nothing)\s+(?:(?!' + _STOP + r'\b)\w+\s+){0,6}?'
+                     + r'waits\s+(?:on|for)\s+the\s+owner\b' + _REST,
+                     re.IGNORECASE | re.DOTALL)
 SPLIT = re.compile(r'\.(?=\s|$)|;|\n\s*\n')
 
 
-def blank(text):
-    """TEXT with every kept phrase replaced by spaces of the same length and newlines kept."""
-    return KEPT.sub(lambda m: re.sub(r'[^\n]', ' ', m[0]), text)
+def _space(match):
+    return re.sub(r'[^\n]', ' ', match[0])
 
 
 def faults(text, first=1):
@@ -50,8 +65,11 @@ def faults(text, first=1):
     start = 0
     for end in [m.end() for m in SPLIT.finditer(text)] + [len(text)]:
         sentence = text[start:end]
-        seen = blank(sentence)
-        if NEVER_RUN.search(seen) or (OBJECT.search(seen) and (OWNER.search(seen) or NEVER.search(seen))):
+        kept = KEPT.sub(_space, sentence)
+        seen = NEGATED.sub(_space, kept)
+        negated = seen != kept
+        if (NEVER_RUN.search(kept) or (NEVER.search(kept) and OBJECT.search(kept))
+                or (OBJECT.search(seen) and (negated or OWNER.search(seen)))):
             lead = len(sentence) - len(sentence.lstrip())
             found.append((first + text.count('\n', 0, start + lead),
                           ' '.join(sentence.split())))

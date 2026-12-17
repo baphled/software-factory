@@ -33,7 +33,20 @@ class Vectors(unittest.TestCase):
                      'A plan is judged as written when the owner names it with --as-written.\n',
                      'The owner gives the go-ahead.\n',
                      'Agents never sign approval.\n',
-                     'Only the owner runs `plans_install.py`.\n'):
+                     'Only the owner runs `plans_install.py`.\n',
+                     'The owner signs the plan.\n',
+                     'owner runs plans_install.py.\n',
+                     'The owner signs nothing but runs the installer.\n',
+                     'The owner never reads it but signs approval.\n',
+                     'With no turn open the plan approval waits on the owner.\n',
+                     'The owner never runs the installer until he signs the plan approval.\n',
+                     'The owner never runs the tool agents never run.\n',
+                     'The owner never signs because agents never sign.\n',
+                     'The owner never signs the plan yet runs the installer.\n',
+                     'No signature except the plan approval waits on the owner.\n',
+                     'No agent runs so the installer waits on the owner.\n',
+                     'No turn opens but the installer waits on the owner.\n',
+                     'The owner does not sign approval and does not run the installer.\n'):
             with self.subTest(text=text):
                 code, _, err = self.check('page.md', text)
                 self.assertEqual(code, 1)
@@ -47,7 +60,16 @@ class Vectors(unittest.TestCase):
                      'REPO is owner/name on the forge, passed to attest.sh.\n',
                      'An agent runs the installer in a signer turn.\n',
                      'The owner reads the report.\n',
-                     'Agents never edit the live checkout.\n'):
+                     'Agents never edit the live checkout.\n',
+                     'The owner signs nothing.\n',
+                     'The owner never runs `plans_install.py`.\n',
+                     'The owner does not sign approval.\n',
+                     'No signature waits on the owner.\n',
+                     'The owner doesn\u2019t sign approval.\n',
+                     'The owner need not run the installer.\n',
+                     'The owner must not sign.\n',
+                     'Nothing waits for the owner.\n',
+                     'The owner will not install it, then agents do.\n'):
             with self.subTest(text=text):
                 code, out, err = self.check('page.md', text)
                 self.assertEqual((code, err), (0, ''))
