@@ -15,8 +15,10 @@ default model in these records is the profile's review.agent_model; the last tes
 place and runs the same agent.
 """
 import hashlib
+import json
 import os
 import shutil
+import tomllib
 import unittest
 
 from test_support import UUID7, HarnessTest, agent_body, logged, record, yaml_path
@@ -298,6 +300,90 @@ class TurnTest(HarnessTest):
     def test_a_stopped_turn_keeps_the_exit_code_and_saves_no_session(self):
         run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_EXIT="124")
         self.assertEqual((run.code, os.path.exists(self.work("x-review.session"))), (124, False), run.pin())
+
+
+HEAD = "a1" * 20
+OTHER = "b2" * 20
+CI_PROMPT = "Scope: PR number 7; head SHA %s; base SHA %s.\nFull suite: @CI_RUN@\n" % (HEAD, OTHER)
+URL = "https://github.example/example/project/actions/runs/9/job/1"
+
+
+def ci_runs(head=HEAD):
+    return json.dumps({"workflow_runs": [{"id": 9, "head_sha": head, "status": "completed", "created_at": "2026-12-18T10:00:00Z"}]})
+
+
+def ci_jobs(conclusion="success", status="completed", name="Test (ubuntu-latest)", url=URL):
+    return json.dumps({"jobs": [{"name": name, "status": status, "conclusion": conclusion, "html_url": url}]})
+
+
+class CiRunTest(HarnessTest):
+    """A review prompt that holds @CI_RUN@ (the profile's review.rules does) is handed the finished CI run of the
+    exact head, and no review starts without a green one: the reviewer cites it, and runs only what it touches."""
+
+    def setUp(self):
+        super().setUp()
+        self.prompt = self.h._write("prompt.txt", PROMPT)
+
+    def review(self, *args, **extra):
+        extra.setdefault("PYTHONPATH", yaml_path())
+        return self.h.run("pi-review.sh", *args, **extra)
+
+    def pi_argv(self):
+        with open(os.path.join(self.h.state, "pi.argv"), "rb") as handle:
+            return [arg.decode() for arg in handle.read().split(b"\0")[:-1]]
+
+    def ci_review(self, runs, jobs, prompt=CI_PROMPT):
+        path = self.h._write("ci-prompt.txt", prompt)
+        return self.review("QA-Engineer", self.h.wt, path, "reviewer-session-0002", PI_REPLY=REPLY,
+                           GH_RUNS=runs, GH_JOBS=jobs, REVIEW_CI_WAIT="0")
+
+    def refused(self, run, reason):
+        self.assertEqual((run.code, os.path.exists(os.path.join(self.h.state, "pi.argv")), reason in run.process.stderr),
+                         (1, False, True), run.process.stderr)
+
+    def test_the_prompt_holds_the_green_run_of_the_exact_head(self):
+        run = self.ci_review(ci_runs(), ci_jobs())
+        text = self.pi_argv()[-1]
+        self.assertEqual((run.code, "@CI_RUN@" in text, URL in text, "Test (ubuntu-latest)" in text, HEAD in text),
+                         (0, False, True, True, True), run.process.stderr)
+
+    def test_a_head_with_no_ci_run_is_refused_before_the_turn(self):
+        self.refused(self.ci_review("", ""), "no finished CI run")
+
+    def test_a_run_on_another_head_is_refused(self):
+        self.refused(self.ci_review(ci_runs(OTHER), ci_jobs()), "no finished CI run")
+
+    def test_a_red_run_is_refused(self):
+        self.refused(self.ci_review(ci_runs(), ci_jobs("failure")), "red")
+
+    def test_a_run_still_going_is_refused_when_the_wait_is_over(self):
+        self.refused(self.ci_review(ci_runs(), ci_jobs("", "in_progress")), "no finished CI run")
+
+    def test_an_unreadable_github_answer_is_refused_not_trusted(self):
+        self.refused(self.ci_review("not json", ""), "no review started")
+
+    def test_a_head_named_in_a_title_before_the_scope_line_is_not_the_head(self):
+        title = "Title head SHA %s\n" % OTHER
+        self.refused(self.ci_review(ci_runs(OTHER), ci_jobs(), title + CI_PROMPT.replace(HEAD, "c3" * 20)),
+                     "no finished CI run")
+
+    def test_an_ampersand_in_the_run_url_reaches_the_prompt_unchanged(self):
+        run = self.ci_review(ci_runs(), ci_jobs(url=URL + "?a=1&b=2"))
+        self.assertEqual((run.code, URL + "?a=1&b=2" in self.pi_argv()[-1]), (0, True), run.process.stderr)
+
+    def test_a_prompt_without_the_ci_token_asks_github_nothing(self):
+        scoped = self.h._write("scoped.txt", "Scope: PR number 7; head SHA %s; base SHA %s.\n" % (HEAD, OTHER))
+        run = self.review("QA-Engineer", self.h.wt, scoped, "reviewer-session-0002", PI_REPLY=REPLY, REVIEW_CI_WAIT="0")
+        self.assertEqual((run.code, " api " in run.raw_trace, self.pi_argv()[-1].startswith("Scope: PR number 7")),
+                         (0, False, True), run.process.stderr)
+
+    def test_the_profile_rules_cite_the_ci_run_and_the_rebase_text_runs_no_suite(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "factory.toml"), "rb") as handle:
+            review = tomllib.load(handle)["review"]
+        self.assertEqual(("@CI_RUN@" in review["rules"], "Test (pipeline)" in review["rules"]), (True, True))
+        rebase = review["rebase"]
+        self.assertEqual(("{old_patch_id}" in rebase, "{new_patch_id}" in rebase, "run no test suite" in rebase.lower(),
+                          "{test_command}" in rebase), (True, True, True, False), rebase)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,10 @@ pull requests' files, `.factory`.
 4. Builds the prompt `$W/$K-review.txt`: the profile's texts, a scope line, the task file, the bot's comments.
 5. A new session id `$W/$K.sid`, the number `$W/$K.num`; `pi-review.sh AGENT WORKTREE $W/$K-review.txt SID`
    starts in the background, its output in `$W/$K-review.out`. Prints `PR #N AGENT review started HH:MM:SS at HEAD`.
+   The rules text holds `@CI_RUN@`: `pi-review.sh` swaps it for the finished, green `Test (...)` runs of CI on that
+   exact head (their URLs), waiting up to `REVIEW_CI_WAIT` seconds (1500). With none, or one red, or one on another
+   head, the review does not start (its `.out` says why). The reviewer cites that run as the full-suite evidence and
+   runs only the specs the change touches or mutates.
 
 ## Outputs
 - The pull request; in `W`: `$K.patch`, `$K-bot.txt`, `$K-review.txt`, `$K.sid`, `$K.num`, `$K-review.out`.
