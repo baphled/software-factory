@@ -18,8 +18,8 @@ The stages, in order: [01 decide](stages/01-decide.md), [02 change](stages/02-ch
 Do NOT load: other jobs' folders, the delivering project's governance pack, its plans, old plan revisions.
 
 ## Process
-1. If the job has no `decide.md`, or it names an owner decision that has no answer, stop and say which. Claim the job
-   (`_tools/claim.sh`); stop if someone else holds it.
+1. If the job has no `decide.md`, or an `Owner-only:` decision with no answer, stop and say which; a `Default:` is
+   proceeded on. Claim the job (`_tools/claim.sh`); stop if someone else holds it.
 2. Follow the stage page that `_tools/status.py` names. The tool's code is changed only in its repository, tests first.
 3. An agent other than the one that made the change writes `check.md`.
 4. Land only at a quiet point, and record in `landed.md` what landed.
