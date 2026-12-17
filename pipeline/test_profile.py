@@ -1106,6 +1106,37 @@ class ReleaseKeysTest(unittest.TestCase):
         self.assertEqual(self.load('\n[release]\nlive_checkout = "%s"\n' % near)['release']['live_checkout'], near)
 
 
+class SignersTest(unittest.TestCase):
+    """review.signers: the agents allowed to sign; a list, default factory-signer, never a plan reviewer."""
+
+    def load(self, setting=''):
+        import tomllib
+        text = fixture_text()
+        if setting:
+            text = text.replace('plan_reviewers = ', setting + '\nplan_reviewers = ', 1)
+        return profile.validate(tomllib.loads(text), profile.SCHEMA)
+
+    def refusal(self, setting):
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(setting)
+        return '\n'.join(raised.exception.lines)
+
+    def test_a_profile_without_the_key_gets_factory_signer(self):
+        self.assertEqual(self.load()['review']['signers'], ('factory-signer',))
+
+    def test_a_set_list_is_kept(self):
+        self.assertEqual(self.load('signers = ["a", "b"]')['review']['signers'], ('a', 'b'))
+
+    def test_a_non_list_is_refused_naming_the_key(self):
+        for setting in ('signers = "factory-signer"', 'signers = [1]', 'signers = 1'):
+            self.assertIn('review.signers', self.refusal(setting))
+
+    def test_a_signer_that_is_a_plan_reviewer_is_refused_naming_both_keys(self):
+        message = self.refusal('signers = ["factory-signer", "QA-Engineer"]')
+        for word in ('review.signers', 'review.plan_reviewers', 'QA-Engineer'):
+            self.assertIn(word, message)
+
+
 class TrackedTest(unittest.TestCase):
     def test_the_new_files_are_tracked_and_not_ignored(self):
         for path in NEW_FILES:

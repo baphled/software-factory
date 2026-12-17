@@ -105,6 +105,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `review.agent_model` | required | the model when an agent file names none | `pi-review.sh` |
 | `review.thinking` | required | the thinking level a session runs with | `pi-review.sh` |
 | `review.plan_reviewers` | required | agent names allowed to review a plan | `signers/plan_approval.py` |
+| `review.signers` | optional | agent names allowed to run a signing command, default `factory-signer`; a name also in `review.plan_reviewers` refuses the profile | nothing yet (the signer turn, PLAN-SF-023) |
 | `review.default_agent`, `review.review_model` | required | the review's agent (the command line's wins); its model (`REVIEW_MODEL` wins) | `open-pr.sh` |
 | `review.review_timeout` | required | seconds a review session may run (`pi-review.sh`: when `REVIEW_TIMEOUT` is not set) | `open-pr.sh`, `pi-review.sh` |
 | `review.rebase_agent`, `review.rebase_timeout` | required | the rebase confirmation's agent (`REVIEW_AGENT` wins); seconds | `rebase-confirm.sh` |

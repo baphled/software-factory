@@ -221,7 +221,8 @@ SCHEMA = {
     'commands': {'commit': COMMAND, 'merge': COMMAND, 'push': COMMAND, 'release': COMMAND,
                  'release_dry_run': COMMAND, 'free_disk': COMMAND, 'records_env': VARIABLE_NAME,
                  'push_env': STRINGS},
-    'review': {'default_agent': SCALAR, 'plan_reviewers': List(SCALAR), 'review_model': STR,
+    'review': {'default_agent': SCALAR, 'plan_reviewers': List(SCALAR),
+               'signers': Opt(List(SCALAR), ('factory-signer',)), 'review_model': STR,
                'agent_model': STR, 'thinking': STR, 'review_timeout': INT, 'rebase_timeout': INT, 'rebase_agent': SCALAR,
                'intro': STR, 'bot_reviewer': STR, 'bot_intro': STR, 'rules': STR, 'bar': STR, 'hunt': STR,
                'report': STR, 'rebase': STR},
@@ -450,6 +451,8 @@ def validate(node, spec, where=''):
         errors += _admission_rules(out, node)
     if not errors and where == '' and 'release' in out:
         errors += _release_rules(out)
+    if not errors and where == '' and 'review' in out:
+        errors += _signer_rules(out['review'])
     if errors:
         raise Bad(*errors)
     return out
@@ -493,6 +496,14 @@ def _icm_rules(icm):
             return ['icm.%s: set icm.entry, icm.stage_globs and icm.headings too' % key]
     if icm['skill_dir'] and not icm['skill_dir'].startswith('.'):  # a dot-folder is skipped by the link walk
         return ['icm.skill_dir: expected a folder whose first name starts with a dot, such as .agents/skills']
+    return []
+
+
+def _signer_rules(review):
+    """A signer is never also a plan reviewer: the two roles stay in different agents (three sessions sign)."""
+    both = sorted(set(review['signers']) & set(review['plan_reviewers']))
+    if both:
+        return ['review.signers, review.plan_reviewers: %s named in both' % ', '.join(map(str, both))]
     return []
 
 
