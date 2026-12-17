@@ -44,7 +44,7 @@ class StoreTest(HarnessTest):
         done = subprocess.run([sys.executable, "-B", "-I", tool, "--worktree", self.h.wt, *args], env=self.h.env(),
                               capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
-        return [line.split("\t") for line in done.stdout.splitlines()]
+        return [row[:4] + row[5:] for row in (line.split("\t") for line in done.stdout.splitlines())]  # no title
 
     def row(self, slug, *args):
         [found] = [row for row in self.status("--all", *args) if row[0] == slug]

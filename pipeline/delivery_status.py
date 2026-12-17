@@ -5,8 +5,11 @@
 
 The work folder is the profile's `paths.work` (profile.py: the worktree's, or FACTORY_HOME's without --worktree). A
 delivery is every `<slug>-<suffix>` or `<slug>.<sid|num|patch>` file there that a step script writes or reads (the
-glue files of stages/*.md); the output is one line per delivery, `slug<TAB>stage<TAB>next command<TAB>age of its newest file`, as
-_tools/status.py prints one per job. The stage is the furthest step whose outputs exist:
+glue files of stages/*.md); the output is one line per delivery,
+`slug<TAB>stage<TAB>next command<TAB>age of its newest file<TAB>title`, as _tools/status.py prints one per job; the
+first four columns are those of the rows before the title existed, which next_packet.py reads by index. The title is the
+`title` of `<attempts>/<slug>/<records.packet_file>`, with control characters made spaces, or `-` when there is none (no
+record, one over evidence_store.MAX_RECORD, a slug holding `..` or `/`). The stage is the furthest step whose outputs exist:
 
     closed                      only ship records (records.json, the security gate's log) remain: no live work, finished
     merged                      the attempt's delivery note exists (records.delivery_file), or an attest or merge log
@@ -23,7 +26,7 @@ merged from the files, so it lists as live; once its newest file is older than S
 attested) its row reads `stale (Nd): ...` and is listed only with --all, counted otherwise.
 
 When the profile's evidence store exists (evidence_store.py), each delivery is matched to its attempt by slug,
-`<date>-<slug>`, alias, attest pointer or pull request number; the row's fifth column says which store answered and
+`<date>-<slug>`, alias, attest pointer or pull request number; the row's sixth column (after the title) says which store answered and
 how, a flag in brackets names drift (`merged, but no delivery record was saved`, `evidence was saved in another
 folder`, `attested, not on branch (waiting)`), rows of another project are counted (--all lists them), and a stale
 duplicate store is named once. A delivery with no number takes that of the delivery whose files name the same branch
@@ -42,6 +45,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import evidence_store  # noqa: E402
+import pr_title  # noqa: E402
 import profile  # noqa: E402
 
 SUFFIX = (r"(?:body\.md|task\.txt|findings\.json|msg\.txt|ship\d*\.log|review\.txt|review\d*\.out|rereview\d*\.out"
@@ -83,6 +87,20 @@ MERGED = re.compile(r"^MERGED [0-9a-f]{7,}", re.M)
 VERDICT_LINES = 12  # the reply opens with the verdict; a harness warning or two may come first
 FINISHED = "merged"
 CLOSED = "closed: only ship records remain"  # records and scan files, no message, body, task or review: no live work
+
+
+def title_of(attempts, packet_file, slug):
+    """The `title` of `<attempts>/<slug>/<packet_file>`, control characters and lone surrogates made spaces; `-` when there is none (no
+    record, an unreadable or over-large one, no text title) or SLUG would leave the attempts folder."""
+    if not slug or slug in (".", "..") or "/" in slug or ".." in slug:
+        return "-"
+    title = (evidence_store.read_json(os.path.join(attempts, slug, packet_file)) or {}).get("title")
+    text = " ".join(pr_title.plain(title).split()) if isinstance(title, str) else ""
+    try:
+        text.encode("utf-8")  # a title that cannot be printed must never fail the status
+    except UnicodeEncodeError:
+        return "-"
+    return text or "-"
 
 
 def text_of(path, limit=None):
@@ -339,6 +357,8 @@ def main(argv):
             for name in branches_of(work, found[slug]):
                 aliases.setdefault(name, []).append(number(work, slug))
     reading = Reading(project, store, branch, states, evidence["attempts"], aliases, set(found))
+    attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
+    packet_file = loaded["records"]["packet_file"]
     finished, hidden, others, now = 0, 0, 0, time.time()
     for slug in sorted(found):
         state, nxt, notes, who, _ = examine(work, slug, found[slug], logs[slug], reading, worktree)
@@ -357,7 +377,8 @@ def main(argv):
             hidden += 1
             if not show_all:
                 continue
-        print("\t".join([slug, state, nxt, age(found[slug], now)] + ["; ".join(notes)] * bool(notes)))
+        print("\t".join([slug, state, nxt, age(found[slug], now), title_of(attempts, packet_file, slug)]
+                       + ["; ".join(notes)] * bool(notes)))
     if finished and not show_all:
         print("(%d finished deliveries not listed; --all lists them)" % finished)
     if hidden and not show_all:
@@ -367,7 +388,7 @@ def main(argv):
     if not store.stores:
         print("no evidence store (looked in %s)" % evidence_store.shown(os.path.join(
             evidence["root"], evidence["tree"], evidence["attempts"])))
-    elif len([one for one in store.stores if one.role != "stale duplicate"]) > 1:  # one root is in each row's column 5
+    elif len([one for one in store.stores if one.role != "stale duplicate"]) > 1:  # one root is in each row's column 6
         print("evidence stores: %s" % ", ".join("%s (%s)" % (one.label, one.role) for one in store.stores
                                                 if one.role != "stale duplicate"))
     for one in (one for one in store.stores if one.role == "stale duplicate"):

@@ -78,7 +78,7 @@ class Project:
     """A scratch checkout whose committed profile names this repository's admission-policy.json (the packet type
     and the WM4 ref prefix set), home beside it; the installer and the tool run as commands on it."""
 
-    def __init__(self, kinds=""):
+    def __init__(self, kinds="", policy=""):
         self.tmp = tempfile.mkdtemp(prefix="new-packet.")
         self.worktree = os.path.join(self.tmp, "project")
         self.home = os.path.join(self.worktree, ".factory")
@@ -92,7 +92,7 @@ class Project:
                        "local:/evidence")
         text = set_key(set_key(text, "admission", "policy", "admission-policy.json"),
                        "records", "packet_type", PACKET_TYPE)
-        text = set_key(text, "checks", "label_kinds", kinds)
+        text = set_key(set_key(text, "checks", "label_kinds", kinds), "checks", "commit_policy", policy)
         self.put("factory.toml", text)
         self.git("init", "-q", "-b", "trunk")
         self.git("add", "-A")
@@ -254,12 +254,14 @@ class Packet(unittest.TestCase):
         run = self.project.run("att-e", "WM1")
         self.assertEqual(run.returncode, 0)
         self.assertEqual(run.stdout.count("\n"), 1)
-        found = re.fullmatch(r"packet (\S+) packet_sha256=([0-9a-f]{64}) plan_sha256=([0-9a-f]{64})\n", run.stdout)
+        found = re.fullmatch(r"packet (.+) \((\S+)\) packet_sha256=([0-9a-f]{64}) plan_sha256=([0-9a-f]{64})\n",
+                             run.stdout)
         self.assertTrue(found, run.stdout)
-        self.assertEqual(found[1], "PLAN-SF-001/WM1")
-        self.assertEqual(found[2], hashlib.sha256(self.record("att-e")).hexdigest())
+        self.assertEqual(found[1], "First packet")
+        self.assertEqual(found[2], "PLAN-SF-001/WM1")
+        self.assertEqual(found[3], hashlib.sha256(self.record("att-e")).hexdigest())
         with open(os.path.join(self.project.evidence_dir("plans"), "plan.md"), "rb") as handle:
-            self.assertEqual(found[3], hashlib.sha256(handle.read()).hexdigest())
+            self.assertEqual(found[4], hashlib.sha256(handle.read()).hexdigest())
 
     def test_f_a_bad_slug_or_plan_name_is_usage(self):
         for name, slug, plan in (("slash slug", "a/b", "plan.md"), ("dotdot slug", "..", "plan.md"),
@@ -350,6 +352,105 @@ class PlainLabels(unittest.TestCase):
         run = project.run("feature-demo-slug", "WM1")
         self.assertEqual(run.returncode, 1)
         self.nothing_written(project, "feature-demo-slug")
+
+
+BLOCK = """```json
+{"allowed_paths": ["a.py"], "protected_paths": [], "deliverables_new": ["a.py"], "watched": [], "depends_on": []}
+```
+"""
+FIXTURES = os.path.join(ROOT, "specs", "plain-names", "fixtures")
+KEYS = ["allowed_paths", "author_session", "deliverables_new", "dependencies", "packet_id", "plan_ref", "plan_sha256",
+        "protected_paths", "record_type", "release_disposition", "title", "watched"]
+# 89 columns of heading words, which fit no 72-column title; its label words fit
+LONG_HEADING = "feature-parallel-delivery-scheduler: " + " ".join(["word"] * 18)
+LABEL_TOO_LONG = "feature-" + "-".join(["word"] * 20) + ": " + " ".join(["word"] * 18)
+OPEN_PR = "the PR needs open-pr.sh --title TEXT"
+
+
+class PrTitleAdvice(unittest.TestCase):
+    """The packet line carries the plain title; a second line says the PR needs `open-pr.sh --title TEXT` when no
+    words fit (measured with the longest allowed type) or the commit policy cannot be used, and the record is the
+    same either way. The commit policy is read from the worktree."""
+
+    def packet(self, title, policy="", fixture=None, slug="att-p", text=None):
+        project = Project("", policy)
+        self.addCleanup(project.remove)
+        if fixture:
+            shutil.copy(os.path.join(FIXTURES, fixture), os.path.join(project.worktree, policy))
+        if text is not None:
+            with open(os.path.join(project.worktree, policy), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        plan = os.path.join(project.tmp, "plan.md")
+        with open(plan, "w", encoding="utf-8") as handle:
+            handle.write(standard_plan("PLAN-SF-001", "r1", [("WM1", title, "none", BLOCK)]))
+        self.assertEqual(project.install(plan).returncode, 0)
+        run = project.run(slug, "WM1")
+        return project, run
+
+    def sha(self, project, slug="att-p"):
+        with open(project.record_path(slug), "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+
+    def test_the_record_keeps_today_s_key_set_and_digest_binding(self):
+        project, run = self.packet("First packet")
+        with open(project.record_path("att-p"), encoding="utf-8") as handle:
+            self.assertEqual(sorted(json.load(handle)), KEYS)
+        self.assertEqual(re.search(r"packet_sha256=([0-9a-f]{64})", run.stdout)[1], self.sha(project))
+        self.assertEqual(run.stdout.count("\n"), 1)
+
+    def test_a_label_that_fits_when_the_heading_does_not_gives_no_second_line(self):
+        project, run = self.packet(LONG_HEADING)
+        self.assertEqual((run.returncode, run.stderr, run.stdout.count("\n")), (0, "", 1))
+
+    def test_no_words_fitting_gives_the_second_line_and_the_same_record(self):
+        project, run = self.packet(LABEL_TOO_LONG)
+        lines = run.stdout.splitlines()
+        self.assertEqual((run.returncode, run.stderr, len(lines)), (0, "", 2))
+        self.assertTrue(lines[1].startswith(OPEN_PR + ":"), lines[1])
+        self.assertTrue(os.path.exists(project.record_path("att-p")))
+
+    def test_a_heading_that_fits_after_feat_but_not_after_refactor_gives_the_second_line(self):
+        # no policy: 72 columns for the whole title, measured with `refactor`; the bracket is `(PLAN-SF-001 WM1)`
+        room = 72 - len("refactor: ") - len(" (PLAN-SF-001 WM1)")
+        project, run = self.packet("a" * room)
+        self.assertEqual(run.stdout.count("\n"), 1)
+        project, run = self.packet("a" * (room + 1), slug="att-q")
+        self.assertEqual(len(run.stdout.splitlines()), 2)
+
+    def test_the_bad_policies_give_the_second_line_and_the_no_policy_record(self):
+        baseline = self.sha(*self.packet(LONG_HEADING, slug="att-base")[:1], "att-base")
+        for label, fixture in (("missing", None), ("not JSON", "not-json-policy.json"),
+                               ("rules not an object", "rules-not-object-policy.json"),
+                               ("upper-case", "upper-case-policy.json")):
+            with self.subTest(policy=label):
+                project, run = self.packet(LONG_HEADING, "commit-policy.json", fixture)
+                lines = run.stdout.splitlines()
+                self.assertEqual((run.returncode, run.stderr, len(lines)), (0, "", 2), run.stdout)
+                self.assertTrue(lines[1].startswith(OPEN_PR), lines[1])
+                self.assertEqual(self.sha(project), baseline)
+
+    def test_a_policy_the_loader_accepts_but_lists_no_usable_type_gives_the_second_line(self):
+        baseline = self.sha(*self.packet("First packet", slug="att-base")[:1], "att-base")
+        for types in ("[]", "[3]"):
+            for level in (1, 2):
+                with self.subTest(types=types, level=level):
+                    policy = '{"rules": {"type-enum": [%d, "always", %s]}}' % (level, types)
+                    project, run = self.packet("First packet", "commit-policy.json", text=policy)
+                    lines = run.stdout.splitlines()
+                    self.assertEqual((run.returncode, run.stderr, len(lines)), (0, "", 2), run.stdout)
+                    self.assertTrue(lines[1].startswith(OPEN_PR), lines[1])
+                    self.assertEqual(self.sha(project), baseline)
+
+    def test_the_policy_is_the_worktree_s_not_the_source_ref_s(self):
+        # the file is put in the worktree after the source ref was committed: the ref holds none. Under the
+        # lower-case policy the whole text is lower-cased, so a 72-column heading of one capital fits only when
+        # lower-casing does not lengthen it; U+0130 lengthens it, so the second line proves this policy was read
+        room = 72 - len(" (plan-sf-001 wm1)")
+        title = "\u0130" + "a" * (room - 1)
+        project, run = self.packet(title, "commit-policy.json", "lower-case-policy.json")
+        self.assertEqual(len(run.stdout.splitlines()), 2, run.stdout)
+        no_policy, run = self.packet("\u0130" + "a" * 29, slug="att-r")
+        self.assertEqual(len(run.stdout.splitlines()), 1, run.stdout)
 
 
 if __name__ == "__main__":
