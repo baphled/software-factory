@@ -39,6 +39,22 @@ def mode_paths(files):
             [name for status, name in live if status != 'added' and isinstance(name, str)])
 
 
+def mode_only(item, entry, before):
+    """True for GitHub's row of a pure mode change: modified, `changes` 0, no sha (it has no content diff).
+    The pulls API gives the sha as '' and the commits API, which admission reads, as null.
+
+    Only the trees can vouch for it: the parent holds a regular blob with the very same sha and a different
+    mode. Anything else with an empty sha stays a mismatch.
+    """
+    if item.get('status') != 'modified' or type(item.get('changes')) is not int or item['changes'] != 0:
+        return False
+    if before is None or before[1] != 'blob' or before[2] != entry[2] or before[0] == entry[0]:
+        return False
+    if before[0] not in REGULAR_MODES:
+        raise AdmissionError('unsupported file status in candidate')
+    return True
+
+
 def check_modes(files, current, previous):
     """Fail closed unless every non-removed path is a regular blob in the commit's tree.
 
@@ -46,6 +62,8 @@ def check_modes(files, current, previous):
     The tree's blob sha must equal the changed-file row's sha, and a path must exist in the commit
     tree. Like the local reader, a replaced parent entry that was not a regular file is a type
     change and is rejected; a deletion is never examined, so removing a symlink stays allowed.
+    A mode-only row (see `mode_only`) is the one case where the row has no sha: its sha is then set, in
+    place, to the verified tree blob so the manifest binding downstream reads the same blob as for any row.
     """
     for item in files:
         name = item.get('filename')
@@ -56,9 +74,11 @@ def check_modes(files, current, previous):
             raise AdmissionError('candidate path missing from commit tree')
         if entry[0] not in REGULAR_MODES or entry[1] != 'blob':
             raise AdmissionError('candidate files must be regular blobs')
-        if entry[2] != item.get('sha'):
-            raise AdmissionError('candidate tree blob differs from changed-file evidence')
         before = previous.get(name)
+        if item.get('sha') in ('', None) and mode_only(item, entry, before):
+            item['sha'] = entry[2]
+        elif entry[2] != item.get('sha'):
+            raise AdmissionError('candidate tree blob differs from changed-file evidence')
         if item.get('status') != 'added' and before is not None and before[0] not in REGULAR_MODES:
             raise AdmissionError('unsupported file status in candidate')
 

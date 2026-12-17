@@ -131,5 +131,101 @@ class PublisherModes(unittest.TestCase):
     def test_removed_symlink_is_never_examined(self):
         check_modes([{"filename": "node", "status": "removed"}], {}, {"node": entry_for("120000", OLD)})
 
+# GitHub's rows for a mode-only change: status modified, changes 0 and no sha. The pulls API gives '' and the commits
+# API (commits/0ec5055..., which admission reads) gives null; both are tried.
+MODE_ONLY_PATHS = ["pipeline/admission_onboard.py", "pipeline/evidence_tree.py", "pipeline/install_hooks.py",
+                   "pipeline/new_packet.py", "pipeline/publisher_install.py"]
+PR165_ROWS = ([{"filename": name, "status": "modified", "changes": 0, "additions": 0, "deletions": 0, "sha": ""}
+               for name in MODE_ONLY_PATHS]
+              + [{"filename": "pipeline/release_cli.py", "status": "modified", "changes": 1, "additions": 1,
+                  "deletions": 0, "sha": "6272f51015d196bf2129cd17215a7a04a4f6ba51"}])
+RELEASE_CLI = ("pipeline/release_cli.py", b"#!/usr/bin/env python3\nrelease\n")
+
+class ModeOnlyGitHub(ScenarioGitHub):
+    """A GitHub whose commit_files checks modes first, as GithubClient does through TreeModes."""
+    def __init__(self, files, blobs, current, previous):
+        super().__init__(files, blobs)
+        self.current, self.previous = current, previous
+    def commit_files(self, sha):
+        check_modes(self.files, self.current, self.previous)
+        return self.files
+
+def pr165(overrides=None, rows=None, empty=""):
+    """The #165 rows with the trees GitHub holds: every script keeps its bytes and gains the executable bit."""
+    files = [dict(row, sha=empty) if row["sha"] == "" else dict(row) for row in (rows or PR165_ROWS)]
+    data = {name: b"body of " + name.encode() + b"\n" for name in MODE_ONLY_PATHS}
+    data.update([RELEASE_CLI])
+    current = {name: entry_for("100755", body) for name, body in data.items()}
+    previous = {name: entry_for("100644", body) for name, body in data.items() if name != RELEASE_CLI[0]}
+    previous[RELEASE_CLI[0]] = entry_for("100644", b"release\n")
+    current[RELEASE_CLI[0]] = ("100755", "blob", PR165_ROWS[-1]["sha"])  # the one row with content: its blob matches its sha
+    current.update(overrides or {})
+    return files, current, previous, data
+
+class ModeOnlyChanges(unittest.TestCase):
+    def refuses(self, files, current, previous, message="candidate tree blob differs"):
+        with self.assertRaisesRegex(AdmissionError, message):
+            check_modes(files, current, previous)
+    def test_pr165_rows_are_admitted_and_bound_to_the_tree_blob(self):
+        for empty in ("", None):
+            with self.subTest(empty=empty):
+                files, current, previous, data = pr165(empty=empty)
+                current[RELEASE_CLI[0]] = ("100755", "blob", PR165_ROWS[-1]["sha"])
+                check_modes(files, current, previous)
+                for row in files:
+                    self.assertEqual(row["sha"], current[row["filename"]][2])
+    def test_a_row_without_a_sha_key_is_admitted_like_null(self):
+        files, current, previous, _ = pr165()
+        del files[0]["sha"]
+        current[RELEASE_CLI[0]] = ("100755", "blob", PR165_ROWS[-1]["sha"])
+        check_modes(files, current, previous)
+        self.assertEqual(files[0]["sha"], current[MODE_ONLY_PATHS[0]][2])
+    def test_pr165_rows_pass_the_manifest_binding(self):
+        files, current, previous, data = pr165(empty=None)
+        data[RELEASE_CLI[0]] = RELEASE_CLI[1]
+        current[RELEASE_CLI[0]] = entry_for("100755", RELEASE_CLI[1])
+        files[-1]["sha"] = git_blob(RELEASE_CLI[1])
+        manifest = {name: blob_entry(body) for name, body in data.items()}
+        github = ModeOnlyGitHub(files, {git_blob(body): body for body in data.values()}, current, previous)
+        verify_files(github, HEAD, manifest)
+        wrong = dict(manifest, **{MODE_ONLY_PATHS[0]: blob_entry(b"other\n")})
+        with self.assertRaisesRegex(AdmissionError, "does not match"):
+            verify_files(github, HEAD, wrong)
+    def test_empty_sha_with_changed_content_is_refused(self):
+        for empty in ("", None):
+            with self.subTest(empty=empty):
+                files, current, previous, _ = pr165(empty=empty)
+                current[MODE_ONLY_PATHS[0]] = entry_for("100755", b"edited\n")
+                self.refuses(files, current, previous)
+    def test_empty_sha_is_refused_unless_the_row_is_a_modified_zero_change(self):
+        for label, change in [("added", {"status": "added"}), ("changes", {"changes": 3}),
+                              ("no changes key", {"changes": None}), ("false changes", {"changes": False}),
+                              ("copied", {"status": "copied"}), ("blank sha", {"sha": " "}), ("zero sha", {"sha": 0})]:
+            with self.subTest(label=label):
+                files, current, previous, _ = pr165()
+                files[0].update(change)
+                self.refuses(files, current, previous)
+    def test_empty_sha_needs_a_parent_entry_with_a_different_mode(self):
+        files, current, previous, _ = pr165()
+        del previous[MODE_ONLY_PATHS[0]]
+        self.refuses(files, current, previous)
+        files, current, previous, _ = pr165()
+        previous[MODE_ONLY_PATHS[0]] = entry_for("100755", b"body of " + MODE_ONLY_PATHS[0].encode() + b"\n")
+        self.refuses(files, current, previous)
+    def test_mode_only_change_keeps_the_mode_checks(self):
+        files, current, previous, data = pr165()
+        current[MODE_ONLY_PATHS[0]] = entry_for("120000", data[MODE_ONLY_PATHS[0]])
+        self.refuses(files, current, previous, "regular blobs")
+        files, current, previous, data = pr165()
+        previous[MODE_ONLY_PATHS[0]] = entry_for("120000", data[MODE_ONLY_PATHS[0]])
+        self.refuses(files, current, previous, "unsupported file status")
+        files, current, previous, data = pr165()
+        del current[MODE_ONLY_PATHS[0]]
+        self.refuses(files, current, previous, "missing from commit tree")
+    def test_a_stated_sha_must_still_equal_the_tree_blob(self):
+        files, current, previous, _ = pr165()
+        files[-1]["sha"] = "0" * 40
+        self.refuses(files, current, previous)
+
 if __name__ == "__main__":
     unittest.main()
