@@ -75,9 +75,9 @@ is not persisted and cannot be corroborated. That session is never the plan revi
   validator's sha256 must equal the pin in the index); the dedicated key `plan-approval.pem` in the keys folder
   (mode 0600, never the review or execution key). The runtime home `.factory` is never read by an agent.
   A changed policy `plan` table needs the validator re-installed and its pin re-acknowledged with
-  `plans_install.py --ack-validator` (the owner runs the installer; agents never do).
-  A plan written before the standard is judged by its exact bytes with the earlier checks only when the owner names
-  it, `plans_install.py ... --as-written NAME`; the run must repeat the flag, or it needs `--ack-validator`.
+  `plans_install.py --ack-validator` (an agent runs the installer in a signer turn).
+  A plan written before the standard is judged by its exact bytes with the earlier checks only when the installer is
+  told so, `plans_install.py ... --as-written NAME`; the run must repeat the flag, or it needs `--ack-validator`.
 - Profile keys (`factory.toml`, by `profile.py`): `evidence.{root,tree,plans,plan_validator,plan_index,attempts,
   ref_prefix,packets_heading}`, `records.{plan_approval_type,plan_approval_file}`, `review.plan_reviewers`, and the
   project's commands `source.packet_ids`, `source.load_packet` and `source.check_approval` (below), or, only while a
