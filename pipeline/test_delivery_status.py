@@ -113,7 +113,7 @@ class StatusTest(HarnessTest):
         self.put("a-attest.log", "admission=success ok\nMERGED " + "b" * 40 + "\n")
         self.put("live-body.md")
         self.assertEqual([row[0] for row in self.rows()][:1], ["live"])
-        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, no delivery note]"], ["live", "task missing"]])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, but no delivery record was saved]"], ["live", "task missing"]])
 
     def test_a_delivery_note_in_the_attempts_folder_finishes_the_delivery(self):
         self.put("a-review.out", APPROVE)
@@ -146,7 +146,7 @@ class StatusTest(HarnessTest):
     def test_a_merge_log_holding_a_merged_line_finishes_the_delivery(self):
         self.put("a-review.out", APPROVE)
         self.put("a-merge.log", "waiting\nMERGED " + "c" * 40 + "\n")
-        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, no delivery note]"]])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, but no delivery record was saved]"]])
 
     def test_a_merge_log_with_no_merged_line_does_not(self):
         self.put("a-review.out", APPROVE)
