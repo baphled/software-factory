@@ -1,0 +1,144 @@
+"""Specs for pipeline/checks/bundle.py: the manifest covers the route's agents, skills and prompts, and a bundled file
+holds no secret, key path, home path or owner-routing text. Each spec runs the check as a command; no home, no network."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+TOOL = os.path.join(HERE, 'checks', 'bundle.py')
+SIGNER_SHA256 = '06c31cdaf0fadc1c7c33cf708abe8ddd1616dfe8ff08e26098a467ca72794bf6'
+REVIEW = 'default_agent = "outside"\nrebase_agent = "outside"\nplan_reviewers = ["outside"]\nsigners = ["signer"]\n'
+EXT = {'name': 'guard', 'kind': 'extension', 'source': 'extensions/guard.ts', 'targets': {'pi': '~/.pi/guard.ts'}}
+
+
+def run(*args):
+    done = subprocess.run([sys.executable, '-I', '-B', TOOL, *args], capture_output=True, text=True, check=False)
+    return done.returncode, done.stdout, done.stderr
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.manifest = {'schema': 'software-factory-bundle-v1', 'files': [
+            {'name': 'signer', 'kind': 'agent', 'source': 'agents/signer.md', 'targets': {'pi': '~/.pi/s.md'}},
+            {'name': 'the-skill', 'kind': 'skill', 'source': 'SKILL.md', 'targets': {'pi': '~/.pi/K.md'}}],
+            'external': [{'name': 'outside', 'kind': 'agent', 'reason': 'holds project text'}]}
+        self.put('templates/pi/agents/signer.md', 'Run one command and print its output.\n')
+        self.put('templates/pi/SKILL.md', 'Run the command.\n')
+        self.profile(REVIEW)
+
+    def put(self, rel, text):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+
+    def profile(self, review):
+        self.put('factory.toml', '[review]\n' + review)
+
+    def check(self, code=1, needle=''):
+        self.put('templates/pi/bundle.json', json.dumps(self.manifest))
+        got, out, err = run('--root', self.root)
+        self.assertEqual(got, code, err)
+        self.assertIn(needle, err if code else out)
+        return err
+
+
+class Manifest(Fixture):
+    def test_clean_fixture_passes(self):
+        self.check(0, 'OK')
+
+    def test_faults(self):
+        for name, change, needle in (
+                ('missing source', lambda m: m['files'][1].update(source='nope.md'), 'nope.md'),
+                ('escaping source', lambda m: m['files'][1].update(source='../../factory.toml'), 'factory.toml'),
+                ('sha256', lambda m: m['files'][0].update(sha256='a' * 64), 'sha256'),
+                ('both lists', lambda m: m['external'].append(dict(m['external'][0], name='signer')), 'signer'),
+                ('target outside', lambda m: m['files'][0].update(targets={'pi': '/etc/x'}), '/etc/x'),
+                ('kind', lambda m: m['files'][0].update(kind='widget'), 'widget'),
+                ('schema', lambda m: m.update(schema='other'), 'schema'),
+                ('reason', lambda m: m['external'][0].update(reason=''), 'reason')):
+            with self.subTest(name):
+                self.setUp()
+                change(self.manifest)
+                self.check(1, needle)
+
+    def test_unreadable_exits_2(self):
+        self.assertEqual(run('--root', self.root)[0], 2)
+        self.put('templates/pi/bundle.json', '{not json')
+        self.assertEqual(run('--root', self.root)[0], 2)
+        self.check(0)
+        self.put('factory.toml', '[review\n')
+        self.check(2)
+
+
+class Route(Fixture):
+    def test_review_names_in_neither_list(self):
+        for key in ('default_agent', 'rebase_agent', 'plan_reviewers', 'signers'):  # signers: the default too
+            with self.subTest(key):
+                lines = dict(line.split(' = ') for line in REVIEW.splitlines())
+                lines[key] = '"ghost"' if key.endswith('agent') else '["ghost"]'
+                self.profile(''.join('%s = %s\n' % item for item in lines.items()))
+                self.check(1, 'ghost')
+
+    def test_pages_name_skills_and_agents(self):
+        for rel, text in (('README.md', 'Load the `ghost` skill.\n'), ('stages/a.md', 'Read the ghost skill.\n'),
+                          ('workflow/a/b.md', 'Use the ghost skill.\n'), ('AGENTS.md', 'See agents/ghost.md.\n'),
+                          ('README.md', 'Load the `outside` skill.\n')):
+            with self.subTest(text):
+                self.put(rel, text)
+                self.check(1, rel)
+                os.remove(os.path.join(self.root, rel))
+        self.put('README.md', 'Load the `the-skill` skill, then the `signer` skill.\n')
+        self.check(1, 'signer')
+
+
+class Content(Fixture):
+    def refused(self, text, rel='templates/pi/agents/signer.md'):
+        self.put(rel, text)
+        self.check(1, os.path.basename(rel))
+
+    def test_md_vectors(self):
+        for text in ('-----BEGIN OPENSSH PRIVATE KEY-----', 'sk-ant-x', 'ghp_a', 'gho_a', 'github_pat_a', 'AKIAXYZ',
+                     'xoxb-1', 'keys/plan-approval.pem', 'a.pem', 'keys/other', '/home/someone/', '/Users/someone/',
+                     '~/Projects/x', '~/Dropbox/x', 'The owner runs the installer.', 'The owner signs approval.',
+                     'Run by the OWNER (agents never run it).', 'Only the owner runs `plans_install.py`.',
+                     '<!-- bundle-check: ignore -->\n/home/someone/x'):
+            with self.subTest(text):
+                self.refused('Run it.\n' + text + '\n')
+
+    def test_extension_rules(self):
+        self.manifest['files'].append(EXT)
+        self.put('templates/pi/extensions/guard.ts', 'const deny = "keys/";\n')
+        self.check(0)
+        for text in ('const t = "ghp_abc";', 'const h = "/home/someone/";'):
+            with self.subTest(text):
+                self.refused(text + '\n', 'templates/pi/extensions/guard.ts')
+
+
+class Repository(unittest.TestCase):
+    def test_signer_file_is_the_installed_bytes(self):
+        with open(os.path.join(ROOT, 'templates/pi/agents/factory-signer.md'), 'rb') as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+        self.assertEqual(digest, SIGNER_SHA256, 'factory-signer.md is %s, expected %s: update SIGNER_SHA256 only '
+                         'with the job record that explains the change' % (digest, SIGNER_SHA256))
+
+    def test_repository_passes_and_lists_the_route(self):
+        code, out, err = run()
+        self.assertEqual((code, err), (0, ''))
+        with open(os.path.join(ROOT, 'templates/pi/bundle.json'), encoding='utf-8') as handle:
+            manifest = json.load(handle)
+        self.assertEqual({f['name'] for f in manifest['files']}, {'software-factory', 'factory', 'factory-signer'})
+        self.assertEqual({e['name'] for e in manifest['external']},
+                         {'QA-Engineer', 'plan-reviewer', 'planner', 'analyst', 'provider-lanes', 'icm-architect'})
+
+
+if __name__ == '__main__':
+    unittest.main()
