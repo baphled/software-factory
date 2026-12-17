@@ -13,7 +13,8 @@ Do NOT load: the tool's scripts (not yet), other jobs.
    `jobs/$(date +%F)-<name>/decide.md`
 2. Fill `decide.md`: the change, the reason, what it touches, how it will be checked,
    and `Fixes:` (the stage page or gate it fixes, or `none`).
-3. Where only the owner can decide, write `Owner decision: <the question>`, ask, and stop. When the answer comes,
+3. Decide everything else yourself and record the assumption. Only where nothing but the owner can decide, write
+   `Owner decision: <the question>`, ask, and stop. When the answer comes,
    add `Owner's answer: <their words, verbatim, with the date>`.
 
 ## Outputs
