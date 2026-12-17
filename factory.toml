@@ -10,7 +10,7 @@
 
 schema = "factory-profile-v1"
 name = "software-factory"               # the project's short name, for messages
-gates = [                               # the first three are reported, not required: the documentation tree's rules; the weakened tests and CI steps; the research notes; profile-compat blocks at precheck, and plan-labels blocks the push (a precheck copy has a detached HEAD, so it has no branch to check)
+gates = [                               # the first three are reported, not required; profile-compat blocks at precheck, plan-labels the push (a precheck copy has no branch)
   { name = "icm", argv = ["python3", "-I", "pipeline/checks/icm.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/icm.py", "pipeline/checks/dataview.py", "pipeline/profile.py", "_tools/links.py"], trusted_from = "base", timeout = 120 },
   { name = "gate-integrity", argv = ["python3", "-I", "pipeline/checks/gate_integrity.py", "--base", "$FACTORY_BASE_SHA", "--head", "HEAD", "--paths", "test_*.py,.github/workflows/*"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/gate_integrity.py"], trusted_from = "base" },
   { name = "research", argv = ["python3", "-I", "pipeline/checks/research.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/research.py", "pipeline/profile.py"], trusted_from = "base" },
@@ -44,7 +44,7 @@ active = "Metadata/ACTIVE.json"         # under tree: names the sealed pack's di
 required_reads = []                     # paths under root (leading slash) read before every record: none
 repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
 read_source = "local-folder"            # the record's label for where the reads came from
-read_roots = ["/evidence/Metadata", "/evidence/Knowledge/Plans"]  # under root: what the admission publisher may read (the delivery records and ACTIVE) and what the gate reads (the plan reference); with none its worker fails every scan
+read_roots = ["/evidence/Metadata", "/evidence/Knowledge/Plans"]  # under root: what the publisher may read (delivery records, ACTIVE) and the gate reads (the plan reference)
 
 [records]
 project_metadata_type = "software-factory-project-metadata-v1"
@@ -133,11 +133,11 @@ rebase_agent = "QA-Engineer"
 intro = 'Review of {name} PR #{pr} "{title}".'
 bot_reviewer = ""                       # the bot reviewer's login, matched without case; empty means none
 bot_intro = ""                          # the line printed before the bot's comments; empty means none
-rules = "READ-ONLY: change nothing in the worktree, and commit, push or stash nothing. Make your own scratch folder with `export TMPDIR=$(mktemp -d ~/.cache/software-factory-scratch/review.XXXXXX)` and use only $TMPDIR. Run every command in the foreground under `timeout 600`."
+rules = "READ-ONLY: change nothing in the worktree, and commit, push or stash nothing. Make your own scratch folder with `export TMPDIR=$(mktemp -d ~/.cache/software-factory-scratch/review.XXXXXX)` and use only $TMPDIR. Run every command in the foreground under `timeout 600`. CI ran the full suite on this head: cite its `Test (pipeline)` run (@CI_RUN@); run only the specs the change touches or mutates."
 bar = "P0-P2 block the merge; P2 is a false claim, a broken gate or a broken stated contract; wording is P3. One pull request at a time."
 hunt = "Defect hunt: read every changed function line by line and name file:line for each hit: (1) a value used after a lookup that failed; (2) an error branch reached after partial output; (3) state that is set and never cleared; (4) a path that leaves its root. Confirm a defect with a command that fails without it. Prove it works: run the shipped artifact itself (the script, the command, the profile) and show its output; a passing test of a stand-in is not evidence. For each spec the change adds, remove or break the line it guards in a copy under $TMPDIR and show the spec fails."
 report = "Report: verdict APPROVE or REJECT first; findings with severity, file:line, evidence and a fix. Separate what you ran from what you inferred. For a defect that could recur, name the test, lint or check that would catch it next time. End by restating the PR number and the head SHA."
-rebase = "Confirm the rebased head {head} on base {base}."
+rebase = "Confirm the rebased head {head} on base {base}. Run no test suite (CI does): prove patch-id {old_patch_id} = {new_patch_id} and name what the base moved."
 
 [source]
 modules = []                            # the project modules the signer imports: none (the tool's own signer)

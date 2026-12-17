@@ -6,7 +6,7 @@ Command: `pipeline/rebase-confirm.sh WORKTREE ATTEMPT MSGFILE LABEL PR KEY TESTC
 
 ## Inputs
 - Arguments: the worktree; ATTEMPT, MSGFILE and LABEL, as stage 02 takes them; the pull request number; KEY, as
-  stage 03; TESTCMD, the test command the reviewer runs on a `git archive` copy of the new head.
+  stage 03; TESTCMD, kept for the old call: the confirmation runs no suite, as CI runs it on the new head.
 - Files in `paths.work` (`W`): `$W/$KEY.sid`, the reviewer's session from stage 03.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK}`,
   `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (what the branch is rebased onto), `FACTORY_REVIEW_REBASE` (the
@@ -22,7 +22,7 @@ Do NOT load: the previous head's review prompt, `.factory`.
 2. The patch-id of the approved change (`git diff <old base> <old head> | git patch-id --stable`).
 3. `ship.sh WORKTREE ATTEMPT MSGFILE LABEL amend`, its output in `$W/$KEY-ship.log`.
 4. The patch-id of the rebased change: different, exit 2 (a full re-review is needed).
-5. The prompt `$W/$KEY-rebase.txt` (the confirmation text with both heads, bases and patch ids, the test command);
+5. The prompt `$W/$KEY-rebase.txt` (the confirmation text with both heads, bases and patch ids; no test suite);
    `pi-review.sh` in the session `$KEY.sid`, its output in `$W/$KEY-rebase.out`.
 6. The first `APPROVE` or `REJECT` line of that output decides; prints `confirmed: <new head>`.
 

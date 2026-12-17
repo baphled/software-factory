@@ -13,6 +13,11 @@
 # saves the reply as W/SLUG-ROLE.out and the session id as W/SLUG-ROLE.session (ROLE: review by default; rebase for
 # the rebase confirmation; W is the profile's work folder). It ends with the next command. A stopped turn keeps its
 # exit code (124) and saves no session. Without a SLUG (a planner's turn) nothing is saved.
+# A prompt that holds the token @CI_RUN@ (review.rules does) is a review that trusts CI's full run: the token becomes the
+# finished, green run of every required test job (checks.required, named with checks.red_job_prefix) on the head SHA the
+# prompt's scope line names, read from GitHub; no such run on that exact head (none, another head's, red, or one still
+# going after REVIEW_CI_WAIT seconds, default 1500) refuses the review: exit 1, pi not run. A prompt without the token
+# is handed over as it is.
 set -euo pipefail
 HERE=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 turn_refuse() { echo "pi-review --turn: $1" >&2; exit "${2:-2}"; }
@@ -98,6 +103,54 @@ PY
 )
 [[ $model != - ]] || model=$FACTORY_REVIEW_AGENT_MODEL  # the agent file names no model
 model=${REVIEW_MODEL:-$model}
+text=$(cat "$prompt")
+if [[ $text == *@CI_RUN@* ]]; then
+  head=$(grep -a -m1 '^Scope:' "$prompt" | grep -aom1 'head SHA [0-9a-f]\{40\}' | cut -d' ' -f3 || true)  # the scope line's head, not a title's
+  [[ -n $head ]] || { echo "pi-review: the prompt asks for CI's run but names no head SHA: no review started" >&2; exit 1; }
+  wanted=$(printf '%s\n' ${FACTORY_CHECKS_REQUIRED[@]+"${FACTORY_CHECKS_REQUIRED[@]}"} | grep -aF -- "$FACTORY_CHECKS_RED_JOB_PREFIX" || true)
+  deadline=$((SECONDS + ${REVIEW_CI_WAIT:-1500}))
+  while :; do
+    rc=0; ci=$(WANTED=$wanted PREFIX=$FACTORY_CHECKS_RED_JOB_PREFIX python3 -I - "$FACTORY_REPOSITORY_SLUG" "$head" << 'PY'
+import json, os, subprocess, sys
+repo, head = sys.argv[1:3]
+prefix = os.environ["PREFIX"]
+wanted = [n for n in os.environ["WANTED"].splitlines() if n.startswith(prefix)]
+def api(path):
+    done = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+    if done.returncode:
+        print("GitHub unreadable: " + done.stderr.strip(), file=sys.stderr)
+        sys.exit(3)
+    return json.loads(done.stdout or "{}")
+if not wanted:
+    print("no required test job to cite in checks.required", file=sys.stderr)
+    sys.exit(1)
+runs = [r for r in api("repos/%s/actions/runs?head_sha=%s&per_page=50" % (repo, head)).get("workflow_runs", [])
+        if r.get("head_sha") == head]
+runs.sort(key=lambda r: r.get("created_at", ""), reverse=True)
+jobs = {}
+for run in runs:
+    for job in api("repos/%s/actions/runs/%s/jobs?per_page=100" % (repo, run["id"])).get("jobs", []):
+        jobs.setdefault(job.get("name"), job)  # the newest run's job of each name
+lines = []
+for name in wanted:
+    job = jobs.get(name)
+    if job is None or job.get("status") != "completed":
+        print("no finished CI run of %s on %s yet" % (name, head), file=sys.stderr)
+        sys.exit(3)
+    if job.get("conclusion") != "success":
+        print("CI is red on %s: %s is %s (%s)" % (head, name, job.get("conclusion"), job.get("html_url")), file=sys.stderr)
+        sys.exit(1)
+    lines.append("CI ran %s on %s and it passed: %s" % (name, head, job.get("html_url")))
+print("\n".join(lines))
+PY
+    ) || rc=$?
+    [[ $rc -eq 3 && $SECONDS -lt $deadline ]] || break
+    sleep 30
+  done
+  case $rc in 0) ;; 3) echo "pi-review: no finished CI run on $head (or GitHub unreadable, see above): no review started" >&2; exit 1;; *) echo "pi-review: no review started" >&2; exit 1;; esac
+  shopt -u patsub_replacement 2>/dev/null || true  # an & in the replacement stays an &
+  text=${text//@CI_RUN@/$ci}
+fi
 args=(-p --session-id "$sid" --name "$agent" --model "$model" --thinking "$FACTORY_REVIEW_THINKING" --append-system-prompt "$body")
 [[ $tools != - ]] && args+=(--tools "$tools")
 echo "$sid"
@@ -107,7 +160,7 @@ echo "$sid"
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
        GIT_CONFIG_KEY_1=tag.gpgsign GIT_CONFIG_VALUE_1=false
 cd "$cwd"
-rc=0; timeout --signal=TERM --kill-after=30 "${REVIEW_TIMEOUT:-$FACTORY_REVIEW_REVIEW_TIMEOUT}" pi "${args[@]}" "$(cat "$prompt")" || rc=$?
+rc=0; timeout --signal=TERM --kill-after=30 "${REVIEW_TIMEOUT:-$FACTORY_REVIEW_REVIEW_TIMEOUT}" pi "${args[@]}" "$text" || rc=$?
 if [[ $rc -eq 124 || $rc -eq 137 ]]; then
   echo "REVIEW TIMED OUT after ${REVIEW_TIMEOUT:-$FACTORY_REVIEW_REVIEW_TIMEOUT}s without a verdict (session $sid). See review-status.sh."
 fi
