@@ -11,14 +11,16 @@ Do NOT load: other jobs.
 ## Process
 1. Confirm no delivery of this repository is running: no open pull request of it, no ship, merge-wait or land run
    for it. Another project's deliveries do not count.
-2. Rebase the branch on `origin/next`, run both test commands again, push the branch, open a pull request into `next`,
-   and merge it when both checks (`Test (signers)`, `Test (pipeline)`) pass: wait until the checks EXIST and have
-   finished (`gh pr checks` printing nothing means they have not started, not that they passed). No force push to `next` or `main`; no copy
+2. Rebase the branch on `origin/next`, run `make fast` (the full `make check` ran once in stage 02; CI's
+   `Test (pipeline)` is the full gate), push the branch, open a pull request into `next`, and merge it when both
+   checks (`Test (signers)`, `Test (pipeline)`) pass: wait until the checks EXIST and have finished (`gh pr checks`
+   printing nothing means they have not started, not that they passed). No force push to `next` or `main`; no copy
    kept aside.
-3. A change that touches a script the live pipeline runs waits for the next release (`make release`: `next` merged
-   `--no-ff` into `main`, semantic-release tags it). Then, at a quiet moment, the live checkout's owner moves it to the
-   new tag (`stages/07-release.md`, Process step 3) and runs `pipeline/install.sh` there: every line must say
-   `ok`. Then run stage 05.
+3. A change that touches a script the live pipeline runs waits for the next release (`factory software release-due`
+   says whether one is due; `stages/07-release.md` says how it is cut, by the post-merge gate when the owner has set
+   `[release] auto`, else by `make release`). The live checkout then moves to the new tag by `factory software
+   release-sync` when the owner has set `[release] live_checkout`, else the owner moves it (Process step 6 there) and
+   runs `pipeline/install.sh`: every line must say `ok`. An agent sets neither key. Then run stage 05.
 4. Create `landed.md` in the job folder: the pull request, the merge commit, the release if any, the installer's result,
    the date. Release the claim: `_tools/claim.sh --release <job>`.
 

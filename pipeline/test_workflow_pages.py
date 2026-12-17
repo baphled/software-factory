@@ -95,6 +95,27 @@ class WorkflowPagesTest(unittest.TestCase):
         old = [p for p in pages() if '_templates/' in read(p) or '../../../Projects' in read(p)]
         self.assertEqual(old, [])
 
+    def test_the_iterative_local_runs_are_make_fast_and_the_full_run_is_once_in_change(self):
+        change, check, land = (read(os.path.join('stages', n)) for n in ('02-change.md', '03-check.md', '04-land.md'))
+        for text in (change, check, land):
+            self.assertIn('`make fast`', text)
+        self.assertIn('`ALL=1 make fast`', change)
+        self.assertIn('`make check` (the README\'s three commands) once', change)
+        self.assertIn('After a fix, run `make fast`, then the full `make check` again.', change)
+        self.assertIn('the one full `make check` passes after the last edit', change)
+        self.assertIn("`Test (pipeline)` is the full gate", land)
+        for text in (check, land):
+            self.assertNotIn('both test commands', text.lower().split('## outputs')[0])
+
+    def test_what_the_pages_say_make_fast_skips_is_what_the_runner_skips(self):
+        with open(os.path.join(ROOT, 'pipeline', 'run_tests.py'), encoding='utf-8') as handle:
+            runner = handle.read()
+        self.assertIn("DIFFERENTIAL = 'test_check_differential.py'", runner)
+        self.assertIn("CHECKS = 'pipeline/checks/'", runner)
+        self.assertIn("'pipeline/profile.py'", runner)
+        with open(os.path.join(ROOT, 'Makefile'), encoding='utf-8') as handle:
+            self.assertIn('--all', handle.read())
+
 
 if __name__ == '__main__':
     unittest.main()

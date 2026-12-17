@@ -1048,6 +1048,64 @@ class IcmKeysTest(unittest.TestCase):
         self.assertIn("unknown key 'icm.x'", self.refused('x = 1\n'))
 
 
+class ReleaseKeysTest(unittest.TestCase):
+    """The optional [release] table: `auto` (off, on-merge, daily or batch(1..99), matched whole) and
+    `live_checkout` (an absolute path outside the evidence root and the release worktree, or empty). A profile that
+    leaves the table out is unchanged."""
+
+    def load(self, table=''):
+        import tomllib
+        return profile.validate(tomllib.loads(fixture_text() + table), profile.SCHEMA)
+
+    def refusal(self, table):
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(table)
+        return '\n'.join(raised.exception.lines)
+
+    def test_a_profile_without_the_table_gets_auto_off_and_no_live_checkout(self):
+        self.assertEqual(self.load()['release'], {'auto': 'off', 'live_checkout': ''})
+
+    def test_each_mode_loads(self):
+        for mode in ('off', 'on-merge', 'daily', 'batch(1)', 'batch(7)', 'batch(99)'):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.load('\n[release]\nauto = "%s"\n' % mode)['release']['auto'], mode)
+
+    def test_every_other_value_is_refused_naming_the_key_and_the_choices(self):
+        for bad in ('"batch(0)"', '"batch(100)"', '"batch()"', '"batch(-1)"', '"batch(07)"', '"on"', '"weekly"',
+                    '"ON-MERGE"', '"on-merge "', '" daily"', '"off\\n"', '"batch(5)x"', '"xbatch(5)"', '""',
+                    '1', 'true', '["daily"]', '{ a = 1 }'):
+            with self.subTest(value=bad):
+                message = self.refusal('\n[release]\nauto = %s\n' % bad)
+                self.assertIn('release.auto', message)
+                self.assertIn('on-merge', message)
+
+    def test_an_unknown_release_key_is_refused_by_name(self):
+        self.assertIn("unknown key 'release.every'", self.refusal('\n[release]\nevery = 1\n'))
+
+    def test_live_checkout_is_an_absolute_path_or_empty(self):
+        self.assertEqual(self.load('\n[release]\nlive_checkout = "/srv/live/project"\n')['release']['live_checkout'],
+                         '/srv/live/project')
+        self.assertEqual(self.load('\n[release]\nlive_checkout = ""\n')['release']['live_checkout'], '')
+        for bad in ('"live/project"', '"../live"', '"/srv/../live"', '3'):
+            with self.subTest(value=bad):
+                self.assertIn('release.live_checkout', self.refusal('\n[release]\nlive_checkout = %s\n' % bad))
+
+    def test_live_checkout_inside_or_equal_to_the_evidence_root_or_the_release_worktree_is_refused(self):
+        values = self.load()
+        for name, folder in (('evidence root', values['evidence']['root']),
+                             ('release worktree', values['repository']['release_worktree'])):
+            for path in (folder, folder + '/sub'):
+                with self.subTest(folder=name, path=path):
+                    message = self.refusal('\n[release]\nlive_checkout = "%s"\n' % path)
+                    self.assertIn('release.live_checkout', message)
+                    self.assertIn(name, message)
+
+    def test_a_sibling_folder_with_the_same_prefix_is_not_inside(self):
+        values = self.load()
+        near = values['repository']['release_worktree'] + '-live'
+        self.assertEqual(self.load('\n[release]\nlive_checkout = "%s"\n' % near)['release']['live_checkout'], near)
+
+
 class TrackedTest(unittest.TestCase):
     def test_the_new_files_are_tracked_and_not_ignored(self):
         for path in NEW_FILES:

@@ -29,6 +29,10 @@ released line.
 """
 import json
 import os
+import time
+import shutil
+import subprocess
+import sys
 import unittest
 from datetime import datetime, timezone
 
@@ -161,6 +165,7 @@ exit 2
 RELEASE DUE:
 @DUE@
 @REFUSED@
+release record: @REFUSED_RECORD@
 --- stderr
 @REFUSED_LINE@
 --- trace
@@ -171,7 +176,7 @@ release_gate.sh ~/Projects/example.git/wt-ship
 @REFUSED_PREPARE@
 """, LOOKUP="\n".join(LOOKUP), GATE_CHECK="\n".join(GATE_CHECK), TOOL_DRY=TOOL_DRY, PREPARE="\n".join(PREPARE),
    REFUSED_PREPARE="\n".join(REFUSED_PREPARE),
-   REFUSED=REFUSED.strip(), DUE=DUE, REFUSED_LINE="release gate: dry run refused (exit 2); see %s/dry-run.log" % LOG)
+   REFUSED=REFUSED.strip(), DUE=DUE, REFUSED_RECORD="~/evidence/example/Metadata/attempts/DATE-release-dryrun-failed-NEXT[:12]", REFUSED_LINE="release gate: dry run refused (exit 2); see %s/dry-run.log" % LOG)
 
 DRY_ONLY = record("""\
 exit 0
@@ -205,6 +210,7 @@ $ git push --no-verify origin <merge>:refs/heads/main
 protection on main would be lifted (dry-run-put.json) and restored with a read-back
 @DRY_RECORD@
 release refused: Release workflow concluded failure
+release record: @FAILED_RECORD@
 --- stderr
 @FAILED_LINE@
 --- trace
@@ -217,7 +223,8 @@ release_gate.sh ~/Projects/example.git/wt-ship
 @RELEASE@
 """, LOOKUP="\n".join(LOOKUP), GATE_CHECK="\n".join(GATE_CHECK), TOOL_DRY=TOOL_DRY, DRY_RUN="\n".join(DRY_RUN),
    TOOL_RUN=TOOL_RUN, RELEASE="\n".join(FAILED_RELEASE), DUE=DUE, DRY_RECORD=DRY_RECORD,
-   FAILED_LINE="release gate: release failed (exit 2); see %s/release.log" % LOG)
+   FAILED_LINE="release gate: release failed (exit 2); see %s/release.log" % LOG,
+   FAILED_RECORD="~/evidence/example/Metadata/attempts/DATE-release-failed-NEXT[:12]")
 
 NOTHING_DUE = record("""\
 exit 0
@@ -230,6 +237,25 @@ release_gate.sh ~/Projects/example.git/wt-ship
 git -C ~/Projects/example.git fetch -q origin next main
 @RELEASE_GATE_PY@
 """, LOOKUP="\n".join(LOOKUP), RELEASE_GATE_PY=RELEASE_GATE_PY)
+
+HOLDER = """
+import sys, time
+import release_cli as cli
+with cli.run_lock(sys.argv[1], sys.argv[2]):
+    print("held", flush=True)
+    time.sleep(120)
+"""
+SKIPPED = "release gate: another release is running; skipped\n"
+STUB_TOOL = """\
+import sys
+if "--dry-run" in sys.argv:
+    print("release: dry run")
+    sys.exit(0)
+print("release record: %s")
+print("release refused: the stub")
+sys.exit(%d)
+"""
+
 
 class ReleaseGateTest(HarnessTest):
     def setUp(self):
@@ -275,8 +301,179 @@ class ReleaseGateTest(HarnessTest):
     def deliver(self):
         self.h.deliver(self.next_sha)
 
+    def hold(self):
+        """A second process holding the project's run lock, as `make release` would; returns it once it holds it."""
+        holder = subprocess.Popen([sys.executable, "-B", "-c", HOLDER, self.h.pipeline, SLUG], text=True,
+                                  stdout=subprocess.PIPE, cwd=test_support.HERE)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        return holder
+
+    def log_folder(self):
+        return os.path.join(self.h.tree, "Metadata", "attempts", "2026-12-07-release-gate")
+
+    def replace_tool(self, body):
+        """The integration branch's release tool replaced by a stub that answers as `body` says."""
+        clone = os.path.join(self.h.home, "next-mover")
+        with open(os.path.join(clone, "pipeline", "release_cli.py"), "w") as handle:
+            handle.write(body)
+        self.h.git(clone, "commit", "-q", "-am", "feat: a stub tool")
+        self.h.git(clone, "push", "-q", "origin", "next")
+        self.h.git(self.h.root, "fetch", "-q", "origin")
+        self.h.names.pop("PREV")
+
     def records(self):
         return sorted(os.listdir(os.path.join(self.h.tree, "Metadata", "attempts")))
+
+    def auto(self, mode, commit="feat: a feature"):
+        """The project's profile with `release.auto` set, and one releasable commit on the integration branch that
+        the release branch lacks; no release set is complete, so only the policy can release."""
+        self.h.use_profile(extra='\n[release]\nauto = "%s"\n' % mode)
+        clone = os.path.join(self.h.home, "next-mover")
+        self.h.git(clone, "commit", "-q", "--allow-empty", "-m", commit)
+        self.h.git(clone, "push", "-q", "origin", "next")
+        self.h.git(self.h.root, "fetch", "-q", "origin")
+        sets = os.path.join(self.h.tree, "Knowledge", "Plans", "RELEASE-SETS.json")
+        if os.path.exists(sets):
+            os.remove(sets)
+        # The forge stub has no pull-request list: answer "none open" and leave every other call to it.
+        gh = os.path.join(self.h.home, "bin", "gh")
+        if os.path.exists(gh + ".forge"):
+            return
+        os.rename(gh, gh + ".forge")
+        with open(gh, "w") as handle:
+            handle.write('#!/bin/bash\n[[ "$*" == "api repos/"*"/pulls?"* ]] && { echo "${GH_PULLS:-[]}"; exit 0; }\n'
+                         'exec "$0.forge" "$@"\n')
+        os.chmod(gh, 0o755)
+
+    def tags(self):
+        return self.h.git(self.origin, "tag", "-l")
+
+    def test_auto_off_never_releases_and_never_asks_the_policy(self):
+        self.auto("off")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags(), run.stdout.splitlines()),
+                         (0, "", ["release gate: no release set is complete and unreleased"]))
+        self.assertFalse([line for line in run.trace if "release_policy" in line])
+
+    def test_a_profile_without_the_release_table_never_releases_on_its_own(self):
+        self.h.git(os.path.join(self.h.home, "next-mover"), "commit", "-q", "--allow-empty", "-m", "feat: a feature")
+        self.h.git(os.path.join(self.h.home, "next-mover"), "push", "-q", "origin", "next")
+        self.h.git(self.h.root, "fetch", "-q", "origin")
+        os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "RELEASE-SETS.json"))
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, ""))
+        self.assertFalse([line for line in run.trace if "release_policy" in line])
+
+    def test_on_merge_releases_through_the_same_dry_run_and_release_when_every_precondition_holds(self):
+        self.auto("on-merge")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, "v0.1.0"), run.pin())
+        self.assertIn("RELEASED: v0.1.0", run.stdout)
+        self.assertEqual(sorted(os.listdir(self.log_folder())), ["dry-run.log", "due.jsonl", "release.log"])
+        with open(os.path.join(self.log_folder(), "due.jsonl")) as handle:
+            answer = json.load(handle)
+        self.assertEqual((answer["mode"], answer["go"]), ("on-merge", True))
+        self.assertIn("policy_commit", answer)
+
+    def test_on_merge_with_red_checks_does_not_release(self):
+        self.auto("on-merge")
+        run = self.gate(self.h.wt, GH_CHECK_RUNS=RED)
+        self.assertEqual((run.code, self.tags()), (0, ""))
+        self.assertIn("release gate: no automatic release (release not due: ci ", run.stdout)
+        self.assertEqual(self.h.git(self.h.main_wt, "log", "-1", "--format=%s"), "base")
+
+    def test_batch_waits_for_n_releasable_commits(self):
+        self.auto("batch(3)")  # the tool's own commit and this one: two releasable commits
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags(), run.stdout.strip()),
+                         (0, "", "release gate: no automatic release (batch(3): 2 releasable commits; 3 are needed)"))
+        self.h.git(os.path.join(self.h.home, "next-mover"), "commit", "-q", "--allow-empty", "-m", "fix: a third")
+        self.h.git(os.path.join(self.h.home, "next-mover"), "push", "-q", "origin", "next")
+        self.h.git(self.h.root, "fetch", "-q", "origin")
+        self.assertEqual((self.gate(self.h.wt).code, self.tags()), (0, "v0.1.0"))
+
+    def test_daily_with_no_release_tag_waits(self):
+        self.auto("daily")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, ""))
+        self.assertIn("daily: no release tag", run.stdout)
+
+    def test_a_failed_release_pauses_the_next_automatic_one_until_a_release_succeeds(self):
+        self.auto("on-merge")
+        failed = self.gate(self.h.wt, GH_RUNS=RUN_FAILED)
+        self.assertEqual(failed.code, 2)
+        self.assertTrue([n for n in self.records() if "-release-failed-" in n])
+        tags = self.tags()
+        paused = self.gate(self.h.wt)
+        self.assertEqual((paused.code, self.tags()), (0, tags))
+        self.assertIn("paused: the newest release record", paused.stdout)
+        self.assertNotIn("RELEASE DUE", paused.stdout)
+
+    def test_a_pending_record_pauses_it(self):
+        self.auto("on-merge")
+        os.makedirs(os.path.join(self.h.tree, "Metadata", "attempts", "2026-12-07-release-pending-example"))
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, ""))
+        self.assertIn("is pending", run.stdout)
+
+    def test_a_held_lock_skips_an_automatic_release_too(self):
+        self.auto("on-merge")
+        self.hold()
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags(), run.stdout.splitlines()[-1]),
+                         (0, "", "release gate: another release is running; skipped"))
+
+    def stub_policy(self, body):
+        """The gate's copy of release_policy.py replaced by a Python script that runs `body`."""
+        path = os.path.join(self.h.pipeline, "release_policy.py")
+        if os.path.islink(path):
+            os.remove(path)
+        with open(path, "w") as handle:
+            handle.write("import sys, pathlib\n" + body + "\n")
+        os.chmod(path, 0o755)
+
+    def test_the_policy_is_asked_only_after_the_tips_checks_have_finished(self):
+        """The push checks start at the merge and the due check counts a running one as not green, so asking first
+        would almost never say go: with a check still running the gate ends exit 2 and never asks."""
+        self.auto("on-merge")
+        marker = os.path.join(self.h.home, "asked")
+        self.stub_policy("pathlib.Path(%r).touch()" % marker)
+        run = self.gate(self.h.wt, GH_PENDING="2")
+        self.assertEqual((run.code, os.path.exists(marker)), (2, False))
+        self.assertIn("still running after 45 minutes", run.stderr)
+        self.assertFalse(os.path.exists(self.log_folder()))
+
+    def test_a_no_go_leaves_no_log_folder_and_a_go_names_the_policy_commit(self):
+        self.auto("batch(9)")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, os.listdir(self.log_folder()) if os.path.exists(self.log_folder()) else []),
+                         (0, []))
+        self.auto("on-merge")
+        self.assertEqual(self.gate(self.h.wt).code, 0)
+        with open(os.path.join(self.log_folder(), "due.jsonl")) as handle:
+            answer = json.load(handle)
+        self.assertIsInstance(answer["policy_commit"], str)
+
+    def test_a_policy_that_cannot_decide_or_refuses_the_profile_leaves_a_notice_and_its_exit(self):
+        for code in (2, 4):
+            shutil.rmtree(self.log_folder(), ignore_errors=True)
+            self.auto("on-merge")
+            self.stub_policy("print('release policy: stubbed', file=sys.stderr); sys.exit(%d)" % code)
+            run = self.gate(self.h.wt)
+            self.assertEqual((run.code, self.tags()), (code, ""))
+            with open(os.path.join(self.log_folder(), "notice.txt")) as handle:
+                self.assertIn("the policy could not decide (exit %d)" % code, handle.read())
+            with open(os.path.join(self.log_folder(), "policy.log")) as handle:
+                self.assertIn("release policy: stubbed", handle.read())
+            self.assertNotIn("due.jsonl", os.listdir(self.log_folder()))
+
+    def test_a_due_set_still_releases_whatever_the_policy_says(self):
+        self.h.use_profile(extra='\n[release]\nauto = "off"\n')
+        self.deliver()
+        self.assertEqual((self.gate(self.h.wt).code, self.tags()), (0, "v0.1.0"))
 
     def test_a_due_set_is_released_by_the_tool_from_the_release_worktree(self):
         self.deliver()
@@ -350,6 +547,122 @@ class ReleaseGateTest(HarnessTest):
 
     def test_nothing_due_exits_zero_after_the_fetch_and_the_check(self):
         self.assertEqual(self.gate(self.h.wt).pin(), NOTHING_DUE)
+
+    def test_an_absent_sets_file_is_no_set_due_and_the_gate_exits_zero(self):
+        os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "RELEASE-SETS.json"))
+        before = self.records()
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, run.stdout.splitlines()),
+                         (0, ["release gate: no release set is complete and unreleased"]))
+        self.assertIn("release gate: no release sets file at", run.stderr)
+        self.assertIn("no set is due", run.stderr)
+        self.assertEqual(self.records(), before)
+
+    def test_an_unreadable_sets_file_still_stops_the_gate(self):
+        with open(os.path.join(self.h.tree, "Knowledge", "Plans", "RELEASE-SETS.json"), "w") as handle:
+            handle.write("not json")
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 2)
+        self.assertIn("release gate: unreadable input:", run.stderr)
+
+    def test_a_held_run_lock_skips_the_dry_run_with_one_line_exit_0_and_no_notice(self):
+        self.deliver()
+        self.hold()
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, run.stderr), (0, ""))
+        self.assertTrue(run.stdout.endswith("\n" + SKIPPED), run.stdout)
+        self.assertNotIn("release refused", run.stdout)
+        self.assertEqual(sorted(os.listdir(self.log_folder())), ["dry-run.log", "due.jsonl"])  # no notice
+        self.assertEqual((self.h.git(self.origin, "tag", "-l"), forge.read_protection(self.h.state, "main")),
+                         ("", forge.PROTECTED))
+        self.assertEqual([name for name in self.records() if "release-" in name and "release-gate" not in name], [])
+
+    def test_a_lock_taken_between_the_dry_run_and_the_release_skips_the_release(self):
+        self.deliver()
+        self.replace_tool("import sys\nif '--dry-run' in sys.argv:\n    sys.exit(0)\n"
+                          "print('release: another release is running (pid 7 since 2026-12-07T00:00:00Z): nothing done',"
+                          " file=sys.stderr)\nsys.exit(2)\n")
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, run.stderr, run.stdout.endswith("\n" + SKIPPED)), (0, "", True), run.stdout)
+        self.assertEqual(sorted(os.listdir(self.log_folder())), ["dry-run.log", "due.jsonl", "release.log"])
+
+    def test_a_refused_dry_run_leaves_a_notice_naming_the_exit_and_the_log_to_read(self):
+        self.deliver()
+        run = self.gate(self.h.wt, GH_CHECK_RUNS=RED)
+        self.assertEqual(run.code, 2)
+        with open(os.path.join(self.log_folder(), "notice.txt")) as handle:
+            notice = handle.read()
+        self.assertRegex(notice, r"\Arelease gate: the dry run failed \(exit 2\)\nrecord: \S+/\d{4}-\d\d-\d\d-release-dryrun-"
+                                 r"failed-[0-9a-f]{12}\nnext: read %s/dry-run.log\n\Z" % self.log_folder())
+        self.assertEqual(sorted(os.listdir(self.log_folder())), ["dry-run.log", "due.jsonl", "notice.txt"])
+
+    def test_a_failed_release_leaves_a_notice_and_the_gate_keeps_its_exit(self):
+        self.deliver()
+        run = self.gate(self.h.wt, GH_RUNS=RUN_FAILED)
+        self.assertEqual(run.code, 2)
+        with open(os.path.join(self.log_folder(), "notice.txt")) as handle:
+            notice = handle.read()
+        self.assertEqual(notice.splitlines()[0], "release gate: the release failed (exit 2)")
+        record = notice.splitlines()[1]
+        self.assertRegex(record, r"^record: .*/\d{4}-\d\d-\d\d-release-failed-[0-9a-f]{12}$")  # the real record
+        self.assertTrue(os.path.isdir(record[len("record: "):]), notice)
+        self.assertTrue(notice.endswith("next: read %s/release.log\n" % self.log_folder()), notice)
+
+    def test_a_restore_mismatch_notice_names_the_record_and_the_restore_command(self):
+        self.deliver()
+        record_dir = os.path.join(self.h.tree, "Metadata", "attempts", "DATE-release-pending-abcdef")
+        self.replace_tool(STUB_TOOL % (record_dir, 6))
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 6)
+        with open(os.path.join(self.log_folder(), "notice.txt")) as handle:
+            notice = handle.read()
+        self.assertEqual(notice, "release gate: the release failed (exit 6)\nrecord: %s\n"
+                                 "next: make release-restore RECORD=%s\n" % (record_dir, record_dir))
+
+    def test_a_release_starts_the_live_sync_detached_only_when_the_profile_names_a_live_checkout(self):
+        self.deliver()
+        self.assertEqual(self.gate(self.h.wt).code, 0)
+        self.assertNotIn("sync.log", os.listdir(self.log_folder()))  # off: nothing started
+
+    def test_a_live_checkout_that_is_not_a_checkout_is_refused_by_the_sync_the_release_started(self):
+        plain = os.path.join(self.h.home, "not-a-checkout")
+        os.makedirs(plain)
+        self.h.use_profile(extra='\n[release]\nlive_checkout = "%s"\n' % plain)
+        self.deliver()
+        run = self.gate(self.h.wt)
+        self.assertEqual((run.code, self.tags()), (0, "v0.1.0"), run.pin())
+        self.assertIn("RELEASED: v0.1.0", run.stdout)
+        path = os.path.join(self.log_folder(), "sync.log")
+        deadline, seen = time.time() + 30, ""
+        while time.time() < deadline and "not a git checkout" not in seen:
+            time.sleep(0.1)
+            if os.path.exists(path):
+                with open(path) as handle:
+                    seen = handle.read()
+        self.assertIn("not a git checkout", seen)
+
+    def test_a_success_the_same_day_clears_the_notice_of_an_earlier_failure(self):
+        self.deliver()
+        os.makedirs(self.log_folder())
+        with open(os.path.join(self.log_folder(), "notice.txt"), "w") as handle:
+            handle.write("release gate: the release failed (exit 2)\n")  # an earlier run of the same day
+        self.assertEqual(self.gate(self.h.wt).code, 0)
+        self.assertNotIn("notice.txt", os.listdir(self.log_folder()))
+
+    def test_no_notice_when_the_release_succeeds_or_nothing_is_due(self):
+        self.deliver()
+        self.assertEqual(self.gate(self.h.wt).code, 0)
+        self.assertNotIn("notice.txt", os.listdir(self.log_folder()))
+
+    def test_a_notice_is_whole_or_absent_when_the_rename_fails_and_the_gate_keeps_its_exit(self):
+        self.deliver()
+        stub = os.path.join(self.h.home, "bin", "mv")  # the rename fails after the notice was written aside
+        with open(stub, "w") as handle:
+            handle.write("#!/bin/sh\nexit 1\n")
+        os.chmod(stub, 0o755)
+        run = self.gate(self.h.wt, GH_RUNS=RUN_FAILED)
+        self.assertEqual(run.code, 2)
+        self.assertEqual(sorted(os.listdir(self.log_folder())), ["dry-run.log", "due.jsonl", "release.log"])
 
     def test_an_integration_branch_without_the_tool_is_refused_before_any_wait_or_the_release_worktree(self):
         """The gate stops at its own check of the integration ref: no check run is polled, the release worktree is
