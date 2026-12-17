@@ -16,8 +16,8 @@ sections (section 9 the same lines by pattern and by headings), the requirement 
 fifteen fields (five of them one line) and block.
 A `### <ID> — ` line is a heading wherever it is (the gate's reading); an empty or space-led title is refused, and so
 is any `\r`, which the gate's line patterns cannot read. Lines split on `\n` only, as the gate's `^` does.
-AS_WRITTEN is empty in this source; the installer writes into the installed copy the sha256 of each plan the owner
-names with --as-written. check() stops after the kept checks, before the standard's, on a text whose UTF-8 bytes hash
+AS_WRITTEN is empty in this source; the installer writes into the installed copy the sha256 of each plan named
+with --as-written. check() stops after the kept checks, before the standard's, on a text whose UTF-8 bytes hash
 to one of them. Standard library only.
 """
 import datetime

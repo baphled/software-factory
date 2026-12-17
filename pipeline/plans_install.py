@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """plans_install.py WORKTREE PLAN... [--ack-validator] : install a project's plan validator, plans and index.
 
-Run by the OWNER (agents never run it). It reads the profile through profile.load of WORKTREE and the policy file
+Run by an agent in a signer turn of `pipeline/pi-review.sh --turn`. It reads the profile through profile.load of WORKTREE and the policy file
 the profile's `admission.policy` names from the profile's reviewed commit. The grammar comes from the policy's
 `plan` table exactly as validate_plan.py's docstring defines: PLAN and PACKET are the inner text of the FIRST
 capture group of `plan.id` and `plan.heading` -- a plain `(` group whose text carries no inline flag such as `(?m)`
