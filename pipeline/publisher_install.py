@@ -7,8 +7,9 @@
   publisher_install.py --gate-cache PROJECT --path DIR [--home DIR] [--unit-dir DIR]
   publisher_install.py --projects-repair [--home DIR] [--go]
 
-Run by the owner only (plan step 3). Without --go it stops after the checks and the list of changed files, so the owner
-reads them first. Refused (exit 1, nothing changed), in this order: a harness settings file (the three defaults, where Pi's
+Run from the live checkout only (the owner's order of 2026-12-17: install only from the live checkout). Without --go it
+stops after the checks and the list of changed files, so the owner reads them first. Refused (exit 1, nothing changed),
+in this order: a --checkout that is not the profile's `release.live_checkout` (key unset: a linked worktree); a harness settings file (the three defaults, where Pi's
 is the guard extension that holds its rule, or each --settings) that does not exist or does not name the service home (the deny rule); a checkout that is not clean or
 whose HEAD is not the commit; a tag that is not the commit; a commit that is not on `main` of the fetched mirror; a
 file of `runner/` or the profile loader whose git objects do not hash (trusted_base.py reads them); requirements
@@ -179,6 +180,35 @@ def gate_cache_roots(home):
     return roots
 
 
+def configured_live(top, commit):
+    """The `release.live_checkout` of the profile at `commit` ('' when unset, or when that commit holds no `factory.toml`).
+    Read with the loader's home-less `load_at`: no home, no fetch."""
+    if not COMMIT_ID.fullmatch(commit or '') or git(top, 'cat-file', '-e', commit + ':factory.toml', check=False)[0]:
+        return ''
+    loader = sibling('profile')
+    try:
+        return loader.load_at(top, commit)[0]['release']['live_checkout']
+    except loader.Refusal as error:
+        raise Refused('the profile at %s cannot be read: %s' % (commit, str(error)[:200])) from None
+
+
+def live_only(checkout, commit=None):
+    """Refuse a checkout that is not the live checkout: the profile's `release.live_checkout` when set (compared as real
+    paths with the checkout's top folder, so a link to it is it and a subfolder of a clone is that clone), else any
+    linked worktree of the repository."""
+    top = os.path.realpath(git(checkout, 'rev-parse', '--show-toplevel')[1])
+    live = configured_live(top, commit)
+    if live:
+        if os.path.realpath(live) != top:
+            raise Refused('%s is not the live checkout %s: install only from the live checkout' % (checkout, live))
+        return
+    gitdir = git(checkout, 'rev-parse', '--path-format=absolute', '--git-dir')[1]
+    common = git(checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir')[1]
+    if os.path.realpath(gitdir) != os.path.realpath(common):
+        raise Refused('%s is a linked worktree: install only from the live checkout, the repository\'s own checkout '
+                      '(%s)' % (checkout, os.path.dirname(common) if os.path.basename(common) == '.git' else common))
+
+
 def checkout_state(checkout, commit):
     if git(checkout, 'status', '--porcelain', '--ignored=no')[1]:
         raise Refused('the release checkout is not clean')
@@ -263,6 +293,7 @@ def install(args, systemctl=lambda *a: subprocess.run(['systemctl', '--user', *a
             out=sys.stdout):
     """The whole install; `systemctl` and `venv` are passed in so a test calls neither. Returns the exit code."""
     home = os.path.realpath(os.path.expanduser(args.home))
+    live_only(args.checkout, args.commit)
     deny_rules(home, args.settings)
     checkout_state(args.checkout, args.commit)
     source = args.source or git(args.checkout, 'remote', 'get-url', 'origin')[1]
@@ -427,6 +458,8 @@ def main(argv=None):
     args = parser().parse_args(argv)
     args.settings = args.settings or list(SETTINGS)
     try:
+        if args.release and not (args.projects_repair or args.ack_policy or args.gate_cache):
+            live_only(args.checkout, args.commit)  # before the lock: a refusal must not create the home or its lock file
         with lock(args.home):
             return verb(args)
     except (Refused, sibling('trusted_base').Refused, sibling('publisher_projects').Invalid) as error:

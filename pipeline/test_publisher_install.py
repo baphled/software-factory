@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 import publisher_install as installer
 
@@ -95,6 +96,69 @@ class Install(unittest.TestCase):
         other = self.commit_files('other')
         git(self.checkout, 'pull', '-q')
         self.refused(commit=other)
+
+    def worktree(self):
+        folder = self.path('linked')
+        git(self.checkout, 'worktree', 'add', '-q', '--detach', folder)
+        self.checkout = folder
+
+    def test_a_linked_worktree_is_refused_naming_the_live_checkout_when_the_key_is_unset(self):
+        self.worktree()
+        with self.assertRaises(installer.Refused) as caught:
+            self.run_install()
+        self.assertIn('linked worktree', str(caught.exception))
+        self.assertIn('live checkout', str(caught.exception))
+        self.assertEqual((self.pin(), self.calls, self.venvs), (None, [], []))
+
+    def test_main_refuses_a_linked_worktree_before_the_lock_creates_the_home(self):
+        self.worktree()
+        absent = self.path('never-made')
+        argv = ['--release', 'v1.0.0', '--commit', self.first, '--home', absent, '--checkout', self.checkout]
+        self.assertEqual(installer.main(argv), 1)
+        self.assertFalse(os.path.exists(absent))
+
+    def test_a_checkout_that_is_not_the_configured_live_checkout_is_refused_before_anything_is_read(self):
+        other = self.path('elsewhere')
+        os.mkdir(other)
+        self.enterContext(mock.patch.object(installer, 'configured_live', return_value=other))
+        with self.assertRaises(installer.Refused) as caught:
+            self.run_install(settings=[self.path('absent.json')])  # the settings check comes later
+        self.assertIn(other, str(caught.exception))
+        self.assertEqual((self.pin(), self.calls), (None, []))
+
+    def test_a_subfolder_of_another_clone_is_not_the_live_checkout(self):
+        other = self.path('elsewhere')
+        os.mkdir(other)
+        self.enterContext(mock.patch.object(installer, 'configured_live', return_value=other))
+        self.checkout = os.path.join(self.checkout, 'runner')
+        with self.assertRaises(installer.Refused):
+            self.run_install()
+        self.enterContext(mock.patch.object(installer, 'configured_live', return_value=self.path('checkout')))
+        self.assertEqual(self.run_install(go=False), 0)  # the live clone's own subfolder is that clone
+
+    def test_the_configured_live_checkout_and_a_link_to_it_are_accepted(self):
+        self.enterContext(mock.patch.object(installer, 'configured_live', return_value=self.checkout))
+        self.assertEqual(self.run_install(go=False), 0)
+        link = self.path('link')
+        os.symlink(self.checkout, link)
+        self.enterContext(mock.patch.object(installer, 'configured_live', return_value=link))
+        self.assertEqual(self.run_install(go=False), 0)
+
+    def test_a_linked_worktree_is_refused_even_when_it_is_the_configured_one_of_another_folder(self):
+        self.worktree()
+        self.enterContext(mock.patch.object(installer, 'configured_live', return_value=self.path('checkout')))
+        with self.assertRaises(installer.Refused):
+            self.run_install()
+
+    def test_a_tracked_profile_that_cannot_be_read_is_refused_not_ignored(self):
+        with open(os.path.join(self.checkout, 'factory.toml'), 'w') as handle:
+            handle.write('x = 1\n')
+        git(self.checkout, 'add', 'factory.toml')
+        git(self.checkout, 'commit', '-qm', 'profile')
+        self.first = git(self.checkout, 'rev-parse', 'HEAD')
+        with self.assertRaises(installer.Refused) as caught:
+            self.run_install()
+        self.assertIn('profile', str(caught.exception))
 
     def test_a_dirty_checkout_is_refused(self):
         with open(os.path.join(self.checkout, 'runner', 'a.py'), 'a') as handle:
