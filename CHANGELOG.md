@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.34.1](https://github.com/baphled/software-factory/compare/v1.34.0...v1.34.1) (2026-12-17)
+
+### Bug Fixes
+
+* **admission:** admit a pure mode change in the changed-file binding ([#166](https://github.com/baphled/software-factory/issues/166)) ([4476a40](https://github.com/baphled/software-factory/commit/4476a4051bf5260be81c5b050673e63aaa97d4d4))
+
 ## [1.34.0](https://github.com/baphled/software-factory/compare/v1.33.0...v1.34.0) (2026-12-17)
 
 ### Features
