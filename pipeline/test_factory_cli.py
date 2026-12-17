@@ -197,6 +197,18 @@ class FactoryCliTest(Scratch):
                                 env=self.env(), cwd=self.tmp)
         self.assertEqual((run.returncode, run.stderr), (direct.returncode, direct.stderr))
 
+    def test_resume_prints_the_next_packet_section_between_the_deliveries_and_the_release(self):
+        out = self.run_cli("software", "resume").stdout
+        self.assertIn("== next packet ==", out)
+        self.assertLess(out.index("== deliveries"), out.index("== next packet =="))
+        self.assertLess(out.index("== next packet =="), out.index("== release =="))
+
+    def test_next_is_in_the_usage_and_runs_next_packet_for_the_project_worktree(self):
+        self.assertIn("next [PLAN_FILE]", self.run_cli("software", "bogus").stderr)
+        run = self.run_cli("software", "next", "--bogus")
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("usage: next_packet.py", run.stderr)
+
     def test_check_runs_make_check_in_the_repo(self):
         stub = os.path.join(self.tmp, "bin")
         os.makedirs(stub)
@@ -283,6 +295,14 @@ class TemplatesTest(unittest.TestCase):
         self.assertIn("`/factory detect`", text)
         self.assertIn("starts with `software`, drop it", text)
         self.assertNotIn("factory software ${", text)
+
+    def test_the_skill_and_prompt_say_to_carry_on_with_the_next_packet_not_to_wait(self):
+        skill, prompt = read(os.path.join(PI, "SKILL.md")), read(os.path.join(PI, "factory.md"))
+        self.assertNotIn("Do nothing else until told", skill)
+        for text in (skill, prompt):
+            self.assertIn("factory software next", text)
+            self.assertIn("carry on with the packet it prints", text)
+        self.assertIn("after each packet and on every restart", skill + prompt)
 
     def test_the_skill_is_named_for_the_folder_it_is_linked_into(self):
         text = read(os.path.join(PI, "SKILL.md"))

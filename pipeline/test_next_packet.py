@@ -1,0 +1,134 @@
+"""Specs for next_packet.py on a scratch project (test_new_packet.Project) with a fixture plan of three packets: WM2
+depends on WM1 and WM3 on PLAN-SF-009/XX1, a packet of another plan. Each names what fails without the rule: a
+dependency with a receipt but no delivery.json is not delivered (WM2 stays blocked); an unanswered `Owner-only:`
+decision of a job is the named block; a delivered packet is never printed as next; a cross-plan dependency counts;
+a packet with two attempts takes the furthest; the command never runs; an unreadable attempts folder exits 2."""
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from test_new_packet import Project, TOOL, git_env  # noqa: E402
+from test_plans_install import standard_plan  # noqa: E402
+
+NEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "next_packet.py")
+BLOCK = """```json
+{"allowed_paths": ["a.py"], "protected_paths": [], "deliverables_new": [], "watched": [], "depends_on": %s}
+```
+"""
+PLAN = standard_plan("PLAN-SF-001", "r1", [
+    ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
+    ("WM2", "second-thing: The second packet", "WM1", BLOCK % '["WM1"]'),
+    ("WM3", "third-thing: The third packet", "PLAN-SF-009/XX1", BLOCK % "[]")])
+
+
+class NextPacket(unittest.TestCase):
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        path = os.path.join(self.project.tmp, "plan.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(PLAN)
+        run = self.project.install(path)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.jobs = os.path.join(self.project.tmp, "jobs")
+
+    def attempt(self, slug, packet_id, *files):
+        folder = os.path.join(self.project.evidence_dir("attempts"), slug)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "packet.json"), "w", encoding="utf-8") as handle:
+            json.dump({"packet_id": packet_id, "plan_ref": "local:/evidence/Knowledge/Plans/plan.md"}, handle)
+        for name in files:
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
+                handle.write("{}\n")
+
+    def job(self, text):
+        os.makedirs(os.path.join(self.jobs, "j1"), exist_ok=True)
+        with open(os.path.join(self.jobs, "j1", "decide.md"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def run_next(self, *extra):
+        env = git_env(self.project.user_home)
+        env["FACTORY_HOME"] = self.project.home
+        return subprocess.run([sys.executable, "-I", "-B", NEXT, "--worktree", self.project.worktree, "--jobs", self.jobs,
+                               *extra], env=env, capture_output=True, text=True, check=False)
+
+    def test_no_attempt_names_the_first_packet_its_command_and_what_blocks_the_rest(self):
+        run = self.run_next()
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        lines = run.stdout.splitlines()
+        self.assertEqual(lines[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+        self.assertIn("new_packet.py", lines[1])
+        self.assertIn("first-thing WM1 plan.md", lines[1])
+        self.assertIn("author turn", lines[1])
+        self.assertEqual(lines[2:], ["blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1",
+                                     "blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1"])
+
+    def test_a_dependency_with_a_receipt_but_no_delivery_is_not_delivered(self):
+        self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json")
+        lines = self.run_next().stdout.splitlines()
+        self.assertTrue(lines[0].startswith("next: PLAN-SF-001/WM1"), lines)
+        self.assertIn("ship.sh", lines[1])
+        self.assertIn("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1", lines)
+
+    def test_a_packet_with_a_record_and_no_receipt_names_the_review_turn_and_the_signer(self):
+        self.attempt("a1", "PLAN-SF-001/WM1")
+        line = self.run_next().stdout.splitlines()[1]
+        self.assertIn("plan-review turn", line)
+        self.assertIn("approve.sh", line)
+
+    def test_a_delivered_packet_is_not_printed_again_and_unblocks_the_next(self):
+        self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json", "delivery.json")
+        out = self.run_next().stdout
+        self.assertTrue(out.startswith("next: PLAN-SF-001/WM2 -- "), out)
+        self.assertNotIn("WM1", out.replace("waits for PLAN-SF-001/WM1", ""))
+
+    def test_two_attempts_take_the_furthest_state_and_a_cross_plan_dependency_is_met_by_its_delivery(self):
+        self.attempt("a1", "PLAN-SF-001/WM1")
+        self.attempt("a2", "PLAN-SF-001/WM1", "plan-approval.json", "delivery.json")
+        self.attempt("a3", "PLAN-SF-009/XX1", "delivery.json")
+        out = self.run_next().stdout.splitlines()
+        self.assertTrue(out[0].startswith("next: PLAN-SF-001/WM2"), out)
+        self.assertEqual(len(out), 2, out)  # WM3's dependency is met, so nothing is blocked
+
+    def test_everything_delivered_prints_done(self):
+        for number, name in enumerate(("WM1", "WM2", "WM3")):
+            self.attempt("a%d" % number, "PLAN-SF-001/" + name, "delivery.json")
+        self.assertEqual(self.run_next().stdout, "done: every packet delivered\n")
+
+    def test_an_unanswered_owner_only_decision_is_the_named_block(self):
+        self.job("PLAN-SF-001 WM1\nOwner decision: spend money?\nOwner-only: outward\n")
+        out = self.run_next().stdout.splitlines()
+        self.assertEqual(out[0], "blocked: PLAN-SF-001/WM1 -- owner-only decision in jobs/j1")
+        self.job("PLAN-SF-001 WM1\nOwner decision: spend money?\nOwner-only: outward\nOwner's answer: yes, 2026-12-18\n")
+        self.assertTrue(self.run_next().stdout.startswith("next: PLAN-SF-001/WM1"))
+
+    def test_a_default_decision_does_not_block(self):
+        self.job("PLAN-SF-001 WM1\nOwner decision: which name?\nDefault: the short one\n")
+        self.assertTrue(self.run_next().stdout.startswith("next: PLAN-SF-001/WM1"))
+
+    def test_a_named_plan_alone_and_it_writes_nothing(self):
+        before = sorted(os.listdir(self.project.evidence_dir("plans")))
+        run = self.run_next("plan.md")
+        self.assertEqual(run.returncode, 0)
+        self.assertEqual(sorted(os.listdir(self.project.evidence_dir("plans"))), before)
+        self.assertFalse(os.path.exists(os.path.join(self.project.evidence_dir("attempts"), "first-thing")))
+
+    def test_an_unreadable_plan_or_attempts_folder_exits_2_naming_it(self):
+        run = self.run_next("missing.md")
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("missing.md", run.stderr)
+        attempts = self.project.evidence_dir("attempts")
+        os.makedirs(os.path.dirname(attempts), exist_ok=True)
+        with open(attempts, "w", encoding="utf-8") as handle:
+            handle.write("not a folder")
+        run = self.run_next()
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("attempts", run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]: name the next ready packet and its command, from files alone.
+
+Reads the profile of DIR, the installed plans (PLAN_FILE, or every plan with a row in the plan index or named by a
+packet.json), the installed validator's `packets`, the attempts folder and the jobs folder (`--jobs`, else
+FACTORY_PLAN_HOME, else the evidence root, plus `/jobs`). A packet's state is its furthest attempt: no attempt,
+packet.json, the plan approval, delivery.json (delivered). It is ready when every `depends_on` id and every
+`PLAN/ID` of its Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
+decision (owner_decision.py's parser). Output: `next: <plan id>/<ID> -- <label>`, `run: <command>`, then one
+`blocked: <ID> -- <reason>` per packet neither ready nor delivered; or `done: every packet delivered`. Read-only: it
+never runs the command it prints. Exit 0; 2 when a plan, the validator or the attempts folder cannot be read.
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import profile  # noqa: E402
+
+USAGE = "usage: next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]"
+
+
+class Unreadable(Exception):
+    """A file the answer needs cannot be read: exit 2."""
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    try:
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (OSError, SyntaxError, ValueError, AttributeError) as error:
+        raise Unreadable("%s does not load: %s" % (path, error)) from None
+    return module
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except (OSError, UnicodeDecodeError) as error:
+        raise Unreadable("%s cannot be read: %s" % (path, error)) from None
+
+
+def attempts_of(folder, records):
+    """({packet id: (state, slug)}, {plan file names}) from the attempts folder; the state is 1 packet.json, 2 the plan
+    approval, 3 delivery.json, and the furthest attempt of a packet wins."""
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        names = []  # no delivery has begun
+    except OSError as error:
+        raise Unreadable("%s cannot be read: %s" % (folder, error)) from None
+    states, plans = {}, set()
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            with open(os.path.join(path, records["packet_file"]), encoding="utf-8") as handle:
+                packet = json.load(handle)
+            wanted, ref = packet["packet_id"], packet.get("plan_ref", "")
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # not an attempt with a packet record
+        state = 3 if os.path.isfile(os.path.join(path, records["delivery_file"])) else (
+            2 if os.path.isfile(os.path.join(path, records["plan_approval_file"])) else 1)
+        if isinstance(ref, str) and ref.endswith(".md"):
+            plans.add(ref.rsplit("/", 1)[-1])
+        if state > states.get(wanted, (0, ""))[0]:
+            states[wanted] = (state, name)
+    return states, plans
+
+
+def dependency_lines(text, heading):
+    """{packet id: the text of its Dependencies line}."""
+    found, current = {}, None
+    for line in text.split("\n"):
+        match = heading.match(line)
+        if match:
+            current = match.group(1)
+        elif current and line.startswith("- **Dependencies:**"):
+            found[current] = line
+    return found
+
+
+def owner_only(jobs, plan_id, name, checker):
+    """The job folders whose decide.md names the packet and holds an unanswered Owner-only: decision."""
+    try:
+        folders = sorted(os.listdir(jobs))
+    except OSError:
+        return []
+    word, held = re.compile(r"\b%s\b" % re.escape(name)), []
+    for folder in folders:
+        try:
+            with open(os.path.join(jobs, folder, "decide.md"), encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if plan_id in text and word.search(text) and any(
+                message.startswith("an owner-only decision waits") for _, message in checker.faults_of(text.splitlines(), True)):
+            held.append(folder)
+    return held
+
+
+def command_for(state, slug, ident, plan_name, worktree):
+    """The command a packet in STATE runs next."""
+    if state == 0:
+        return "python3 -I %s %s %s %s %s   (in an author turn of pi-review.sh --turn)" % (
+            os.path.join(HERE, "new_packet.py"), worktree, slug, ident, plan_name)
+    if state == 1:
+        return ("the plan-review turn (pi-review.sh --turn --slug %s --role plan-review), then %s %s %s FINDINGS in a "
+                "signer turn" % (slug, os.path.join(HERE, "approve.sh"), worktree, slug))
+    done = subprocess.run([sys.executable, "-I", os.path.join(HERE, "delivery_status.py"), "--worktree", worktree],
+                          capture_output=True, text=True, check=False)
+    for row in done.stdout.splitlines():
+        cells = row.split("\t")
+        if len(cells) > 2 and cells[0] == slug:
+            return cells[2]
+    return "%s %s %s MSGFILE SOURCE" % (os.path.join(HERE, "ship.sh"), worktree, slug)
+
+
+def answer(worktree, jobs, only):
+    """The output lines, from the files."""
+    values = profile.load(worktree).values
+    evidence, records = values["evidence"], values["records"]
+    root = os.path.expanduser(evidence["root"])
+    plans = os.path.join(root, evidence["tree"], evidence["plans"])
+    states, named = attempts_of(os.path.join(root, evidence["tree"], evidence["attempts"]), records)
+    validator = load(os.path.join(plans, evidence["plan_validator"]), "installed_validate_plan")
+    checker = load(os.path.join(HERE, "checks", "owner_decision.py"), "owner_decision")
+    if only:
+        names = [only]
+    else:
+        indexed = re.findall(r"`([^`/ ]+\.md)`", read(os.path.join(plans, evidence["plan_index"])))
+        names = sorted(n for n in set(indexed) | named if n != evidence["plan_index"]
+                       and (n in indexed or os.path.isfile(os.path.join(plans, n))))
+    heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
+    todo, waiting = [], []
+    delivered = {packet for packet, (state, _) in states.items() if state == 3}
+    for name in names:
+        text = read(os.path.join(plans, name))
+        match = re.search(r"(?m)^id: (%s)$" % validator.PLAN, text)
+        try:
+            found = validator.packets(text)
+        except ValueError as error:
+            raise Unreadable("%s: %s" % (name, error)) from None
+        if not match:
+            raise Unreadable("%s has no plan id" % name)
+        lines = dependency_lines(text, heading)
+        for ident, title, block in found:
+            full = "%s/%s" % (match.group(1), ident)
+            deps = [match.group(1) + "/" + d for d in block["depends_on"]]
+            deps += [d for d in re.findall(r"%s/%s" % (validator.PLAN, validator.PACKET), lines.get(ident, "")) if d not in deps]
+            if full not in delivered:
+                todo.append((full, ident, title, name, deps, match.group(1)))
+    out = []
+    for full, ident, title, name, deps, plan_id in todo:
+        reasons = ["waits for " + d for d in deps if d not in delivered]
+        reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
+        if reasons:
+            waiting.append("blocked: %s -- %s" % (full, "; ".join(reasons)))
+        elif not out:
+            state, slug = states.get(full, (0, ""))
+            label = title.split(":", 1)[0].strip()
+            slug = slug or (label if re.fullmatch(r"[a-z][a-z0-9-]*", label) else ident.lower())
+            out = ["next: %s -- %s" % (full, title), "run: " + command_for(state, slug, ident, name, worktree)]
+    return (out + waiting) or ["done: every packet delivered"]
+
+
+def main(argv):
+    """Exit status: 0 printed, 2 usage or a file that cannot be read."""
+    opts, args = {}, list(argv)
+    while args:
+        item = args.pop(0)
+        if item in ("--worktree", "--jobs") and args:
+            opts[item] = args.pop(0)
+        elif "only" not in opts and not item.startswith("-") and "/" not in item:
+            opts["only"] = item
+        else:
+            opts = {}
+            break
+    worktree, jobs, only = opts.get("--worktree"), opts.get("--jobs"), opts.get("only")
+    if worktree is None:
+        sys.stderr.write(USAGE + "\n")
+        return 2
+    try:
+        if jobs is None:
+            home = os.environ.get("FACTORY_PLAN_HOME") or os.path.expanduser(profile.load(worktree).values["evidence"]["root"])
+            jobs = os.path.join(home, "jobs")
+        lines = answer(worktree, jobs, only)
+    except (Unreadable, profile.Refusal) as error:
+        sys.stderr.write("next_packet: " + " ".join(str(error).split()) + "\n")
+        return 2
+    print("\n".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
