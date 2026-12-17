@@ -1145,5 +1145,71 @@ class TrackedTest(unittest.TestCase):
             self.assertEqual((tracked.returncode, ignored), (0, 1), path)
 
 
+class PlainNameSettingsTest(unittest.TestCase):
+    """Every case of specs/plain-names/vectors.json, on the blank profile with `[checks]` keys set as the case says."""
+
+    VECTORS = os.path.join(ROOT, 'specs', 'plain-names', 'vectors.json')
+
+    def vectors(self):
+        with open(self.VECTORS, encoding='utf-8') as handle:
+            return json.load(handle)
+
+    def read(self, checks):
+        text = fixture_text()
+        for key in checks:
+            text = ''.join(line for line in text.splitlines(True) if not line.startswith(key + ' = '))
+        text = text.replace('[checks]\n', '[checks]\n' + ''.join('%s = %s\n' % (key, json.dumps(value))
+                                                                for key, value in checks.items()), 1)
+        return profile.validate_profile(profile.parse(text.encode(), 'factory.toml', 'vector'), 'factory.toml', 'vector')
+
+    def test_every_vector_loads_with_its_settings_or_is_refused_naming_the_key(self):
+        found = self.vectors()
+        self.assertGreater(len(found['cases']), 20)
+        for case in found['cases']:
+            with self.subTest(case=case['name']):
+                self.assertEqual(sorted(case).count('name'), 1)
+                if 'refused' in case:
+                    with self.assertRaises(profile.Refusal) as caught:
+                        self.read(case['checks'])
+                    self.assertIn(case['refused'], str(caught.exception))
+                else:
+                    values = self.read(case['checks'])['checks']
+                    for key, want in case['expect'].items():
+                        self.assertEqual(values[key], want)
+                        self.assertIs(type(values[key]), type(want))
+
+    def test_the_defaults_of_the_vectors_are_the_schema_defaults(self):
+        values = self.read({})['checks']
+        for key, want in self.vectors()['defaults'].items():
+            self.assertEqual((values[key], type(values[key])), (want, type(want)))
+        self.assertEqual(values['label_kinds'], '')  # unchanged here
+
+    def test_no_vector_names_a_language(self):
+        with open(self.VECTORS, encoding='utf-8') as handle:
+            text = handle.read().lower()
+        for word in ('python', 'golang', 'javascript', 'rust', 'java '):
+            self.assertNotIn(word, text)
+
+    def test_an_unreadable_profile_is_refused_not_read_as_defaults(self):
+        for blob in (b'[checks\nplain_names = ', b'\xff\xfe'):
+            with self.assertRaises(profile.Refusal):
+                profile.validate_profile(profile.parse(blob, 'factory.toml', 'vector'), 'factory.toml', 'vector')
+
+    def test_the_three_settings_reach_the_shell_as_text(self):
+        values = self.read({'plain_names': 'off', 'bare_code_limit': 7, 'not_codes': 'MP3 H264'})
+        lines = []
+
+        class Loaded:
+            home = common = root = ref = commit = sha256 = path = ''
+
+        loaded = Loaded()
+        loaded.values = profile.freeze(values)
+        loaded.keys = ''
+        lines = profile.assignments(loaded)
+        for line in ("FACTORY_CHECKS_PLAIN_NAMES=off", "FACTORY_CHECKS_BARE_CODE_LIMIT=7",
+                     "FACTORY_CHECKS_NOT_CODES='MP3 H264'"):
+            self.assertIn(line, lines)
+
+
 if __name__ == '__main__':
     unittest.main()

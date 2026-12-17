@@ -141,6 +141,12 @@ TRUSTED_PATH = 'trusted path'  # a relative path of plain parts, none `.git`, no
 ARGV = 'source command'  # an argv list: a relative .py file of the source checkout, then fixed arguments
 KIND_SIZES = 'size table'  # a table whose keys are branch prefixes (slugs) and whose values are positive SIZEs
 KIND_KEY = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
+PLAIN_NAMES, BARE_LIMIT, NOT_CODES = 'plain-names switch', 'bare-code limit', 'not-codes list'
+MAX_BARE_CODE_LIMIT = 1000
+WORD_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+# What no not_codes entry may be: a work code (specs/plain-names/settings.md, rule 6), in either letter case.
+WORK_CODE = re.compile(r'PLAN-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|[A-Z]+-[A-Z]+-[0-9]{3}',
+                       re.IGNORECASE)
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
 
@@ -211,7 +217,8 @@ SCHEMA = {
                'repair_env': VARIABLE_NAME, 'repair_note': REL,
                'commit_policy': Opt(REL_OR_EMPTY, ''), 'branch_pattern': Opt(REGEX, ''),
                'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, ''),
-               'label_kinds': Opt(STR, ''),
+               'label_kinds': Opt(STR, ''), 'plain_names': Opt(PLAIN_NAMES, 'on'),
+               'bare_code_limit': Opt(BARE_LIMIT, 0), 'not_codes': Opt(NOT_CODES, ''),
                'admission_bot_logins': Opt(List(LOGIN), ()), 'size_budget': Opt(SIZE, 0),
                'size_budget_kinds': Opt(KIND_SIZES, {}),
                'size_moved_tests': Opt(List(GLOB), ())},
@@ -293,6 +300,10 @@ def _check(value, kind, key):
         if isinstance(value, bool) or not isinstance(value, int):
             fail('an integer')
         return value
+    if kind == BARE_LIMIT:
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_BARE_CODE_LIMIT:
+            fail('an integer from 0 to %d' % MAX_BARE_CODE_LIMIT)
+        return value
     if kind == BOOL:
         if not isinstance(value, bool):
             fail('a boolean')
@@ -301,6 +312,14 @@ def _check(value, kind, key):
         fail('off, on-merge, daily or batch(N) with N from 1 to 99')
     if not isinstance(value, str):
         fail('a string')
+    if kind == PLAIN_NAMES and value not in ('on', 'off'):
+        fail('on or off')
+    if kind == NOT_CODES:
+        for word in value.split():
+            if not WORD_TOKEN.fullmatch(word):
+                fail('word tokens of letters, digits, dot, underscore and hyphen (not %r)' % word)
+            if WORK_CODE.fullmatch(word):
+                fail('words that are not work codes (%r is shaped as a plan, requirement or ledger id)' % word)
     if kind == SCHEMA_TAG and value != SCHEMA_TAG:
         fail('the schema tag %s' % SCHEMA_TAG)
     if kind in (ABS, 'abspath-or-empty'):

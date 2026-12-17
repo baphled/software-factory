@@ -107,10 +107,14 @@ BOUND_FROM_PROFILE = {'TOOLS': 'FACTORY_PATHS_TOOLS', 'WORK': 'FACTORY_PATHS_WOR
                       'CHECKS_BUDGETS': 'FACTORY_CHECKS_BUDGETS', 'CHECKS_BUDGET_PREFIX': 'FACTORY_CHECKS_BUDGET_PREFIX',
                       'CHECKS_CHANGE_KINDS': 'FACTORY_CHECKS_CHANGE_KINDS',
                       'CHECKS_LABEL_KINDS': 'FACTORY_CHECKS_LABEL_KINDS',
+                      'CHECKS_PLAIN_NAMES': 'FACTORY_CHECKS_PLAIN_NAMES',
+                      'CHECKS_BARE_CODE_LIMIT': 'FACTORY_CHECKS_BARE_CODE_LIMIT',
+                      'CHECKS_NOT_CODES': 'FACTORY_CHECKS_NOT_CODES',
                       'EVIDENCE_REF_PREFIX': 'FACTORY_EVIDENCE_REF_PREFIX',
                       'EVIDENCE_ATTEMPTS': 'FACTORY_EVIDENCE_ATTEMPTS',
                       'RECORDS_PROJECT_METADATA_TYPE': 'FACTORY_RECORDS_PROJECT_METADATA_TYPE'}
-CHECK_KEYS = ('commit_policy', 'branch_pattern', 'budgets', 'budget_prefix', 'change_kinds', 'label_kinds')
+CHECK_KEYS = ('commit_policy', 'branch_pattern', 'budgets', 'budget_prefix', 'change_kinds', 'label_kinds',
+              'plain_names', 'bare_code_limit', 'not_codes')
 VARIABLE = re.compile(r'\$(FACTORY_[A-Z0-9_]+)')
 VAR_NAME = re.compile(r'[A-Z][A-Z0-9_]*')
 OUTPUT = re.compile(r'full|quiet|(?:tail|head):[1-9][0-9]*')
@@ -261,7 +265,7 @@ def committed(args):
                       FACTORY_EVIDENCE_REF_PREFIX=values['evidence']['ref_prefix'],
                       FACTORY_EVIDENCE_ATTEMPTS=values['evidence']['attempts'],
                       FACTORY_RECORDS_PROJECT_METADATA_TYPE=values['records']['project_metadata_type'],
-                      **{'FACTORY_CHECKS_' + key.upper(): values['checks'][key] for key in CHECK_KEYS})
+                      **{'FACTORY_CHECKS_' + key.upper(): str(values['checks'][key]) for key in CHECK_KEYS})
     return {'gates': module.thaw(values['gates']), 'commands': module.thaw(values['commands']),
             'python': module.thaw(values['python'])}
 

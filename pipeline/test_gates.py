@@ -19,6 +19,8 @@ import tempfile
 import unittest
 import unittest.mock
 
+from test_hook_ci_phases import Stub, toml_gate
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 GATES = os.path.join(HERE, 'gates.py')
 FIELDS = {'blocking': True, 'timeout': 0, 'when_paths': [], 'env': {}, 'output': 'full', 'filter': '',
@@ -724,6 +726,46 @@ class CommandTest(GatesTest):
         run = self.command('release', commands)
         with open(os.path.join(self.work, 'release.log')) as handle:
             self.assertEqual((run.stdout, handle.read()), ('released\n', 'released\n'))
+
+
+class PlainNameBindingTest(Stub):
+    """`run --base` binds the plain-name settings from the base commit's profile, never from the worktree."""
+
+    def adopt(self, gate_argv, **checks):
+        text = self.profile(toml_gate('plain', gate_argv, 'pre-push', output='full'))
+        text = text.replace('[checks]\n', '[checks]\n' + ''.join('%s = %s\n' % (key, json.dumps(value))
+                                                               for key, value in checks.items()), 1)
+        self.base = self.commit('chore(config): profile', text)
+
+    def say(self, *names):
+        return ['bash', '-c', 'echo "$@"', 'x'] + ['$FACTORY_CHECKS_' + name for name in names]
+
+    def test_the_base_profile_s_on_wins_over_a_worktree_profile_that_says_off(self):
+        self.adopt(self.say('PLAIN_NAMES'), plain_names='on')
+        self.commit('chore(config): off', open(os.path.join(self.wt, 'factory.toml')).read().replace(
+            'plain_names = "on"', 'plain_names = "off"'))
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual((run.returncode, run.stdout.strip().splitlines()[-1]), (0, 'on'), run.stdout + run.stderr)
+
+    def test_the_defaults_and_the_integer_as_text_are_bound(self):
+        self.adopt(self.say('PLAIN_NAMES', 'BARE_CODE_LIMIT', 'NOT_CODES'))
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual((run.returncode, run.stdout.strip().splitlines()[-1]), (0, 'on 0'), run.stdout + run.stderr)
+        self.adopt(self.say('BARE_CODE_LIMIT', 'NOT_CODES'), bare_code_limit=12, not_codes='MP3 H264')
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual(run.stdout.strip().splitlines()[-1], '12 MP3 H264', run.stdout)
+
+    def test_a_gate_naming_a_variable_the_base_does_not_bind_is_refused_as_unbound(self):
+        self.adopt(self.say('NO_SUCH_SETTING'))
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+        self.assertIn('FACTORY_CHECKS_NO_SUCH_SETTING', run.stderr)
+
+    def test_a_base_profile_with_a_wrong_value_is_refused_not_defaulted(self):
+        self.adopt(self.say('PLAIN_NAMES'), plain_names='maybe')
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+        self.assertIn('checks.plain_names', run.stderr)
 
 
 if __name__ == '__main__':

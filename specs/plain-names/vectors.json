@@ -1,0 +1,212 @@
+{
+ "schema": "plain-name-settings-vectors-v1",
+ "defaults": {
+  "plain_names": "on",
+  "bare_code_limit": 0,
+  "not_codes": ""
+ },
+ "cases": [
+  {
+   "name": "every key missing takes its default",
+   "checks": {},
+   "expect": {
+    "plain_names": "on",
+    "bare_code_limit": 0,
+    "not_codes": ""
+   }
+  },
+  {
+   "name": "plain_names off",
+   "checks": {
+    "plain_names": "off"
+   },
+   "expect": {
+    "plain_names": "off"
+   }
+  },
+  {
+   "name": "plain_names on",
+   "checks": {
+    "plain_names": "on"
+   },
+   "expect": {
+    "plain_names": "on"
+   }
+  },
+  {
+   "name": "plain_names maybe",
+   "checks": {
+    "plain_names": "maybe"
+   },
+   "refused": "checks.plain_names"
+  },
+  {
+   "name": "plain_names upper case",
+   "checks": {
+    "plain_names": "ON"
+   },
+   "refused": "checks.plain_names"
+  },
+  {
+   "name": "plain_names empty",
+   "checks": {
+    "plain_names": ""
+   },
+   "refused": "checks.plain_names"
+  },
+  {
+   "name": "plain_names boolean",
+   "checks": {
+    "plain_names": true
+   },
+   "refused": "checks.plain_names"
+  },
+  {
+   "name": "plain_names number",
+   "checks": {
+    "plain_names": 1
+   },
+   "refused": "checks.plain_names"
+  },
+  {
+   "name": "limit zero",
+   "checks": {
+    "bare_code_limit": 0
+   },
+   "expect": {
+    "bare_code_limit": 0
+   }
+  },
+  {
+   "name": "limit twelve",
+   "checks": {
+    "bare_code_limit": 12
+   },
+   "expect": {
+    "bare_code_limit": 12
+   }
+  },
+  {
+   "name": "limit at the top",
+   "checks": {
+    "bare_code_limit": 1000
+   },
+   "expect": {
+    "bare_code_limit": 1000
+   }
+  },
+  {
+   "name": "limit above the top",
+   "checks": {
+    "bare_code_limit": 1001
+   },
+   "refused": "checks.bare_code_limit"
+  },
+  {
+   "name": "limit below zero",
+   "checks": {
+    "bare_code_limit": -1
+   },
+   "refused": "checks.bare_code_limit"
+  },
+  {
+   "name": "limit a string",
+   "checks": {
+    "bare_code_limit": "3"
+   },
+   "refused": "checks.bare_code_limit"
+  },
+  {
+   "name": "limit a boolean",
+   "checks": {
+    "bare_code_limit": true
+   },
+   "refused": "checks.bare_code_limit"
+  },
+  {
+   "name": "limit a float",
+   "checks": {
+    "bare_code_limit": 1.5
+   },
+   "refused": "checks.bare_code_limit"
+  },
+  {
+   "name": "not_codes empty",
+   "checks": {
+    "not_codes": ""
+   },
+   "expect": {
+    "not_codes": ""
+   }
+  },
+  {
+   "name": "not_codes word tokens",
+   "checks": {
+    "not_codes": "MP3 H264 SHA256"
+   },
+   "expect": {
+    "not_codes": "MP3 H264 SHA256"
+   }
+  },
+  {
+   "name": "not_codes with dot and hyphen",
+   "checks": {
+    "not_codes": "v1.2 UTF-8"
+   },
+   "expect": {
+    "not_codes": "v1.2 UTF-8"
+   }
+  },
+  {
+   "name": "not_codes a list",
+   "checks": {
+    "not_codes": [
+     "MP3"
+    ]
+   },
+   "refused": "checks.not_codes"
+  },
+  {
+   "name": "not_codes a number",
+   "checks": {
+    "not_codes": 3
+   },
+   "refused": "checks.not_codes"
+  },
+  {
+   "name": "not_codes a token with a bracket",
+   "checks": {
+    "not_codes": "MP3 (x)"
+   },
+   "refused": "checks.not_codes"
+  },
+  {
+   "name": "not_codes a plan id",
+   "checks": {
+    "not_codes": "MP3 PLAN-SF-020"
+   },
+   "refused": "checks.not_codes"
+  },
+  {
+   "name": "not_codes a plan id in lower case",
+   "checks": {
+    "not_codes": "plan-sf-020"
+   },
+   "refused": "checks.not_codes"
+  },
+  {
+   "name": "not_codes a requirement id",
+   "checks": {
+    "not_codes": "MP3 REQ-PN-01"
+   },
+   "refused": "checks.not_codes"
+  },
+  {
+   "name": "not_codes a ledger row",
+   "checks": {
+    "not_codes": "MP3 A-B-001"
+   },
+   "refused": "checks.not_codes"
+  }
+ ]
+}
