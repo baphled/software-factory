@@ -12,7 +12,7 @@ page and each template in the tree are the project's own to edit.
 |---|---|---|
 | `docs/adr`, in the repository | `adr.dir` | `NNNN-title.md`, `template.md`, `README.md` (the decision log) |
 | `Knowledge/Plans` | `evidence.plans` | one file per plan revision; the plan and the two review templates |
-| `Knowledge/Research` | `evidence.research` | research notes; the research template |
+| `Knowledge/Research` | `evidence.research` | research notes; `research-template.md` (front matter, findings with evidence, questions, ran and inferred) |
 | `Knowledge/Notes` | `evidence.notes` | curated notes; the note template |
 | `Reports` | `evidence.reports` | audits and swarm reviews a person reads |
 | `Metadata/attempts` | `evidence.attempts` | one folder per delivery; a plan's two reviews (below) |
@@ -23,7 +23,7 @@ page and each template in the tree are the project's own to edit.
 |---|---|---|
 | `docs/adr` | pull requests | the ADR gate (`checks/adr.py`), before a push, and in CI where a job runs it |
 | `Knowledge/Plans` | the planner | the plan validator (`evidence.plan_validator`); the signer |
-| `Knowledge/Research` | a researcher | the plan review that cites it |
+| `Knowledge/Research` | a researcher | the research gate (`checks/research.py`: front matter, evidence that resolves at the note's base, every question answered; a plan or ADR that cites a note pins its sha256) |
 | `Knowledge/Notes` | by hand | nothing yet |
 | `Reports` | anyone | nothing |
 | `Metadata/attempts` | the pipeline, the reviewer, the advocate | the signer, the merge gate |
