@@ -16,6 +16,10 @@
 # project, `policy_unacknowledged: pinned <a> tip <b>`) is exit 3 at once with its reason printed, never exit 4,
 # which stays "not merged in time". That unit is never started here (its own Restart= does that). Any other
 # unit is the old status service: one restart attempt, as before. A unit the profile does not name is never started.
+# A required job left pending after every other job of its run finished (2026-12-16, PR 163: 39.6 minutes) is not
+# waited on: once WAIT_MERGE_STUCK_MINUTES (10, the workflows' timeout-minutes) have passed since the last other job
+# finished, its run is cancelled and re-run (`gh run rerun --failed`), once per head. The second stall is timed from
+# that re-run and stops the wait (exit 4) naming the job. A pending check never merges.
 # The worktree's profile (profile.sh, profile.py) names the repository, the checks that gate the merge
 # (checks.required), the admission status's context and its mirroring check, the log patterns that tell a real
 # failure from an infrastructure one (checks.real_failure, checks.infrastructure: Perl-compatible regular
@@ -93,6 +97,25 @@ admission_failures=0; seen_success=0
 admission_state() {
   gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].state // \"unknown\"" 2>/dev/null || echo unknown
 }
+STUCK=${WAIT_MERGE_STUCK_MINUTES:-10}; [[ $STUCK =~ ^[0-9]+$ ]] || STUCK=10
+stuck_reruns=0; stuck_since=0
+# The names (comma-joined) of the required jobs stuck in one run of HEAD, and that run's id in stuck_run; status 1 when
+# none. Stuck: no job of the run is running, every one still open (never started) is a required one, at least one job finished, and STUCK minutes have
+# passed since the last finish or since the re-run. Each job is read as `name, status, epoch of completion`.
+find_stuck() {
+  local r rows hit now; now=$(date +%s)
+  for r in $(gh run list --commit "$H" --json databaseId --jq '.[]|.databaseId' 2>/dev/null); do
+    rows=$(gh run view "$r" --json jobs --jq '.jobs[]|[.name,.status,(if .status=="completed" then (.completedAt|fromdate) else 0 end)]|@tsv' 2>/dev/null) || continue
+    hit=$(printf '%s\n' "$rows" | awk -F'\t' -v now="$now" -v mins="$STUCK" -v since="$stuck_since" '
+      BEGIN { n = split(ENVIRON["FACTORY_REQUIRED_LIST"], r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") need[r[i]] = 1; last = since }
+      $2 == "completed" { done++; if ($3 > last) last = $3; next }
+      $2 == "in_progress" { running = 1; next }
+      NF { if (!($1 in need)) bad = 1; names = names (names == "" ? "" : ",") $1 }
+      END { if (names != "" && !bad && !running && done > 0 && now - last >= mins * 60) print names }')
+    [[ -n $hit ]] && { stuck_run=$r; stuck_names=$hit; return 0; }
+  done
+  return 1
+}
 # The profile's merge command, then whether the PR is merged.
 try_merge() {
   factory_command merge --worktree . --var "PR=$pr" --var "HEAD_SHA=$H" || true  # whether it merged is read below
@@ -147,6 +170,20 @@ for i in $(seq "$ITERS"); do
     rerun=1; echo "CI infrastructure failure ($F: $infra): one rerun" >&2
     for r in $runs; do gh run rerun "$r" --failed >/dev/null 2>&1 || true; done
     sleep 20; continue
+  fi
+  # A required job stuck pending: one re-run per head, then stop naming it (a pending check never merges).
+  if [[ -z $F && $P != 0 ]] && find_stuck; then
+    if [[ $stuck_reruns -ge 1 ]]; then
+      echo "STUCK CHECK ($stuck_names): still pending $STUCK minutes after its re-run; not re-running again" >&2; exit 4
+    fi
+    stuck_reruns=1; echo "STUCK CHECK ($stuck_names): pending since the other jobs finished; cancelling and re-running run $stuck_run once" >&2
+    gh run cancel "$stuck_run" >/dev/null 2>&1 || true
+    rerun_done=0  # a run takes a moment to end, so the re-run is tried a few times
+    for k in 1 2 3 4 5 6; do gh run rerun "$stuck_run" --failed >/dev/null 2>&1 && { rerun_done=1; break; }; sleep 5; done
+    if [[ $rerun_done != 1 ]]; then  # the run is cancelled now and nothing re-ran it: waiting on would only run out the clock
+      echo "STUCK CHECK ($stuck_names): the re-run of run $stuck_run was refused; it counts as the one re-run" >&2; exit 4
+    fi
+    stuck_since=$(date +%s); continue
   fi
   # The integration branch requires resolved conversations, so an open one blocks the merge forever: name it and stop
   # (exit 6).
