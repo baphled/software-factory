@@ -29,7 +29,7 @@ import profile  # noqa: E402  (the factory's loader, beside this file's real pat
 
 # Template file -> the evidence key of the folder it lands in ('' is the tree's top). A folder whose key is empty is
 # not made, and gets no template.
-TEMPLATES = {'README.md': ''}
+TEMPLATES = {'README.md': '', 'research-template.md': 'research'}
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'templates', 'evidence')
 FOLDERS = ('attempts', 'plans', 'research', 'notes', 'reports')
 

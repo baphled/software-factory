@@ -51,6 +51,13 @@ reads what it is without a lookup. A bare code (`E1`, `REQ-X-01`, `PLAN-SF-008`)
   `--current`. It exits 0, 1 with one `line N: ...` per fault, or 2 when it cannot run. `new_packet.py` runs the
   plan and slug checks when `checks.label_kinds` is set. A project turns the gate on with that key.
 
+### Research packets
+
+A packet of Kind `research` is answered by a note in the evidence store's research folder (`evidence.research`), made
+from `research-template.md` and judged by `pipeline/checks/research.py` (front matter, evidence that resolves at its
+`base`, every question answered). A plan cites a note by path and `sha256:<digest>`. The plan validator
+does not call the cite check yet: a reviewer runs `pipeline/checks/research.py --cites PLAN`.
+
 ### This repository
 
 This tool approves its own plan's work items the same way. A job's `decide.md` names one packet;
