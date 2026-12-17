@@ -27,6 +27,17 @@ INSTALL = '#!/bin/bash\necho "install.sh at $(git describe --tags --always)" >> 
 FACTORY = '#!/bin/bash\necho "factory.sh $* at $(git describe --tags --always)" >> "$LS_LOG"\n%s'
 
 
+FAKE_PUBLISHER = """import os, subprocess, sys
+now = subprocess.run(["git", "describe", "--tags", "--always"], capture_output=True, text=True).stdout.strip()
+with open(os.environ["LS_LOG"], "a") as log:
+    log.write("publisher_install " + " ".join(sys.argv[1:]) + " at " + now + " isolated=" + str(sys.flags.isolated) + "\\n")
+if "--go" in sys.argv:
+    sys.exit(int(os.environ.get("LS_GO_EXIT", "0")))
+print("changed since the current pin (@N@):")
+sys.exit(int(os.environ.get("LS_DRY_EXIT", "0")))
+"""
+
+
 def git_env():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "FACTORY_"))}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", GIT_AUTHOR_NAME="t",
@@ -37,6 +48,7 @@ def git_env():
 class Fixture(unittest.TestCase):
     install_tail = ""
     factory_tail = ""
+    publisher_changes = None  # a number puts a fake pipeline/publisher_install.py in the tree; None leaves it out
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="live-sync-"))
@@ -57,6 +69,8 @@ class Fixture(unittest.TestCase):
         self.write(self.seed, "pipeline/factory.sh", FACTORY % self.factory_tail)
         self.write(self.seed, "app.txt", "one\n")
         self.write(self.seed, "other.txt", "one\n")
+        if self.publisher_changes is not None:
+            self.write(self.seed, "pipeline/publisher_install.py", FAKE_PUBLISHER.replace("@N@", str(self.publisher_changes)))
         self.release("v1.0.0")
         self.git(self.tmp, "clone", "-q", self.origin, self.live)
         self.git(self.live, "checkout", "-q", "--detach", "v1.0.0")
@@ -166,6 +180,70 @@ class MoveTest(Fixture):
         self.git(self.live, "checkout", "--", "app.txt")
         self.assertEqual(self.sync()[0], 0)
         self.assertEqual(self.notices(), [])
+
+
+class PublisherTest(Fixture):
+    publisher_changes = 2
+
+    def env(self, name):
+        os.environ[name] = "1"
+        self.addCleanup(os.environ.pop, name, None)
+
+    def test_a_listed_change_runs_the_dry_run_then_go_after_both_installs_from_the_live_checkout(self):
+        code, out = self.sync()
+        commit = self.git(self.live, "rev-parse", "HEAD")
+        self.assertEqual((code, self.head(), self.notices()), (0, "v1.1.0", []), out)
+        args = "--release v1.1.0 --commit " + commit
+        self.assertEqual(self.logged(), [
+            "install.sh at v1.1.0", "factory.sh software install --force at v1.1.0",
+            "publisher_install %s at v1.1.0 isolated=1" % args,
+            "publisher_install %s --go at v1.1.0 isolated=1" % args])
+
+    def test_local_edits_stop_the_publisher_step_with_a_notice_and_touch_nothing(self):
+        self.write(self.live, "other.txt", "mine\n")  # git can carry it, so the checkout still moves
+        code, out = self.sync()
+        self.assertEqual((code, self.head()), (2, "v1.1.0"), out)
+        notice = self.only_notice()
+        for word in ("local edits", "pull request", "other.txt", "not installed"):
+            self.assertIn(word, notice)
+        self.assertEqual([entry.split(" ")[0] for entry in self.logged()], ["install.sh", "factory.sh"])
+        with open(os.path.join(self.live, "other.txt"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+        self.assertEqual(self.git(self.live, "stash", "list"), "")
+
+    def test_an_untracked_file_is_a_local_edit(self):
+        self.write(self.live, "new.txt", "mine\n")
+        code, out = self.sync()
+        self.assertEqual(code, 2, out)
+        self.assertIn("local edits", self.only_notice())
+        self.assertEqual(len(self.logged()), 2)
+
+    def test_a_failing_dry_run_writes_the_notice_and_never_goes(self):
+        self.env("LS_DRY_EXIT")
+        os.environ["LS_DRY_EXIT"] = "1"
+        code, out = self.sync()
+        self.assertEqual((code, self.head()), (2, "v1.1.0"), out)
+        for word in ("moved", "publisher_install.py", "exit 1", "--go"):
+            self.assertIn(word, self.only_notice())
+        self.assertEqual(len([e for e in self.logged() if "--go" in e and "publisher" in e]), 0)
+
+    def test_a_failing_go_writes_the_notice_and_keeps_the_lock_free(self):
+        os.environ["LS_GO_EXIT"] = "4"
+        self.addCleanup(os.environ.pop, "LS_GO_EXIT", None)
+        code, out = self.sync()  # sync() fails when the lock is left held
+        self.assertEqual(code, 2, out)
+        self.assertIn("exit 4", self.only_notice())
+
+
+class NothingChangedTest(Fixture):
+    publisher_changes = 0
+
+    def test_a_dry_run_that_lists_nothing_installs_nothing(self):
+        code, out = self.sync()
+        self.assertEqual((code, self.notices()), (0, []), out)
+        self.assertEqual([entry.split(" ")[0] for entry in self.logged()],
+                         ["install.sh", "factory.sh", "publisher_install"])
+        self.assertNotIn("--go", self.logged()[-1])
 
 
 class RefusalTest(Fixture):
