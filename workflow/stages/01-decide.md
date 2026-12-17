@@ -13,12 +13,24 @@ Do NOT load: the tool's scripts (not yet), other jobs.
    `jobs/$(date +%F)-<name>/decide.md`
 2. Fill `decide.md`: the change, the reason, what it touches, how it will be checked,
    and `Fixes:` (the stage page or gate it fixes, or `none`).
-3. Decide everything else yourself and record the assumption. Only where nothing but the owner can decide, write
-   `Owner decision: <the question>`, ask, and stop. When the answer comes,
-   add `Owner's answer: <their words, verbatim, with the date>`.
+3. Decide everything else yourself and record the assumption. Where a question is open, write
+   `Owner decision: <the question>` and one line under it: `Default: <what you do>` (then proceed and add
+   `Assumed: <default>, <YYYY-MM-DD>, session <id>`), or, only for a kind below, `Owner-only: <kind>` (then ask and
+   stop). When the answer comes, add `Owner's answer: <their words, verbatim, with the date>`; it wins, and is
+   never a rewrite of the default.
+
+Owner-only kinds: secret, login, physical, outward, scope, owner-reserved
+
+Owner-reserved acts: App creation; branch protection; the project list; a size exception; a policy pin;
+generating or rotating a key; setting release.auto; setting release.live_checkout;
+the content of RELEASE-SETS.json; a hand edit of the live checkout
+
+Two stops are no decision: a check still red after two honest attempts, and a rate limit (report the reset time).
 
 ## Outputs
 - `jobs/<date>-<name>/decide.md`
 
 ## Check
-`decide.md` has no `Owner decision:` line without an `Owner's answer:` line. The next stage reads whatever is here.
+`pipeline/checks/owner_decision.py JOB/decide.md --proceeding` exits 0 (JOB is the job folder in the workspace; every
+decision has a `Default:` or `Owner-only:` line, and an `Assumed:` line or an answer before you proceed).
+The next stage reads whatever is here.

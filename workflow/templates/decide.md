@@ -12,5 +12,7 @@ Fixes: none (the stage page or gate this change fixes, written at stage 01 by th
 file; `none` when it fixes no failure)
 
 Owner decision: none
+Default: (when a decision is open, the line under it: what the agent does; or `Owner-only: <kind>` instead)
+Assumed: (<the default>, <YYYY-MM-DD>, session <id>, written when proceeding)
 
 Owner's answer:

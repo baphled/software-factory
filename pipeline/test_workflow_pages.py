@@ -2,6 +2,7 @@
 carry the ICM headings the stage pages need, reach every stage from CONTEXT.md, and name no repository path that is
 missing. Paths in the workspace folder (`jobs/`, `_meta/`, its scripts) are the pages' stated exceptions."""
 
+import importlib.util
 import os
 import re
 import unittest
@@ -116,6 +117,21 @@ class WorkflowPagesTest(unittest.TestCase):
         with open(os.path.join(ROOT, 'Makefile'), encoding='utf-8') as handle:
             self.assertIn('--all', handle.read())
 
+    def test_the_decide_page_lists_the_owner_only_kinds_and_reserved_acts_the_check_holds(self):
+        spec = importlib.util.spec_from_file_location(
+            'owner_decision', os.path.join(HERE, 'checks', 'owner_decision.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        text = read(os.path.join('stages', '01-decide.md')).replace('\n', ' ')
+        kinds = re.findall(r'Owner-only kinds: (.*?)  ', text)
+        acts = re.findall(r'Owner-reserved acts: (.*?)  ', text)
+        self.assertEqual((len(kinds), len(acts)), (1, 1))
+        self.assertEqual(tuple(k.strip() for k in kinds[0].split(',')), module.KINDS)
+        self.assertEqual(tuple(a.strip() for a in acts[0].split(';')), module.RESERVED)
+
+    def test_the_decide_pages_stop_only_for_owner_only_decisions(self):
+        self.assertIn('Owner-only:', read(os.path.join('templates', 'decide.md')) + read('CONTEXT.md'))
+        self.assertNotIn('ask, and stop', read(os.path.join('stages', '01-decide.md')))
 
 if __name__ == '__main__':
     unittest.main()
