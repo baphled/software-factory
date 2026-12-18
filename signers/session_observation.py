@@ -318,6 +318,52 @@ def observe(role, session_id, required_terms):
     }
 
 
+def last_assistant_text(session_id):
+    """The text of a Pi session's last assistant message: its text blocks joined by a newline.
+
+    A session no model answered, or whose last assistant message holds no text, raises ValueError: a verdict
+    cannot be read from it.
+    """
+    if _store_for(session_id) != "pi":
+        raise ValueError("harness session {0} is not a persisted Pi session".format(session_id))
+    last = None
+    for entry in _pi_entries(session_id):
+        message = entry.get("message") if isinstance(entry, dict) else None
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            last = message
+    if last is None:
+        raise ValueError("harness session {0} has no assistant message".format(session_id))
+    content = last.get("content")
+    if isinstance(content, str):
+        return content
+    parts = [block.get("text") for block in content or []
+             if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)]
+    if not parts:
+        raise ValueError("the last assistant message of {0} holds no text".format(session_id))
+    return "\n".join(parts)
+
+
+def observe_signer(session_id, agents, terms, others):
+    """Refuse unless `session_id` is a signer session: a persisted Pi session that a model ran, launched as one of
+    `agents`, whose transcript holds every term, and which is none of `others`. Returns nothing: a record stores
+    none of it. Raises ValueError naming the reason."""
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ValueError("signer: session id required")
+    try:
+        is_pi = _store_for(session_id) == "pi"
+    except ValueError:
+        is_pi = False
+    if not is_pi:
+        raise ValueError("signer session {0!r} is not a persisted Pi session".format(session_id))
+    if session_id in others:
+        raise ValueError("signer session {0} is also the author's or the reviewer's session".format(session_id))
+    observe("signer", session_id, terms)
+    agent = _session_agent(session_id)
+    if agent not in agents:
+        raise ValueError("signer session {0} was launched as {1!r}, not as {2}".format(
+            session_id, agent, " or ".join(sorted(agents))))
+
+
 def current_session(directory):
     """Return the most recently created session id in the flowstate harness store.
 

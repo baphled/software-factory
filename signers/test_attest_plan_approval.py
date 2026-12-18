@@ -251,6 +251,8 @@ IDS = ["PLAN-EXAMPLE-001", PACKET_ID]
 REVIEWER = "01a2b3c4-8d8e-7061-9621-50a9cec592e1"
 AUTHOR = "01a3c4d5-9e9f-7061-9621-50a9cec592e2"
 UNKNOWN = "01a2b3c4-8d8e-7061-9621-000000000000"
+SIGNER = "01a4d5e6-aeaf-7061-9621-50a9cec592e3"
+ACCEPTED = "reviewed\nVERDICT: ACCEPT\nFINDINGS: none"  # the last message of a plan-review turn that accepts
 RECEIPT_KEYS = {"record_type", "packet_id", "packet_ref", "packet_sha256", "plan_ref", "plan_sha256",
                 "reviewer", "author_session", "protected_paths_approved", "verdict", "findings",
                 "approved_at", "delivered_commit", "attestation"}
@@ -371,8 +373,10 @@ def mint(path, seed):
     return public.hex()
 
 
-def write_session(sessions, sid, name, texts, models=("anthropic/claude-sonnet-5-5",), slug="--tmp-work--"):
-    """One Pi session file: header, optional session name, user turns, one assistant turn per model."""
+def write_session(sessions, sid, name, texts, models=("anthropic/claude-sonnet-5-5",), slug="--tmp-work--",
+                  final="reviewed"):
+    """One Pi session file: header, optional session name, user turns, one assistant turn per model (the last
+    says `final`)."""
     directory = os.path.join(sessions, slug)
     os.makedirs(directory, exist_ok=True)
     entries = [{"type": "session", "version": 3, "id": sid,
@@ -386,7 +390,7 @@ def write_session(sessions, sid, name, texts, models=("anthropic/claude-sonnet-5
         provider, label = model.split("/", 1)
         entries.append({"type": "message", "message": {
             "role": "assistant", "provider": provider, "model": label,
-            "content": [{"type": "text", "text": "reviewed"}]}})
+            "content": [{"type": "text", "text": final}]}})
     path = os.path.join(directory, "2026-11-27T10-00-00-000Z_{0}.jsonl".format(sid))
     with open(path, "w", encoding="utf-8") as handle:
         for entry in entries:
@@ -478,9 +482,16 @@ class SignerFixture:
         self.plan_sha = (sha256(read_bytes(plan_path)) if os.path.isfile(plan_path)
                          else record["plan_sha256"])
         write_session(self.sessions, REVIEWER, "plan-reviewer",
-                      ["plan %s and packet %s" % (self.plan_sha, self.packet_sha)])
+                      ["plan %s and packet %s" % (self.plan_sha, self.packet_sha)], final=ACCEPTED)
         write_session(self.sessions, AUTHOR, "Senior-Engineer", ["wrote the packet"])
+        self.write_signer(["sign packet %s" % self.packet_sha])
         return path
+
+    def write_signer(self, texts, name="factory-signer", sid=SIGNER):
+        """The signer turn's session, the running one (`PI_SESSION_ID`): by default a factory-signer that holds
+        the packet's digest."""
+        write_session(self.sessions, sid, name, texts)
+        os.environ["PI_SESSION_ID"] = sid
 
     def sign(self, **overrides):
         options = {"packet": os.path.join(self.attempt, RECORDS["packet_file"]),
@@ -536,6 +547,73 @@ class ProfileIdentityTest(unittest.TestCase):
             IMPORT_VALUES["repository"]["release_branch"]))
         self.assertEqual(common.STATUS_CONTEXT, IMPORT_VALUES["checks"]["admission_context"])
         self.assertEqual(common.REF.pattern, EVIDENCE["ref_pattern"])
+
+
+class PlanApprovalSignerTest(SignerFixture, unittest.TestCase):
+    """AS8: nothing is signed unless a third session, a signer, runs the command, and the reviewer's last message
+    ends in the verdict and a findings line. Each refusal names its reason and writes nothing."""
+
+    def reviewer_says(self, final, prompt="plan %s packet %s"):
+        write_session(self.sessions, REVIEWER, "plan-reviewer",
+                      [(prompt % (self.plan_sha, self.packet_sha)) + " ACCEPT"], final=final)
+
+    def test_a_signer_session_signs(self):
+        self.assertEqual(self.sign(), 0)
+        self.assertTrue(os.path.isfile(self.out))
+
+    def test_no_session_id_is_refused(self):
+        os.environ.pop("PI_SESSION_ID")
+        self.refused("signer session", "PI_SESSION_ID")
+        os.environ["PI_SESSION_ID"] = ""
+        self.refused("signer session", "PI_SESSION_ID")
+
+    def test_the_signer_equal_to_the_reviewer_or_the_author_is_refused(self):
+        for sid, name in ((REVIEWER, "plan-reviewer"), (AUTHOR, "factory-signer")):
+            with self.subTest(sid=sid):
+                self.write_signer(["sign packet %s" % self.packet_sha], name=name, sid=sid)
+                if sid == REVIEWER:
+                    write_session(self.sessions, REVIEWER, "plan-reviewer",
+                                  ["plan %s packet %s" % (self.plan_sha, self.packet_sha)], final=ACCEPTED)
+                self.refused("signer session " + sid, "also")
+
+    def test_a_signer_launched_as_another_agent_is_refused(self):
+        for name in ("plan-reviewer", "Senior-Engineer", None):
+            with self.subTest(name=name):
+                self.write_signer(["sign packet %s" % self.packet_sha], name=name)
+                self.refused("signer session " + SIGNER, "was launched as")
+
+    def test_a_signer_transcript_without_the_packet_digest_is_refused(self):
+        self.write_signer(["sign something else"])
+        self.refused("signer session " + SIGNER, self.packet_sha)
+
+    def test_a_signer_that_is_not_a_pi_session_is_refused(self):
+        for sid in ("553c98c6-0a19-4a71-b12d-16456dfc7067", "garbage", UNKNOWN):
+            with self.subTest(sid=sid):
+                os.environ["PI_SESSION_ID"] = sid
+                self.refused("signer session")
+
+    def test_a_reviewer_verdict_other_than_accept_is_refused(self):
+        for final in ("reviewed\nVERDICT: REVISE\nFINDINGS: F1",
+                      "reviewed\nVERDICT: ACCEPT",
+                      "VERDICT: ACCEPT\nFINDINGS: none\nthanks",
+                      "VERDICT: ACCEPT because fine\nFINDINGS: none",
+                      "no verdict at all"):
+            with self.subTest(final=final):
+                self.reviewer_says(final)
+                self.refused("reviewer session " + REVIEWER, "VERDICT: ACCEPT")
+
+    def test_accept_only_in_the_prompt_is_no_accept(self):
+        self.reviewer_says("reviewed", prompt="plan %s packet %s VERDICT: ACCEPT\nFINDINGS: none ")
+        self.refused("VERDICT: ACCEPT")
+
+    def test_trailing_blank_lines_after_the_findings_line_are_allowed(self):
+        self.reviewer_says("reviewed\nVERDICT: ACCEPT\nFINDINGS: none\n\n")
+        self.assertEqual(self.sign(), 0)
+
+    def test_a_refusal_comes_before_the_key_is_read(self):
+        os.remove(self.approval_key)
+        os.environ.pop("PI_SESSION_ID")
+        self.refused("PI_SESSION_ID")
 
 
 class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
@@ -604,7 +682,7 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
 
     def test_reviewer_launched_as_qa_engineer_is_accepted(self):
         write_session(self.sessions, REVIEWER, "QA-Engineer",
-                      ["plan %s packet %s" % (self.plan_sha, self.packet_sha)])
+                      ["plan %s packet %s" % (self.plan_sha, self.packet_sha)], final=ACCEPTED)
         self.assertEqual(self.sign(), 0)
 
     def test_reviewer_whose_agent_name_cannot_be_read_is_refused(self):
