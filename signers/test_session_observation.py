@@ -249,5 +249,66 @@ class PiStoreTest(unittest.TestCase):
             so.observe("verifier", "01a1f989-8dd8-7061-9621-000000000000", ["x"])
 
 
+class SignerObservationTest(unittest.TestCase):
+    """`observe_signer(session_id, agents, terms, others)` and `last_assistant_text(session_id)` over a Pi store."""
+    SIGNER = "01a4d5e6-aeaf-7061-9621-50a9cec592e3"
+    OTHER = "01a2b3c4-8d8e-7061-9621-50a9cec592e1"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = store("pi", self.tmp.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def session(self, sid, name, texts, replies=("done",)):
+        folder = os.path.join(self.tmp.name, "--w--")
+        os.makedirs(folder, exist_ok=True)
+        entries = [{"type": "session", "id": sid, "timestamp": "2026-12-18T10:00:00.000Z"}]
+        if name:
+            entries.append({"type": "session_info", "name": name})
+        entries += [{"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": t}]}}
+                    for t in texts]
+        for reply in replies:
+            entries.append({"type": "message", "message": {"role": "assistant", "provider": "p", "model": "m",
+                                                           "content": [{"type": "text", "text": reply}]}})
+        with open(os.path.join(folder, "2026-12-18T10-00-00-000Z_%s.jsonl" % sid), "w", encoding="utf-8") as handle:
+            handle.write("".join(json.dumps(entry) + "\n" for entry in entries))
+
+    def test_a_signer_session_with_the_terms_passes_and_returns_nothing(self):
+        self.session(self.SIGNER, "factory-signer", ["sign abc123"])
+        self.assertIsNone(so.observe_signer(self.SIGNER, ["factory-signer"], ["abc123"], [self.OTHER]))
+
+    def test_an_agent_not_named_is_refused(self):
+        for name in ("plan-reviewer", None):
+            self.session(self.SIGNER, name, ["sign abc123"])
+            with self.assertRaisesRegex(ValueError, "launched as"):
+                so.observe_signer(self.SIGNER, ["factory-signer"], ["abc123"], [])
+
+    def test_an_id_among_the_others_is_refused(self):
+        self.session(self.SIGNER, "factory-signer", ["sign abc123"])
+        with self.assertRaisesRegex(ValueError, "also"):
+            so.observe_signer(self.SIGNER, ["factory-signer"], ["abc123"], [self.OTHER, self.SIGNER])
+
+    def test_a_missing_term_is_refused(self):
+        self.session(self.SIGNER, "factory-signer", ["sign abc123"])
+        with self.assertRaisesRegex(ValueError, "def456"):
+            so.observe_signer(self.SIGNER, ["factory-signer"], ["abc123", "def456"], [])
+
+    def test_no_id_a_non_pi_id_or_an_unknown_session_is_refused(self):
+        for sid in (None, "", "garbage", "553c98c6-0a19-4a71-b12d-16456dfc7067", self.SIGNER):
+            with self.assertRaises(ValueError):
+                so.observe_signer(sid, ["factory-signer"], [], [])
+
+    def test_the_last_assistant_text_is_the_last_assistant_message(self):
+        self.session(self.OTHER, "plan-reviewer", ["VERDICT: ACCEPT"], replies=("first", "second\nVERDICT: REVISE"))
+        self.assertEqual(so.last_assistant_text(self.OTHER), "second\nVERDICT: REVISE")
+
+    def test_a_session_no_model_answered_has_no_last_text(self):
+        self.session(self.OTHER, "plan-reviewer", ["x"], replies=())
+        with self.assertRaises(ValueError):
+            so.last_assistant_text(self.OTHER)
+
+
 if __name__ == "__main__":
     unittest.main()

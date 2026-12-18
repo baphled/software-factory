@@ -74,6 +74,7 @@ COMMAND_TIMEOUT = 60
 DEFAULT_SOURCE_WORKTREE = common.PINNED_SRC
 SOURCE_VARIABLE = "FACTORY_SOURCE_WORKTREE"
 REVIEWER_AGENTS = frozenset(PROFILE["review"]["plan_reviewers"])
+SIGNER_AGENTS = frozenset(PROFILE["review"]["signers"])
 MAX_READ = 1024 * 1024
 EVIDENCE_BOUND = 200
 RECORD_TYPE, ACTIVATION_TYPE = RECORDS["plan_approval_type"], RECORDS["activation_type"]
@@ -443,6 +444,36 @@ def observe_author(session_id):
         raise SystemExit("author session {0} cannot be corroborated: {1}".format(session_id, error))
 
 
+def observe_verdict(session_id):
+    """Refuse unless the reviewer's last assistant message ends with `VERDICT: ACCEPT` and then a `FINDINGS:` line.
+
+    The verdict is read from what the reviewer said last, never from the prompt or the caller's `--verdict`;
+    blank lines after the findings line are ignored.
+    """
+    try:
+        lines = [line.rstrip() for line in session_observation.last_assistant_text(session_id).splitlines()
+                 if line.strip()]
+    except ValueError as error:
+        raise SystemExit("reviewer session {0} holds no verdict: {1}".format(session_id, error))
+    if len(lines) < 2 or lines[-2] != "VERDICT: ACCEPT" or not lines[-1].startswith("FINDINGS:"):
+        raise SystemExit("reviewer session {0} does not end with 'VERDICT: ACCEPT' and a 'FINDINGS:' line".format(
+            session_id))
+
+
+def observe_signer(packet_sha, others):
+    """Refuse unless the running session (`PI_SESSION_ID`) is a signer turn: a session launched as a profile
+    `review.signers` agent, holding the packet's digest, that is neither of `others` (the author and the reviewer).
+    Nothing it observes is written into the receipt."""
+    session_id = os.environ.get("PI_SESSION_ID", "")
+    if not session_id.strip():
+        raise SystemExit("signer session unknown: PI_SESSION_ID is unset; run the signer in a pi-review.sh --turn "
+                         "--role sign turn of {0}".format(" or ".join(sorted(SIGNER_AGENTS))))
+    try:
+        session_observation.observe_signer(session_id, SIGNER_AGENTS, [packet_sha], others)
+    except ValueError as error:
+        raise SystemExit("signer session {0} cannot sign: {1}".format(session_id, error))
+
+
 def packet_reference(packet_path):
     """The reference of a packet record that sits directly in an attempt directory: the profile's prefix, its
     attempts folder, the attempt's name and the file's."""
@@ -588,7 +619,6 @@ def cmd_plan_approval(args):
     root = resolve_source_root(args.source_worktree, check_modules=model == "embedded")
     if model == "command":
         announce_commands(root)
-    key = approval_key()
     validator_path = check_validator_pin(VALIDATOR, PLAN_INDEX)
     packet_path = os.path.abspath(args.packet)
     out = os.path.join(os.path.dirname(packet_path), RECEIPT_NAME)
@@ -607,7 +637,10 @@ def cmd_plan_approval(args):
     if packet["author_session"] == args.reviewer_session:
         raise SystemExit("reviewer session {0} is also the packet's author session".format(args.reviewer_session))
     reviewer = observe_reviewer(args.reviewer_session, [plan_sha, packet_sha])
+    observe_verdict(args.reviewer_session)
     observe_author(packet["author_session"])
+    observe_signer(packet_sha, [packet["author_session"], args.reviewer_session])
+    key = approval_key()  # read last: every refusal above comes before the key is touched
     verdict, findings, delivered_commit = _inputs(args.verdict, args.findings, args.delivered_commit)
     receipt = build_receipt(packet, packet_ref, packet_sha, reviewer, verdict, findings, delivered_commit)
     signed = attest.ed25519_sign(receipt, key)

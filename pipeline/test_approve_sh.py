@@ -46,7 +46,8 @@ class ApproveTest(HarnessTest):
         findings = os.path.join(self.h.attempt, "findings.json")
         # exported by the caller too: whatever the environment held, the signer must not see it
         run = self.h.run("approve.sh", self.h.wt, test_support.SLUG, findings, FACTORY_SOURCE_WORKTREE="/decoy")
-        self.assertEqual((run.code, run.stdout, run.stderr), (0, "signed\n", ""), run.pin())
+        self.assertEqual((run.code, run.stdout), (0, "signed\n"), run.pin())
+        self.assertEqual(run.stderr, "approve: signed in signer session implementer-session-0001\n", run.pin())
         argv = self.signer_argv()
         packet = os.path.join(self.h.attempt, "packet.json")
         self.assertEqual([argv[0], argv[argv.index("--packet") + 1], argv[argv.index("--reviewer-session") + 1],
@@ -103,6 +104,19 @@ class ApproveTest(HarnessTest):
                 run = self.h.run("approve.sh", self.h.wt, test_support.SLUG, os.path.join(self.h.attempt, "findings.json"))
                 self.assertEqual((run.code, run.stdout), (1, ""), run.pin())
                 self.assertIn("--slug " + test_support.SLUG + " --role plan-review", run.stderr)
+
+    def test_no_signer_session_refuses_before_the_signer(self):
+        """AS8: approve.sh runs in a signer turn, whose session id is PI_SESSION_ID; without it nothing is signed and
+        the fix is named (pi-review.sh --turn --role sign factory-signer)."""
+        self.install_stub_signer()
+        self.save_session()
+        for value in ("",):
+            with self.subTest(value=value):
+                run = self.h.run("approve.sh", self.h.wt, test_support.SLUG,
+                                 os.path.join(self.h.attempt, "findings.json"), PI_SESSION_ID=value)
+                self.assertEqual((run.code, run.stdout), (1, ""), run.pin())
+                self.assertIn("--role sign factory-signer", run.stderr)
+                self.assertFalse(os.path.exists(os.path.join(self.h.state, "signer.argv")), "the signer ran")
 
     def test_a_missing_session_file_refuses_before_the_signer(self):
         """(b) No session id, nothing signed: the fix is named (run the plan-review turn) and the signer never

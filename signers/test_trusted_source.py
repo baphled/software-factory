@@ -122,6 +122,8 @@ class Scratch:
                and key not in ("FACTORY_HOME", "FACTORY_SOURCE_WORKTREE", "PYTHONDONTWRITEBYTECODE")}
         env.update(HOME=self.tmp, LC_ALL="C.UTF-8", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                    SIGNERS=os.path.join(TOOL, "signers"))
+        if getattr(self, "signer_session", None):
+            env.update(PI_SESSION_ID=self.signer_session)
         env.update(environment)
         return subprocess.run([sys.executable, "-I", "-c", PROGRAM, *args], cwd=self.worktree, env=env,
                               capture_output=True, text=True, timeout=120)
@@ -161,8 +163,11 @@ class Scratch:
         spec.write(os.path.join(plans, spec.PLAN_NAME), spec.PLAN)
         packet = spec.write(os.path.join(attempt, "packet.json"), json.dumps(spec.work_packet(), indent=2))
         plan_sha, packet_sha = spec.sha256(spec.PLAN.encode("utf-8")), spec.sha256(spec.read_bytes(packet))
-        spec.write_session(sessions, spec.REVIEWER, "plan-reviewer", ["plan %s and packet %s" % (plan_sha, packet_sha)])
+        spec.write_session(sessions, spec.REVIEWER, "plan-reviewer", ["plan %s and packet %s" % (plan_sha, packet_sha)],
+                           final=spec.ACCEPTED)
         spec.write_session(sessions, spec.AUTHOR, "Senior-Engineer", ["wrote the packet"])
+        spec.write_session(sessions, spec.SIGNER, "factory-signer", ["sign packet %s" % packet_sha])
+        self.signer_session = spec.SIGNER  # the signer turn's session: `signer` runs the next call as it
         public = home_spec.mint_keys(os.path.join(self.home, "keys"), (("plan-approval.pem", 1),))
         findings = spec.write(os.path.join(self.tmp, "findings.json"),
                               json.dumps([{"id": "F1", "severity": "P3", "status": "resolved"}]))
