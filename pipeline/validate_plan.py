@@ -13,7 +13,8 @@ Checked: front matter (`id` matching PLAN, `revision: rN`, `status`); SECTION fo
 block per packet, with the five keys, each a list of at most 32 strings; `depends_on` naming earlier ids only.
 Then the structure of stages/00-plan-approval.md: the ten keys, one title, a summary of 1 to 40 lines, the twelve
 sections (section 9 the same lines by pattern and by headings), the requirement rows, and each packet's opening text,
-fifteen fields (five of them one line) and block.
+fifteen fields (five of them one line) and block. An item of `Requirements` or `Dependencies` is an id, or a plain name
+with its id in a trailing bracket, `<name> (<id>)`; the id is judged as a bare id is. A name holds no comma.
 A `### <ID> — ` line is a heading wherever it is (the gate's reading); an empty or space-led title is refused, and so
 is any `\r`, which the gate's line patterns cannot read. Lines split on `\n` only, as the gate's `^` does.
 AS_WRITTEN is empty in this source; the installer writes into the installed copy the sha256 of each plan named
@@ -43,6 +44,7 @@ FIELDS = ["Kind", "Readiness", "Outcome", "Owner", "Requirements", "Dependencies
 ONE_LINE = ("Kind", "Readiness", "Requirements", "Dependencies", "Budget")
 FIELD = re.compile(r"- \*\*([^*]+):\*\*(?: (.*))?")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+BRACKETED = re.compile(r"([^()]*) \(([^()]+)\)")
 
 
 def _fences(lines, base=0):
@@ -230,6 +232,14 @@ def _headings(plain, plan_id, lines):
     return [number for number, _ in found]
 
 
+def _id(item):
+    """The id of one Requirements or Dependencies ITEM. An item is `<plain name> (<id>)` only when it ends in `)`, holds
+    one ` (` whose name is not blank and has no bracket, and the bracket text has no bracket: the id is that text.
+    Any other item, `(X1)` and `x (a (X1))` among them, is its own id, judged whole."""
+    match = BRACKETED.fullmatch(item)
+    return match[2] if match and match[1].strip() else item
+
+
 def _packet(name, span, lines, plain, block, names, requirements):
     """Refuse packet NAME unless its text, fields and block are the standard's; the requirement ids it names."""
     where, (start, stop) = "packet " + name, span
@@ -255,11 +265,12 @@ def _packet(name, span, lines, plain, block, names, requirements):
         raise ValueError("{0}: Readiness is not 'candidate: ...' or 'blocked: ...'".format(where))
     if values["Kind"] == "implementation" and not re.search(r"`[^`]+`", values["Allowed paths"]):
         raise ValueError("{0}: Allowed paths names no path in backticks on its first line".format(where))
-    refs = values["Requirements"].split(", ")
+    refs = [_id(item) for item in values["Requirements"].split(", ")]
     for ref in refs:
         if ref not in requirements:
             raise ValueError("{0}: Requirements names {1}, which section 4 lacks".format(where, ref))
-    dependencies = [] if values["Dependencies"] == "none" else values["Dependencies"].split(", ")
+    dependencies = [] if values["Dependencies"] == "none" else [
+        _id(item) for item in values["Dependencies"].split(", ")]
     for dependency in dependencies:
         if dependency in names[:names.index(name)]:
             continue

@@ -38,8 +38,13 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
   `<label>: <text>`; a requirement row's second cell starts `<label>: `; a job or attempt name is a label, optionally
   after `YYYY-MM-DD-`; a branch is `<kind>/<description>`.
 - **Forced codes:** the plan, packet and requirement ids come from the project's policy and stay; the label goes
-  beside the code in its title, heading or row, and on the code's first mention. `Kind`, `Requirements` and
-  `Dependencies` keep bare ids.
+  beside the code in its title, heading or row, and on the code's first mention. `Kind` keeps a bare id.
+  An item of `Requirements` or `Dependencies` is a bare id, or a plain name with its id in a trailing bracket,
+  `the scheduler (PD2)`. The validator reads the id from the bracket and judges it as a bare id: a known requirement,
+  an earlier packet, `PLAN-ID/PACKET` or `none`; an unknown id in a bracket is refused, naming it. A trailing bracket
+  ends the item, holds one ` (` after a name that is not blank, and neither the name nor the bracket text holds a
+  bracket; any other shape, such as `(PD2)` or `x (a (PD2))`, is one unknown id. A plain name holds no comma:
+  the field splits on `, `, so `the reader, writer (PD2)` is two items and `the reader` is refused as unknown.
 - **Good:** `### E1 — fix-factory-polish-findings: the open findings`; `2026-12-15-feature-plain-labels-check`;
   `feat/plain-labels-check`. **Refused:** `### E1 — Close the open findings` (no kind); `fix-polish` (one word); `F1`;
   `feat/polish`.

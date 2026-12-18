@@ -67,6 +67,27 @@ class NextPacket(unittest.TestCase):
         self.assertEqual(lines[2:], ["blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1",
                                      "blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1"])
 
+    def test_a_plain_name_beside_a_dependency_id_waits_for_the_same_packet(self):
+        """The reader takes each `PLAN/ID` token of a Dependencies line, so `the scheduler (PLAN-SF-009/XX1)` gives the
+        same waits-for line as the bare id. Without the validator accepting the name, the install here is refused."""
+        named = PLAN.replace("- **Dependencies:** PLAN-SF-009/XX1", "- **Dependencies:** the scheduler (PLAN-SF-009/XX1)")
+        self.assertNotEqual(named, PLAN)
+        other = Project()
+        self.addCleanup(other.remove)
+        path = os.path.join(other.tmp, "plan.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(named)
+        run = other.install(path)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        env = git_env(other.user_home)
+        env["FACTORY_HOME"] = other.home
+        run = subprocess.run([sys.executable, "-I", "-B", NEXT, "--worktree", other.worktree,
+                              "--jobs", os.path.join(other.tmp, "jobs")], env=env, capture_output=True, text=True,
+                             check=False)
+        self.assertEqual(run.stderr, "")
+        self.assertEqual(run.stdout.replace(other.tmp, "TMP"), self.run_next().stdout.replace(self.project.tmp, "TMP"))
+        self.assertIn("blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1", run.stdout.splitlines())
+
     def test_a_dependency_with_a_receipt_but_no_delivery_is_not_delivered(self):
         self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json")
         lines = self.run_next().stdout.splitlines()
