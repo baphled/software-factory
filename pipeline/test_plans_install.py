@@ -355,9 +355,8 @@ class Install(unittest.TestCase):
         with open(os.path.join(folder, "validate_plan.py"), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), validator)
         good = self.project.source("plan.md", PLAN_TEXT)
-        run = self.project.install(good)
-        self.assertEqual(run.returncode, 1)
-        self.assertIn("--ack-validator", run.stderr)
+        run = self.project.install(good)  # old.md is kept with its note, so the pin does not move
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
         self.assertEqual(self.project.install(good, as_written=["old.md"]).returncode, 1)  # not a plan of the run
         self.assertEqual(self.project.install(good, plan, as_written=["old.md"]).returncode, 0)
 
@@ -510,6 +509,94 @@ class Sessions(unittest.TestCase):
         run = self.command([old], extra + ["--as-written=old.md"], env)
         self.refused(run, "holds no line 'AS-WRITTEN: old.md'")
         self.assertEqual(self.project.install(old, as_written=["old.md"]).returncode, 0)
+
+
+class KeptRows(unittest.TestCase):
+    """An install keeps the signer-table rows of the plans it is not asked to install, or refuses naming the file."""
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.first = self.project.source("PLAN-SF-001-r1-feature-x.md", standard_plan("PLAN-SF-001", "r1", [PACKET]))
+        self.second = self.project.source("PLAN-SF-002-r1-feature-y.md", standard_plan("PLAN-SF-002", "r1", [PACKET]))
+
+    def index(self):
+        with open(os.path.join(self.project.plans_dir(), "PLAN-INDEX.md"), encoding="utf-8") as handle:
+            return handle.read()
+
+    def table(self, text):
+        return re.findall(r"^\| `([^`]+)` \| `[0-9a-f]{64}` \|$", text, re.M)
+
+    def refuses_naming(self, name):
+        before = self.index()
+        run = self.project.install(self.second)
+        self.assertEqual(run.returncode, 1, run.stdout)
+        self.assertIn(name, run.stderr)
+        self.assertEqual(self.index(), before)
+        self.assertFalse(os.path.exists(os.path.join(self.project.plans_dir(), os.path.basename(self.second))))
+
+    def test_a_first_install_with_no_index_writes_the_validator_row_and_the_plan(self):
+        self.assertEqual(self.project.install(self.first).returncode, 0)
+        self.assertEqual(self.table(self.index()), ["validate_plan.py", "PLAN-SF-001-r1-feature-x.md"])
+
+    def test_a_second_install_keeps_the_first_plans_row_and_its_installed_by_line(self):
+        self.assertEqual(self.project.install(self.first).returncode, 0)
+        line = [x for x in self.index().splitlines() if x.startswith("Installed by: PLAN-SF-001")]
+        run = self.project.install(self.second)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        text = self.index()
+        self.assertEqual(self.table(text), ["validate_plan.py", "PLAN-SF-001-r1-feature-x.md",
+                                            "PLAN-SF-002-r1-feature-y.md"])
+        self.assertEqual(len(line), 1)
+        self.assertEqual([x for x in text.splitlines() if x.startswith("Installed by: PLAN-SF-001")], line)
+        self.assertEqual(len([x for x in text.splitlines() if x.startswith("Installed by: PLAN-SF-002")]), 1)
+
+    def test_a_kept_plans_changed_file_refuses_the_run_naming_it_and_writes_nothing(self):
+        self.assertEqual(self.project.install(self.first).returncode, 0)
+        with open(os.path.join(self.project.plans_dir(), "PLAN-SF-001-r1-feature-x.md"), "a", encoding="utf-8") as h:
+            h.write(" ")
+        self.refuses_naming("PLAN-SF-001-r1-feature-x.md")
+
+    def test_a_kept_plans_missing_file_refuses_the_run_naming_it(self):
+        self.assertEqual(self.project.install(self.first).returncode, 0)
+        os.remove(os.path.join(self.project.plans_dir(), "PLAN-SF-001-r1-feature-x.md"))
+        self.refuses_naming("PLAN-SF-001-r1-feature-x.md")
+
+    def test_a_table_line_that_is_no_row_refuses_the_run_naming_the_index(self):
+        self.assertEqual(self.project.install(self.first).returncode, 0)
+        path = os.path.join(self.project.plans_dir(), "PLAN-INDEX.md")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace("| --- | --- |\n", "| --- | --- |\n| stray |\n", 1))
+        self.refuses_naming("PLAN-INDEX.md")
+
+    def test_an_index_of_the_shape_before_the_installed_by_lines_keeps_its_row_and_invents_no_line(self):
+        self.assertEqual(self.project.install(self.first).returncode, 0)
+        path = os.path.join(self.project.plans_dir(), "PLAN-INDEX.md")
+        lines = [x for x in self.index().splitlines(True) if not x.startswith("Installed by:")]
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("".join(lines))
+        self.assertEqual(self.project.install(self.second).returncode, 0)
+        text = self.index()
+        self.assertIn("PLAN-SF-001-r1-feature-x.md", self.table(text))
+        self.assertNotIn("Installed by: PLAN-SF-001", text)
+
+    def test_a_kept_plans_as_written_note_stays_and_the_second_install_needs_no_ack(self):
+        old = self.project.source("old.md", PLAN_TEXT.replace("## 3. Discovery and evidence", "## 3. Findings"))
+        self.assertEqual(self.project.install(old, as_written=["old.md"]).returncode, 0)
+        run = self.project.install(self.second)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        digest = hashlib.sha256(PLAN_TEXT.replace("## 3. Discovery and evidence", "## 3. Findings").encode()).hexdigest()
+        with open(os.path.join(self.project.plans_dir(), "validate_plan.py"), encoding="utf-8") as handle:
+            self.assertIn("AS_WRITTEN = (%r,)" % digest, handle.read())
+        self.assertIn("Accepted as written (earlier checks only): old.md\n", self.index())
+
+    def test_a_plan_named_on_the_run_and_in_the_index_is_the_runs_and_still_needs_its_sessions(self):
+        self.assertEqual(self.project.install(self.first).returncode, 0)
+        run = self.project.install(self.first, self.second, signer=(None, ""))
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("PI_SESSION_ID", run.stderr)
 
 
 if __name__ == "__main__":
