@@ -1,6 +1,7 @@
 """Specs for pipeline/checks/bundle.py: the manifest covers the route's agents, skills and prompts, and a bundled file
 holds no secret, key path, home path or owner-routing text. Each spec runs the check as a command; no home, no network."""
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -127,6 +128,38 @@ class Content(Fixture):
                 self.refused(text + '\n', 'templates/pi/extensions/guard.ts')
 
 
+class FrontMatter(Fixture):
+    """The strict reader: a bundled file's front matter must be one a strict YAML reader accepts."""
+
+    def head(self, *lines):
+        self.put('templates/pi/agents/signer.md', '\n'.join(['---', *lines, '---', 'Run it.', '']))
+
+    def test_quoted_and_plain_values_pass(self):
+        self.head('name: signer', 'description: "a: b, with # and [x]"', "note: 'it''s: fine'", 'esc: "a\\"b\\\\"',
+                  'tools:', '- bash', '- read', 'argument-hint: "[a|b]"', 'text: Use for "x" and -dash')
+        self.check(0, 'OK')
+
+    def test_refused_front_matter_names_the_line(self):
+        for why, line in (('colon', 'description: a: b'), ('hash', 'description: a #b'), ('bracket', 'x: [a, b]'),
+                          ('star', 'x: *a'), ('amp', 'x: &a'), ('bang', 'x: !a'), ('pipe', 'x: |'), ('gt', 'x: >'),
+                          ('percent', 'x: %a'), ('at', 'x: @a'), ('tick', 'x: `a`'), ('dash', 'x: - a'),
+                          ('open quote', 'x: "a'), ('wrong close', 'x: "a\''), ('inner quote', 'x: "a"b"'),
+                          ('single inner', "x: 'a'b'"), ('escaped close', 'x: "a\\"'),
+                          ('lone quote', 'x: "'), ('not a pair', 'just text'), ('no space', 'x:a'),
+                          ('item colon', '- a: b'), ('indent', '  x: a')):
+            with self.subTest(why):
+                self.head('name: signer', line)
+                self.assertIn('agents/signer.md:3: front matter:', self.check(1, 'front matter'))
+
+    def test_unclosed_block_is_refused(self):
+        self.put('templates/pi/agents/signer.md', '---\nname: signer\nRun it.\n')
+        self.check(1, 'agents/signer.md:1: front matter')
+
+    def test_a_file_without_front_matter_is_read_as_before(self):
+        self.put('templates/pi/agents/signer.md', 'description: a: b\n')
+        self.check(0, 'OK')
+
+
 class Guards(unittest.TestCase):
     """The two bundled guards: the home-path rule reads them, so one made for a single workstation is refused."""
 
@@ -205,6 +238,21 @@ class Roles(unittest.TestCase):
 
 
 class Repository(unittest.TestCase):
+    def test_every_bundled_front_matter_passes_the_reader(self):
+        spec = importlib.util.spec_from_file_location('bundle_check', TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with open(os.path.join(ROOT, 'templates/pi/bundle.json'), encoding='utf-8') as handle:
+            sources = [f['source'] for f in json.load(handle)['files']]
+        seen = 0
+        for source in sources:
+            with open(os.path.join(ROOT, 'templates', 'pi', source), encoding='utf-8') as handle:
+                text = handle.read()
+            if text.startswith('---'):
+                seen += 1
+                self.assertEqual(module.front_matter_faults(source, text), [], source)
+        self.assertGreaterEqual(seen, 5)
+
     def test_signer_file_is_the_installed_bytes(self):
         with open(os.path.join(ROOT, 'templates/pi/agents/factory-signer.md'), 'rb') as handle:
             digest = hashlib.sha256(handle.read()).hexdigest()
