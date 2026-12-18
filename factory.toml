@@ -96,6 +96,9 @@ policy = "admission-policy.json"        # the reconcile gate's policy file: evid
 [services]
 publisher = "software-factory-publisher.service"  # the admission publisher's user unit; empty means none
 
+[release]
+auto = "batch(10)"                       # owner, 18 Dec: batch the work, follow semver; semantic-release picks the bump
+
 [paths]
 links = "~/.cache/software-factory"     # where the scripts are linked (the README's default when none is named)
 work = "~/.cache/software-factory"      # per-delivery state and logs
