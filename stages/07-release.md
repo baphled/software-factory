@@ -64,9 +64,14 @@ what they check), other releases' records, `.factory`.
    `git fetch origin --tags && git checkout --detach vX.Y.Z`, then those two install commands. Until then the live
    pipeline runs the old tag and can refuse a profile key the new tag added (the cause of PR #148's second review).
 
-Owner only: setting `release.auto` and `release.live_checkout`, the content of `RELEASE-SETS.json`, any signing
-key, and a hand edit of the live checkout. An agent never sets them. The owner turns a key on through a reviewed pull
-request to `factory.toml` whose body quotes the owner's words; the commit on the integration branch is the record.
+Install only from the live checkout (`release.live_checkout`), for the factory and the publisher, never from another
+worktree. The live checkout carries no local edits: land them by pull request. Its commands run as written, for
+example `pipeline/publisher_install.py --release vX.Y.Z --commit SHA --go` from that checkout.
+
+Owner only: setting `release.auto` and `release.live_checkout`, the content of `RELEASE-SETS.json`, generating
+or rotating a signing key, and a hand edit of the live checkout. An agent never sets them. The owner turns a key
+on through a reviewed pull request to `factory.toml` whose body quotes the owner's words; the commit on the
+integration branch is the record.
 
 ## Outputs
 - The merge, the tag, `VERSION` and `CHANGELOG.md` (the bot's). The gate's log folder (`due.jsonl`, `dry-run.log`,

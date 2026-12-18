@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Command-line entry for the release tool.
 
     python3 -B release_cli.py [--worktree DIR] [--boundary SHA] [--dry-run]

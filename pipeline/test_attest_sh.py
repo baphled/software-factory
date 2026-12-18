@@ -25,7 +25,7 @@ import test_support
 from test_support import HarnessTest, record
 from test_ship_sh import LOADER, LOOKUP
 
-ATTEST_ARGV = ('attest.sh ~/Projects/example.git/wt-ship fixture-packet 7 reviewer-session-0002 '
+ATTEST_ARGV = ('attest.sh ~/Projects/example.git/wt-ship fixture-packet 7 reviewer-session-0002 implementer-session-0001 '
                '~/evidence/example/Metadata/attempts/fixture-packet/findings.json No findings nothing was run '
                '~/evidence/example/Metadata/attempts/fixture-packet/body.md')
 GRAPHQL = ('gh api graphql -f query=query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){'
@@ -185,10 +185,11 @@ class AttestTest(HarnessTest):
     def attest(self, **extra):
         a = self.h.attempt
         return self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002",
-                          a + "/findings.json", "No findings", "nothing was run", a + "/body.md", **extra)
+                          "implementer-session-0001", a + "/findings.json", "No findings", "nothing was run", a + "/body.md", **extra)
 
     def test_normal_case_signs_edits_the_pr_waits_merges_and_records_the_delivery(self):
-        run = self.attest()
+        # The running session is not the fifth argument: the argv pin then catches a script that signs as PI_SESSION_ID.
+        run = self.attest(PI_SESSION_ID="signer-session-0000")
         self.assertEqual(run.pin(), NORMAL)
         with open(os.path.join(self.h.attempt, "delivery.json")) as handle:
             note = json.load(handle)
@@ -222,6 +223,16 @@ class AttestTest(HarnessTest):
                              "agent-review-%s.json\n" % self.h.next_sha)
 
 
+class UsageTest(HarnessTest):
+    def test_eight_arguments_exit_2_naming_the_usage_and_sign_nothing(self):
+        a = self.h.attempt
+        run = self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002",
+                         a + "/findings.json", "No findings", "nothing was run", a + "/body.md")
+        self.assertEqual(run.code, 2, run.pin())
+        self.assertIn("usage: attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION", run.stderr)
+        self.assertNotIn("attest.py", run.pin())
+
+
 class SpacedHomeTest(HarnessTest):
     """A home whose path holds a space (the loader refuses one itself: test_support.spaced_home stands the loader in
     to answer it): the signer's Python and the signer are each passed as one word, and the run is the normal one."""
@@ -230,7 +241,7 @@ class SpacedHomeTest(HarnessTest):
         home = test_support.spaced_home(self.h)
         a = self.h.attempt
         run = self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002",
-                         a + "/findings.json", "No findings", "nothing was run", a + "/body.md", SPACED_HOME=home)
+                         "implementer-session-0001", a + "/findings.json", "No findings", "nothing was run", a + "/body.md", SPACED_HOME=home)
         self.assertEqual(run.pin(), NORMAL)
 
 

@@ -1,6 +1,6 @@
 """delivery_status.py on the stub harness (test_support.py): from the files of the profile's work folder alone it
-prints, for each delivery that is not finished, `slug<TAB>stage<TAB>next command`; finished ones (the merge is
-recorded: the delivery note of the attempt, or a MERGED line in the attest log) only with --all. It writes
+prints, for each delivery that is not finished, `slug<TAB>stage<TAB>next command<TAB>age<TAB>title`; finished ones (the
+merge is recorded: the delivery note of the attempt, or a MERGED line in the attest log) only with --all. It writes
 nothing: the work folder is the same, byte for byte and in modification time, after every run."""
 import json
 import os
@@ -11,6 +11,7 @@ import unittest
 
 from test_support import HarnessTest
 import delivery_status
+import evidence_store
 
 APPROVE = "01a200bb\nWarning: no model matches\n**Verdict: APPROVE.** Nothing to fix.\n"
 REJECT = "01a200bb\nREJECT\nP1 pipeline/x.sh:3 the guard is wrong.\n"
@@ -37,6 +38,10 @@ class StatusTest(HarnessTest):
         return done.returncode, lines, done.stderr
 
     def rows(self, *args):
+        """The rows without the title column, which the title specs read."""
+        return [row[:4] + row[5:] for row in self.titled(*args)]
+
+    def titled(self, *args):
         code, lines, err = self.status("--worktree", self.h.wt, *args)
         self.assertEqual((code, err), (0, ""))
         return [line.split("\t") for line in lines]
@@ -86,7 +91,9 @@ class StatusTest(HarnessTest):
         self.put("a.num", "7\n")
         [row] = self.rows()
         self.assertEqual(row[:2], ["a", "review approved (PR 7)"])
-        self.assertIn("attest.sh %s a 7 SESSION a-findings.json SUMMARY ORACLE a-body.md" % self.h.wt, row[2])
+        self.assertIn("pi-review.sh --turn --slug a --role sign factory-signer %s PROMPT" % self.h.wt, row[2])
+        self.assertIn("attest.sh %s a 7 REVIEWER_SESSION IMPLEMENTER_SESSION a-findings.json SUMMARY ORACLE a-body.md"
+                      % self.h.wt, row[2])
 
     def test_a_rejected_review_goes_back_to_ship_in_amend_mode(self):
         self.put("a-review.out", REJECT)
@@ -113,7 +120,7 @@ class StatusTest(HarnessTest):
         self.put("a-attest.log", "admission=success ok\nMERGED " + "b" * 40 + "\n")
         self.put("live-body.md")
         self.assertEqual([row[0] for row in self.rows()][:1], ["live"])
-        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, no delivery note]"], ["live", "task missing"]])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, but no delivery record was saved]"], ["live", "task missing"]])
 
     def test_a_delivery_note_in_the_attempts_folder_finishes_the_delivery(self):
         self.put("a-review.out", APPROVE)
@@ -146,7 +153,7 @@ class StatusTest(HarnessTest):
     def test_a_merge_log_holding_a_merged_line_finishes_the_delivery(self):
         self.put("a-review.out", APPROVE)
         self.put("a-merge.log", "waiting\nMERGED " + "c" * 40 + "\n")
-        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, no delivery note]"]])
+        self.assertEqual([row[:2] for row in self.rows("--all")], [["a", "merged [merged, but no delivery record was saved]"]])
 
     def test_a_merge_log_with_no_merged_line_does_not(self):
         self.put("a-review.out", APPROVE)
@@ -250,6 +257,68 @@ class StatusTest(HarnessTest):
         self.assertEqual((code, lines), (4, []))
         self.assertIn("delivery_status:", err)
 
+    # the fifth column, after the age: the packet's plain title from `<attempts>/<slug>/packet.json`, `-` when there is none
+    def packet(self, slug, text):
+        folder = os.path.join(self.h.tree, "Metadata", "attempts", slug)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "packet.json"), "w") as handle:
+            handle.write(text)
+
+    def title(self, slug="a"):
+        [row] = self.titled()
+        self.assertEqual(row[0], slug)
+        return row[4]
+
+    def test_the_title_is_the_packets_whole_plain_title(self):
+        self.put("a-msg.txt")
+        self.packet("a", json.dumps({"title": "feature-packet-titles-line: Packet titles in status"}))
+        self.assertEqual(self.title(), "feature-packet-titles-line: Packet titles in status")
+
+    def test_no_record_or_one_that_gives_no_text_title_gives_a_dash(self):
+        self.put("a-msg.txt")
+        self.assertEqual(self.title(), "-")
+        # one byte over the cap, and no more: read_json reads MAX_RECORD + 1 bytes, so only the size check refuses it
+        big = json.dumps({"title": "BIG", "pad": ""})
+        big = json.dumps({"title": "BIG", "pad": "y" * (evidence_store.MAX_RECORD + 1 - len(big))})
+        self.assertEqual(len(big), evidence_store.MAX_RECORD + 1)
+        for text in ("not json", "[]", "{}", '{"title": 3}', '{"title": ""}', '{"title": " \\t "}', "\x00", big):
+            with self.subTest(text=text[:20]):
+                self.packet("a", text)
+                self.assertEqual(self.title(), "-")
+
+    def test_control_characters_in_a_title_become_spaces(self):
+        self.put("a-msg.txt")
+        self.packet("a", json.dumps({"title": "x\ty\nz\x1b[31m"}))
+        self.assertEqual(self.title(), "x y z [31m")
+
+    def test_a_lone_surrogate_in_a_title_cannot_fail_the_status(self):
+        self.put("a-msg.txt")
+        self.packet("a", '{"title": "bad \\ud800 title"}')
+        self.assertEqual(self.title(), "bad title")
+        self.packet("a", '{"title": "\\udfff"}')
+        self.assertEqual(self.title(), "-")
+
+    def test_a_slug_that_would_leave_the_attempts_folder_gives_a_dash(self):
+        for slug in ("", ".", "..", "a/b", "..x"):
+            with self.subTest(slug=slug):
+                self.assertEqual(delivery_status.title_of(self.h.tree, "packet.json", slug), "-")
+
+    def test_a_slug_of_dots_from_a_file_name_does_not_read_the_record_above_the_attempts_folder(self):
+        self.put("..-msg.txt")
+        with open(os.path.join(self.h.tree, "Metadata", "packet.json"), "w") as handle:
+            handle.write(json.dumps({"title": "LEAKED"}))
+        [row] = self.titled()
+        self.assertEqual([row[0], row[4]], ["..", "-"])
+
+    def test_the_first_four_columns_are_those_of_the_layout_before_the_title_and_the_title_is_the_fifth(self):
+        # next_packet.py reads cells[0] (slug) and cells[2] (the command) by index: the title must not move them
+        self.put("a-msg.txt")
+        self.packet("a", json.dumps({"title": "A plain title"}))
+        [row] = self.titled()
+        ship = "pipeline/ship.sh %s a a-msg.txt SOURCE" % self.h.wt
+        self.assertEqual(row[:4], ["a", "message written", ship, "0h ago"])
+        self.assertEqual(row[4], "A plain title")
+        self.assertEqual(self.rows()[0][:4], row[:4])  # the rows the other specs read are the old layout
 
 if __name__ == "__main__":
     unittest.main()

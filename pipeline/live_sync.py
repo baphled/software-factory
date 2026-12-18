@@ -8,7 +8,10 @@ that is not the profile's repository, and a tag that is not `vN.N.N` or not on t
 latest). Defers (exit 0, `sync pending` notice) while the release lock is held or a delivery script runs (waits up to
 --wait seconds first). Else, holding the lock: `git fetch --tags`, `git checkout --detach TAG` WITHOUT --force (an
 edit git can carry stays; one it would overwrite makes git refuse, the notice names the files, nothing is stashed,
-reset or copied), then `pipeline/install.sh` and `pipeline/factory.sh software install --force` from the checkout.
+reset or copied), then `pipeline/install.sh` and `pipeline/factory.sh software install --force` from the checkout, then the publisher:
+`python3 -I pipeline/publisher_install.py --release TAG --commit SHA` (the installer's own dry run) and, only when it
+lists changed files, the same with `--go`. A live checkout with local edits at that point stops there with a notice to
+land them by pull request (nothing is stashed or reset, the installer is not run); a tag without the installer skips it.
 A failure or a signal writes a notice with the previous tag and both commands, exit 2, no rollback.
 Every line is logged with its time to `<attempts>/<day>-release-sync-<tag>/sync.out`; `notice.txt` beside it is whole
 or absent and a success removes the earlier sync notices. --report prints, read-only, where the checkout stands and
@@ -42,6 +45,8 @@ DELIVERY_SCRIPTS = ("ship.sh", "attest.sh", "wait-merge.sh", "open-pr.sh", "prec
 SHELLS = ("bash", "sh", "dash")
 INSTALL = ("pipeline/install.sh",)
 FACTORY_INSTALL = ("pipeline/factory.sh", "software", "install", "--force")
+PUBLISHER = "pipeline/publisher_install.py"
+CHANGED = re.compile(r"^changed since the current pin \((\d+)\):", re.M)
 SLUG_OF_URL = re.compile(r"[:/]([^/:]+/[^/:]+?)(?:\.git)?/?$")
 
 
@@ -119,6 +124,7 @@ class Run:
         self.folder = os.path.join(cfg.attempts, "%s-release-sync-%s" % (day, name))
         self.phase = "before"   # before the checkout, checkout, after it
         self.pending = False
+        self.output = []
 
     def say(self, text):
         print(text, flush=True)
@@ -159,11 +165,13 @@ class Run:
                 except OSError:
                     pass
 
-    def command(self, argv):
-        """Run argv in the live checkout, logging its output line by line; (exit code, why it ended)."""
+    def command(self, argv, program=("bash",)):
+        """Run argv in the live checkout, logging its output line by line (kept in ``self.output``); (exit code, why
+        it ended). The script argv[0] runs under ``program``."""
         self.say("run: " + " ".join(argv))
+        self.output = []
         try:
-            child = subprocess.Popen(["bash", os.path.join(self.cfg.live, argv[0])] + list(argv[1:]),
+            child = subprocess.Popen(list(program) + [os.path.join(self.cfg.live, argv[0])] + list(argv[1:]),
                                      cwd=self.cfg.live, env=clean_env(), stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      start_new_session=True)
@@ -171,6 +179,7 @@ class Run:
             return 127, line(error)
         try:
             for text in child.stdout:
+                self.output.append(text)
                 self.say("  " + text.rstrip())
             return child.wait(), ""
         except Terminated:
@@ -233,8 +242,41 @@ def pending(run, why):
     return 0
 
 
-def moved(run, tag, previous):
-    """After the checkout: both install commands; 0 when both pass, else the notice and 2."""
+def publisher(run, tag, commit, previous):
+    """The publisher step after both installs; 0 when done or not needed, else the notice and 2."""
+    live = run.cfg.live
+    head = "release sync: the live checkout moved from %s to %s and reinstalled, but " % (previous, tag)
+    if not os.path.isfile(os.path.join(live, PUBLISHER)):
+        run.say("publisher: %s is missing at %s; skipped" % (PUBLISHER, tag))
+        return 0
+    base = [PUBLISHER, "--release", tag, "--commit", commit]
+    shown = "python3 -I %s --release %s --commit %s [--go] (in %s)" % (PUBLISHER, tag, commit, live)
+    code, status, _ = git(live, "status", "--porcelain", "--ignored=no")
+    if code or status:
+        run.notice(head + "the live checkout has local edits, so the publisher was not installed: land them by pull "
+                   "request, then run the installer", "edits: " + (line(status, 200) or "git status failed"),
+                   "command: " + shown, "nothing was stashed or reset")
+        return 2
+    for argv, last in ((base, False), (base + ["--go"], True)):
+        try:
+            found, why = run.command(argv, program=("python3", "-I"))
+        except Terminated:
+            run.notice(head + "the publisher install was interrupted by a signal", "command: " + shown)
+            return 2
+        if found:
+            run.notice(head + "%s failed (exit %s%s)" % (" ".join(argv), found, ": " + why if why else ""),
+                       "command: " + shown, "nothing was rolled back")
+            return 2
+        listed = CHANGED.search("".join(run.output))
+        if not last and not (listed and int(listed.group(1))):
+            run.say("publisher: the installer lists no changed files; not installed")
+            return 0
+    run.say("publisher: installed %s (%s)" % (tag, commit))
+    return 0
+
+
+def moved(run, tag, previous, commit):
+    """After the checkout: both install commands, then the publisher; 0 when all pass, else the notice and 2."""
     live = run.cfg.live
     commands = "pipeline/install.sh; then pipeline/factory.sh software install --force (in %s)" % live
     head = "release sync: the live checkout moved from %s to %s, but " % (previous, tag)
@@ -251,6 +293,8 @@ def moved(run, tag, previous):
         if code:
             run.notice(head + "%s failed (exit %s%s)" % (" ".join(argv), code, ": " + why if why else ""), *tail)
             return 2
+    if publisher(run, tag, commit, previous):
+        return 2
     run.clear_notices()
     run.say("live checkout: moved %s -> %s and reinstalled" % (previous, tag))
     return 0
@@ -295,7 +339,7 @@ def locked(run, tag):
     run.say("checked out %s (was %s)%s" % (tag, previous, "; git exited %d after moving" % code if code else ""))
     if run.pending:
         raise Terminated
-    return moved(run, tag, previous)
+    return moved(run, tag, previous, commit)
 
 
 def sync(cfg, tag=None, wait=WAIT):

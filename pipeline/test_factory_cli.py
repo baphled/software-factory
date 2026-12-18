@@ -3,11 +3,13 @@ HOME and a stub plan folder (FACTORY_PLAN_HOME), so nothing reads the real works
 and prints the job and delivery status; an unknown verb or no `software` word exits 2; `install` links the command, the
 `/factory` prompt and the skill under HOME, changes nothing on a second run and refuses a file that differs."""
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 from test_factory_project import SLUG, Scratch
+from test_plan_list import plan, validator_bytes
 from test_support import HarnessTest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,7 +37,8 @@ class FactoryCliTest(Scratch):
                               cwd=cwd or self.repo)
 
     def env(self, **extra):
-        return super().env(**dict(dict(FACTORY_PLAN_HOME=self.plan, FACTORY_HOME=os.path.join(self.tmp, "none")), **extra))
+        return super().env(**dict(dict(FACTORY_PLAN_HOME=self.plan, FACTORY_HOME=os.path.join(self.tmp, "none"),
+                                   FACTORY_INSTALL_ALLOW_WORKTREE="1"), **extra))
 
     def nowhere(self):
         return os.makedirs(os.path.join(self.tmp, "nowhere"), exist_ok=True) or os.path.join(self.tmp, "nowhere")
@@ -148,6 +151,17 @@ class FactoryCliTest(Scratch):
         self.assertIn("(delivery status failed)", run.stdout)
         self.assertNotIn("no profile here", run.stdout)
 
+    def test_the_usage_names_bundle_and_ends_with_its_last_line(self):
+        usage = self.run_cli("software", "bogus").stderr
+        self.assertTrue("bundle [--check]" in usage and usage.endswith("dropped once.\n"), usage[-80:])
+
+    def test_export_is_in_the_usage_and_runs_the_verb_into_a_temporary_folder(self):
+        self.assertIn("export DIR [--runtime R] [--force]", self.run_cli("software", "bogus").stderr)
+        out = os.path.join(tempfile.mkdtemp(prefix="factory-export-"), "out")
+        self.addCleanup(shutil.rmtree, os.path.dirname(out), True)
+        self.assertEqual(self.run_cli("software", "export", out).returncode, 0)
+        self.assertTrue(os.path.isfile(os.path.join(out, "SHA256SUMS")))
+
     def test_release_due_is_in_the_usage_and_runs_the_report_for_the_project_worktree(self):
         self.assertIn("release-due [--json] [--offline]", self.run_cli("software", "bogus").stderr)
         run = self.run_cli("software", "release-due", "--offline", "--project", SLUG, cwd=self.nowhere())
@@ -197,6 +211,36 @@ class FactoryCliTest(Scratch):
                                 env=self.env(), cwd=self.tmp)
         self.assertEqual((run.returncode, run.stderr), (direct.returncode, direct.stderr))
 
+    def test_resume_prints_the_next_packet_section_between_the_deliveries_and_the_release(self):
+        out = self.run_cli("software", "resume").stdout
+        self.assertIn("== next packet ==", out)
+        self.assertLess(out.index("== deliveries"), out.index("== next packet =="))
+        self.assertLess(out.index("== next packet =="), out.index("== release =="))
+
+    def test_next_is_in_the_usage_and_runs_next_packet_for_the_project_worktree(self):
+        self.assertIn("next [PLAN_FILE]", self.run_cli("software", "bogus").stderr)
+        run = self.run_cli("software", "next", "--bogus")
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("usage: next_packet.py", run.stderr)
+
+    def test_plans_is_in_the_usage_and_prints_the_table_of_the_projects_plans_and_refuses_extra_arguments(self):
+        self.assertIn("plans  ", self.run_cli("software", "bogus").stderr)
+        folder = os.path.join(self.home, "evidence", "example", "Knowledge", "Plans")
+        os.makedirs(folder)
+        for name, raw in (("validate_plan.py", validator_bytes()), ("PLAN-SF-001-r1-feature-x.md", plan().encode())):
+            with open(os.path.join(folder, name), "wb") as handle:
+                handle.write(raw)
+        home = os.path.join(self.repo, ".factory")
+        os.makedirs(home)
+        for name, text in ((".gitignore", "*\n"), ("source.toml", 'ref = "%s"\n' % self.git(self.repo, "rev-parse", "HEAD"))):
+            with open(os.path.join(home, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        run = self.run_cli("software", "plans", "--project", SLUG, cwd=self.nowhere(), FACTORY_HOME=home)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("| PLAN-SF-001-r1-feature-x.md | A fixture plan | feature | draft; 0 of 2 packets", run.stdout)
+        extra = self.run_cli("software", "plans", "now", FACTORY_HOME=home)
+        self.assertEqual((extra.returncode, "usage: plan_list.py" in extra.stderr), (2, True))
+
     def test_check_runs_make_check_in_the_repo(self):
         stub = os.path.join(self.tmp, "bin")
         os.makedirs(stub)
@@ -234,7 +278,11 @@ class FactoryCliTest(Scratch):
     def test_install_links_the_command_the_prompt_and_the_skill_and_a_second_run_changes_nothing(self):
         links = {os.path.join(self.home, ".local", "bin", "factory"): SCRIPT,
                  os.path.join(self.home, ".pi", "agent", "prompts", "factory.md"): os.path.join(PI, "factory.md"),
-                 os.path.join(self.home, ".pi", "agent", "skills", "software-factory", "SKILL.md"): os.path.join(PI, "SKILL.md")}
+                 os.path.join(self.home, ".pi", "agent", "skills", "software-factory", "SKILL.md"): os.path.join(PI, "SKILL.md"),
+                 os.path.join(self.home, ".pi", "agent", "agents", "factory-signer.md"):
+                     os.path.join(PI, "agents", "factory-signer.md"),
+                 **{os.path.join(self.home, ".pi", "agent", "agents", n + ".md"): os.path.join(PI, "agents", n + ".md")
+                    for n in ("factory-reviewer", "factory-plan-reviewer")}}
         first = self.run_cli("software", "install")
         self.assertEqual((first.returncode, first.stderr), (0, ""))
         for dst, src in links.items():
@@ -242,6 +290,14 @@ class FactoryCliTest(Scratch):
         second = self.run_cli("software", "install")
         self.assertEqual((second.returncode, second.stderr), (0, ""))
         self.assertNotIn("linked", second.stdout)
+
+    def test_bundle_shows_missing_before_install_and_linked_after_and_check_follows_the_drift(self):
+        os.makedirs(os.path.join(self.home, ".pi"))
+        before = self.run_cli("software", "bundle", "--check")
+        self.assertEqual((before.returncode, "factory-signer pi missing" in before.stdout), (1, True))
+        self.assertEqual(self.run_cli("software", "install").returncode, 0)
+        after = self.run_cli("software", "bundle", "--check")
+        self.assertEqual((after.returncode, after.stdout.count(" linked")), (0, 7))
 
     def test_install_refuses_a_file_that_differs_and_force_replaces_it(self):
         dst = os.path.join(self.home, ".pi", "agent", "prompts", "factory.md")
@@ -283,6 +339,14 @@ class TemplatesTest(unittest.TestCase):
         self.assertIn("`/factory detect`", text)
         self.assertIn("starts with `software`, drop it", text)
         self.assertNotIn("factory software ${", text)
+
+    def test_the_skill_and_prompt_say_to_carry_on_with_the_next_packet_not_to_wait(self):
+        skill, prompt = read(os.path.join(PI, "SKILL.md")), read(os.path.join(PI, "factory.md"))
+        self.assertNotIn("Do nothing else until told", skill)
+        for text in (skill, prompt):
+            self.assertIn("factory software next", text)
+            self.assertIn("carry on with the packet it prints", text)
+        self.assertIn("after each packet and on every restart", skill + prompt)
 
     def test_the_skill_is_named_for_the_folder_it_is_linked_into(self):
         text = read(os.path.join(PI, "SKILL.md"))

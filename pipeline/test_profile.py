@@ -1106,12 +1106,109 @@ class ReleaseKeysTest(unittest.TestCase):
         self.assertEqual(self.load('\n[release]\nlive_checkout = "%s"\n' % near)['release']['live_checkout'], near)
 
 
+class SignersTest(unittest.TestCase):
+    """review.signers: the agents allowed to sign; a list, default factory-signer, never a plan reviewer."""
+
+    def load(self, setting=''):
+        import tomllib
+        text = fixture_text()
+        if setting:
+            text = text.replace('plan_reviewers = ', setting + '\nplan_reviewers = ', 1)
+        return profile.validate(tomllib.loads(text), profile.SCHEMA)
+
+    def refusal(self, setting):
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(setting)
+        return '\n'.join(raised.exception.lines)
+
+    def test_a_profile_without_the_key_gets_factory_signer(self):
+        self.assertEqual(self.load()['review']['signers'], ('factory-signer',))
+
+    def test_a_set_list_is_kept(self):
+        self.assertEqual(self.load('signers = ["a", "b"]')['review']['signers'], ('a', 'b'))
+
+    def test_a_non_list_is_refused_naming_the_key(self):
+        for setting in ('signers = "factory-signer"', 'signers = [1]', 'signers = 1'):
+            self.assertIn('review.signers', self.refusal(setting))
+
+    def test_a_signer_that_is_a_plan_reviewer_is_refused_naming_both_keys(self):
+        message = self.refusal('signers = ["factory-signer", "QA-Engineer"]')
+        for word in ('review.signers', 'review.plan_reviewers', 'QA-Engineer'):
+            self.assertIn(word, message)
+
+
 class TrackedTest(unittest.TestCase):
     def test_the_new_files_are_tracked_and_not_ignored(self):
         for path in NEW_FILES:
             tracked = subprocess.run(['git', '-C', ROOT, 'ls-files', '--error-unmatch', path], capture_output=True)
             ignored = subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', path]).returncode
             self.assertEqual((tracked.returncode, ignored), (0, 1), path)
+
+
+class PlainNameSettingsTest(unittest.TestCase):
+    """Every case of specs/plain-names/vectors.json, on the blank profile with `[checks]` keys set as the case says."""
+
+    VECTORS = os.path.join(ROOT, 'specs', 'plain-names', 'vectors.json')
+
+    def vectors(self):
+        with open(self.VECTORS, encoding='utf-8') as handle:
+            return json.load(handle)
+
+    def read(self, checks):
+        text = fixture_text()
+        for key in checks:
+            text = ''.join(line for line in text.splitlines(True) if not line.startswith(key + ' = '))
+        text = text.replace('[checks]\n', '[checks]\n' + ''.join('%s = %s\n' % (key, json.dumps(value))
+                                                                for key, value in checks.items()), 1)
+        return profile.validate_profile(profile.parse(text.encode(), 'factory.toml', 'vector'), 'factory.toml', 'vector')
+
+    def test_every_vector_loads_with_its_settings_or_is_refused_naming_the_key(self):
+        found = self.vectors()
+        self.assertGreater(len(found['cases']), 20)
+        for case in found['cases']:
+            with self.subTest(case=case['name']):
+                self.assertEqual(sorted(case).count('name'), 1)
+                if 'refused' in case:
+                    with self.assertRaises(profile.Refusal) as caught:
+                        self.read(case['checks'])
+                    self.assertIn(case['refused'], str(caught.exception))
+                else:
+                    values = self.read(case['checks'])['checks']
+                    for key, want in case['expect'].items():
+                        self.assertEqual(values[key], want)
+                        self.assertIs(type(values[key]), type(want))
+
+    def test_the_defaults_of_the_vectors_are_the_schema_defaults(self):
+        values = self.read({})['checks']
+        for key, want in self.vectors()['defaults'].items():
+            self.assertEqual((values[key], type(values[key])), (want, type(want)))
+        self.assertEqual(values['label_kinds'], '')  # unchanged here
+
+    def test_no_vector_names_a_language(self):
+        with open(self.VECTORS, encoding='utf-8') as handle:
+            text = handle.read().lower()
+        for word in ('python', 'golang', 'javascript', 'rust', 'java '):
+            self.assertNotIn(word, text)
+
+    def test_an_unreadable_profile_is_refused_not_read_as_defaults(self):
+        for blob in (b'[checks\nplain_names = ', b'\xff\xfe'):
+            with self.assertRaises(profile.Refusal):
+                profile.validate_profile(profile.parse(blob, 'factory.toml', 'vector'), 'factory.toml', 'vector')
+
+    def test_the_three_settings_reach_the_shell_as_text(self):
+        values = self.read({'plain_names': 'off', 'bare_code_limit': 7, 'not_codes': 'MP3 H264'})
+        lines = []
+
+        class Loaded:
+            home = common = root = ref = commit = sha256 = path = ''
+
+        loaded = Loaded()
+        loaded.values = profile.freeze(values)
+        loaded.keys = ''
+        lines = profile.assignments(loaded)
+        for line in ("FACTORY_CHECKS_PLAIN_NAMES=off", "FACTORY_CHECKS_BARE_CODE_LIMIT=7",
+                     "FACTORY_CHECKS_NOT_CODES='MP3 H264'"):
+            self.assertIn(line, lines)
 
 
 if __name__ == '__main__':

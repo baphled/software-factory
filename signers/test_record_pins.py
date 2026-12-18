@@ -42,6 +42,8 @@ canonical_payload, verify_signature = attest.canonical_payload, spec.verify_sign
 
 Pin = collections.namedtuple("Pin", "record record_sha256 payload payload_sha256 key_id signature")
 
+REVIEW_SIGNER = "01a4d5e6-aeaf-7061-9621-50a9cec592e4"  # the signer turn that runs `review` and `execution`
+
 # The fixed inputs.
 FIXED_NOW = 1795773600  # 2026-11-27T10:00:00Z: the integer clock of attest.py and the dated one of plan_approval.py
 OWNER = pwd.struct_passwd(("pin-owner", "x", 1000, 1000, "", "/nonexistent", "/bin/sh"))
@@ -338,6 +340,15 @@ class PinFixture(spec.SignerFixture):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def as_review_signer(self):
+        """The running session (`PI_SESSION_ID`) of `review` and `execution`: a third one, a signer turn that names
+        the head and the PR."""
+        spec.write_session(self.sessions, REVIEW_SIGNER, "factory-signer",
+                           ["sign head {0} of PR {1}".format(HEAD_SHA, PR_NUMBER)])
+        patcher = mock.patch.dict(os.environ, {"PI_SESSION_ID": REVIEW_SIGNER})  # restored after the test
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def code_review_sessions(self):
         """The two Pi sessions of a review: the verifier's transcript names the head and the PR."""
         spec.write_session(self.sessions, VERIFIER, "Code-Reviewer",
@@ -406,6 +417,10 @@ def assertPinned(test, label, name, raw, pinned, public):
 
 
 class ReviewRecordPinTest(PinFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.as_review_signer()
+
     def test_review_record_bytes_are_pinned(self):
         out = os.path.join(self.attempt, "review.json")
         self.assertEqual(self.review(out), 0)
@@ -423,6 +438,10 @@ class ReviewRecordPinTest(PinFixture, unittest.TestCase):
 
 
 class ExecutionRecordPinTest(PinFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.as_review_signer()
+
     def test_execution_record_bytes_are_pinned(self):
         out = os.path.join(self.attempt, "execution.json")
         # The input is the pinned review record, so the execution record is a function of known bytes.

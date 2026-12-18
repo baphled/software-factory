@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
-"""plans_install.py WORKTREE PLAN... [--ack-validator] : install a project's plan validator, plans and index.
+"""plans_install.py WORKTREE PLAN... --review PLAN=SID... --author PLAN=SID... [--ack-validator] [--as-written NAME]:
+install a project's plan validator, plans and index.
 
-Run by the OWNER (agents never run it). It reads the profile through profile.load of WORKTREE and the policy file
+Run by an agent in a signer turn of `pipeline/pi-review.sh --turn --role sign` (stages/00-plan-approval.md, "Installing
+a plan"): three different persisted Pi sessions per plan, the same rule as plan approval. PLAN of --review and
+--author is the plan file's base name. For each plan the reviewer's session was launched as a profile
+`review.plan_reviewers` agent, holds the plan's sha256, and its last assistant message ends `VERDICT: ACCEPT` then a
+`FINDINGS:` line; the author's is a persisted Pi session a model ran; the running session (`PI_SESSION_ID`) was
+launched as a `review.signers` agent, holds every plan's sha256, and is none of those authors or reviewers. Every
+refusal comes before the first write. --ack-validator also needs this checkout's validate_plan.py to equal the one at
+pipeline/validate_plan.py in the profile's reviewed commit; --as-written NAME also needs a line `AS-WRITTEN: NAME` in
+that plan's reviewer's last message. The index gains an `Installed by:` line per plan naming the three sessions.
+
+It reads the profile through profile.load of WORKTREE and the policy file
 the profile's `admission.policy` names from the profile's reviewed commit. The grammar comes from the policy's
 `plan` table exactly as validate_plan.py's docstring defines: PLAN and PACKET are the inner text of the FIRST
 capture group of `plan.id` and `plan.heading` -- a plain `(` group whose text carries no inline flag such as `(?m)`
@@ -9,7 +20,8 @@ and compiles bare; anything off that shape is refused and nothing is written. SE
 
 Then, under `<evidence.root>/<evidence.tree>/<evidence.plans>`, it writes validate_plan.py (the checkout's copy
 with the three `None` constants replaced), one copy of every PLAN named, and PLAN-INDEX.md: the signer's table
-(signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan.
+(signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan,
+then plan_list.py's table of every plan in the folder and in the run (computed before the first write).
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
 pin only with --ack-validator; --as-written NAME (repeatable, a plan of the run) lists that plan's sha256 in the
@@ -18,6 +30,7 @@ each run: the index lists the plans of the run. Exit 0 installed, 1 refused, 2 u
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -27,11 +40,102 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import plan_list  # noqa: E402
 import profile  # noqa: E402
 
 
 class Refused(Exception):
     """The installer writes nothing: the message names why."""
+
+
+VALIDATOR_PATH = "pipeline/validate_plan.py"  # where a project's reviewed commit holds the validator it may acknowledge
+
+
+def observation():
+    """The signers' session_observation module, loaded by path (this script's sibling folder), as pi-review.sh does."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "signers",
+                        "session_observation.py")
+    spec = importlib.util.spec_from_file_location("session_observation", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def pi_session(so, role, name, sid):
+    """Refuse unless SID is a persisted Pi session."""
+    try:
+        is_pi = so._store_for(sid) == "pi"
+    except ValueError:
+        is_pi = False
+    if not is_pi:
+        raise Refused("%s: the %s session %r is not a persisted Pi session" % (name, role, sid))
+
+
+def reviewed(so, name, sid, plan_sha, agents):
+    """The reviewer's last assistant message, after the refusals: a plan reviewer's session holding the plan's
+    digest, ending `VERDICT: ACCEPT` then a `FINDINGS:` line."""
+    pi_session(so, "reviewer", name, sid)
+    try:
+        so.observe("reviewer", sid, [plan_sha])
+        agent = so._session_agent(sid)
+        text = so.last_assistant_text(sid)
+    except ValueError as error:
+        raise Refused("%s: reviewer session %s cannot be corroborated: %s" % (name, sid, error)) from None
+    if agent not in agents:
+        raise Refused("%s: reviewer session %s was launched as %r, not as %s" % (name, sid, agent,
+                                                                                " or ".join(sorted(agents))))
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 2 or lines[-2] != "VERDICT: ACCEPT" or not lines[-1].startswith("FINDINGS:"):
+        raise Refused("%s: reviewer session %s does not end with 'VERDICT: ACCEPT' and a 'FINDINGS:' line"
+                      % (name, sid))
+    return lines
+
+
+def check_sessions(values, args, raws):
+    """Refuse unless every plan has a reviewer and an author, all different, and the running session is a signer's.
+    Returns (signer, {name: (author, reviewer, the reviewer's last lines)}); reads only sessions."""
+    so = observation()
+    named = {}
+    for role, items in (("review", args.review), ("author", args.author)):
+        for name, sid in items:
+            if name not in raws:
+                raise Refused("--%s names %s, which is not a plan of this run" % (role, name))
+            if name in named.setdefault(role, {}):
+                raise Refused("--%s names %s twice" % (role, name))
+            named[role][name] = sid
+    pairs = {}
+    for name, raw in raws.items():
+        reviewer, author = named.get("review", {}).get(name), named.get("author", {}).get(name)
+        if not reviewer or not author:
+            raise Refused("%s needs --review and --author sessions" % name)
+        if reviewer == author:
+            raise Refused("%s: the reviewer's session is also the author's" % name)
+        lines = reviewed(so, name, reviewer, hashlib.sha256(raw).hexdigest(), set(values["review"]["plan_reviewers"]))
+        pi_session(so, "author", name, author)
+        try:
+            so.observe("author", author, [])
+        except ValueError as error:
+            raise Refused("%s: author session %s cannot be corroborated: %s" % (name, author, error)) from None
+        pairs[name] = (author, reviewer, lines)
+    signer = os.environ.get("PI_SESSION_ID", "")
+    agents = set(values["review"]["signers"])
+    if not signer.strip():
+        raise Refused("PI_SESSION_ID is unset: install plans only in a signer turn (pipeline/pi-review.sh --turn "
+                      "--role sign %s WORKTREE PROMPT_FILE)" % " or ".join(sorted(agents)))
+    others = [sid for author, reviewer, _ in pairs.values() for sid in (author, reviewer)]
+    try:
+        so.observe_signer(signer, agents, [hashlib.sha256(raw).hexdigest() for raw in raws.values()], others)
+    except ValueError as error:
+        raise Refused("signer session %s cannot install: %s" % (signer, error)) from None
+    return signer, pairs
+
+
+def session_pair(text):
+    """(NAME, SID) of one `NAME=SID` argument."""
+    name, _, sid = text.partition("=")
+    if not name or not sid or "=" in sid:
+        raise argparse.ArgumentTypeError("%r is not PLAN=SESSION_ID" % text)
+    return name, sid
 
 
 def first_group(pattern):
@@ -131,8 +235,28 @@ def install(loaded, args, out=sys.stdout):
         if raw is None:
             raise Refused("cannot read %s" % name)
         listed.add(hashlib.sha256(raw).hexdigest())
+    raws = {}
+    for name, path in zip(bases, args.plans):
+        raws[name] = read_or_none(path)
+        if raws[name] is None:
+            raise Refused("cannot read %s" % name)
+    if len(set(bases)) != len(bases):
+        raise Refused("two plans of this run share a base name")
+    signer, pairs = check_sessions(values, args, raws)
+    for name in args.as_written:
+        if "AS-WRITTEN: %s" % name not in pairs[name][2]:
+            raise Refused("%s: the reviewer's last message holds no line 'AS-WRITTEN: %s'" % (name, name))
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "validate_plan.py"), "rb") as handle:
-        installed_raw = rendered(handle.read().decode("utf-8"), plan_id, packet, section, listed).encode("utf-8")
+        source_raw = handle.read()
+    if args.ack_validator:
+        try:
+            merged = profile.read_blob(loaded.common, loaded.commit, VALIDATOR_PATH, values["name"])
+        except profile.Refusal as error:
+            raise Refused("--ack-validator needs the reviewed commit's %s: %s" % (VALIDATOR_PATH, error)) from None
+        if merged != source_raw:
+            raise Refused("--ack-validator: this validate_plan.py differs from the reviewed commit's %s: only "
+                          "merged validator code moves the pin" % VALIDATOR_PATH)
+    installed_raw = rendered(source_raw.decode("utf-8"), plan_id, packet, section, listed).encode("utf-8")
     evidence = values["evidence"]
     folder = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
     validator = os.path.join(folder, evidence["plan_validator"])
@@ -144,9 +268,7 @@ def install(loaded, args, out=sys.stdout):
         base = os.path.basename(name)
         if base in (evidence["plan_validator"], evidence["plan_index"]) or base in [item[0] for item in plans]:
             raise Refused("%s would overwrite the validator, the index or an earlier plan" % base)
-        raw = read_or_none(name)
-        if raw is None:
-            raise Refused("cannot read %s" % name)
+        raw = raws[base]
         status, stderr = passes(installed_raw, raw)
         if status != 0:
             raise Refused("%s is not a plan the validator passes: %s" % (base, " ".join(stderr.split())))
@@ -154,6 +276,9 @@ def install(loaded, args, out=sys.stdout):
         if there_plan not in (None, raw):
             raise Refused("%s is installed with other bytes: a plan's bytes are never replaced" % base)
         plans.append((base, raw, there_plan is not None))
+    attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
+    listing = plan_list.table(folder, attempts, installed_raw, {base: raw for base, raw, _ in plans},
+                              evidence["plan_validator"], values["records"]["plan_approval_file"])  # before any write
     os.makedirs(folder, exist_ok=True)
     for path, raw in ([(validator, installed_raw)] if there != installed_raw else []) + \
             [(os.path.join(folder, base), raw) for base, raw, exists in plans if not exists]:
@@ -161,10 +286,13 @@ def install(loaded, args, out=sys.stdout):
     rows = ["| name | sha256 |", "| --- | --- |",
             "| `%s` | `%s` |" % (evidence["plan_validator"], hashlib.sha256(installed_raw).hexdigest())]
     rows += ["| `%s` | `%s` |" % (base, hashlib.sha256(raw).hexdigest()) for base, raw, _ in plans]
-    text = "\n".join(rows) + "\n"
+    text = "\n".join(rows) + "\n\n"
+    text += "".join("Installed by: %s: signer %s, author %s, reviewer %s\n" % (base, signer, *pairs[base][:2])
+                    for base, _, _ in plans)
+    text = text.rstrip("\n") + "\n"
     if args.as_written:
         text += "\nAccepted as written (earlier checks only): %s\n" % ", ".join(sorted(set(args.as_written)))
-    write(os.path.join(folder, evidence["plan_index"]), text.encode("utf-8"))
+    write(os.path.join(folder, evidence["plan_index"]), (text + "\n" + listing).encode("utf-8"))
     print("installed %s and %s in %s (%d plan(s))"
           % (evidence["plan_validator"], evidence["plan_index"], folder, len(plans)), file=out)
     return 0
@@ -175,6 +303,10 @@ def main(argv):
     parser = argparse.ArgumentParser(description="install a project's plan validator, plans and index")
     parser.add_argument("worktree", help="a worktree of the project whose profile and policy are read")
     parser.add_argument("plans", nargs="+", metavar="PLAN", help="a plan file; installed under its basename")
+    parser.add_argument("--review", action="append", default=[], type=session_pair, metavar="PLAN=SID",
+                        help="the session of the plan reviewer who accepted PLAN (a base name); one per plan")
+    parser.add_argument("--author", action="append", default=[], type=session_pair, metavar="PLAN=SID",
+                        help="the persisted Pi session that wrote PLAN (a base name); one per plan")
     parser.add_argument("--ack-validator", action="store_true", help="install a validator that moves the pin")
     parser.add_argument("--as-written", action="append", default=[], metavar="NAME",
                         help="accept the named plan of this run by its exact bytes, with the earlier checks only")

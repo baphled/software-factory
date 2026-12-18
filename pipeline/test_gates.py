@@ -17,6 +17,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
+
+from test_hook_ci_phases import Stub, toml_gate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GATES = os.path.join(HERE, 'gates.py')
@@ -439,7 +442,7 @@ class WhenPathsTest(GatesTest):
         run = self.one(gate('vuln', ['touch', 'ran'], when_paths=['go.mod']))
         self.assertEqual(run.returncode, 2)
 
-    def test_the_comparison_is_made_once_with_git_diff_name_only_base_head(self):
+    def test_the_comparison_is_made_once_with_git_diff_raw_z_no_renames_base_head(self):
         real = shutil.which('git')
         env = self.stub('git', 'echo "git $*" >> "%s/seen"\nexec %s "$@"\n' % (self.tmp, real))
         env['PATH'] += os.pathsep + os.path.dirname(real)
@@ -447,7 +450,110 @@ class WhenPathsTest(GatesTest):
         gates = [gate('one', ['true'], when_paths=['go.mod']), gate('two', ['true'], when_paths=['go.sum'])]
         self.run_phase(gates, variables=['BASE_SHA=' + self.base], env=env)
         with open(os.path.join(self.tmp, 'seen')) as handle:
-            self.assertEqual(handle.read(), 'git diff --name-only %s HEAD\n' % self.base)
+            self.assertEqual(handle.read(), 'git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none %s HEAD --\n' % self.base)
+
+    def commit(self, message='change'):
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', message)
+
+    def runs(self, *paths, env=None):
+        os.path.exists(os.path.join(self.wt, 'ran')) and os.remove(os.path.join(self.wt, 'ran'))
+        self.one(gate('code', ['touch', 'ran'], when_paths=list(paths)), variables=['BASE_SHA=' + self.base], env=env)
+        return os.path.exists(os.path.join(self.wt, 'ran'))
+
+    def test_a_rename_lists_both_the_old_and_the_new_path(self):
+        os.makedirs(os.path.join(self.wt, 'runner'))
+        os.makedirs(os.path.join(self.wt, 'docs'))
+        self.write('runner/x.py', 'print(1)\n' * 20)
+        self.commit('code')
+        self.base = self.git('rev-parse', 'HEAD')
+        self.git('mv', 'runner/x.py', 'docs/x.md')
+        self.commit('rename into docs')
+        self.assertTrue(self.runs('runner/x.py'))
+        self.assertTrue(self.runs('docs/x.md'))
+
+    def test_a_non_ascii_path_matches_as_written(self):
+        self.write('caf\u00e9.py', 'x\n')
+        self.commit()
+        self.assertTrue(self.runs('caf\u00e9.py'))
+        self.assertFalse(self.runs('other.py'))
+
+    def test_a_deleted_path_is_listed(self):
+        self.git('rm', '-q', 'README.md')
+        self.commit()
+        self.assertTrue(self.runs('README.md'))
+
+    def test_an_exec_bit_change_is_listed(self):
+        self.write('run.sh', 'true\n')
+        self.commit()
+        self.base = self.git('rev-parse', 'HEAD')
+        os.chmod(os.path.join(self.wt, 'run.sh'), 0o755)
+        self.commit('chmod')
+        self.assertTrue(self.runs('run.sh'))
+
+    def test_a_file_turned_into_a_symlink_is_listed(self):
+        self.write('link', 'a\n')
+        self.commit()
+        self.base = self.git('rev-parse', 'HEAD')
+        os.remove(os.path.join(self.wt, 'link'))
+        os.symlink('README.md', os.path.join(self.wt, 'link'))
+        self.commit('symlink')
+        self.assertTrue(self.runs('link'))
+
+    def test_a_path_git_cannot_be_read_as_text_runs_every_gate(self):
+        with open(os.path.join(self.wt.encode(), b'bad\xff'), 'w') as handle:
+            handle.write('x\n')
+        self.commit()
+        self.assertTrue(self.runs('unrelated'))
+
+    def test_the_caller_s_repository_variables_do_not_redirect_the_comparison(self):
+        self.change('other.txt')
+        self.assertFalse(self.runs('go.mod', env={'GIT_DIR': os.path.join(self.tmp, 'nowhere')}))
+
+    def gitlink(self, sha):
+        self.git('update-index', '--add', '--cacheinfo', '160000,%s,sub' % sha)
+        self.git('commit', '-q', '-m', 'gitlink')
+
+    def test_a_gitlink_change_is_listed_under_a_config_that_ignores_submodules(self):
+        self.gitlink('1' * 40)
+        self.base = self.git('rev-parse', 'HEAD')
+        self.git('config', 'diff.ignoreSubmodules', 'all')
+        self.gitlink('2' * 40)
+        self.assertTrue(self.runs('sub'))
+
+    def test_a_gitlink_change_is_listed_under_config_in_the_environment(self):
+        self.gitlink('1' * 40)
+        self.base = self.git('rev-parse', 'HEAD')
+        self.gitlink('2' * 40)
+        for env in ({'GIT_CONFIG_PARAMETERS': "'diff.ignoreSubmodules=all'"},
+                    {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'diff.ignoreSubmodules',
+                     'GIT_CONFIG_VALUE_0': 'all'}):
+            self.assertTrue(self.runs('sub', env=env), env)
+
+    def test_a_missing_git_runs_every_gate(self):
+        self.change('other.txt')
+        sys.path.insert(0, HERE)
+        import gates
+        self.assertIsNone(gates.listed(self.base, os.path.join(self.tmp, 'no-such-folder')))
+        with unittest.mock.patch.dict(os.environ, {'PATH': os.path.join(self.tmp, 'empty')}):
+            self.assertIsNone(gates.listed(self.base, self.wt))
+
+    def test_a_base_that_looks_like_an_option_runs_every_gate(self):
+        self.change('other.txt')
+        sys.path.insert(0, HERE)
+        import gates
+        self.assertIsNone(gates.listed('--output=' + os.path.join(self.tmp, 'pwned'), self.wt))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'pwned')))
+
+    def test_a_config_that_follows_renames_does_not_hide_the_old_path(self):
+        os.makedirs(os.path.join(self.wt, 'docs'))
+        self.write('x.py', 'print(1)\n' * 20)
+        self.commit('code')
+        self.base = self.git('rev-parse', 'HEAD')
+        self.git('config', 'diff.renames', 'copies')
+        self.git('mv', 'x.py', 'docs/x.md')
+        self.commit('rename')
+        self.assertTrue(self.runs('x.py'))
 
 
 class CommandTest(GatesTest):
@@ -620,6 +726,46 @@ class CommandTest(GatesTest):
         run = self.command('release', commands)
         with open(os.path.join(self.work, 'release.log')) as handle:
             self.assertEqual((run.stdout, handle.read()), ('released\n', 'released\n'))
+
+
+class PlainNameBindingTest(Stub):
+    """`run --base` binds the plain-name settings from the base commit's profile, never from the worktree."""
+
+    def adopt(self, gate_argv, **checks):
+        text = self.profile(toml_gate('plain', gate_argv, 'pre-push', output='full'))
+        text = text.replace('[checks]\n', '[checks]\n' + ''.join('%s = %s\n' % (key, json.dumps(value))
+                                                               for key, value in checks.items()), 1)
+        self.base = self.commit('chore(config): profile', text)
+
+    def say(self, *names):
+        return ['bash', '-c', 'echo "$@"', 'x'] + ['$FACTORY_CHECKS_' + name for name in names]
+
+    def test_the_base_profile_s_on_wins_over_a_worktree_profile_that_says_off(self):
+        self.adopt(self.say('PLAIN_NAMES'), plain_names='on')
+        self.commit('chore(config): off', open(os.path.join(self.wt, 'factory.toml')).read().replace(
+            'plain_names = "on"', 'plain_names = "off"'))
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual((run.returncode, run.stdout.strip().splitlines()[-1]), (0, 'on'), run.stdout + run.stderr)
+
+    def test_the_defaults_and_the_integer_as_text_are_bound(self):
+        self.adopt(self.say('PLAIN_NAMES', 'BARE_CODE_LIMIT', 'NOT_CODES'))
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual((run.returncode, run.stdout.strip().splitlines()[-1]), (0, 'on 0'), run.stdout + run.stderr)
+        self.adopt(self.say('BARE_CODE_LIMIT', 'NOT_CODES'), bare_code_limit=12, not_codes='MP3 H264')
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual(run.stdout.strip().splitlines()[-1], '12 MP3 H264', run.stdout)
+
+    def test_a_gate_naming_a_variable_the_base_does_not_bind_is_refused_as_unbound(self):
+        self.adopt(self.say('NO_SUCH_SETTING'))
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+        self.assertIn('FACTORY_CHECKS_NO_SUCH_SETTING', run.stderr)
+
+    def test_a_base_profile_with_a_wrong_value_is_refused_not_defaulted(self):
+        self.adopt(self.say('PLAIN_NAMES'), plain_names='maybe')
+        run = self.run_gates('--phase', 'pre-push', '--base', self.base)
+        self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+        self.assertIn('checks.plain_names', run.stderr)
 
 
 if __name__ == '__main__':

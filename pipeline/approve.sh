@@ -4,7 +4,8 @@
 # it is loaded beside this script, and names the home (the signer's Python is its virtualenv), the packet
 # record's file name, and where the evidence and this delivery's state live. The session file
 # W/<slug>-plan-review.session holds the plan reviewer's session id (pi-review.sh --turn saved it); without it
-# nothing is signed. FACTORY_SOURCE_WORKTREE is unset: the project's commands run from the home's trusted-src at
+# nothing is signed. It runs in a signer turn (pi-review.sh --turn --role sign): PI_SESSION_ID is the third session.
+# FACTORY_SOURCE_WORKTREE is unset: the project's commands run from the home's trusted-src at
 # the integration tip, never from this worktree. The exit is the signer's.
 set -euo pipefail
 wt=$1; slug=$2; findings=$3
@@ -18,7 +19,9 @@ W=$FACTORY_PATHS_WORK; A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_
 sidfile=$W/$slug-plan-review.session
 sid=$(cat "$sidfile" 2>/dev/null || true)
 [[ $sid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "approve: no plan-review session id in $sidfile: run the plan-review turn first (pipeline/pi-review.sh --turn --slug $slug --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE)" >&2; exit 1; }
+[[ -n ${PI_SESSION_ID:-} ]] || { echo "approve: PI_SESSION_ID is unset: approve.sh signs only in a signer turn (pipeline/pi-review.sh --turn --slug $slug --role sign factory-signer WORKTREE PROMPT_FILE)" >&2; exit 1; }
 unset FACTORY_SOURCE_WORKTREE  # the commands run from trusted-src, not the delivering worktree
 # The signer reads the working folder's repository to find the project (runner/common.py): run it in the worktree.
 cd "$wt" && "$PY" "$AT" plan-approval --packet "$A/$FACTORY_RECORDS_PACKET_FILE" --reviewer-session "$sid" \
     --verdict ACCEPT --findings "$findings" --delivered-commit "" | tail -1
+echo "approve: signed in signer session $PI_SESSION_ID" >&2  # the signer session is checked, never written into the receipt

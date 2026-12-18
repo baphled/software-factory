@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 import warnings
 
@@ -33,7 +34,8 @@ case "$1 $2" in
     if [[ $(cat "$STUB_DIR/last_state" 2>/dev/null) != success ]]; then echo "gh: not mergeable" >&2; exit 1; fi
     touch "$STUB_DIR/merged"; echo "gh merged $*";;
   "run list") echo 11;;
-  "run view") printf '%s\n' "$RUN_LOG";;
+  "run view") if [[ "$*" == *"--json jobs"* ]]; then printf '%b' "$JOBS"; else printf '%s\n' "$RUN_LOG"; fi;;
+  "run cancel") ;;
   "run rerun") ;;
   "pr view")
     if [[ "$*" == *headRefOid* ]]; then [[ -e $STUB_DIR/merged ]] && echo "MERGED ${PR_HEAD:-$HEAD}" || echo "OPEN ${PR_HEAD:-$HEAD}"
@@ -395,6 +397,80 @@ class EmptyContextShadowTest(WaitMergeTest):
         result = self.run_script(CHECKS='-shadow\tfail\n', RUN_LOG='x')
         self.assertEqual((result.returncode, result.stdout.splitlines()[0]),
                          (2, 'CI FAILED FAST (-shadow): not rerunning. Failing lines:'))
+
+
+class StuckCheckTest(WaitMergeTest):
+    """A required job left pending after every other job of its run finished (#163 lost 39.6 minutes) is re-run once:
+    the run is cancelled and its cancelled job re-run. The stub's `gh run view --json jobs` prints `name, status,
+    epoch of completion` as the script's jq program does."""
+
+    def jobs(self, *rows, ago=1200):
+        """JOBS: each row (name, status); a completed job finished `ago` seconds ago."""
+        done = int(time.time()) - ago
+        return ''.join('%s\\t%s\\t%d\\n' % (name, status, done if status == 'completed' else 0) for name, status in rows)
+
+    def reruns(self):
+        return [call for call in self.calls() if call.startswith('gh run rerun') or call.startswith('gh run cancel')]
+
+    def stuck(self, jobs, **extra):
+        return self.run_script('pending', 'rescanning', iters=extra.pop('iters', 3), CHECKS='unit\tpending\n',
+                               JOBS=jobs, **extra)
+
+    def test_a_stuck_required_job_is_cancelled_and_re_run_once(self):
+        result = self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued')), iters=1)
+        self.assertEqual(self.reruns(), ['gh run cancel 11', 'gh run rerun 11 --failed'])
+        self.assertIn('unit', result.stderr)
+
+    def test_a_second_stall_stops_with_four_naming_the_job_and_re_runs_nothing(self):
+        result = self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued')), WAIT_MERGE_STUCK_MINUTES='0')
+        self.assertEqual((result.returncode, len(self.reruns())), (4, 2))
+        self.assertIn('STUCK CHECK (unit)', result.stderr)
+
+    def test_the_second_stall_is_timed_from_the_re_run_not_from_the_other_jobs(self):
+        result = self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued')), iters=4)
+        self.assertEqual((result.returncode, len(self.reruns()), 'still pending' in result.stderr), (4, 2, False))
+
+    def test_a_job_pending_for_less_than_the_timeout_is_left_alone(self):
+        self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued'), ago=60))
+        self.assertEqual(self.reruns(), [])
+
+    def test_no_re_run_while_another_job_of_the_run_still_runs(self):
+        self.stuck(self.jobs(('lint', 'in_progress'), ('unit', 'queued')))
+        self.assertEqual(self.reruns(), [])
+
+    def test_a_running_required_job_is_not_re_run(self):
+        self.stuck(self.jobs(('lint', 'completed'), ('unit', 'in_progress')))
+        self.assertEqual(self.reruns(), [])
+
+    def test_a_run_with_no_finished_job_is_not_re_run(self):
+        self.stuck(self.jobs(('unit', 'queued')))
+        self.assertEqual(self.reruns(), [])
+
+    def test_no_re_run_when_the_pending_job_is_not_required(self):
+        self.stuck(self.jobs(('lint', 'completed'), ('unit', 'completed'), ('docs', 'queued')))
+        self.assertEqual(self.reruns(), [])
+
+    def test_a_refused_re_run_still_counts_as_the_one_re_run(self):
+        """gh refuses the re-run (every try): the wait stops at once, naming the job, and merges nothing."""
+        os.rename(os.path.join(self.bindir, 'gh'), os.path.join(self.bindir, 'gh.real'))
+        write_executable(os.path.join(self.bindir, 'gh'), '#!/bin/bash\n[[ "$1 $2" == "run rerun" ]] && { echo "gh $*" >> "$STUB_DIR/calls.log"; exit 1; }\n'
+                         'exec %s "$@"\n' % os.path.join(self.bindir, 'gh.real'))
+        result = self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued')), WAIT_MERGE_STUCK_MINUTES='0')
+        self.assertEqual((result.returncode, len([c for c in self.calls() if c.startswith('gh run rerun')]), self.merge_calls()),
+                         (4, 6, []))
+        self.assertIn('was refused', result.stderr)
+
+    def test_an_unreadable_run_is_not_stuck_and_never_merges(self):
+        os.rename(os.path.join(self.bindir, 'gh'), os.path.join(self.bindir, 'gh.real'))
+        write_executable(os.path.join(self.bindir, 'gh'), '#!/bin/bash\n[[ "$*" == *"--json jobs"* ]] && exit 1\n'
+                         'exec %s "$@"\n' % os.path.join(self.bindir, 'gh.real'))
+        result = self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued')), iters=3)
+        self.assertEqual((result.returncode, self.reruns(), self.merge_calls()), (4, [], []))
+
+    def test_a_stuck_job_never_runs_the_merge(self):
+        self.states('pending', 'success')
+        self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued')))
+        self.assertEqual(self.merge_calls(), [])
 
 
 if __name__ == '__main__':

@@ -4,6 +4,7 @@ the entry file name the tool and the profile, the earlier runner is retired, and
 ignored, routes releasing to `make release` and states the release rules."""
 
 import fnmatch
+import json
 import os
 import re
 import subprocess
@@ -34,7 +35,7 @@ ACTOR = re.compile(rb'\buser[.:]([A-Za-z0-9_-]+)[.:]')
 # The folders the tool's source lives in, each with the patterns of the files it holds (the .gitignore allowlist's
 # own), and the files it ships at the root. Anything tracked beyond these is stray.
 SOURCE = {'signers': ('*.py',), 'runner': ('*.py', 'requirements-admission.txt'), 'runner/admission': ('*.py',), 'runner/admission/review': ('*.py',), 'runner/admission/reconcile': ('*.py',), 'runner/admission/service': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/checks': ('*.py',),
-          'pipeline/testdata': ('*.toml',), 'stages': ('*.md',), 'workflow': ('*.md',), 'workflow/stages': ('*.md',), 'workflow/templates': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json', '*.yml'), 'templates/project': ('*.md', 'LICENSE', 'Makefile', 'gitignore', 'editorconfig'), 'templates/evidence': ('*.md',), 'templates/pi': ('*.md',), '.github/workflows': ('*.yml',), '.github/actions/merge-admission-result': ('action.yml',), '.github': ('pull_request_template.md',)}
+          'pipeline/testdata': ('*.toml',), 'stages': ('*.md',), 'workflow': ('*.md',), 'workflow/stages': ('*.md',), 'workflow/templates': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json', '*.yml'), 'templates/project': ('*.md', 'LICENSE', 'Makefile', 'gitignore', 'editorconfig'), 'templates/evidence': ('*.md',), 'templates/pi': ('*.md', '*.json'), 'templates/pi/agents': ('*.md',), 'templates/pi/extensions': ('*.ts', '*.mts'), 'templates/pi/commands': ('*.md',), '.github/workflows': ('*.yml',), '.github/actions/merge-admission-result': ('action.yml',), '.github': ('pull_request_template.md',), 'specs': ('*.md', '*.json')}
 ROOT_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'Makefile', 'factory.toml', 'admission-policy.json', '.releaserc.json', 'package.json',
               'package-lock.json', '.gitignore', 'VERSION', 'CHANGELOG.md', 'app_manifest_flow.py')
 # Generated and local files that stay ignored wherever they appear.
@@ -164,8 +165,12 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(missing, [], 'a root file is missing or ignored')
         ignored = self.listed('--others', '--ignored', '--exclude-standard', '--', *SOURCE)
         needed = ['{} is ignored: add `!{}` to .gitignore'.format(name, name.rsplit('/', 1)[0] + '/*')
-                  for name in ignored if os.path.dirname(name) in SOURCE
+                  for name in ignored if os.path.dirname(name) in SOURCE and not name.startswith('specs/')
                   and not any(part in GENERATED_PARTS for part in name.split('/')) and not name.endswith('.pyc')]
+        # Under specs/ the allowlist ignores a spec on purpose when its name is credential-like: rename it.
+        needed += ['{} is ignored by a credential-like name: remove or rename the file'.format(name)
+                   for name in ignored if name.startswith('specs/') and name.endswith(('.md', '.json'))
+                   and not any(part in GENERATED_PARTS for part in name.split('/'))]
         self.assertEqual(needed, [])
 
     def test_nothing_new_at_the_root_is_hidden_by_the_allowlist(self):
@@ -200,10 +205,29 @@ class LayoutTest(unittest.TestCase):
     def test_no_stray_file_is_tracked(self):
         """A tracked file is a root file the tool ships or sits in a source folder under that folder's pattern: a
         log, a key or a scratch file committed by `git add -A` is stray."""
+        # Only `specs` reads nested folders; every other entry matches its exact folder.
         stray = [name for name in self.listed('--cached') if name not in ROOT_FILES and not any(
-            os.path.dirname(name) == folder and any(fnmatch.fnmatch(os.path.basename(name), pat) for pat in pats)
+            (os.path.dirname(name) == folder or (folder == 'specs' and name.startswith('specs/')))
+            and any(fnmatch.fnmatch(os.path.basename(name), pat) for pat in pats)
             for folder, pats in SOURCE.items())]
         self.assertEqual(stray, [])
+
+    def test_every_bundled_file_class_is_allowed_by_the_allowlist_and_source(self):
+        """Each file the bundle manifest names, and one fixture per class the bundle may add under templates/pi, is
+        not ignored by .gitignore and matches SOURCE by the rule of the stray-file spec: a class missing from either
+        fails, naming the path."""
+        with open(os.path.join(ROOT, 'templates/pi/bundle.json'), encoding='utf-8') as handle:
+            manifest = json.load(handle)
+        paths = ['templates/pi/' + entry['source'] for entry in manifest['files']]
+        paths += ['templates/pi/' + name for name in (
+            'bundle.json', 'agents/x.md', 'extensions/x.ts', 'extensions/x.test.mts', 'commands/x.md')]
+        for path in paths:
+            with self.subTest(path=path):
+                ignored = subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', '--no-index', path]).returncode
+                self.assertEqual(ignored, 1, path + ' is ignored: add it to .gitignore')
+                self.assertTrue(any(
+                    os.path.dirname(path) == folder and any(fnmatch.fnmatch(os.path.basename(path), pat) for pat in pats)
+                    for folder, pats in SOURCE.items()), path + ' is not in SOURCE')
 
 
 if __name__ == '__main__':

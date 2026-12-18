@@ -44,7 +44,7 @@ class StoreTest(HarnessTest):
         done = subprocess.run([sys.executable, "-B", "-I", tool, "--worktree", self.h.wt, *args], env=self.h.env(),
                               capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
-        return [line.split("\t") for line in done.stdout.splitlines()]
+        return [row[:4] + row[5:] for row in (line.split("\t") for line in done.stdout.splitlines())]  # no title
 
     def row(self, slug, *args):
         [found] = [row for row in self.status("--all", *args) if row[0] == slug]
@@ -54,7 +54,7 @@ class StoreTest(HarnessTest):
         self.put("wm3-attest.log", MERGED_LOG)
         self.attempt("wm3-installer", agent_review_x={"pr_number": 120})
         row = self.row("wm3")
-        self.assertEqual(row[1], "merged [merged, no delivery note]")
+        self.assertEqual(row[1], "merged [merged, but no delivery record was saved]")
         self.assertNotIn("attested, not merged", row[1])
         self.assertIn("(alias)", row[4])
 
@@ -97,7 +97,7 @@ class StoreTest(HarnessTest):
         self.attempt("a", delivery={"commit": "a" * 40})
         write_executable(os.path.join(self.h.home, "bin", "gh"), GH)
         row = self.row("a", "--forge")
-        self.assertEqual(row[1], "merged [note exists, status says running]")
+        self.assertEqual(row[1], "merged [delivery record exists, but the files look unfinished]")
 
     def test_the_forge_is_one_get_per_number_and_only_when_asked(self):
         write_executable(os.path.join(self.h.home, "bin", "gh"), GH)
@@ -107,7 +107,7 @@ class StoreTest(HarnessTest):
         self.status("--all")
         self.assertFalse(os.path.exists(calls))
         row = self.row("a", "--forge")
-        self.assertEqual(row[1], "merged [merged on forge, no note]")
+        self.assertEqual(row[1], "merged [merged on GitHub, no delivery record saved]")
         with open(calls) as handle:
             [call] = handle.read().splitlines()
         self.assertRegex(call, r"^pr view 11 --repo \S+/\S+ --json state,mergedAt,mergeCommit$")
@@ -286,7 +286,89 @@ class StoreTest(HarnessTest):
             with open(os.path.join(jobs, folder, name), "w") as handle:
                 handle.write(text)
         self.assertEqual(self.row("evidence-to-dropbox")[1], "continued as PR #140")
-        self.assertEqual(self.row("factory-polish-plan")[1], "continued as PR #145")
+        self.assertEqual(self.row("factory-polish")[1], "continued as PR #145")
+
+    def test_a_delivery_named_by_the_branch_of_a_merged_one_is_merged_under_that_alias(self):
+        # real shape: PR #150 is the delivery `playbooks-pb4`; its review ran under the branch's own name
+        self.put("playbooks-pb4.num", "11\n")
+        self.put("playbooks-pb4-ship.log", "Plain labels OK: feat/playbooks-fixes-line\n")
+        self.put("playbooks-fixes-line-review.txt", "Review the pull request branch of this worktree "
+                 "(feat/playbooks-fixes-line, head d45d654) against origin/next.\n")
+        self.put("playbooks-fixes-line-review.out", "01a27c2c\nAPPROVE\n\nThe change does what it says.\n")
+        self.assertEqual(self.row("playbooks-fixes-line")[1].split(" [")[0], "review approved (PR 11)")
+        write_executable(os.path.join(self.h.home, "bin", "gh"), GH)
+        self.assertEqual(self.row("playbooks-fixes-line", "--forge")[1].split(" [")[0], "merged")
+
+    def test_an_alias_whose_pull_request_has_a_delivery_note_is_merged_without_the_forge(self):
+        self.put("playbooks-pb4.num", "11\n")
+        self.put("playbooks-pb4-ship.log", "Plain labels OK: feat/playbooks-fixes-line\n")
+        self.put("playbooks-fixes-line-review.txt", "x (feat/playbooks-fixes-line, head d45d654) y\n")
+        self.put("playbooks-fixes-line-review.out", "APPROVE\n")
+        self.attempt("playbooks-pb4", delivery={"pr_number": 11})
+        self.assertEqual(self.row("playbooks-fixes-line")[1], "merged")
+
+    def test_a_plan_review_file_belongs_to_its_delivery_not_to_a_row_of_its_own(self):
+        # real shape: feature-evidence-store-checks-plan-review2.out made the row `...-checks-plan`, and its
+        # `.session` file the row `feature`
+        self.put("feature-evidence-store-checks.num", "11\n")
+        self.put("feature-evidence-store-checks-plan-review2.out", "**ACCEPT**\n")
+        self.put("feature-evidence-store-checks-plan-review.session", "01a27c08\n")
+        self.put("feature-evidence-store-checks-plan-findings.json", "[]")
+        self.put("feature-evidence-store-checks-plan-review.txt")
+        write_executable(os.path.join(self.h.home, "bin", "gh"), GH)
+        rows = [row[0] for row in self.status("--all", "--forge") if not row[0].startswith(("(", "stale dup"))]
+        self.assertEqual(rows, ["feature-evidence-store-checks"])
+
+    def test_an_older_revision_is_superseded_by_the_newest_one(self):
+        for rev in ("", "-r2", "-r3"):
+            self.put("ka5-adr-gate-on%s-body.md" % rev)
+            self.put("ka5-adr-gate-on%s-task.txt" % rev)
+            self.put("ka5-adr-gate-on%s-plan-review.session" % rev)
+        rows = {row[0]: row for row in self.status("--all")}
+        self.assertEqual(sorted(name for name in rows if name.startswith("ka5")),
+                         ["ka5-adr-gate-on", "ka5-adr-gate-on-r2", "ka5-adr-gate-on-r3"])
+        self.assertEqual(rows["ka5-adr-gate-on"][1:3], ["superseded by ka5-adr-gate-on-r3", "nothing"])
+        self.assertEqual(rows["ka5-adr-gate-on-r2"][1:3], ["superseded by ka5-adr-gate-on-r3", "nothing"])
+        self.assertEqual(rows["ka5-adr-gate-on-r3"][1], "ready to open the pull request")
+        listed = [row[0] for row in self.status() if row[0].startswith("ka5")]
+        self.assertEqual(listed, ["ka5-adr-gate-on-r3"])
+
+    def test_revision_ten_is_newer_than_revision_two(self):
+        for rev in ("", "-r2", "-r10"):
+            self.put("ka5-adr-gate-on%s-body.md" % rev)
+        self.assertEqual(self.row("ka5-adr-gate-on-r2")[1], "superseded by ka5-adr-gate-on-r10")
+        self.assertEqual(self.row("ka5-adr-gate-on")[1], "superseded by ka5-adr-gate-on-r10")
+
+    def test_a_key_with_plan_inside_it_keeps_its_text_and_json_files(self):
+        self.put("x-plan-commands-fp3-records.json", "{}")
+        self.put("x-plan-commands-fp3-gosec.txt")
+        self.put("x-plan-commands-fp3-body.md")
+        self.put("x-plan-commands-fp3-review.out", "APPROVE\n")
+        rows = [row[0] for row in self.status("--all") if not row[0].startswith(("(", "stale dup"))]
+        self.assertEqual(rows, ["x-plan-commands-fp3"])
+        self.assertEqual(self.row("x-plan-commands-fp3")[1], "review approved")
+
+    def test_a_later_revision_whose_number_cannot_be_read_does_not_fail_the_run(self):
+        self.put("docs-wording-plan-review.out", "**ACCEPT**\n")
+        self.put("docs-wording-plan-review.txt")
+        os.mkdir(os.path.join(self.h.pipeline, "docs-wording-r2.num"))  # a folder where the number file should be
+        self.put("docs-wording-r2-body.md")
+        self.assertEqual(self.row("docs-wording")[1:3], ["superseded by docs-wording-r2", "nothing"])
+
+    def test_a_branch_named_by_two_deliveries_takes_the_higher_pull_request_number(self):
+        for name, num in (("one", "7"), ("two", "11")):
+            self.put("playbooks-%s.num" % name, num + "\n")
+            self.put("playbooks-%s-ship.log" % name, "Plain labels OK: feat/shared-branch\n")
+        self.put("shared-branch-review.txt", "x (feat/shared-branch, head d45d654) y\n")
+        self.put("shared-branch-review.out", "APPROVE\n")
+        self.assertIn("PR 11", self.row("shared-branch")[1])
+
+    def test_a_plan_job_whose_later_revision_has_a_pull_request_is_continued_as_it(self):
+        # real shape: docs-release-and-labels-wording held only its plan turn; its r2 became PR #154
+        self.put("docs-release-and-labels-wording-plan-review.out", "**ACCEPT**\n")
+        self.put("docs-release-and-labels-wording-plan-review.txt")
+        self.put("docs-release-and-labels-wording-r2.num", "154\n")
+        self.assertEqual(self.row("docs-release-and-labels-wording")[1:3], ["continued as PR #154", "nothing"])
 
     def test_a_delivery_with_only_a_message_goes_stale(self):
         self.put("a-msg.txt")
@@ -302,7 +384,7 @@ class StoreTest(HarnessTest):
         line = [row[0] for row in rows if row[0].startswith("stale duplicate store:")]
         self.assertEqual(len(line), 1)
         self.assertTrue(line[0].endswith("(1 pointers; read-only, nothing deleted)"))
-        self.assertIn("pointer names another root", self.row("wm3")[1])
+        self.assertIn("evidence was saved in another folder", self.row("wm3")[1])
         self.assertEqual(os.listdir(old), [])
 
     def test_another_project_s_store_is_not_a_duplicate_and_its_rows_are_left_out_and_counted(self):

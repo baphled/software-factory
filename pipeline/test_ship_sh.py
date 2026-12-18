@@ -119,7 +119,7 @@ make check-documentation BASE_SHA=NEXT
 golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 @SHIP_SECURITY@
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
-git diff --name-only NEXT HEAD
+git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none NEXT HEAD --
 git push -f -u origin feature/x
 git ls-remote origin refs/heads/feature/x
 """, LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
@@ -178,7 +178,7 @@ make check-documentation BASE_SHA=NEXT
 golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 @SHIP_SECURITY@
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
-git diff --name-only NEXT HEAD
+git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none NEXT HEAD --
 git push -f -u origin feature/x
 """, LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
     BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED, DEPENDENCIES=DEPENDENCIES,
@@ -297,7 +297,7 @@ make check-documentation BASE_SHA=NEXT
 golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 @SHIP_SECURITY@
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
-git diff --name-only NEXT HEAD
+git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none NEXT HEAD --
 git push -f -u origin feature/x
 git ls-remote origin refs/heads/feature/x
 """, LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT,

@@ -1,0 +1,21 @@
+{
+  "schema": "software-factory-bundle-v1",
+  "files": [
+    {"name": "software-factory", "kind": "skill", "source": "SKILL.md", "targets": {"pi": "~/.pi/agent/skills/software-factory/SKILL.md", "claude": "~/.claude/skills/software-factory/SKILL.md", "opencode": "~/.config/opencode/skills/software-factory/SKILL.md"}},
+    {"name": "factory", "kind": "prompt", "source": "factory.md", "targets": {"pi": "~/.pi/agent/prompts/factory.md"}},
+    {"name": "factory-command", "kind": "command", "source": "commands/factory.md", "targets": {"claude": "~/.claude/commands/factory.md", "opencode": "~/.config/opencode/commands/factory.md"}},
+    {"name": "factory-signer", "kind": "agent", "source": "agents/factory-signer.md", "targets": {"pi": "~/.pi/agent/agents/factory-signer.md"}},
+    {"name": "factory-reviewer", "kind": "agent", "source": "agents/factory-reviewer.md", "targets": {"pi": "~/.pi/agent/agents/factory-reviewer.md"}},
+    {"name": "factory-plan-reviewer", "kind": "agent", "source": "agents/factory-plan-reviewer.md", "targets": {"pi": "~/.pi/agent/agents/factory-plan-reviewer.md"}},
+    {"name": "factory-home-guard", "kind": "extension", "source": "extensions/factory-home-guard.ts", "targets": {"pi": "~/.pi/agent/extensions/factory-home-guard.ts"}},
+    {"name": "live-checkout-guard", "kind": "extension", "source": "extensions/live-checkout-guard.ts", "targets": {"pi": "~/.pi/agent/extensions/live-checkout-guard.ts"}}
+  ],
+  "external": [
+    {"name": "QA-Engineer", "kind": "agent", "reason": "carries project text and home paths; replaced by factory-reviewer (feature-neutral-review-roles)"},
+    {"name": "plan-reviewer", "kind": "agent", "reason": "carries a project plan contract; replaced by factory-plan-reviewer (feature-neutral-review-roles)"},
+    {"name": "planner", "kind": "agent", "reason": "owned by chore-planning-agent-files (PLAN-SF-022)"},
+    {"name": "analyst", "kind": "agent", "reason": "owned by chore-planning-agent-files (PLAN-SF-022)"},
+    {"name": "provider-lanes", "kind": "skill", "reason": "describes this workstation's model lanes"},
+    {"name": "icm-architect", "kind": "skill", "reason": "a project supplies it under icm.skill_dir"}
+  ]
+}

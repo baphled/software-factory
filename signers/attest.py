@@ -9,6 +9,11 @@ Subcommands:
   attest.py keygen        -> creates the dedicated plan-approval key if absent
   attest.py public-key    -> prints that key's public half (64 hex digits), for the admission policy
 
+The signing itself runs in a third session, a signer turn (`pipeline/pi-review.sh --turn --role sign
+factory-signer`): `PI_SESSION_ID` must be a persisted Pi session launched as one of the profile's `review.signers`,
+holding the head sha and the PR number, and neither the reviewer's nor the implementer's. `review` and `execution`
+refuse otherwise, before a signing key is read; the signer's id is checked and never written into a record.
+
 Both identities are corroborated against a local harness session store (one of the
 three agent harnesses session_observation.py knows) before any key touches data: a
 claimed session that does not exist locally, or whose transcript never references the
@@ -50,6 +55,7 @@ EXECUTION_KEY = os.path.join(common.KEYS_DIR, "execution-authority.pem")
 ATTEMPTS = common.ATTEMPTS  # <evidence root>/<tree>/<attempts>: the only tree records are written into
 REVIEW_TYPE = common.PROFILE["records.agent_review_type"]
 EXECUTION_TYPE = common.PROFILE["records.review_execution_type"]
+SIGNER_AGENTS = frozenset(common.PROFILE["review"]["signers"])  # the agents a signing turn may be launched as
 RECORD_BOUND = 131072  # the bound of a record, in bytes, as the admission code reads it
 SIGNATURE_DOMAIN = common.PROFILE["records.signature_domain"]  # empty: nothing is signed or verified
 
@@ -90,6 +96,20 @@ def write_record(record, out_path):
     print("wrote {0} ({1} bytes)".format(out_path, len(blob)))
 
 
+def observe_signer(head_sha, pr_number, others):
+    """Refuse unless the running session (`PI_SESSION_ID`) is a signer turn: a persisted Pi session launched as one of
+    the profile's `review.signers` agents, whose transcript holds the head sha and the pull request number, and which
+    is neither of `others` (the reviewer and the implementer). Nothing it observes is written into a record."""
+    session_id = os.environ.get("PI_SESSION_ID", "")
+    if not session_id.strip():
+        raise SystemExit("signer session unknown: PI_SESSION_ID is unset; run the signer in a pi-review.sh --turn "
+                         "--role sign turn of {0}".format(" or ".join(sorted(SIGNER_AGENTS))))
+    try:
+        session_observation.observe_signer(session_id, SIGNER_AGENTS, [head_sha, str(pr_number)], others)
+    except ValueError as error:
+        raise SystemExit("signer session {0} cannot sign: {1}".format(session_id, error))
+
+
 def load_json(path):
     with open(path, "rb") as handle:
         return json.loads(handle.read())
@@ -106,6 +126,7 @@ def cmd_review(args):
         "implementer", args.implementer_session, [args.head_sha])
     if reviewer["session_id"] == implementer["session_id"]:
         raise SystemExit("reviewer and implementer sessions must differ")
+    observe_signer(args.head_sha, pr_number, [reviewer["session_id"], implementer["session_id"]])
     findings = load_json(args.findings)
     if not isinstance(findings, list):
         raise SystemExit("findings must be a JSON list")
@@ -139,6 +160,8 @@ def cmd_execution(args):
         [review["head_sha"], str(review["pr_number"])])
     session_observation.observe(
         "implementer", review["implementer"]["session_id"], [review["head_sha"]])
+    observe_signer(review["head_sha"], review["pr_number"],
+                   [review["reviewer"]["session_id"], review["implementer"]["session_id"]])
     record = {
         "record_type": EXECUTION_TYPE,
         "metadata_ref": review["execution_ref"],

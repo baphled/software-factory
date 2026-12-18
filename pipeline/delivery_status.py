@@ -5,14 +5,17 @@
 
 The work folder is the profile's `paths.work` (profile.py: the worktree's, or FACTORY_HOME's without --worktree). A
 delivery is every `<slug>-<suffix>` or `<slug>.<sid|num|patch>` file there that a step script writes or reads (the
-glue files of stages/*.md); the output is one line per delivery, `slug<TAB>stage<TAB>next command<TAB>age of its newest file`, as
-_tools/status.py prints one per job. The stage is the furthest step whose outputs exist:
+glue files of stages/*.md); the output is one line per delivery,
+`slug<TAB>stage<TAB>next command<TAB>age of its newest file<TAB>title`, as _tools/status.py prints one per job; the
+first four columns are those of the rows before the title existed, which next_packet.py reads by index. The title is the
+`title` of `<attempts>/<slug>/<records.packet_file>`, with control characters made spaces, or `-` when there is none (no
+record, one over evidence_store.MAX_RECORD, a slug holding `..` or `/`). The stage is the furthest step whose outputs exist:
 
     closed                      only ship records (records.json, the security gate's log) remain: no live work, finished
     merged                      the attempt's delivery note exists (records.delivery_file), or an attest or merge log
                                 holds a `MERGED <sha>` line: finished, listed only with --all
     attested, not merged        an attest log, no merge:                       wait-merge.sh
-    review approved / rejected  the newest review output's verdict:            attest.sh / ship.sh ... amend
+    review approved / rejected  the newest review output's verdict:            attest.sh (signer turn) / ship.sh ... amend
     review running / timed out  a review output with no verdict:               review-status.sh
     ready to open the pull request   body and task, no review:                 open-pr.sh
     shipped; body and task missing / message written   a ship log / a message: write them / ship.sh
@@ -23,9 +26,12 @@ merged from the files, so it lists as live; once its newest file is older than S
 attested) its row reads `stale (Nd): ...` and is listed only with --all, counted otherwise.
 
 When the profile's evidence store exists (evidence_store.py), each delivery is matched to its attempt by slug,
-`<date>-<slug>`, alias, attest pointer or pull request number; the row's fifth column says which store answered and
-how, a flag in brackets names drift (`merged, no delivery note`, `pointer names another root`, `attested, not on
-branch (waiting)`), rows of another project are counted (--all lists them), and a stale duplicate store is named once.
+`<date>-<slug>`, alias, attest pointer or pull request number; the row's sixth column (after the title) says which store answered and
+how, a flag in brackets names drift (`merged, but no delivery record was saved`, `evidence was saved in another
+folder`, `attested, not on branch (waiting)`), rows of another project are counted (--all lists them), and a stale
+duplicate store is named once. A delivery with no number takes that of the delivery whose files name the same branch
+(`feat/x` in a review prompt or ship log). A delivery with a later revision `<key>-rN` reads `superseded by <key>-rN`,
+or `continued as PR #N` when it holds only a plan turn and that revision has a number.
 A pull request number found in the integration branch's local subjects (`... (#N)`) shows a delivery merged. --forge
 alone asks GitHub (`gh pr view N`, GET only) for each known number. Nothing is written, anywhere. Standard library only,
 beside profile.py.
@@ -39,11 +45,12 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import evidence_store  # noqa: E402
+import pr_title  # noqa: E402
 import profile  # noqa: E402
 
 SUFFIX = (r"(?:body\.md|task\.txt|findings\.json|msg\.txt|ship\d*\.log|review\.txt|review\d*\.out|rereview\d*\.out"
           r"|attest\d*\.log|rebase\.(?:out|txt)|confirm\.log|merge\.log|release\.log|bot\.txt|copilot\.txt|records\.json"
-          r"|plan[a-z-]*\.out|[a-z][a-z0-9-]*\.session)")
+          r"|plan(?:-[a-z]+)?[0-9]*\.out|plan-(?:review|findings)[0-9]*\.(?:txt|json)|(?:plan-review[0-9]*|[a-z]+)\.session)")
 GATE_LOG = "$FACTORY_SLUG-"  # a gate's log is a delivery's file when its name starts so (gates.py binds the slug)
 
 
@@ -54,6 +61,11 @@ def glue(gates):
                    if gate.get("log", "").startswith(GATE_LOG) and "$" not in gate["log"][len(GATE_LOG):]})
     suffix = "|".join([SUFFIX] + logs)
     return re.compile(r"^(?P<slug>.+?)(?:-(?:%s)|\.(?:sid|num|patch))$" % suffix)
+
+
+REVISION = re.compile(r"^(.+)-r([0-9]+)$")  # `ka5-adr-gate-on-r2`: the second revision of `ka5-adr-gate-on`
+# the branch a review or ship record names: `(feat/x, head d45d654)` in a review prompt, `Plain labels OK: feat/x`
+BRANCH_TEXT = re.compile(r"\(([a-z]+/[A-Za-z0-9._/-]+), head |Plain labels OK: ([a-z]+/[A-Za-z0-9._/-]+)")
 REVIEW = re.compile(r"^.+?-(?:re)?review\d*\.out$")
 ATTEST = re.compile(r"^.+?-attest\d*\.log$")
 VERDICT = re.compile(r"\b(APPROVE|REJECT|ACCEPT)\b|(?i:\bverdict:\s*(approve))\b")
@@ -75,6 +87,20 @@ MERGED = re.compile(r"^MERGED [0-9a-f]{7,}", re.M)
 VERDICT_LINES = 12  # the reply opens with the verdict; a harness warning or two may come first
 FINISHED = "merged"
 CLOSED = "closed: only ship records remain"  # records and scan files, no message, body, task or review: no live work
+
+
+def title_of(attempts, packet_file, slug):
+    """The `title` of `<attempts>/<slug>/<packet_file>`, control characters and lone surrogates made spaces; `-` when there is none (no
+    record, an unreadable or over-large one, no text title) or SLUG would leave the attempts folder."""
+    if not slug or slug in (".", "..") or "/" in slug or ".." in slug:
+        return "-"
+    title = (evidence_store.read_json(os.path.join(attempts, slug, packet_file)) or {}).get("title")
+    text = " ".join(pr_title.plain(title).split()) if isinstance(title, str) else ""
+    try:
+        text.encode("utf-8")  # a title that cannot be printed must never fail the status
+    except UnicodeEncodeError:
+        return "-"
+    return text or "-"
 
 
 def text_of(path, limit=None):
@@ -136,6 +162,27 @@ def number(work, slug):
     return evidence_store.number_of(text_of(os.path.join(work, slug + ".num"), 20).strip())
 
 
+def branches_of(work, files):
+    """The branch names the delivery's review prompt and ship logs name; a delivery's review can run under the
+    branch's own name while its number sits in the file set of the delivery that opened the pull request."""
+    found = set()
+    for name in files:
+        if name.endswith("-review.txt") or (name.endswith(".log") and "-ship" in name):
+            found.update(one or two for one, two in BRANCH_TEXT.findall(text_of(os.path.join(work, name),
+                                                                              evidence_store.MAX_RECORD)))
+    return found
+
+
+def newest_revision(slug, known):
+    """The newest later revision of the delivery (`<base>-rN`, N above its own; a key with no suffix is r1) that has
+    files of its own, or ''."""
+    found = REVISION.match(slug)
+    base, own = (found.group(1), int(found.group(2))) if found else (slug, 1)
+    later = [(int(match.group(2)), name) for name in known for match in [REVISION.match(name)]
+             if match and match.group(1) == base and int(match.group(2)) > own]
+    return max(later)[1] if later else ""
+
+
 def stage(work, slug, files, worktree, pr):
     """(stage, next command) of one delivery, from its files alone; `pr` is its pull request number, or ''."""
     wt = worktree or "WORKTREE"
@@ -148,8 +195,11 @@ def stage(work, slug, files, worktree, pr):
         return "attested, not merged" + shown + last, "pipeline/wait-merge.sh %s %s" % (wt, pr or "PR")
     said = verdict(work, slug, files)
     if said == "APPROVE":
-        return "review approved" + shown, ("pipeline/attest.sh %s %s %s SESSION %s-findings.json SUMMARY ORACLE "
-                                           "%s-body.md" % (wt, slug, pr or "PR", slug, slug))
+        return "review approved" + shown, ("pipeline/pi-review.sh --turn --slug %s --role sign factory-signer %s "
+                                           "PROMPT, the prompt naming the head sha and the PR and running only "
+                                           "pipeline/attest.sh %s %s %s REVIEWER_SESSION IMPLEMENTER_SESSION "
+                                           "%s-findings.json SUMMARY ORACLE %s-body.md"
+                                           % (slug, wt, wt, slug, pr or "PR", slug, slug))
     if said == "REJECT":
         return "review rejected" + shown, ("fix it, then pipeline/ship.sh %s %s %s-msg.txt SOURCE amend, then "
                                            "pipeline/open-pr.sh %s %s TITLE BUDGET_MINUTES" % (wt, slug, slug, slug, wt))
@@ -200,8 +250,9 @@ def pointers_of(logs, attempts):
 class Reading:
     """What one run knows besides the work folder: the project, its stores, the branch's merged numbers, the forge."""
 
-    def __init__(self, project, store, branch, states, attempts):
+    def __init__(self, project, store, branch, states, attempts, aliases=None, known=()):
         self.project, self.store, self.branch, self.states, self.attempts = project, store, branch, states, attempts
+        self.aliases, self.known = aliases or {}, known  # {branch name: [pull request numbers]}, the delivery keys
 
 
 def examine(work, slug, files, logs, reading, worktree):
@@ -211,6 +262,8 @@ def examine(work, slug, files, logs, reading, worktree):
     own = number(work, slug)
     texts = [text for _, text in logs]
     wanted = ([own] if own else []) + [n for t in texts for n in dict.fromkeys(PR_TEXT.findall(t))]
+    if not wanted:  # no number of its own: the one the delivery that opened this branch's pull request holds
+        wanted = sorted({n for name in branches_of(work, files) for n in reading.aliases.get(name, ())}, key=int)[-1:]
     pairs = pointers_of(logs, reading.attempts)
     got = store.match(slug, list(dict.fromkeys(wanted)), {name for _, name in pairs})
     record = store.record(got[0]) if got else evidence_store.Record(False, set(), [])
@@ -221,20 +274,25 @@ def examine(work, slug, files, logs, reading, worktree):
     logged = any(MERGED.search(text) for text in texts)
     branch = reading.branch is not None and any(n in reading.branch for n in numbers)
     later = [n for n in record.numbers if n != own]
+    newer = newest_revision(slug, reading.known)
     noted = store.note_pr(slug) if store.stores and not pr else ""
     if noted or (state.startswith(PLAN_TURN) and later):
         state, nxt = "continued as PR #%s" % (noted or later[-1]), "nothing"
     elif record.delivery or logged or branch or forge == "merged":
         state, nxt = FINISHED, "nothing"
         if store.stores and not record.delivery:
-            flags.append("merged on forge, no note" if forge == "merged" and not (logged or branch)
-                         else "merged, no delivery note")
+            flags.append("merged on GitHub, no delivery record saved" if forge == "merged" and not (logged or branch)
+                         else "merged, but no delivery record was saved")
+    elif newer:
+        later_pr = number(work, newer)
+        state, nxt = ("continued as PR #" + later_pr if state.startswith(PLAN_TURN) and later_pr
+                      else "superseded by " + newer), "nothing"
     elif forge in ("open", "closed"):
         flags.append("forge: " + forge)
     if record.delivery and forge == "open":
-        flags.append("note exists, status says running")
+        flags.append("delivery record exists, but the files look unfinished")
     if any(not store.is_own(base, reading.attempts) for base, _ in pairs) and (store.stores or store.foreign):
-        flags.append("pointer names another root")
+        flags.append("evidence was saved in another folder")
     if state.startswith("attested, not merged") and reading.branch is not None and pr and pr not in reading.branch:
         flags.append("attested, not on branch (waiting)")
     if got:
@@ -296,7 +354,14 @@ def main(argv):
         known = {number(work, slug) for slug in found} | {n for slug in found for _, text in logs[slug]
                                                           for n in PR_TEXT.findall(text)}
         states, problem = evidence_store.forge(sorted(known - {""}), project)
-    reading = Reading(project, store, branch, states, evidence["attempts"])
+    aliases = {}
+    for slug in found:
+        if number(work, slug):
+            for name in branches_of(work, found[slug]):
+                aliases.setdefault(name, []).append(number(work, slug))
+    reading = Reading(project, store, branch, states, evidence["attempts"], aliases, set(found))
+    attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
+    packet_file = loaded["records"]["packet_file"]
     finished, hidden, others, now = 0, 0, 0, time.time()
     for slug in sorted(found):
         state, nxt, notes, who, _ = examine(work, slug, found[slug], logs[slug], reading, worktree)
@@ -304,7 +369,7 @@ def main(argv):
             others += 1
             if not show_all:
                 continue
-        if state.startswith((FINISHED, "continued as", CLOSED)):
+        if state.startswith((FINISHED, "continued as", "superseded by", CLOSED)):
             finished += 1
             if not show_all:
                 continue
@@ -315,7 +380,8 @@ def main(argv):
             hidden += 1
             if not show_all:
                 continue
-        print("\t".join([slug, state, nxt, age(found[slug], now)] + ["; ".join(notes)] * bool(notes)))
+        print("\t".join([slug, state, nxt, age(found[slug], now), title_of(attempts, packet_file, slug)]
+                       + ["; ".join(notes)] * bool(notes)))
     if finished and not show_all:
         print("(%d finished deliveries not listed; --all lists them)" % finished)
     if hidden and not show_all:
@@ -325,7 +391,7 @@ def main(argv):
     if not store.stores:
         print("no evidence store (looked in %s)" % evidence_store.shown(os.path.join(
             evidence["root"], evidence["tree"], evidence["attempts"])))
-    elif len([one for one in store.stores if one.role != "stale duplicate"]) > 1:  # one root is in each row's column 5
+    elif len([one for one in store.stores if one.role != "stale duplicate"]) > 1:  # one root is in each row's column 6
         print("evidence stores: %s" % ", ".join("%s (%s)" % (one.label, one.role) for one in store.stores
                                                 if one.role != "stale duplicate"))
     for one in (one for one in store.stores if one.role == "stale duplicate"):

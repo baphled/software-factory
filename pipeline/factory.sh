@@ -4,25 +4,30 @@
 #   detect              name this project's state (read-only, offline) and the next command (factory_detect.py)
 #   init --defaults F   write factory.toml from the reviewed profile F, uncommitted; print the rest (factory_init.py)
 #   status [--all] [--forge]  where each delivery stands and its next command (delivery_status.py)
+#   next [PLAN_FILE]    name the next ready packet, its command and what blocks the rest (next_packet.py)
+#   plans               print each plan's title, kind and status, with its receipt count (plan_list.py; read-only)
 #   release-due [--json] [--offline]  is a release due, and how big (release_due.py; reads, never fetches)
 #   release-sync [--tag vX.Y.Z]  move the live checkout to a release tag and reinstall (live_sync.py)
 #   jobs                where each planned job stands (the project's plan folder, _tools/status.py)
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
 #   project ARGS...     make or check a project (new-project.sh)
 #   check               run the factory's own tests (make check)
-#   install [--force]   link the command, the /factory prompt and the skill under $HOME (idempotent)
-# resume, status, jobs and release-due name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
-# Read-only except init, delivery, project, install and release-sync. Exit 1: install or init refused. Exit 2: bad arguments.
+#   install [--force]   link the command and every bundled Pi file in templates/pi/bundle.json under $HOME (bundle.py)
+#   bundle [--check]    read-only: each bundled file's state per runtime; --check exits 1 on drift
+#   export DIR [--runtime R] [--force]  copy R's bundled files (default pi) into DIR, with bundle.json and SHA256SUMS
+# resume, status, next, plans, jobs and release-due name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
+# Read-only except init, delivery, project, install, export (writes only DIR) and release-sync. Exit 1: install or init refused (install: a linked
+# worktree, a file that differs; nothing written, --force replaces it), bundle --check found drift or export was refused. Exit 2: bad arguments.
 # A leading repeated `software` (`factory software software VERB`, from the /factory prompt) is dropped once.
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")"); repo=$(dirname "$here")
-usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,${/^#/!q;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [[ ${1:-} == software ]] || usage
 shift; if [[ ${1:-} == software ]]; then shift; fi
 verb=${1:-resume}; [[ $# -gt 0 ]] && shift
 proj=${FACTORY_PROJECT:-}; rest=()
 while [[ $# -gt 0 ]]; do  # --project SLUG is for the verbs that read the project
-  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|jobs|release-due|release-sync)$ ]]; then proj=$2; shift 2
+  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|next|plans|jobs|release-due|release-sync)$ ]]; then proj=$2; shift 2
   else rest+=("$1"); shift; fi
 done
 set -- ${rest[@]+"${rest[@]}"}
@@ -57,6 +62,8 @@ case $verb in
       if [[ -n $top && -f $top/factory.toml ]]; then echo "(delivery status failed)"
       else echo "(no profile here: run from a worktree with factory.toml)"; fi
     fi
+    echo; echo "== next packet =="
+    python3 -I "$here/next_packet.py" --worktree "$work" --jobs "$plan/jobs" 2>&1 || echo "(next packet unavailable)"
     echo; echo "== release =="; release_lines "$work"
     echo; echo "== this worktree =="
     git -C "$PWD" branch --show-current 2>/dev/null || true
@@ -69,6 +76,11 @@ case $verb in
     code=0; table=$(python3 -I "$here/delivery_status.py" --worktree "$work") || code=$?
     [[ $code -ne 0 ]] || release_lines "$work"  # the release lines come before the table
     [[ -z $table ]] || printf '%s\n' "$table"; exit "$code" ;;
+  next) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
+    plan=$(resolve plan) || { echo "$plan" >&2; exit 2; }
+    exec python3 -I "$here/next_packet.py" --worktree "$work" --jobs "$plan/jobs" "$@" ;;
+  plans) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
+    exec python3 -I "$here/plan_list.py" --worktree "$work" "$@" ;;
   release-sync) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
     exec python3 -I "$here/live_sync.py" --worktree "$work" "$@" ;;
   release-due) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
@@ -78,21 +90,9 @@ case $verb in
     cd "$plan" && exec python3 -I _tools/status.py "$@" ;;
   delivery) [[ $# -eq 1 ]] && set -- "$1" "$PWD"; exec "$here/new-delivery.sh" "$@" ;;
   project) exec "$here/new-project.sh" "$@" ;;
-  install)
-    force=; [[ ${1:-} == --force ]] && force=1
-    link() {  # link SRC DST: a link already right is left alone; a differing file is refused unless --force
-      local src=$1 dst=$2
-      mkdir -p "$(dirname "$dst")"
-      if [[ -e $dst || -L $dst ]]; then
-        [[ $(readlink -f "$dst") == "$(readlink -f "$src")" ]] && return 0
-        [[ -n $force ]] || { echo "factory: $dst differs; not replaced (--force replaces it)" >&2; return 1; }
-        rm -f "$dst" || return 1
-      fi
-      ln -sn "$src" "$dst" && echo "linked $dst"
-    }
-    link "$here/factory.sh" "$HOME/.local/bin/factory" || exit 1
-    link "$repo/templates/pi/factory.md" "$HOME/.pi/agent/prompts/factory.md" || exit 1
-    link "$repo/templates/pi/SKILL.md" "$HOME/.pi/agent/skills/software-factory/SKILL.md" || exit 1 ;;
+  install) exec python3 -I "$here/bundle.py" install --root "$repo" "$@" ;;
+  bundle) exec python3 -I "$here/bundle.py" list --root "$repo" "$@" ;;
+  export) exec python3 -I "$here/bundle.py" export "$@" --root "$repo" ;;
   check) cd "$repo" && exec make check ;;
   *) usage ;;
 esac
