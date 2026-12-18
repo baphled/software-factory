@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bundle.py install [--force] | list [--check] [--root DIR]: link the command and every bundled Pi file into place, safely.
+"""bundle.py install [--force] | list [--check] | export DIR [--runtime R] [--force] [--root DIR]: link the command and every bundled Pi file into place, safely.
 
 The command is DIR/pipeline/factory.sh (to ~/.local/bin/factory); each manifest file with a `pi` target
 (DIR/templates/pi/bundle.json) is linked to its source under DIR/templates/pi/. DIR defaults to this checkout.
@@ -14,6 +14,13 @@ Exits: 0; 1 (a `refused` line per target, nothing written); 2 usage or an unread
 `list` writes nothing and reads only manifest targets: `<kind> <name> <runtime> linked|same|differs <sha12>|
 differs unreadable|missing|no runtime` (no runtime: its home folder is absent), then `external <name>: <reason>`;
 --check exits 1 on `differs` or `missing`.
+`export DIR` runs the bundle check, then writes R's files (default pi) into DIR as regular copies in the runtime's
+layout (the target path without `~/`; codex: skills only, `.codex/skills/<name>/SKILL.md`), plus a `bundle.json`
+holding those entries with only R's target and every external entry, and a `SHA256SUMS` of the copies hashed from
+the bytes written. Every path is resolved and judged before any write; a DIR inside, equal to or holding a runtime
+home or the checkout, a link on the way into DIR, a link or differing file at a destination (unless --force, which
+replaces a link itself, never what it points to) and anything else there (a folder, a fifo) is refused: exit 1,
+nothing written. Exit 2: usage or an unreadable manifest.
 """
 import argparse
 import hashlib
@@ -200,14 +207,105 @@ def listing(root, home):
     return lines, drifted
 
 
+def export_files(root, runtime):
+    """[(relative path in DIR, bytes)] for RUNTIME: its copies, then bundle.json and SHA256SUMS."""
+    with open(os.path.join(root, 'templates', 'pi', 'bundle.json'), encoding='utf-8') as handle:
+        manifest = json.load(handle)
+    copies, kept = [], []
+    for entry in manifest['files']:
+        target = entry.get('targets', {}).get(runtime)
+        if runtime == 'codex' and entry['kind'] == 'skill':
+            target = '~/.codex/skills/%s/SKILL.md' % entry['name']
+        if target is None:
+            continue
+        name = os.path.normpath(target[2:])
+        if not target.startswith('~/') or name == '.' or name.startswith(('..', os.sep)):
+            raise ValueError('%s: target %s is not under ~/' % (entry['name'], target))
+        with open(os.path.realpath(os.path.join(root, 'templates', 'pi', entry['source'])), 'rb') as handle:
+            copies.append((name, handle.read()))
+        kept.append(dict(entry, source=name, targets={runtime: target}))
+    sums = ''.join('%s  %s\n' % (hashlib.sha256(data).hexdigest(), name) for name, data in sorted(copies))
+    filtered = dict(manifest, files=kept)
+    return sorted(copies) + [('SHA256SUMS', sums.encode()), ('bundle.json', (json.dumps(filtered, indent=2) + '\n').encode())]
+
+
+def export_fault(dest, name, data, force):
+    """Why NAME (under the resolved DEST) may not be written with DATA, or ''; links on its way are never followed."""
+    path = dest
+    for part in name.split(os.sep)[:-1]:
+        path = os.path.join(path, part)
+        if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+            return '%s is a link or not a folder; not followed' % path
+    path = os.path.join(dest, name)
+    if os.path.isdir(path) and not os.path.islink(path):
+        return 'is a folder; not replaced'
+    if os.path.islink(path):
+        return '' if force else 'is a link; not replaced (--force replaces the link)'
+    if os.path.lexists(path) and not os.path.isfile(path):
+        return 'is not a regular file; not replaced'
+    try:
+        if os.path.isfile(path) and not force:
+            with open(path, 'rb') as handle:
+                return '' if handle.read() == data else 'differs; not replaced (--force replaces it)'
+    except OSError as error:
+        return 'cannot read it: %s; not replaced' % error.strerror
+    return ''
+
+
+def export(root, home, dest, runtime, force):
+    checked = subprocess.run([sys.executable, '-I', CHECK, '--root', root], capture_output=True, text=True)
+    if checked.returncode:
+        print(checked.stderr.rstrip() + '\nfactory: refused: the bundle check failed', file=sys.stderr)
+        return 1 if checked.returncode == 1 else 2
+    try:
+        files = export_files(root, runtime)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print('factory: cannot read the manifest: %s' % error, file=sys.stderr)
+        return 2
+    dest = os.path.realpath(dest)
+    homes = [os.path.join(home, folder) for folder in ('.pi', '.claude', '.codex', os.path.join('.config', 'opencode'))]
+    for fenced, why in [(h, 'a runtime home: install owns it') for h in homes] + [(root, 'the checkout')]:
+        if dest == fenced or dest.startswith(fenced + os.sep) or fenced.startswith(dest.rstrip(os.sep) + os.sep):
+            print('refused   %s is inside %s (%s)' % (dest, fenced, why), file=sys.stderr)
+            return 1
+    faults = [(name, export_fault(dest, name, data, force)) for name, data in files]
+    if any(why for _, why in faults):
+        for name, why in faults:
+            if why:
+                print('refused   %s: %s' % (os.path.join(dest, name), why), file=sys.stderr)
+        return 1
+    for name, data in files:
+        path = os.path.join(dest, name)
+        scratch = '%s.factory-new-%d' % (path, os.getpid())
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(scratch, 'wb') as handle:
+                handle.write(data)
+            os.replace(scratch, path)
+        except OSError as error:
+            print('refused   %s: %s' % (path, error), file=sys.stderr)
+            return 1
+        finally:
+            if os.path.lexists(scratch):
+                os.unlink(scratch)
+        print('exported  %s' % path)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='bundle.py', description=__doc__.splitlines()[0])
-    parser.add_argument('verb', choices=['install', 'list'])
+    parser.add_argument('verb', choices=['install', 'list', 'export'])
+    parser.add_argument('dest', nargs='?')
+    parser.add_argument('--runtime', default='pi', choices=['pi', 'claude', 'opencode', 'codex'])
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--root', default=ROOT)
     args = parser.parse_args(argv)
     home = os.path.realpath(os.environ.get('HOME') or os.path.expanduser('~'))
+    if args.verb == 'export':
+        if not args.dest:
+            parser.error('export needs DIR')
+        return export(os.path.realpath(args.root), home, args.dest, args.runtime, args.force)
     if args.verb == 'install':
         return install(os.path.realpath(args.root), home, args.force)
     try:
