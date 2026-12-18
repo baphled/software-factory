@@ -106,7 +106,8 @@ class BundleExportTest(unittest.TestCase):
 
     def test_claude_gets_no_agent_and_codex_only_the_skill(self):
         self.assertEqual(self.export("--runtime", "claude").returncode, 0)
-        self.assertEqual(self.files(), ["SHA256SUMS", "bundle.json"])
+        self.assertEqual(self.files(), [".claude/commands/factory.md", ".claude/skills/software-factory/SKILL.md",
+                                        "SHA256SUMS", "bundle.json"])
         shutil.rmtree(self.out)
         self.assertEqual(self.export("--runtime", "codex").returncode, 0)
         self.assertEqual(self.files(), [".codex/skills/software-factory/SKILL.md", "SHA256SUMS", "bundle.json"])

@@ -160,7 +160,7 @@ class Repository(unittest.TestCase):
         with open(os.path.join(ROOT, 'templates/pi/bundle.json'), encoding='utf-8') as handle:
             manifest = json.load(handle)
         self.assertEqual({f['name'] for f in manifest['files']},
-                         {'software-factory', 'factory', 'factory-signer', *GUARDS})
+                         {'software-factory', 'factory', 'factory-command', 'factory-signer', *GUARDS})
         self.assertEqual([(f['name'], f['source'], f['targets']) for f in manifest['files'] if f['kind'] == 'extension'],
                          [(n, 'extensions/%s.ts' % n, {'pi': '~/.pi/agent/extensions/%s.ts' % n}) for n in GUARDS])
         self.assertEqual({e['name'] for e in manifest['external']},

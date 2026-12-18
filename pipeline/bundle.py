@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""bundle.py install [--force] | list [--check] | export DIR [--runtime R] [--force] [--root DIR]: link the command and every bundled Pi file into place, safely.
+"""bundle.py install [--force] | list [--check] | export DIR [--runtime R] [--force] [--root DIR]: link the command and every bundled file into place, safely.
 
-The command is DIR/pipeline/factory.sh (to ~/.local/bin/factory); each manifest file with a `pi` target
-(DIR/templates/pi/bundle.json) is linked to its source under DIR/templates/pi/. DIR defaults to this checkout.
-A linked worktree is refused (FACTORY_INSTALL_ALLOW_WORKTREE=1 lifts it, for specs); checks/bundle.py runs first.
+The command is DIR/pipeline/factory.sh (to ~/.local/bin/factory); each manifest file's target
+(DIR/templates/pi/bundle.json) is linked to its source under DIR/templates/pi/ in every runtime whose home folder
+exists: pi (~/.pi, made when absent), claude (~/.claude) and opencode (~/.config/opencode). DIR defaults to this
+checkout. A runtime whose home is absent is reported (`no runtime <name>`) and never created. A linked worktree is
+refused (FACTORY_INSTALL_ALLOW_WORKTREE=1 lifts it, for specs); checks/bundle.py runs first.
 Every target is judged before any is written. A link already right is `ok`; a missing target, a link of its own left
 dangling in DIR and a regular file with the source's bytes become the link. A differing file or link is `refused`
 unless --force, which prints the `git status` line of the file when its real folder is in a git work tree; a folder
 is never replaced. Parents are never replaced, so a folder linked into another repository is written through.
 A write that fails after another succeeded prints `refused`, exits 1 and keeps the finished links. A git that
 cannot answer for a differing file is a refusal. Nothing is committed or staged.
-Exits: 0; 1 (a `refused` line per target, nothing written); 2 usage or an unreadable manifest.
+Exits: 0; 1 (a `refused` line per target, nothing written); 2 usage or an unreadable manifest. `install` and
+`list` take no DIR and no --runtime; `export` takes no --check.
 `list` writes nothing and reads only manifest targets: `<kind> <name> <runtime> linked|same|differs <sha12>|
 differs unreadable|missing|no runtime` (no runtime: its home folder is absent), then `external <name>: <reason>`;
 --check exits 1 on `differs` or `missing`.
@@ -34,7 +37,8 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
 CHECK = os.path.join(HERE, 'checks', 'bundle.py')
 ALLOW = 'FACTORY_INSTALL_ALLOW_WORKTREE'
-RUNTIMES = {'pi': '.pi'}  # runtime -> its home folder under $HOME; a manifest target names the file in it
+RUNTIMES = {'pi': '.pi', 'claude': '.claude', 'opencode': os.path.join('.config', 'opencode')}  # runtime -> home folder
+MADE = 'pi'  # the one whose home folder install makes when absent; another absent one is reported and never created
 
 
 def git(folder, *args):
@@ -60,21 +64,25 @@ def worktree_fault(root):
 
 
 def targets(root, home):
-    """[(name, source realpath, destination)]: the command, then each manifest file's pi target."""
+    """([(name, source realpath, destination)], [absent runtime]): the command, then each manifest target of every
+    runtime whose home folder exists; another absent one is reported and gets no target."""
     found = [('factory', os.path.realpath(os.path.join(root, 'pipeline', 'factory.sh')),
               os.path.join(home, '.local', 'bin', 'factory'))]
     with open(os.path.join(root, 'templates', 'pi', 'bundle.json'), encoding='utf-8') as handle:
         manifest = json.load(handle)
+    absent = [runtime for runtime, folder in RUNTIMES.items()
+              if runtime != MADE and not os.path.isdir(os.path.join(home, folder))]
     for entry in manifest['files']:
-        target = entry.get('targets', {}).get('pi')
-        if target is None:
-            continue
-        destination = os.path.normpath(os.path.join(home, target[2:])) if target.startswith('~/') else ''
-        if not destination.startswith(home + os.sep):
-            raise ValueError('%s: target %s is not under ~/' % (entry['name'], target))
-        found.append((entry['name'], os.path.realpath(os.path.join(root, 'templates', 'pi', entry['source'])),
-                      destination))
-    return found
+        for runtime in RUNTIMES:
+            target = entry.get('targets', {}).get(runtime)
+            if target is None or runtime in absent:
+                continue
+            destination = os.path.normpath(os.path.join(home, target[2:])) if target.startswith('~/') else ''
+            if not destination.startswith(home + os.sep):
+                raise ValueError('%s: target %s is not under ~/' % (entry['name'], target))
+            found.append((entry['name'], os.path.realpath(os.path.join(root, 'templates', 'pi', entry['source'])),
+                          destination))
+    return found, absent
 
 
 def same_bytes(left, right):
@@ -150,7 +158,7 @@ def install(root, home, force):
         print(checked.stderr.rstrip() + '\nfactory: refused: the bundle check failed', file=sys.stderr)
         return 1 if checked.returncode == 1 else 2
     try:
-        plan = targets(root, home)
+        plan, absent = targets(root, home)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print('factory: cannot read the manifest: %s' % error, file=sys.stderr)
         return 2
@@ -159,6 +167,8 @@ def install(root, home, force):
     for _, dst, action, text in judged:
         if action == 'ok':
             print('ok        %s' % dst)
+    for runtime in absent:
+        print('no runtime %s: no home folder %s; nothing written' % (runtime, os.path.join(home, RUNTIMES[runtime])))
     for _, dst, _, text in refused:
         print('refused   %s: %s' % (dst, text), file=sys.stderr)
     if refused:
@@ -296,16 +306,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='bundle.py', description=__doc__.splitlines()[0])
     parser.add_argument('verb', choices=['install', 'list', 'export'])
     parser.add_argument('dest', nargs='?')
-    parser.add_argument('--runtime', default='pi', choices=['pi', 'claude', 'opencode', 'codex'])
+    parser.add_argument('--runtime', choices=['pi', 'claude', 'opencode', 'codex'])  # export only; default pi
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--root', default=ROOT)
     args = parser.parse_args(argv)
     home = os.path.realpath(os.environ.get('HOME') or os.path.expanduser('~'))
+    if args.check and args.verb != 'list':
+        parser.error('%s takes no --check' % args.verb)
+    if args.verb != 'export' and (args.dest or args.runtime is not None):
+        parser.error('%s takes neither DIR nor --runtime' % args.verb)
     if args.verb == 'export':
         if not args.dest:
             parser.error('export needs DIR')
-        return export(os.path.realpath(args.root), home, args.dest, args.runtime, args.force)
+        return export(os.path.realpath(args.root), home, args.dest, args.runtime or 'pi', args.force)
     if args.verb == 'install':
         return install(os.path.realpath(args.root), home, args.force)
     try:
