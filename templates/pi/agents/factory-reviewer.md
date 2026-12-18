@@ -1,6 +1,6 @@
 ---
 name: factory-reviewer
-description: Independent reviewer for the factory: reads a pull request and reports APPROVE or REJECT.
+description: "Independent reviewer for the factory: reads a pull request and reports APPROVE or REJECT."
 tools:
 - read
 - grep

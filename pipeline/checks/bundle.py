@@ -6,6 +6,7 @@ non-link file under templates/pi/; a target is under `~/`; a name is bundled or 
 `sha256` key. The agents of `[review]` (default signer `factory-signer`), skills named "the X skill" and agents
 named `agents/X.md` in the route's pages must be bundled or external, with the same kind. A bundled file holds no
 secret token, no home path and no text owner_routing.py refuses; a Markdown file also no `.pem` or `keys/<file>`.
+A source that starts with `---` has front matter a strict YAML subset accepts (`front_matter_faults`).
 Exits: 0; 1 (one `path: fault` per fault on stderr); 2 manifest or profile unreadable.
 """
 import argparse
@@ -29,6 +30,9 @@ SECRET = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----|(?<![A-Za-z0-9])(?:ghp_
                     r'|xox[abp]-)')
 HOME = re.compile(r'/home/[^/\s]+/|/Users/[^/\s]+/|~/Projects/|~/Dropbox/')
 KEYPATH = re.compile(r'\.pem\b|\bkeys/[\w.-]+')
+PAIR = re.compile(r'[A-Za-z_][\w-]*:(?: (.*))?$')
+QUOTED = {'"': re.compile(r'"(?:[^"\\]|\\.)*"'), "'": re.compile(r"'(?:[^']|'')*'")}
+INDICATORS = '?:,[]{}#&*!|>\'"%@`'
 
 
 def content_faults(path, text):
@@ -38,6 +42,35 @@ def content_faults(path, text):
     found = ['%s:%d: %s' % (path, n, why) for n, line in enumerate(text.split('\n'), 1)
              for rule, why in rules if rule.search(line)]
     return found + ['%s:%d: owner routing: %s' % (path, n, s) for n, s in owner_routing.faults(text)]
+
+
+def scalar_fault(value):
+    """Why a strict YAML reader refuses the scalar VALUE, or ''."""
+    if not value:
+        return ''
+    if value[0] in '"\'':
+        return '' if QUOTED[value[0]].fullmatch(value) else 'unbalanced %s quote' % value[0]
+    if value[0] in INDICATORS or value[0] == '-' and value[1:2] in ('', ' '):
+        return 'value starts with %s' % value[0]
+    return next((why for bad, why in ((': ', 'unquoted ": "'), (' #', 'unquoted " #"')) if bad in value), '')
+
+
+def front_matter_faults(path, text):
+    """The fault strings of the front matter of TEXT, when it starts with `---`."""
+    lines = text.split('\n')
+    if not lines[0].startswith('---'):
+        return []
+    end = next((n for n, line in enumerate(lines[1:], 1) if line.startswith('---')), 0)
+    if lines[0] != '---' or not end or lines[end] != '---':
+        return ['%s:1: front matter: not closed by a "---" line' % path]
+    found = []
+    for n, line in enumerate(lines[1:end], 2):
+        pair, item = PAIR.match(line), line.startswith('- ')
+        why = 'not "key: value" or "- item"'
+        if pair or item:
+            why = scalar_fault((pair.group(1) or '') if pair else line[2:])
+        found += ['%s:%d: front matter: %s' % (path, n, why)] * bool(why)
+    return found
 
 
 def manifest_faults(root, manifest):
@@ -68,7 +101,8 @@ def manifest_faults(root, manifest):
             found.append('%s: source is missing, not a regular file or outside templates/pi' % entry.get('source'))
             continue
         with open(path, encoding='utf-8') as handle:
-            found += content_faults(entry['source'], handle.read())
+            text = handle.read()
+        found += content_faults(entry['source'], text) + front_matter_faults(entry['source'], text)
     return found, {name: kind for name, (_, kind) in names.items()}
 
 
