@@ -1,10 +1,12 @@
 """Specs (a) to (f) for plans_install.py: the installer writes the validator the gate reads and the index that pins
-it, refuses off-shape patterns and changed plan bytes, and moves the pin only on --ack-validator.
+it, refuses off-shape patterns and changed plan bytes, and moves the pin only on --ack-validator. It installs only
+for three different sessions per plan: fixture sessions in a scratch Pi store (`fixture_sessions`), never a real one.
 
 Each spec runs the installer as a command on a scratch project: a copy of pipeline/testdata/blank-profile.toml whose
 evidence root is a temporary folder and whose `admission.policy` names this repository's admission-policy.json,
 committed, with the home beside the worktree and source.toml pinned to that commit. The specs import only `profile`
-from the repository (never signers/ or runner/), so they run in the pipeline job, and write nothing of this
+from the repository (never signers/ or runner/; the installer loads session_observation itself), so they run in the
+pipeline job, and write nothing of this
 repository and nothing outside their temporary folder.
 """
 import fnmatch
@@ -80,6 +82,58 @@ def set_key(text, table, key, value):
     raise KeyError("%s.%s is not one line of the blank profile" % (table, key))
 
 
+SIGNER = "01a4d5e6-aeaf-7061-9621-50a9cec592e3"
+VERDICT = "Looks right.\nVERDICT: ACCEPT\nFINDINGS: none"
+
+
+def session_id(number):
+    """A Pi-shaped (uuid7) session id, one per NUMBER."""
+    return "01a1f989-8dd8-7061-9621-%012d" % number
+
+
+def write_session(store, sid, agent, texts, replies=("done",)):
+    """A persisted Pi session in the scratch STORE: its header, its agent name, the user TEXTS, the model REPLIES."""
+    folder = os.path.join(store, "--fixture--")
+    os.makedirs(folder, exist_ok=True)
+    entries = [{"type": "session", "id": sid, "timestamp": "2026-12-18T10:00:00.000Z"}]
+    if agent:
+        entries.append({"type": "session_info", "name": agent})
+    entries += [{"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+                for text in texts]
+    entries += [{"type": "message", "message": {"role": "assistant", "provider": "p", "model": "m",
+                                                "content": [{"type": "text", "text": reply}]}}
+                for reply in replies]
+    with open(os.path.join(folder, "2026-12-18T10-00-00-000Z_%s.jsonl" % sid), "w", encoding="utf-8") as handle:
+        handle.write("".join(json.dumps(entry) + "\n" for entry in entries))
+
+
+def fixture_sessions(tmp, plan_paths, as_written=(), signer=(SIGNER, "factory-signer"), reviewer_agent="plan-reviewer",
+                     verdict=VERDICT, review_term=None, shared_author=None):
+    """Fixture sessions for an install of PLAN_PATHS: one author and one reviewer per plan, and the signer.
+
+    Returns (argv, env): the `--review` and `--author` arguments, and the scratch store and `PI_SESSION_ID` the
+    installer reads. The reviewer holds the plan's sha256 (REVIEW_TERM replaces it) and ends with VERDICT (a name
+    in AS_WRITTEN adds its `AS-WRITTEN:` line); SIGNER is (id, agent), an id of None leaves PI_SESSION_ID unset;
+    SHARED_AUTHOR makes every plan's author that id."""
+    store = os.path.join(tmp, "pi-sessions")
+    argv, shas = [], []
+    for number, path in enumerate(plan_paths):
+        with open(path, "rb") as handle:
+            sha = hashlib.sha256(handle.read()).hexdigest()
+        name = os.path.basename(path)
+        author, reviewer = shared_author or session_id(100 + number), session_id(200 + number)
+        reply = "\n".join(["AS-WRITTEN: %s" % name] * (name in as_written) + [verdict])
+        write_session(store, author, "Senior-Engineer", ["write the plan"])
+        write_session(store, reviewer, reviewer_agent, ["review %s" % (review_term or sha)], [reply])
+        argv += ["--review=%s=%s" % (name, reviewer), "--author=%s=%s" % (name, author)]
+        shas.append(sha)
+    env = {"FACTORY_SESSION_STORE_PI": store}
+    if signer[0]:
+        write_session(store, signer[0], signer[1], ["install " + " ".join(shas)])
+        env["PI_SESSION_ID"] = signer[0]
+    return argv, env
+
+
 def git_env(home):
     """A hermetic git: no global or system config, no FACTORY_HOME."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "FACTORY_HOME"}
@@ -105,6 +159,9 @@ class Project:
         self.put("factory.toml", set_key(set_key(blank_text(), "evidence", "root", self.tmp),
                                          "admission", "policy", "admission-policy.json"))
         self.put("README.md", "# A temporary project\n")
+        os.mkdir(os.path.join(self.worktree, "pipeline"))
+        with open(os.path.join(ROOT, "pipeline", "validate_plan.py"), encoding="utf-8") as handle:
+            self.put("pipeline/validate_plan.py", handle.read())  # the merged validator --ack-validator may move to
         self.git("init", "-q", "-b", "trunk")
         self.git("add", "-A")
         self.git(*COMMIT, "commit", "-q", "-m", "one")
@@ -137,11 +194,15 @@ class Project:
             handle.write(text)
         return path
 
-    def install(self, *plan_paths, ack=False, as_written=()):
-        """The installer run as a command on this project: the completed run."""
+    def install(self, *plan_paths, ack=False, as_written=(), **sessions):
+        """The installer run as a command on this project, with fixture sessions (SESSIONS: `fixture_sessions`'s
+        keywords): the completed run."""
+        extra, session_env = fixture_sessions(self.tmp, plan_paths, as_written, **sessions)
         env = git_env(self.user_home)
         env["FACTORY_HOME"] = self.home
-        argv = [sys.executable, "-I", "-B", INSTALLER, self.worktree] + list(plan_paths)
+        env.pop("PI_SESSION_ID", None)  # the caller's own session is never the signer's
+        env.update(session_env)
+        argv = [sys.executable, "-I", "-B", INSTALLER, self.worktree] + list(plan_paths) + extra
         argv += ["--as-written=" + name for name in as_written]
         return subprocess.run(argv + (["--ack-validator"] if ack else []), env=env, capture_output=True,
                               text=True, check=False)
@@ -201,7 +262,7 @@ class Install(unittest.TestCase):
         self.assertEqual(plans.returncode, 0)
         folder = self.project.plans_dir()
         with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
-            rows = handle.read().splitlines()
+            rows = [line for line in handle.read().splitlines() if line.startswith("|")]
         self.assertEqual(len(rows), 4)  # the header, the rule, the validator, one row per plan
         pinned = [row for row in rows if re.fullmatch(r"\| `validate_plan\.py` \| `([0-9a-f]{64})` \|", row)]
         self.assertEqual(len(pinned), 1)
@@ -314,6 +375,104 @@ class Install(unittest.TestCase):
             self.assertIn("\nAS_WRITTEN = ()\n", handle.read())
         with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
             self.assertNotIn("Accepted as written", handle.read())
+
+
+class Sessions(unittest.TestCase):
+    """The three-session rule: each refusal exits 1, names its reason and writes nothing; the good run installs."""
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.plan = self.project.source("plan.md", PLAN_TEXT)
+
+    def command(self, plans, argv, env):
+        """The installer on PLANS with ARGV and the fixture ENV (the caller's own session is dropped)."""
+        full = dict(git_env(self.project.user_home), FACTORY_HOME=self.project.home)
+        full.pop("PI_SESSION_ID", None)
+        full.update(env)
+        return subprocess.run([sys.executable, "-I", "-B", INSTALLER, self.project.worktree] + list(plans) + argv,
+                              env=full, capture_output=True, text=True, check=False)
+
+    def refused(self, run, reason):
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn(reason, run.stderr)
+        self.assertFalse(os.path.isdir(self.project.plans_dir()), "a refusal wrote the plans folder")
+
+    def test_the_index_names_the_three_sessions_and_the_signer_still_reads_its_pin(self):
+        run = self.project.install(self.plan)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        with open(os.path.join(self.project.plans_dir(), "PLAN-INDEX.md"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("Installed by: plan.md: signer %s, author %s, reviewer %s\n"
+                      % (SIGNER, session_id(100), session_id(200)), text)
+        self.assertEqual(len(re.findall(r"^\| `validate_plan\.py` \| `[0-9a-f]{64}` \|$", text, re.M)), 1)
+
+    def test_no_signer_session_installs_nothing(self):
+        self.refused(self.project.install(self.plan, signer=(None, None)), "PI_SESSION_ID is unset")
+
+    def test_a_session_launched_as_another_agent_cannot_sign(self):
+        for agent in ("plan-reviewer", "Senior-Engineer", None):
+            with self.subTest(agent=agent):
+                self.refused(self.project.install(self.plan, signer=(SIGNER, agent)), "cannot install")
+
+    def test_the_signer_is_neither_the_reviewer_nor_the_author(self):
+        # a reviewer's session is a plan reviewer's, so a signer cannot also be one; the author may be named anything
+        self.refused(self.project.install(self.plan, signer=(session_id(200), "factory-signer")), "was launched as")
+        self.refused(self.project.install(self.plan, signer=(session_id(100), "factory-signer")),
+                     "also the author's or the reviewer's")
+
+    def test_a_signer_without_the_plans_digest_cannot_sign(self):
+        extra, env = fixture_sessions(self.project.tmp, [self.plan])
+        write_session(env["FACTORY_SESSION_STORE_PI"], SIGNER, "factory-signer", ["install something else"])
+        self.refused(self.command([self.plan], extra, env), "cannot install")
+
+    def test_the_reviewer_is_a_plan_reviewer_who_read_this_plan_and_accepted_it(self):
+        cases = {"another plan's digest": ({"review_term": "0" * 64}, "cannot be corroborated"),
+                 "another agent": ({"reviewer_agent": "Senior-Engineer"}, "was launched as"),
+                 "REVISE": ({"verdict": "VERDICT: REVISE\nFINDINGS: P1"}, "VERDICT: ACCEPT"),
+                 "no findings line": ({"verdict": "VERDICT: ACCEPT"}, "VERDICT: ACCEPT"),
+                 "text after the findings": ({"verdict": "VERDICT: ACCEPT\nFINDINGS: none\nSo far."}, "VERDICT: ACCEPT")}
+        for label, (change, reason) in cases.items():
+            with self.subTest(label):
+                self.refused(self.project.install(self.plan, **change), reason)
+
+    def test_the_author_is_a_persisted_session_that_is_not_the_reviewer(self):
+        self.refused(self.project.install(self.plan, shared_author=session_id(200)), "also the author's")
+        extra, env = fixture_sessions(self.project.tmp, [self.plan])
+        extra[1] = "--author=plan.md=not-a-session"
+        self.refused(self.command([self.plan], extra, env), "not a persisted Pi session")
+
+    def test_a_plan_without_its_sessions_or_with_a_stranger_is_refused(self):
+        extra, env = fixture_sessions(self.project.tmp, [self.plan])
+        for label, argv, reason in (("none", [], "needs --review and --author"),
+                                    ("stranger", extra + ["--review=other.md=" + session_id(7)], "not a plan of this run"),
+                                    ("twice", extra + [extra[0]], "twice")):
+            with self.subTest(label):
+                self.refused(self.command([self.plan], argv, env), reason)
+
+    def test_one_plan_of_two_that_fails_installs_neither(self):
+        other = self.project.source("other.md", PLAN_TEXT.replace("PLAN-SF-001", "PLAN-SF-002"))
+        self.refused(self.project.install(self.plan, other, review_term="0" * 64), "cannot be corroborated")
+
+    def test_the_ack_needs_the_merged_validator(self):
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.project.put("pipeline/validate_plan.py", "# an older, merged validator\n")
+        self.project.git("add", "-A")
+        self.project.git(*COMMIT, "commit", "-q", "-m", "older validator")
+        self.project.repoint(self.project.git("rev-parse", "HEAD"))
+        self.project.repolicy(dict(POLICY, section=POLICY["section"].replace("9\\.", "9[.]")))
+        before = os.listdir(self.project.plans_dir())
+        run = self.project.install(self.plan, ack=True)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("only merged validator code moves the pin", run.stderr)
+        self.assertEqual(os.listdir(self.project.plans_dir()), before)
+
+    def test_as_written_needs_the_reviewers_own_line(self):
+        old = self.project.source("old.md", PLAN_TEXT.replace("## 3. Discovery and evidence", "## 3. Findings"))
+        extra, env = fixture_sessions(self.project.tmp, [old])  # a reviewer who wrote no AS-WRITTEN line
+        run = self.command([old], extra + ["--as-written=old.md"], env)
+        self.refused(run, "holds no line 'AS-WRITTEN: old.md'")
+        self.assertEqual(self.project.install(old, as_written=["old.md"]).returncode, 0)
 
 
 if __name__ == "__main__":
