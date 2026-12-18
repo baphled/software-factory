@@ -25,8 +25,10 @@ then plan_list.py's table of every plan in the folder and in the run (computed b
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
 pin only with --ack-validator; --as-written NAME (repeatable, a plan of the run) lists that plan's sha256 in the
-validator's AS_WRITTEN and names it under the index table; the same bytes again need no ack. Name every plan on
-each run: the index lists the plans of the run. Exit 0 installed, 1 refused, 2 usage. Standard library only.
+validator's AS_WRITTEN and names it under the index table; the same bytes again need no ack. An install keeps the rows
+of the plans it is not asked to install: a plan of the index not of the run keeps its row, its `Installed by:` line and
+its `Accepted as written` name when its file still has its row's sha256 (and its digest stays in AS_WRITTEN), and a
+file missing or changed refuses the run naming it. Exit 0 installed, 1 refused, 2 usage. Standard library only.
 """
 import argparse
 import hashlib
@@ -210,6 +212,49 @@ def write(path, raw):
         handle.write(raw)
 
 
+ROW = re.compile(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$")
+ACCEPTED = "Accepted as written (earlier checks only): "
+
+
+def kept_rows(folder, evidence, run):
+    """The old index's signer-table rows of plans not in RUN, kept when the plan's file still has its row's sha256:
+    ([(name, sha256)], {name: its `Installed by:` line}, the names on its `Accepted as written` line). The validator
+    row is skipped; no index is no kept row; a bad table line, or a kept file missing or changed, is refused."""
+    raw = read_or_none(os.path.join(folder, evidence["plan_index"]))
+    if raw is None:
+        return [], {}, set()
+    lines = raw.decode("utf-8", "replace").splitlines()
+    if "| name | sha256 |" not in lines:
+        raise Refused("%s holds no `| name | sha256 |` table" % evidence["plan_index"])
+    start = lines.index("| name | sha256 |")
+    end = next((i for i in range(start, len(lines)) if not lines[i].strip()), len(lines))
+    rows = []
+    if lines[start + 1:start + 2] != ["| --- | --- |"]:
+        raise Refused("%s holds no rule line under its table header" % evidence["plan_index"])
+    for line in lines[start + 2:end]:
+        found = ROW.match(line)
+        if not found:
+            raise Refused("%s holds a table line that is no row: %r" % (evidence["plan_index"], line))
+        name, sha = found.groups()
+        if name == evidence["plan_validator"] or name in run:
+            continue
+        if name != os.path.basename(name) or name in [item[0] for item in rows]:
+            raise Refused("%s holds the row %r twice or off the plans folder" % (evidence["plan_index"], name))
+        there = read_or_none(os.path.join(folder, name))
+        if there is None:
+            raise Refused("%s is kept by the index but is missing from %s: restore it" % (name, folder))
+        if hashlib.sha256(there).hexdigest() != sha:
+            raise Refused("%s is kept by the index but its bytes changed: restore it" % name)
+        rows.append((name, sha))
+    kept = {name for name, _ in rows}
+    notes = {name: line for line in lines[end:] for name in kept if line.startswith("Installed by: %s: " % name)}
+    accepted = set()
+    for line in lines[end:]:
+        if line.startswith(ACCEPTED):
+            accepted |= kept & set(line[len(ACCEPTED):].split(", "))
+    return rows, notes, accepted
+
+
 def install(loaded, args, out=sys.stdout):
     """Read the policy, take the grammar, check the pin and every plan, then write; nothing before that."""
     values = loaded.values
@@ -243,6 +288,11 @@ def install(loaded, args, out=sys.stdout):
     if len(set(bases)) != len(bases):
         raise Refused("two plans of this run share a base name")
     signer, pairs = check_sessions(values, args, raws)
+    evidence = values["evidence"]
+    folder = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
+    kept, kept_notes, kept_accepted = kept_rows(folder, evidence, bases)
+    shas = dict(kept)
+    listed |= {shas[name] for name in kept_accepted}
     for name in args.as_written:
         if "AS-WRITTEN: %s" % name not in pairs[name][2]:
             raise Refused("%s: the reviewer's last message holds no line 'AS-WRITTEN: %s'" % (name, name))
@@ -257,8 +307,6 @@ def install(loaded, args, out=sys.stdout):
             raise Refused("--ack-validator: this validate_plan.py differs from the reviewed commit's %s: only "
                           "merged validator code moves the pin" % VALIDATOR_PATH)
     installed_raw = rendered(source_raw.decode("utf-8"), plan_id, packet, section, listed).encode("utf-8")
-    evidence = values["evidence"]
-    folder = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
     validator = os.path.join(folder, evidence["plan_validator"])
     there = read_or_none(validator)
     if there is not None and there != installed_raw and not args.ack_validator:
@@ -285,13 +333,16 @@ def install(loaded, args, out=sys.stdout):
         write(path, raw)
     rows = ["| name | sha256 |", "| --- | --- |",
             "| `%s` | `%s` |" % (evidence["plan_validator"], hashlib.sha256(installed_raw).hexdigest())]
+    rows += ["| `%s` | `%s` |" % item for item in kept]
     rows += ["| `%s` | `%s` |" % (base, hashlib.sha256(raw).hexdigest()) for base, raw, _ in plans]
     text = "\n".join(rows) + "\n\n"
+    text += "".join(kept_notes[name] + "\n" for name, _ in kept if name in kept_notes)
     text += "".join("Installed by: %s: signer %s, author %s, reviewer %s\n" % (base, signer, *pairs[base][:2])
                     for base, _, _ in plans)
     text = text.rstrip("\n") + "\n"
-    if args.as_written:
-        text += "\nAccepted as written (earlier checks only): %s\n" % ", ".join(sorted(set(args.as_written)))
+    accepted = set(args.as_written) | kept_accepted
+    if accepted:
+        text += "\n%s%s\n" % (ACCEPTED, ", ".join(sorted(accepted)))
     write(os.path.join(folder, evidence["plan_index"]), (text + "\n" + listing).encode("utf-8"))
     print("installed %s and %s in %s (%d plan(s))"
           % (evidence["plan_validator"], evidence["plan_index"], folder, len(plans)), file=out)
