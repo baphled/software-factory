@@ -147,6 +147,7 @@ WORD_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 # What no not_codes entry may be: a work code (specs/plain-names/settings.md, rule 6), in either letter case.
 WORK_CODE = re.compile(r'PLAN-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|[A-Z]+-[A-Z]+-[0-9]{3}',
                        re.IGNORECASE)
+QUEUE_DEPTH, QUEUE_TIMEOUT = 'queue depth', 'queue head timeout'
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
 
@@ -190,6 +191,7 @@ SCHEMA = {
                  'plans': REL, 'research': Opt(REL_OR_EMPTY, ''), 'notes': Opt(REL_OR_EMPTY, ''),
                  'reports': Opt(REL_OR_EMPTY, ''), 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
                  'release_sets': REL, 'pack': REL, 'pack_manifest': REL,
+                 'queue_qualification': Opt(REL, 'Knowledge/Plans/QUEUE-QUALIFICATION.json'),
                  'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),
                  'read_roots': Opt(List(SUB), ()),
                  'repair_hint': STR, 'read_source': STR},
@@ -205,6 +207,8 @@ SCHEMA = {
     # Optional, so a project that does not declare it (and every older loader) is unchanged. Off by default: the
     # owner turns automatic releases on in the project's own reviewed profile.
     'release': Opt({'auto': Opt(RELEASE_AUTO, 'off'), 'live_checkout': Opt('abspath-or-empty', '')}, {}),
+    # The merge queue's settings (specs/merge-queue/, pipeline/merge_queue.py); the defaults are the queue's built-in.
+    'queue': Opt({'speculative_depth': Opt(QUEUE_DEPTH, 0), 'head_timeout_minutes': Opt(QUEUE_TIMEOUT, 60)}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -303,6 +307,11 @@ def _check(value, kind, key):
     if kind == BARE_LIMIT:
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_BARE_CODE_LIMIT:
             fail('an integer from 0 to %d' % MAX_BARE_CODE_LIMIT)
+        return value
+    if kind in (QUEUE_DEPTH, QUEUE_TIMEOUT):
+        low = 0 if kind == QUEUE_DEPTH else 1
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= MAX_BUDGET:
+            fail('an integer from %d to %d' % (low, MAX_BUDGET))
         return value
     if kind == BOOL:
         if not isinstance(value, bool):
