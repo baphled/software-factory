@@ -1,5 +1,39 @@
 # Software Factory Changelog
 
+## [1.35.0](https://github.com/baphled/software-factory/compare/v1.34.1...v1.35.0) (2026-12-18)
+
+### Features
+
+* **attest:** review and execution records are signed by a signer turn ([#186](https://github.com/baphled/software-factory/issues/186)) ([badd786](https://github.com/baphled/software-factory/commit/badd7864d31375d82f03b0066128cb0ad63c3140))
+* **bundle:** add a manifest of bundled files and a check that it covers the route ([#176](https://github.com/baphled/software-factory/issues/176)) ([af635c1](https://github.com/baphled/software-factory/commit/af635c163c06ee614e0e0cdfcdfbb1cd5cee166b))
+* **bundle:** bundle neutral review roles and name them in the profile ([#191](https://github.com/baphled/software-factory/issues/191)) ([125141f](https://github.com/baphled/software-factory/commit/125141fd726a242be0ba930d37ff6bfa03f2475c))
+* **bundle:** factory software bundle shows each file's state per runtime ([#184](https://github.com/baphled/software-factory/issues/184)) ([893e7ba](https://github.com/baphled/software-factory/commit/893e7ba8e11f9a300a34478ba4791de30bad1f42))
+* **bundle:** factory software export copies the bundle into a folder ([#185](https://github.com/baphled/software-factory/issues/185)) ([cbb722b](https://github.com/baphled/software-factory/commit/cbb722be59ffc88005ff2de2ac399a192978f9c7))
+* **bundle:** install links every bundled Pi file, checking all first ([#182](https://github.com/baphled/software-factory/issues/182)) ([ab9628f](https://github.com/baphled/software-factory/commit/ab9628fa15d7c2be11da82a9d34ed5dcdbc78ff7))
+* **bundle:** the skill and command reach Claude Code and opencode ([#190](https://github.com/baphled/software-factory/issues/190)) ([84d15d9](https://github.com/baphled/software-factory/commit/84d15d9dd197506a2e3efd46125292c960480c6a))
+* **extensions:** bundle the keys-folder and live-checkout guards ([#189](https://github.com/baphled/software-factory/issues/189)) ([e558705](https://github.com/baphled/software-factory/commit/e558705ab48c38f2acf4e20b91f762218f709388))
+* **pipeline:** add the review.signers profile key ([#169](https://github.com/baphled/software-factory/issues/169)) ([3f4a1f3](https://github.com/baphled/software-factory/commit/3f4a1f3fd95481a931f2ff147ea014f41337646e))
+* **pipeline:** factory software next prints the next ready packet and its command ([#177](https://github.com/baphled/software-factory/issues/177)) ([579006a](https://github.com/baphled/software-factory/commit/579006aada973fd5c9c4692fed26a1da02b44a4d))
+* **pipeline:** let an owner decision carry a default the agent proceeds on ([#173](https://github.com/baphled/software-factory/issues/173)) ([ea5050b](https://github.com/baphled/software-factory/commit/ea5050b25f817f86a3d3151a5651ba6f4ef1eb28))
+* **pipeline:** refuse text that routes a signature or an install to the owner ([#170](https://github.com/baphled/software-factory/issues/170)) ([1ba365c](https://github.com/baphled/software-factory/commit/1ba365c2e74613ae25ef4878906c9a35b3d408b6))
+* **plans:** list every plan's title, kind and status, from the folders ([#192](https://github.com/baphled/software-factory/issues/192)) ([375d9b7](https://github.com/baphled/software-factory/commit/375d9b74d639abc743363059d74c81626fa39e2e))
+* **plans:** the installer refuses unless a signer installs a reviewed plan ([#187](https://github.com/baphled/software-factory/issues/187)) ([0cac209](https://github.com/baphled/software-factory/commit/0cac2090bb81ee835ab1e10fae0e9b58abb47c60))
+* **profile:** add plain-name check settings with spec and vectors ([#175](https://github.com/baphled/software-factory/issues/175)) ([9d3941e](https://github.com/baphled/software-factory/commit/9d3941ecf1f4846e026b6c85e3478e7b7291fb5b))
+* **research:** add the research-note gate, reported not required ([#174](https://github.com/baphled/software-factory/issues/174)) ([fbc5b5b](https://github.com/baphled/software-factory/commit/fbc5b5b893f6a0d309bb4fde619ea57fb0ab9961))
+* **signers:** plan approval is signed by a third session, a signer ([#183](https://github.com/baphled/software-factory/issues/183)) ([8e4c0d2](https://github.com/baphled/software-factory/commit/8e4c0d2962593e3bf20ed17eedb795014cf2b3df))
+* **specs:** the FIFO merge queue as a contract with vectors ([#188](https://github.com/baphled/software-factory/issues/188)) ([a184d2e](https://github.com/baphled/software-factory/commit/a184d2e9044741074acd5ef5938ca741a3cab9f9))
+* **status:** print the packet's plain title in new_packet and status ([#178](https://github.com/baphled/software-factory/issues/178)) ([64dd008](https://github.com/baphled/software-factory/commit/64dd008f56d6a98278f75864c5c93aacd8941ac4))
+
+### Bug Fixes
+
+* **bundle:** quote the reviewer role's description and check front matter ([#193](https://github.com/baphled/software-factory/issues/193)) ([2cd0bc7](https://github.com/baphled/software-factory/commit/2cd0bc7e91a7956ad9a4f54e00f20774eb894235))
+* **checks:** accept a sentence that says the owner does not sign ([#179](https://github.com/baphled/software-factory/issues/179)) ([5aeb55b](https://github.com/baphled/software-factory/commit/5aeb55b96e485772169e07250513aecf70c8131b))
+* **docs:** install only from the live checkout, run documented commands ([#165](https://github.com/baphled/software-factory/issues/165)) ([f0879b1](https://github.com/baphled/software-factory/commit/f0879b1f1cd01deed4720430596f25df3d4863a6))
+* **gates:** list both sides of renames and mode changes for when_paths ([#168](https://github.com/baphled/software-factory/issues/168)) ([9786c26](https://github.com/baphled/software-factory/commit/9786c267c0421726b6543ea55690da6b40e7914d))
+* **pipeline:** install the publisher only from the live checkout ([#167](https://github.com/baphled/software-factory/issues/167)) ([25f5f19](https://github.com/baphled/software-factory/commit/25f5f19659ddd9b2b9f4e3d338189a5c3c987f10))
+* **pipeline:** show superseded and continued deliveries as finished ([#172](https://github.com/baphled/software-factory/issues/172)) ([696d059](https://github.com/baphled/software-factory/commit/696d0596b47de0f258290f579c168c5d4de3f640))
+* **pipeline:** wait-merge re-runs a required job left pending, once ([#180](https://github.com/baphled/software-factory/issues/180)) ([3300e88](https://github.com/baphled/software-factory/commit/3300e88b75b58a71376a026b557aac0cae5402c3)), references [#163](https://github.com/baphled/software-factory/issues/163)
+
 ## [1.34.1](https://github.com/baphled/software-factory/compare/v1.34.0...v1.34.1) (2026-12-17)
 
 ### Bug Fixes
