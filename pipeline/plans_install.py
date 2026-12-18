@@ -20,7 +20,8 @@ and compiles bare; anything off that shape is refused and nothing is written. SE
 
 Then, under `<evidence.root>/<evidence.tree>/<evidence.plans>`, it writes validate_plan.py (the checkout's copy
 with the three `None` constants replaced), one copy of every PLAN named, and PLAN-INDEX.md: the signer's table
-(signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan.
+(signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan,
+then plan_list.py's table of every plan in the folder and in the run (computed before the first write).
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
 pin only with --ack-validator; --as-written NAME (repeatable, a plan of the run) lists that plan's sha256 in the
@@ -39,6 +40,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import plan_list  # noqa: E402
 import profile  # noqa: E402
 
 
@@ -274,6 +276,9 @@ def install(loaded, args, out=sys.stdout):
         if there_plan not in (None, raw):
             raise Refused("%s is installed with other bytes: a plan's bytes are never replaced" % base)
         plans.append((base, raw, there_plan is not None))
+    attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
+    listing = plan_list.table(folder, attempts, installed_raw, {base: raw for base, raw, _ in plans},
+                              evidence["plan_validator"], values["records"]["plan_approval_file"])  # before any write
     os.makedirs(folder, exist_ok=True)
     for path, raw in ([(validator, installed_raw)] if there != installed_raw else []) + \
             [(os.path.join(folder, base), raw) for base, raw, exists in plans if not exists]:
@@ -287,7 +292,7 @@ def install(loaded, args, out=sys.stdout):
     text = text.rstrip("\n") + "\n"
     if args.as_written:
         text += "\nAccepted as written (earlier checks only): %s\n" % ", ".join(sorted(set(args.as_written)))
-    write(os.path.join(folder, evidence["plan_index"]), text.encode("utf-8"))
+    write(os.path.join(folder, evidence["plan_index"]), (text + "\n" + listing).encode("utf-8"))
     print("installed %s and %s in %s (%d plan(s))"
           % (evidence["plan_validator"], evidence["plan_index"], folder, len(plans)), file=out)
     return 0

@@ -60,10 +60,11 @@ def standard_plan(plan_id, revision, packets, tail=None):
     return text + tail
 
 
-PLAN_TEXT = standard_plan("PLAN-SF-001", "r2", [("WM1", "The installer", "none", """```json
+PACKET = ("WM1", "The installer", "none", """```json
 {"allowed_paths": ["a.py"], "protected_paths": [], "deliverables_new": ["a.py"], "watched": [], "depends_on": []}
 ```
-""")])
+""")
+PLAN_TEXT = standard_plan("PLAN-SF-001", "r2", [PACKET])
 
 
 def blank_text():
@@ -262,7 +263,7 @@ class Install(unittest.TestCase):
         self.assertEqual(plans.returncode, 0)
         folder = self.project.plans_dir()
         with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
-            rows = [line for line in handle.read().splitlines() if line.startswith("|")]
+            rows = [line for line in handle.read().split("\n| file |")[0].splitlines() if line.startswith("|")]
         self.assertEqual(len(rows), 4)  # the header, the rule, the validator, one row per plan
         pinned = [row for row in rows if re.fullmatch(r"\| `validate_plan\.py` \| `([0-9a-f]{64})` \|", row)]
         self.assertEqual(len(pinned), 1)
@@ -344,7 +345,7 @@ class Install(unittest.TestCase):
         self.assertIn("AS_WRITTEN = (%r,)" % digest, validator)
         self.assertTrue(os.path.exists(os.path.join(folder, "old.md")))
         with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
+            lines = handle.read().split("\n| file |")[0].splitlines()  # the pin table's part
         self.assertEqual(lines[-1], "Accepted as written (earlier checks only): old.md")
         self.assertEqual(lines[-2], "")
         # the same run without the flag writes nothing and is refused; the pin moves only with the ack
@@ -406,6 +407,42 @@ class Sessions(unittest.TestCase):
         self.assertIn("Installed by: plan.md: signer %s, author %s, reviewer %s\n"
                       % (SIGNER, session_id(100), session_id(200)), text)
         self.assertEqual(len(re.findall(r"^\| `validate_plan\.py` \| `[0-9a-f]{64}` \|$", text, re.M)), 1)
+
+    def test_the_index_lists_every_plan_of_the_folder_and_the_run_under_a_pin_table_that_is_unchanged(self):
+        other = self.project.source("PLAN-SF-001-r1-feature-x.md", standard_plan("PLAN-SF-001", "r1", [PACKET]))
+        self.assertEqual(self.project.install(other).returncode, 0)  # a first install lists its own plan
+        index = os.path.join(self.project.plans_dir(), "PLAN-INDEX.md")
+        with open(index, encoding="utf-8") as handle:
+            first = handle.read()
+        self.assertIn("| PLAN-SF-001-r1-feature-x.md | A fixture plan | none | draft; 0 of 1 packets", first)
+        self.assertNotIn("unavailable", first)
+        before = first.split("\n| file |")[0]
+        second = self.project.source("PLAN-SF-001-r2-feature-x.md", standard_plan("PLAN-SF-001", "r2", [PACKET]))
+        self.assertEqual(self.project.install(second).returncode, 0)
+        with open(index, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertEqual(text.count("\n| PLAN-SF-001-r"), 2)  # one row for the folder's plan, one for the run's
+        self.assertIn("| superseded by r2; 0 of 1 packets", text)
+        self.assertEqual(len(re.findall(r"^\| `validate_plan\.py` \| `[0-9a-f]{64}` \|$", text, re.M)), 1)
+        self.assertNotEqual(text.split("\n| file |")[0], before)  # the second run's Installed by line
+        self.assertNotIn("`", text.split("\n| file |")[1])  # the table adds no backticked name
+
+    def test_next_packet_answers_the_same_with_and_without_the_second_table(self):
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        index = os.path.join(self.project.plans_dir(), "PLAN-INDEX.md")
+
+        def answer():
+            env = dict(git_env(self.project.user_home), FACTORY_HOME=self.project.home)
+            return subprocess.run([sys.executable, "-I", "-B", os.path.join(ROOT, "pipeline", "next_packet.py"),
+                                   "--worktree", self.project.worktree, "--jobs", self.project.tmp],
+                                  env=env, capture_output=True, text=True, check=False)
+        with_table = answer()
+        with open(index, encoding="utf-8") as handle:
+            text = handle.read()
+        with open(index, "w", encoding="utf-8") as handle:
+            handle.write(text.split("\n| file |")[0])
+        self.assertEqual((with_table.returncode, with_table.stdout), (0, answer().stdout), with_table.stderr)
+        self.assertIn("next: ", with_table.stdout)
 
     def test_no_signer_session_installs_nothing(self):
         self.refused(self.project.install(self.plan, signer=(None, None)), "PI_SESSION_ID is unset")

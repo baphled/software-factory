@@ -732,6 +732,12 @@ class PlanApprovalReceiptTest(SignerFixture, unittest.TestCase):
             handle.write("\n# one more byte\n")
         self.refused("differs from its %s pin" % EVIDENCE["plan_index"])
 
+    def test_the_pin_is_still_found_with_the_plan_list_table_under_the_pin_table(self):
+        with open(self.index, "a", encoding="utf-8") as handle:
+            handle.write("\n| file | title | kind | status |\n| --- | --- | --- | --- |\n"
+                         "| PLAN-EXAMPLE-001-r1-x.md | The plan | none | draft; 0 of 1 packets with a receipt |\n")
+        self.assertEqual(self.sign(), 0)
+
     def test_index_without_a_pin_is_refused(self):
         write(self.index, "# Example planning index\n\nNo table here.\n")
         self.refused("pins no %s digest" % EVIDENCE["plan_validator"])
