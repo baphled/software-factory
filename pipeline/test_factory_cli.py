@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from test_factory_project import SLUG, Scratch
+from test_plan_list import plan, validator_bytes
 from test_support import HarnessTest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -221,6 +222,24 @@ class FactoryCliTest(Scratch):
         run = self.run_cli("software", "next", "--bogus")
         self.assertEqual(run.returncode, 2)
         self.assertIn("usage: next_packet.py", run.stderr)
+
+    def test_plans_is_in_the_usage_and_prints_the_table_of_the_projects_plans_and_refuses_extra_arguments(self):
+        self.assertIn("plans  ", self.run_cli("software", "bogus").stderr)
+        folder = os.path.join(self.home, "evidence", "example", "Knowledge", "Plans")
+        os.makedirs(folder)
+        for name, raw in (("validate_plan.py", validator_bytes()), ("PLAN-SF-001-r1-feature-x.md", plan().encode())):
+            with open(os.path.join(folder, name), "wb") as handle:
+                handle.write(raw)
+        home = os.path.join(self.repo, ".factory")
+        os.makedirs(home)
+        for name, text in ((".gitignore", "*\n"), ("source.toml", 'ref = "%s"\n' % self.git(self.repo, "rev-parse", "HEAD"))):
+            with open(os.path.join(home, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        run = self.run_cli("software", "plans", "--project", SLUG, cwd=self.nowhere(), FACTORY_HOME=home)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("| PLAN-SF-001-r1-feature-x.md | A fixture plan | feature | draft; 0 of 2 packets", run.stdout)
+        extra = self.run_cli("software", "plans", "now", FACTORY_HOME=home)
+        self.assertEqual((extra.returncode, "usage: plan_list.py" in extra.stderr), (2, True))
 
     def test_check_runs_make_check_in_the_repo(self):
         stub = os.path.join(self.tmp, "bin")
