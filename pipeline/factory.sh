@@ -12,13 +12,14 @@
 #   project ARGS...     make or check a project (new-project.sh)
 #   check               run the factory's own tests (make check)
 #   install [--force]   link the command and every bundled Pi file in templates/pi/bundle.json under $HOME (bundle.py)
+#   bundle [--check]    read-only: each bundled file's state per runtime; --check exits 1 on drift
 # resume, status, next, jobs and release-due name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
 # Read-only except init, delivery, project, install and release-sync. Exit 1: install or init refused (install: a linked
-# worktree, a differing file or uncommitted edits at a target; nothing written, --force replaces a file). Exit 2: bad arguments.
+# worktree, a file that differs; nothing written, --force replaces it) or bundle --check found drift. Exit 2: bad arguments.
 # A leading repeated `software` (`factory software software VERB`, from the /factory prompt) is dropped once.
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")"); repo=$(dirname "$here")
-usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,${/^#/!q;p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [[ ${1:-} == software ]] || usage
 shift; if [[ ${1:-} == software ]]; then shift; fi
 verb=${1:-resume}; [[ $# -gt 0 ]] && shift
@@ -86,6 +87,7 @@ case $verb in
   delivery) [[ $# -eq 1 ]] && set -- "$1" "$PWD"; exec "$here/new-delivery.sh" "$@" ;;
   project) exec "$here/new-project.sh" "$@" ;;
   install) exec python3 -I "$here/bundle.py" install --root "$repo" "$@" ;;
+  bundle) exec python3 -I "$here/bundle.py" list --root "$repo" "$@" ;;
   check) cd "$repo" && exec make check ;;
   *) usage ;;
 esac
