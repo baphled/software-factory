@@ -22,6 +22,7 @@ The verb is what follows `factory software`: `/factory VERB` takes the verb alon
 | `factory software release-sync [--report]` | same, only when the owner asks | Moves the live checkout to the release tag and reinstalls; off while `release.live_checkout` is empty. `--report` only reads. |
 | `factory software install` | same | Links the command and every bundled Pi file (`templates/pi/bundle.json`: this skill, the `/factory` prompt, the signer agent) under `$HOME`. Run from the live checkout. Refuses a file that differs from the source (naming its `git status` line), writing nothing; `--force` replaces it. A file with the source's bytes becomes the link, tracked or not. |
 | `factory software bundle [--check]` | same | Read-only: one line per bundled file and runtime (`linked`, `same`, `differs <sha12>`, `missing`, `no runtime`), then the external entries. `--check` exits 1 on `differs` or `missing`. |
+| `factory software export DIR [--runtime R] [--force]` | same | Copies R's bundled files (default `pi`; `codex`: skills only) into DIR in the runtime's layout, with a filtered `bundle.json` and a `SHA256SUMS`. Writes only DIR; refuses a DIR inside or holding a runtime home or the checkout, a link on the way in, a differing file without `--force` and a folder or fifo at a destination. |
 
 Rules:
 - `factory` is `~/.local/bin/factory`, made by `pipeline/factory.sh software install` from a checkout.

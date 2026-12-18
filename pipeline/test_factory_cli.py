@@ -3,6 +3,7 @@ HOME and a stub plan folder (FACTORY_PLAN_HOME), so nothing reads the real works
 and prints the job and delivery status; an unknown verb or no `software` word exits 2; `install` links the command, the
 `/factory` prompt and the skill under HOME, changes nothing on a second run and refuses a file that differs."""
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -152,6 +153,13 @@ class FactoryCliTest(Scratch):
     def test_the_usage_names_bundle_and_ends_with_its_last_line(self):
         usage = self.run_cli("software", "bogus").stderr
         self.assertTrue("bundle [--check]" in usage and usage.endswith("dropped once.\n"), usage[-80:])
+
+    def test_export_is_in_the_usage_and_runs_the_verb_into_a_temporary_folder(self):
+        self.assertIn("export DIR [--runtime R] [--force]", self.run_cli("software", "bogus").stderr)
+        out = os.path.join(tempfile.mkdtemp(prefix="factory-export-"), "out")
+        self.addCleanup(shutil.rmtree, os.path.dirname(out), True)
+        self.assertEqual(self.run_cli("software", "export", out).returncode, 0)
+        self.assertTrue(os.path.isfile(os.path.join(out, "SHA256SUMS")))
 
     def test_release_due_is_in_the_usage_and_runs_the_report_for_the_project_worktree(self):
         self.assertIn("release-due [--json] [--offline]", self.run_cli("software", "bogus").stderr)
