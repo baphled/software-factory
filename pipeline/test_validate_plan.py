@@ -340,6 +340,55 @@ class ValidatePlanTest(unittest.TestCase):
              for extra in ("  X1", "X1, X2", "- X1", "  ZZ9", "  plain words", "\n  X1")])
         self.assertIsNone(validate_plan.check(edit(text, second, "- **Dependencies:** X1, PLAN-XX-002/X1\n")))
 
+    def beside(self, label, items, depends_on="[]"):
+        """The plan with the second packet's field LABEL set to ITEMS and its depends_on to DEPENDS_ON."""
+        head, tail = plan(second=BLOCK % depends_on).split("### WM2b.1")
+        return head + "### WM2b.1" + edit(tail, field(tail, label), "- **%s:** %s\n" % (label, items))
+
+    def test_m_a_plain_name_beside_an_id_is_accepted(self):
+        """Without the fix each of these is refused as an unknown id: the name and its bracket are judged whole."""
+        for label, items, depends_on in (
+                ("Dependencies", "the scheduler (X1)", '["X1"]'),
+                ("Dependencies", "the scheduler (X1)", "[]"),  # a field id missing from depends_on passes, as bare does
+                ("Dependencies", "X1", "[]"),
+                ("Dependencies", "the other plan (PLAN-XX-002/X1)", "[]"),
+                ("Dependencies", "X1, the other plan (PLAN-XX-002/X1)", '["X1"]'),
+                ("Requirements", "the reader (REQ-XX-01)", "[]"),
+                ("Requirements", "REQ-XX-01", "[]")):
+            with self.subTest(label=label, items=items, depends_on=depends_on):
+                self.assertIsNone(validate_plan.check(self.beside(label, items, depends_on)))
+
+    def test_n_a_bracket_is_judged_by_its_id(self):
+        """The id in the bracket is refused by the rule that refuses a bare id, and is named."""
+        self.refusals([
+            (self.beside("Dependencies", "the scheduler (X9)"), "unknown dependency X9"),
+            (self.beside("Dependencies", "the scheduler (WM2b.1)"), "WM2b.1, which is not an earlier"),
+            (self.beside("Dependencies", "the scheduler (none)"), "unknown dependency none"),
+            (self.beside("Dependencies", "the other plan (PLAN-XX-002/X1)", '["X1"]'), "depends_on names X1"),
+            (self.beside("Dependencies", "the scheduler (none)", '["X1"]'), "unknown dependency none"),
+            (self.beside("Requirements", "the reader (REQ-XX-09)"), "Requirements names REQ-XX-09"),
+        ])
+
+    def test_o_an_item_without_a_trailing_bracket_is_judged_whole(self):
+        """Today's refusals stay: the id must be in the trailing bracket, after a name with no comma or bracket; an item
+        that is not that shape is one unknown id, and an id before a bracket is a name."""
+        self.refusals([
+            (self.beside("Dependencies", "X1 (the scheduler)"), "unknown dependency the scheduler$"),
+            (self.beside("Dependencies", "a, b (X1)"), "unknown dependency a$"),
+            (self.beside("Dependencies", "the reader, writer (X1)"), "unknown dependency the reader$"),
+            (self.beside("Dependencies", "(X1)"), "unknown dependency \\(X1\\)"),
+            (self.beside("Dependencies", "x (a (X1))"), "unknown dependency x \\(a \\(X1\\)\\)"),
+            (self.beside("Dependencies", "x (a) (X1)"), "unknown dependency x \\(a\\) \\(X1\\)"),
+            (self.beside("Dependencies", "the scheduler ()"), "unknown dependency the scheduler \\(\\)"),
+            (self.beside("Dependencies", "the scheduler (X1) tail"), "unknown dependency the scheduler"),
+            (self.beside("Requirements", "(REQ-XX-01)"), "Requirements names \\(REQ-XX-01\\)"),
+            (self.beside("Requirements", "REQ-XX-01 (the reader)"), "Requirements names the reader,"),
+            (self.beside("Requirements", "x (a (REQ-XX-01))"), "Requirements names x"),
+        ])
+
+    def test_p_a_blank_name_is_refused(self):
+        self.refused(self.beside("Dependencies", "  (X1)"), "unknown dependency")
+
     def test_j_packet_text_and_block(self):
         text, opening = plan(), "What the packet changes.\n\n"
         stray = edit(text, "## 10. Verification", "### Stray heading\n\n## 10. Verification")
