@@ -149,6 +149,10 @@ class FactoryCliTest(Scratch):
         self.assertIn("(delivery status failed)", run.stdout)
         self.assertNotIn("no profile here", run.stdout)
 
+    def test_the_usage_names_bundle_and_ends_with_its_last_line(self):
+        usage = self.run_cli("software", "bogus").stderr
+        self.assertTrue("bundle [--check]" in usage and usage.endswith("dropped once.\n"), usage[-80:])
+
     def test_release_due_is_in_the_usage_and_runs_the_report_for_the_project_worktree(self):
         self.assertIn("release-due [--json] [--offline]", self.run_cli("software", "bogus").stderr)
         run = self.run_cli("software", "release-due", "--offline", "--project", SLUG, cwd=self.nowhere())
@@ -257,6 +261,14 @@ class FactoryCliTest(Scratch):
         second = self.run_cli("software", "install")
         self.assertEqual((second.returncode, second.stderr), (0, ""))
         self.assertNotIn("linked", second.stdout)
+
+    def test_bundle_shows_missing_before_install_and_linked_after_and_check_follows_the_drift(self):
+        os.makedirs(os.path.join(self.home, ".pi"))
+        before = self.run_cli("software", "bundle", "--check")
+        self.assertEqual((before.returncode, "factory-signer pi missing" in before.stdout), (1, True))
+        self.assertEqual(self.run_cli("software", "install").returncode, 0)
+        after = self.run_cli("software", "bundle", "--check")
+        self.assertEqual((after.returncode, after.stdout.count(" linked")), (0, 3))
 
     def test_install_refuses_a_file_that_differs_and_force_replaces_it(self):
         dst = os.path.join(self.home, ".pi", "agent", "prompts", "factory.md")

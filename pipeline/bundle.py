@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bundle.py install [--force] [--root DIR]: link the command and every bundled Pi file into place, safely.
+"""bundle.py install [--force] | list [--check] [--root DIR]: link the command and every bundled Pi file into place, safely.
 
 The command is DIR/pipeline/factory.sh (to ~/.local/bin/factory); each manifest file with a `pi` target
 (DIR/templates/pi/bundle.json) is linked to its source under DIR/templates/pi/. DIR defaults to this checkout.
@@ -11,9 +11,14 @@ is never replaced. Parents are never replaced, so a folder linked into another r
 A write that fails after another succeeded prints `refused`, exits 1 and keeps the finished links. A git that
 cannot answer for a differing file is a refusal. Nothing is committed or staged.
 Exits: 0; 1 (a `refused` line per target, nothing written); 2 usage or an unreadable manifest.
+`list` writes nothing and reads only manifest targets: `<kind> <name> <runtime> linked|same|differs <sha12>|
+differs unreadable|missing|no runtime` (no runtime: its home folder is absent), then `external <name>: <reason>`;
+--check exits 1 on `differs` or `missing`.
 """
 import argparse
+import hashlib
 import json
+import pathlib
 import os
 import subprocess
 import sys
@@ -22,6 +27,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
 CHECK = os.path.join(HERE, 'checks', 'bundle.py')
 ALLOW = 'FACTORY_INSTALL_ALLOW_WORKTREE'
+RUNTIMES = {'pi': '.pi'}  # runtime -> its home folder under $HOME; a manifest target names the file in it
 
 
 def git(folder, *args):
@@ -71,7 +77,7 @@ def same_bytes(left, right):
 
 def own_dangling(dst, root):
     """True when DST is a link whose missing target lies inside ROOT (a file since renamed or removed)."""
-    target = os.path.normpath(os.path.join(os.path.dirname(dst), os.readlink(dst)))
+    target = os.path.normpath(os.path.join(os.path.realpath(os.path.dirname(dst)), os.readlink(dst)))
     return not os.path.exists(dst) and target.startswith(os.path.realpath(root) + os.sep)
 
 
@@ -87,6 +93,11 @@ def status_line(dst):
 
 def judge(src, dst, root, force):
     """(action, text): action is ok, write or refuse; text names a refusal or a forced write."""
+    parent = os.path.dirname(dst)
+    while not os.path.lexists(parent):
+        parent = os.path.dirname(parent)
+    if not os.path.isdir(parent):
+        return 'refuse', '%s is not a folder' % parent
     if os.path.islink(dst):
         if os.path.realpath(dst) == src:
             return 'ok', ''
@@ -96,8 +107,12 @@ def judge(src, dst, root, force):
         return 'refuse', 'is a folder; not replaced'
     elif not os.path.lexists(dst):
         return 'write', ''
-    elif os.path.isfile(dst) and same_bytes(dst, src):
-        return 'write', ''
+    elif os.path.isfile(dst):
+        try:
+            if same_bytes(dst, src):
+                return 'write', ''
+        except OSError as error:
+            return 'refuse', 'cannot read it: %s; not replaced' % error.strerror
     line, why = status_line(dst)
     note = ' (git status: %s)' % line if line else ''
     if why and not force:
@@ -152,14 +167,56 @@ def install(root, home, force):
     return 0
 
 
+def state(src, dst):
+    """linked, same, differs <sha12|unreadable> or missing: DST's state against SRC; reads DST and SRC."""
+    if not os.path.lexists(dst) or (os.path.islink(dst) and not os.path.exists(dst)):
+        return 'missing'
+    if os.path.islink(dst) and os.path.realpath(dst) == src:
+        return 'linked'
+    try:
+        return 'same' if same_bytes(dst, src) else 'differs ' + hashlib.sha256(pathlib.Path(dst).read_bytes()).hexdigest()[:12]
+    except OSError:
+        return 'differs unreadable'
+
+
+def listing(root, home):
+    """(lines, drifted): one line per bundled file and runtime, then each external entry; read-only."""
+    with open(os.path.join(root, 'templates', 'pi', 'bundle.json'), encoding='utf-8') as handle:
+        manifest = json.load(handle)
+    lines, drifted = [], False
+    for entry in manifest['files']:
+        for runtime, folder in RUNTIMES.items():
+            target = entry.get('targets', {}).get(runtime)
+            if target is None:
+                continue
+            if not os.path.isdir(os.path.join(home, folder)):
+                found = 'no runtime'
+            else:
+                src = os.path.realpath(os.path.join(root, 'templates', 'pi', entry['source']))
+                found = state(src, os.path.join(home, target[2:]))
+            drifted = drifted or found.startswith(('differs', 'missing'))
+            lines.append('%s %s %s %s' % (entry['kind'], entry['name'], runtime, found))
+    lines += ['external %s: %s' % (item['name'], item['reason']) for item in manifest.get('external', [])]
+    return lines, drifted
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='bundle.py', description=__doc__.splitlines()[0])
-    parser.add_argument('verb', choices=['install'])
+    parser.add_argument('verb', choices=['install', 'list'])
     parser.add_argument('--force', action='store_true')
+    parser.add_argument('--check', action='store_true')
     parser.add_argument('--root', default=ROOT)
     args = parser.parse_args(argv)
     home = os.path.realpath(os.environ.get('HOME') or os.path.expanduser('~'))
-    return install(os.path.realpath(args.root), home, args.force)
+    if args.verb == 'install':
+        return install(os.path.realpath(args.root), home, args.force)
+    try:
+        lines, drifted = listing(os.path.realpath(args.root), home)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print('factory: cannot read the manifest: %s' % error, file=sys.stderr)
+        return 2
+    print('\n'.join(lines))
+    return 1 if args.check and drifted else 0
 
 
 if __name__ == '__main__':
