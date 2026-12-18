@@ -67,8 +67,10 @@ turn
 `pipeline/pi-review.sh --turn --slug SLUG --role sign factory-signer WORKTREE PROMPT_FILE`
 
 whose prompt runs only `pipeline/approve.sh WORKTREE SLUG FINDINGS` signs the receipt beside the packet: author, plan
-review and signer are three persisted sessions. The plan-review prompt carries the two digests `pipeline/new_packet.py`
-printed, which the reviewer's transcript must hold; the signer prompt carries the packet's digest. The reviewer's last
+review and signer are three persisted sessions. `approve.sh` takes the reviewer's id from `W/SLUG-plan-review.session`,
+reads the packet as `$A/$FACTORY_RECORDS_PACKET_FILE` and unsets `FACTORY_SOURCE_WORKTREE`: only merged code runs.
+The plan-review prompt carries the two digests `pipeline/new_packet.py` printed, which the reviewer's transcript must
+hold; the signer prompt carries the packet's digest. The reviewer's last
 message ends `VERDICT: ACCEPT` then a `FINDINGS:` line. The signer refuses, writing nothing, unless `PI_SESSION_ID` is
 a session launched as a `review.signers` agent that holds the packet's digest and is neither the author's nor the
 reviewer's; `approve.sh` prints it and the receipt does not hold it. This is no cryptographic proof.
@@ -76,15 +78,39 @@ reviewer's; `approve.sh` prints it and the receipt does not hold it. This is no 
 A packet's `author_session` must be a persisted Pi session. Run `new_packet.py` in a `pipeline/pi-review.sh --turn`
 whose prompt runs only that command, never in a subagent, whose session is not persisted. It is never the reviewer's.
 
+### Installing a plan
+
+An agent installs a plan; `plans_install.py` refuses to write unless a signer session runs it (REQ-AS-01, REQ-AS-02).
+The author session (a persisted Pi session) writes the plan; a plan-review turn
+(`pi-review.sh --turn --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE`, no `--slug`, so the session id is the
+`--session SID` you pass, or the one the turn prints) holds the plan's sha256 and ends `VERDICT: ACCEPT` then a
+`FINDINGS:` line. Then the coordinating session starts the signer turn
+
+`pipeline/pi-review.sh --turn --role sign factory-signer WORKTREE PROMPT_FILE`
+
+whose prompt names the sha256 of every plan and runs only
+
+`python3 -I pipeline/plans_install.py WORKTREE PLAN... --review PLAN=REVIEW_SID --author PLAN=AUTHOR_SID
+[--ack-validator] [--as-written PLAN]`
+
+Name every plan file on each run: the index is rewritten with the plans of the run alone, each with its `--review`
+and `--author` (PLAN is the file's base name). It refuses, writing nothing, unless the reviewer's session was
+launched as a `review.plan_reviewers` agent, holds its plan's sha256 and ends as above, the author's is a persisted
+Pi session, and `PI_SESSION_ID` is a `review.signers` session holding every sha256; the three differ per plan.
+`--ack-validator` also needs `validate_plan.py` to equal the reviewed commit's `pipeline/validate_plan.py`;
+`--as-written NAME` needs a line `AS-WRITTEN: NAME` in that plan's review. The index gains an `Installed by:` line
+per plan; the signer's pin read is unchanged.
+
 ## Inputs
 - Arguments: the packet record's path (it sits directly in an attempt folder under the evidence tree); the reviewer's
-  session id; the verdict (`ACCEPT` only); the findings file (a JSON list of `{id, severity, status}`); the
-  delivered commit or empty; optional `--source-worktree DIR`.
+  session id (saved as `$W/<slug>-plan-review.session` by the plan-review turn); the verdict (`ACCEPT` only); the
+  findings file (a JSON list of `{id, severity, status}`); the delivered commit or empty; optional
+  `--source-worktree DIR`.
 - Files: the plan named by the packet's `plan_ref` under `evidence.plans`; the plan validator and its index there (the
   validator's sha256 must equal the pin in the index); the dedicated key `plan-approval.pem` in the keys folder
   (mode 0600, never the review or execution key).
   A changed policy `plan` table needs the validator re-installed and its pin re-acknowledged with
-  `plans_install.py --ack-validator` (an agent runs the installer in a signer turn).
+  `plans_install.py --ack-validator` (a signer turn runs the installer).
   A plan written before the standard is judged by its exact bytes, with the earlier checks only, when the installer
   is given `--as-written NAME`; the run must repeat the flag, or it needs `--ack-validator`.
 - Profile keys (`factory.toml`, by `profile.py`): `evidence.{root,tree,plans,plan_validator,plan_index,attempts,
@@ -92,8 +118,6 @@ whose prompt runs only that command, never in a subagent, whose session is not p
   project's commands `source.packet_ids`, `source.load_packet` and `source.check_approval` (below), or, only while a
   profile names none, `source.modules`.
 - Environment: `FACTORY_SOURCE_WORKTREE`, optional: a checkout to run the project's commands from.
-  `pipeline/approve.sh` takes the session id from `$W/<slug>-plan-review.session` and reads the packet as
-  `$A/$FACTORY_RECORDS_PACKET_FILE`; it unsets `FACTORY_SOURCE_WORKTREE`.
 
 Do NOT load: the runtime home `.factory` (keys, config, state), the signer's body, another project's plans.
 

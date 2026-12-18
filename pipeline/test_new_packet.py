@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)  # runner.*
 
 import profile  # noqa: E402
-from test_plans_install import standard_plan  # noqa: E402
+from test_plans_install import fixture_sessions, standard_plan  # noqa: E402
 from runner.admission.reconcile.disposition import MIN_STATEMENT, TOPICS  # noqa: E402
 from runner.admission.reconcile.gate import PlanLayout  # noqa: E402
 from runner.admission.reconcile.records import RecordGrammar, load_packet  # noqa: E402
@@ -110,9 +110,11 @@ class Project:
         return done.stdout.decode().strip()
 
     def install(self, plan_path):
+        extra, sessions = fixture_sessions(self.tmp, [plan_path])  # the install needs three fixture sessions
         env = git_env(self.user_home)
         env["FACTORY_HOME"] = self.home
-        return subprocess.run([sys.executable, "-I", "-B", INSTALLER, self.worktree, plan_path],
+        env.update(sessions)
+        return subprocess.run([sys.executable, "-I", "-B", INSTALLER, self.worktree, plan_path] + extra,
                               env=env, capture_output=True, text=True, check=False)
 
     def run(self, slug, heading, plan="plan.md", session=SESSION_ID):
