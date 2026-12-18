@@ -98,8 +98,8 @@ whose prompt names the sha256 of every plan and runs only
 `python3 -I pipeline/plans_install.py WORKTREE PLAN... --review PLAN=REVIEW_SID --author PLAN=AUTHOR_SID
 [--ack-validator] [--as-written PLAN]`
 
-Name every plan file on each run: the index is rewritten with the plans of the run alone, each with its `--review`
-and `--author` (PLAN is the file's base name). It refuses, writing nothing, unless the reviewer's session was
+Name only the plans to install, each with `--review` and `--author` (PLAN is the base name); the index keeps the
+other rows, refusing if a file changed. It refuses, writing nothing, unless the reviewer's session was
 launched as a `review.plan_reviewers` agent, holds its plan's sha256 and ends as above, the author's is a persisted
 Pi session, and `PI_SESSION_ID` is a `review.signers` session holding every sha256; the three differ per plan.
 `--ack-validator` also needs `validate_plan.py` to equal the reviewed commit's `pipeline/validate_plan.py`;
