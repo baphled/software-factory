@@ -276,7 +276,7 @@ class FactoryCliTest(Scratch):
         self.assertEqual((before.returncode, "factory-signer pi missing" in before.stdout), (1, True))
         self.assertEqual(self.run_cli("software", "install").returncode, 0)
         after = self.run_cli("software", "bundle", "--check")
-        self.assertEqual((after.returncode, after.stdout.count(" linked")), (0, 3))
+        self.assertEqual((after.returncode, after.stdout.count(" linked")), (0, 5))
 
     def test_install_refuses_a_file_that_differs_and_force_replaces_it(self):
         dst = os.path.join(self.home, ".pi", "agent", "prompts", "factory.md")

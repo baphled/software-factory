@@ -3,6 +3,7 @@ holds no secret, key path, home path or owner-routing text. Each spec runs the c
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ TOOL = os.path.join(HERE, 'checks', 'bundle.py')
 SIGNER_SHA256 = '06c31cdaf0fadc1c7c33cf708abe8ddd1616dfe8ff08e26098a467ca72794bf6'
 REVIEW = 'default_agent = "outside"\nrebase_agent = "outside"\nplan_reviewers = ["outside"]\nsigners = ["signer"]\n'
 EXT = {'name': 'guard', 'kind': 'extension', 'source': 'extensions/guard.ts', 'targets': {'pi': '~/.pi/guard.ts'}}
+GUARDS = ('factory-home-guard', 'live-checkout-guard')  # the bundled Pi guards, extensions/<name>.ts
 
 
 def run(*args):
@@ -123,6 +125,28 @@ class Content(Fixture):
                 self.refused(text + '\n', 'templates/pi/extensions/guard.ts')
 
 
+class Guards(unittest.TestCase):
+    """The two bundled guards: the home-path rule reads them, so one made for a single workstation is refused."""
+
+    def copy(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        shutil.copytree(os.path.join(ROOT, 'templates', 'pi'), os.path.join(tmp.name, 'templates', 'pi'))
+        shutil.copy(os.path.join(ROOT, 'factory.toml'), tmp.name)
+        return tmp.name
+
+    def test_a_home_path_in_either_guard_is_refused(self):
+        self.assertEqual(run('--root', self.copy())[0], 0)
+        for name in GUARDS:
+            rel = 'extensions/%s.ts' % name
+            with self.subTest(name):
+                root = self.copy()
+                with open(os.path.join(root, 'templates', 'pi', rel), 'a', encoding='utf-8') as handle:
+                    handle.write('const home = "/home/someone/";\n')
+                code, _, err = run('--root', root)
+                self.assertEqual((code, rel + ':' in err, 'holds a home path' in err), (1, True, True), err)
+
+
 class Repository(unittest.TestCase):
     def test_signer_file_is_the_installed_bytes(self):
         with open(os.path.join(ROOT, 'templates/pi/agents/factory-signer.md'), 'rb') as handle:
@@ -135,7 +159,10 @@ class Repository(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         with open(os.path.join(ROOT, 'templates/pi/bundle.json'), encoding='utf-8') as handle:
             manifest = json.load(handle)
-        self.assertEqual({f['name'] for f in manifest['files']}, {'software-factory', 'factory', 'factory-signer'})
+        self.assertEqual({f['name'] for f in manifest['files']},
+                         {'software-factory', 'factory', 'factory-signer', *GUARDS})
+        self.assertEqual([(f['name'], f['source'], f['targets']) for f in manifest['files'] if f['kind'] == 'extension'],
+                         [(n, 'extensions/%s.ts' % n, {'pi': '~/.pi/agent/extensions/%s.ts' % n}) for n in GUARDS])
         self.assertEqual({e['name'] for e in manifest['external']},
                          {'QA-Engineer', 'plan-reviewer', 'planner', 'analyst', 'provider-lanes', 'icm-architect'})
 
