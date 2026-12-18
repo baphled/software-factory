@@ -2,35 +2,59 @@
 
 One job: the approved head's review record is signed and referenced in the pull request body, the pull request is
 merged (stage 06 inside), its delivery note is written and the release gate is started.
-Command: `pipeline/attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY ORACLE BODYFILE`.
+Command: `pipeline/attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION FINDINGS SUMMARY ORACLE BODYFILE`,
+run in a signer turn (below). Eight arguments exit 2 naming the usage.
 
 ## Inputs
 - Arguments: the worktree at the reviewed head; SLUG; the pull request number; REVIEWER_SESSION, the id in
-  `$W/$K.sid`; FINDINGS, the path of a JSON file (a list of `{id, severity, status}`; the signer only requires a
+  `$W/$K.sid`; IMPLEMENTER_SESSION, the session that made the change (before this packet it was the running
+  session); FINDINGS, the path of a JSON file (a list of `{id, severity, status}`; the signer only requires a
   list, but merge admission refuses a P0 to P2 finding whose status is not `resolved`: by convention `severity` is
   `P0` to `P3` and `status` is `resolved` or `open`; `[]` from `templates/findings.json`); SUMMARY and
   ORACLE, texts (not files): the review's summary and its negative-oracle evidence;
   BODYFILE, the pull request's body file (`$W/$K-body.md`).
 - Files: a delivery's evidence folder, `<attempts>/SLUG/`, is `FACTORY_EVIDENCE_ROOT` / `FACTORY_EVIDENCE_TREE` /
-  `FACTORY_EVIDENCE_ATTEMPTS` / SLUG; `<attempts>/SLUG/packet.json` (the delivery note's packet id); both
+  `FACTORY_EVIDENCE_ATTEMPTS` / SLUG; `<attempts>/SLUG/packet.json` (the delivery note's packet id); the three
   sessions' files under `~/.pi/agent/sessions/`, observed by the signer before anything is signed.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_HOME` (the signer's Python is its
   `venv`; its keys sign), `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`,
   `FACTORY_RECORDS_{AGENT_REVIEW_FILE,REVIEW_EXECUTION_FILE,REVIEW_TRAILER,DELIVERY_FILE}`, `FACTORY_REPOSITORY_SLUG`,
   `FACTORY_PATHS_{LINKS,WORK}`; the signer and `record_delivery.py` read `[records]` again.
-- Environment: `PI_SESSION_ID`, the implementer's session (unset: the script stops; the reviewer's own: refused).
+- Environment: `PI_SESSION_ID`, the signer's session, a third one: persisted, launched as a `review.signers` agent
+  (the profile names none: `factory-signer`), its transcript naming the head sha and the PR, and neither the
+  reviewer's nor the implementer's (else exit 1, nothing written, no signing key read). Three sessions deliver: the
+  implementer (IMPLEMENTER_SESSION) made the change, the reviewer (REVIEWER_SESSION) approved it, and the signer
+  runs `attest.sh` in the attest turn below.
 
-`attest.sh` holds the merge wait of stage 06 (about 22 minutes) and can outlast an agent tool's time limit (a 600 s
-limit killed one mid-wait). Run it detached, its output in a file under the work folder, and read that file; or run it
-under a timeout longer than stage 06's wait. A run killed mid-wait is resumed as stage 06 says.
+### The attest turn
+The signer is a turn `pipeline/pi-review.sh --turn` starts in the worktree (`--branch BRANCH` too, when the branch
+is not SLUG or ending `/SLUG`):
+
+    pipeline/pi-review.sh --turn --slug SLUG --role sign factory-signer WORKTREE PROMPT
+
+PROMPT names the head sha and the pull request number and holds one command, which starts `attest.sh` detached:
+the signer agent runs one command and prints its output, and the turn ends before the merge wait. With `W` the
+profile's `paths.work`, the prompt holds this command on one line:
+
+    nohup bash WORKTREE/pipeline/attest.sh WORKTREE SLUG N REVIEWER_SESSION IMPLEMENTER_SESSION \
+        W/SLUG-findings.json "SUMMARY" "ORACLE" W/SLUG-body.md > W/SLUG-attest.log 2>&1 < /dev/null &
+
+Both records are signed in the script's first seconds, while the turn's session is live and before `wait-merge.sh`;
+stage 06's wait (about 22 minutes) then runs on its own and `$W/SLUG-attest.log` holds its output. The turn saves
+`$W/SLUG-sign.out` and `$W/SLUG-sign.session`, and `delivery_status.py` prints the command at `review approved`.
+When the signer's own session is not yet observed (its file is written late), the same session signs in a second
+turn: the command above with `--session SID` and the same prompt. A run killed mid-wait is resumed as stage 06
+says.
 
 Do NOT load: the runtime home `.factory` (keys, config, state: never read or listed), the signer's body.
 
 ## Process
-1. Loads the profile; `review_threads.sh PR`: one unresolved conversation, exit 1, nothing signed.
-2. `signers/attest.py review`, then `execution` (the home's venv): both sessions are observed against the local
-   session store first, as its docstring says; the observer reads the harness session stores (Pi, Claude Code,
-   OpenCode) and refuses an id found in two files; the review record, then the receipt, is signed.
+1. Loads the profile; eight arguments exit 2 naming the usage; `review_threads.sh PR`: one unresolved
+   conversation, exit 1, nothing signed.
+2. `signers/attest.py review`, then `execution` (the home's venv): the reviewer, the implementer and the running
+   signer session are observed against the local session store first, as the signer's docstring says; the observer
+   reads the harness session stores (`signers/session_observation.py` names the three) and refuses an id found in two
+   files; the review record, then the receipt, is signed. The signer's id goes to no record.
 3. BODYFILE: drops every old trailer line, appends `<FACTORY_RECORDS_REVIEW_TRAILER>: <the record's reference>`;
    `gh pr edit --body-file`.
 4. `wait-merge.sh WORKTREE PR` (stage 06); its exit is this script's when not 0.
@@ -44,4 +68,6 @@ Do NOT load: the runtime home `.factory` (keys, config, state: never read or lis
 
 ## Check
 Exit 0: the pull request is merged, the note is written, the gate is started. Stops: exit 1 with review
-conversations open (resolve them, run again); stage 06's exit, as its page says; exit 4, no profile.
+conversations open (resolve them, run again); exit 1 naming the signer session (not a signer turn, or the
+reviewer's or the implementer's: run the attest turn above); stage 06's exit, as its page says; exit 2, eight
+arguments; exit 4, no profile.

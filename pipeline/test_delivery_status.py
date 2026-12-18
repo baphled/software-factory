@@ -91,7 +91,9 @@ class StatusTest(HarnessTest):
         self.put("a.num", "7\n")
         [row] = self.rows()
         self.assertEqual(row[:2], ["a", "review approved (PR 7)"])
-        self.assertIn("attest.sh %s a 7 SESSION a-findings.json SUMMARY ORACLE a-body.md" % self.h.wt, row[2])
+        self.assertIn("pi-review.sh --turn --slug a --role sign factory-signer %s PROMPT" % self.h.wt, row[2])
+        self.assertIn("attest.sh %s a 7 REVIEWER_SESSION IMPLEMENTER_SESSION a-findings.json SUMMARY ORACLE a-body.md"
+                      % self.h.wt, row[2])
 
     def test_a_rejected_review_goes_back_to_ship_in_amend_mode(self):
         self.put("a-review.out", REJECT)
