@@ -1106,6 +1106,25 @@ class ReleaseKeysTest(unittest.TestCase):
         self.assertEqual(self.load('\n[release]\nlive_checkout = "%s"\n' % near)['release']['live_checkout'], near)
 
 
+class QueueKeysTest(unittest.TestCase):
+    """The optional [queue] table and `evidence.queue_qualification`: defaults when left out, bad values refused."""
+
+    def load(self, extra=''):
+        import tomllib
+        return profile.validate(tomllib.loads(fixture_text() + extra), profile.SCHEMA)
+
+    def test_defaults_set_values_and_bad_values(self):
+        loaded = self.load()
+        self.assertEqual(loaded['queue'], {'speculative_depth': 0, 'head_timeout_minutes': 60})
+        self.assertEqual(loaded['evidence']['queue_qualification'], 'Knowledge/Plans/QUEUE-QUALIFICATION.json')
+        self.assertEqual(self.load('\n[queue]\nspeculative_depth = 2\nhead_timeout_minutes = 5\n')['queue'],
+                         {'speculative_depth': 2, 'head_timeout_minutes': 5})
+        for key, bad in (('speculative_depth', '-1'), ('speculative_depth', 'true'), ('head_timeout_minutes', '0')):
+            with self.subTest(key=key, value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('\n[queue]\n%s = %s\n' % (key, bad))
+            self.assertIn('queue.' + key, '\n'.join(raised.exception.lines))
+
+
 class SignersTest(unittest.TestCase):
     """review.signers: the agents allowed to sign; a list, default factory-signer, never a plan reviewer."""
 

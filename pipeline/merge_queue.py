@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""The reference merge queue: the pure step of specs/merge-queue/ and the five commands around it.
+
+    python3 -B merge_queue.py [--worktree DIR] enqueue --attempt NAME --pr N --head SHA --base SHA
+    python3 -B merge_queue.py [--worktree DIR] step < event.json | status | hold PR | release PR
+
+``step(settings, state, event)`` is the contract's step: no clock, forge or disk. A command holds the target's
+``flock`` (rule 15), writes ``state.json``, then the changed ``queue-entry.json`` files (rule 14), and prints one
+action per line. ``holds.json`` beside the state file is the hold file. Qualification ``mode`` is false here.
+Exit codes: 0 acted or nothing to do, 1 refused, 2 cannot run (no profile, or a corrupt file, named).
+"""
+import argparse
+import contextlib
+import copy
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import sys
+import time
+
+import profile
+
+PHASES = {'q': 'queued', 'r': 'rebasing', 'a': 're-attesting', 'c': 'checking'}
+ENTRY = ('pr', 'head', 'base', 'arrived', 'phase', 'since')
+EJECTING = (2, 5, 6, 7)  # stage 06 exits that end the entry; 3 and 4 leave it at the head
+QUALIFICATION_FIELDS = ('kind', 'queue_digest', 'commit', 'max_value', 'result', 'baseline', 'pilot', 'pilot_run',
+                        'review', 'written_by', 'date')
+
+
+class Cannot(Exception):
+    """The command cannot run (exit 2)."""
+
+
+class Held(Exception):
+    """Another writer holds the queue's lock."""
+
+
+def projection(tip, live, index):
+    """What the entry at ``index`` of the live entries is speculated on: the tip, then each head ahead."""
+    return [tip] + [e['head'] for e in live[:index]]
+
+
+def step(settings, state, event):
+    """The contract's step: (settings, state, event) -> (state, actions); the input state is never changed."""
+    depth, timeout = settings['depth'], settings['head_timeout_minutes']
+    for name, value, low in (('speculative_depth', depth, 0), ('head_timeout_minutes', timeout, 1)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < low:
+            return state, [['refused', 'queue.%s must be an integer of %d or more' % (name, low)]]
+    allowed = settings['qualified'] or settings['mode']
+    if depth > 0 and not allowed:
+        return state, [['refused', 'queue.speculative_depth %d without the qualification record' % depth]]
+    if event.get('lock') == 'held':
+        return state, [['refused', 'another writer holds the queue of %s' % settings.get('target', 'next')]]
+    new, kind = copy.deepcopy(state), event.get('kind')
+    entries, head_actions, records = new['entries'], [], []
+    note = lambda pr: records.append(pr) if pr not in records else None  # noqa: E731
+
+    def acting(pr=None):
+        """The head: the first entry that is not held (and, with ``pr``, only when it is that pull request)."""
+        first = next((e for e in entries if not e.get('held')), None)
+        return first if first is not None and pr in (None, first['pr']) else None
+
+    def eject(entry, reason):
+        entries.remove(entry)
+        head_actions.append(['eject', entry['pr'], reason])
+        note(entry['pr'])
+
+    if kind == 'enqueue':
+        pr, head, at = event['pr'], event['head'], event['at']
+        live = next((e for e in entries if e['pr'] == pr), None)
+        if live and live['head'] == head:
+            pass
+        elif live and live['phase'] == 'a' and live.get('new') == head:
+            live.update(head=head, base=event['base'], phase='c', since=at)
+            live.pop('new')
+            note(pr)
+        elif live is None and entries and not allowed:
+            return state, [['refused', 'second entry: no qualification record']]
+        else:
+            if live:
+                entries.remove(live)
+            entries.append({'pr': pr, 'head': head, 'base': event['base'], 'arrived': at, 'phase': 'q', 'since': None,
+                            **({'attempt': event['attempt']} if event.get('attempt') else {})})
+            entries.sort(key=lambda e: (e['arrived'], e['pr']))
+            new['tip'] = new['tip'] or event['base']
+            note(pr)
+    elif kind == 'rebased':
+        entry = acting(event['pr'])
+        if entry is None or entry['phase'] != 'r':
+            pass
+        elif event['exit'] == 0:
+            entry.update(phase='a', new=event['head'])
+            head_actions.append(['re-attest', entry['pr'], event['head']])
+            note(entry['pr'])
+        else:
+            eject(entry, 'rebase-confirm exit %d: %s' % (event['exit'], event.get('line', '')))
+    elif kind == 'merged':
+        entry = acting(event['pr'])
+        if entry is not None:
+            entries.remove(entry)
+            new['tip'] = event['commit']
+            note(entry['pr'])
+    elif kind == 'failed':
+        entry = acting(event['pr'])
+        if entry is not None and event['exit'] in EJECTING:
+            eject(entry, 'wait-merge exit %d: %s' % (event['exit'], event.get('line', '')))
+        elif entry is not None:
+            head_actions.append(['wait'])
+    elif kind == 'speculated':
+        live = [e for e in entries if not e.get('held')]
+        for index, entry in enumerate(live):
+            if entry['pr'] == event['pr'] and event['of'] == projection(new['tip'], live, index):
+                entry['spec'] = {'of': event['of'], 'result': event['result']}
+                note(entry['pr'])
+    elif kind == 'observe':
+        now, branch = event['now'], event.get('branch', {})
+        new['tip'] = event['tip']
+        for entry in entries:
+            if (entry['pr'] in event.get('holds', [])) != bool(entry.get('held')):
+                if entry.pop('held', None):
+                    entry['since'] = None if entry['since'] is None else now
+                else:
+                    entry['held'] = True
+                note(entry['pr'])
+        for entry in list(entries):
+            seen = branch.get(str(entry['pr']))
+            if entry['phase'] != 'r' and seen not in (None, entry['head'], entry.get('new')):
+                eject(entry, 'pushed by someone else: %s' % seen)
+        head = acting()
+        if head_actions or head is None:
+            head_actions = head_actions or [['wait']]
+        else:
+            if head['phase'] == 'q':
+                head.update(phase='c', since=now)
+                note(head['pr'])
+            if now - head['since'] >= timeout:
+                eject(head, 'timed out after %d minutes at the head' % timeout)
+            elif head['phase'] in 'ra':
+                head_actions.append(['wait'] if head['phase'] == 'r' else ['re-attest', head['pr'], head['new']])
+            elif head['base'] != new['tip']:
+                head.update(base=new['tip'], phase='r', since=now)
+                head_actions.append(['rebase', head['pr']])
+                note(head['pr'])
+            elif (event.get('ci', {}).get(str(head['pr'])) == 'pass'
+                  and [head['pr'], head['head'], new['tip']] in event.get('admission', [])):
+                head_actions.append(['merge', head['pr'], head['head'], new['tip']])
+            else:
+                head_actions.append(['wait'])
+        for entry in [e for e in entries if e['pr'] in event.get('stale', [])]:
+            note(entry['pr'])
+    else:
+        return state, [['refused', 'unknown event %r' % kind]]
+    live, speculate = [e for e in entries if not e.get('held')], []
+    for index, entry in enumerate(live):
+        of = projection(new['tip'], live, index)
+        if entry.get('spec') and entry['spec']['of'] != of:
+            entry.pop('spec')
+            note(entry['pr'])
+        ahead = [p for e in live[:index] for p in (e.get('paths') or [None])]
+        if (kind in ('observe', 'speculated') and 1 <= index <= depth and 'spec' not in entry
+                and entry.get('paths') is not None and None not in ahead and not set(entry['paths']) & set(ahead)):
+            speculate.append(['speculate', entry['pr'], of])
+    return new, head_actions + [['record', pr] for pr in records] + speculate
+
+
+def text_of(action):
+    return ' '.join(json.dumps(w) if isinstance(w, list) else str(w) for w in action)
+
+
+def write_json(path, value):
+    """Write ``value`` whole: a temporary file, flushed, then renamed over ``path``."""
+    temporary = '%s.%d.tmp' % (path, os.getpid())
+    with open(temporary, 'w') as handle:
+        handle.write(json.dumps(value, indent=1, sort_keys=True) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def read_json(path, what, default):
+    try:
+        return json.loads(pathlib.Path(path).read_text())
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError) as error:
+        raise Cannot('%s %s cannot be read: %s' % (what, path, error)) from None
+
+
+@contextlib.contextmanager
+def writer(directory, target):
+    """The queue's exclusive, non-blocking lock (rule 15); the kernel drops it with the process."""
+    os.makedirs(directory, exist_ok=True)
+    fd = os.open(os.path.join(directory, 'lock'), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Held('another writer holds the queue of %s' % target) from None
+        yield
+    finally:
+        os.close(fd)  # closing drops the lock
+
+
+def qualified(path, source):
+    """Whether the record at ``path`` passes for the queue in ``source``; none is not qualified, a bad one is refused."""
+    record = read_json(path, 'qualification record', None)
+    if record is None:
+        return False
+    if not isinstance(record, dict) or set(QUALIFICATION_FIELDS) - set(record) or record['kind'] != 'queue-qualification':
+        raise Cannot('qualification record %s is not a queue-qualification with %s' % (path, QUALIFICATION_FIELDS))
+    digest = hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest()
+    return record['result'] == 'pass' and record['queue_digest'] == digest
+
+
+def config_from(loaded):
+    """Where the queue lives and what it is set to, from a loaded profile (the base's, validated)."""
+    evidence = loaded['evidence']
+    tree = os.path.join(evidence['root'], evidence['tree'])
+    return {'attempts': os.path.join(tree, evidence['attempts']), 'target': loaded['repository']['integration_branch'],
+            'qualification': os.path.join(tree, evidence['queue_qualification']),
+            'depth': loaded['queue']['speculative_depth'], 'timeout': loaded['queue']['head_timeout_minutes']}
+
+
+def record_of(entry, status, reason=None):
+    return dict(entry, state=status, **({'reason': reason} if reason else {}))
+
+
+def write_records(attempts, old, new, actions):
+    ejected = {a[1]: a[2] for a in actions if a[0] == 'eject'}
+    live, was = {e['pr']: e for e in new['entries']}, {e['pr']: e for e in old['entries']}
+    for pr in [a[1] for a in actions if a[0] == 'record']:
+        entry = live.get(pr) or was.get(pr)
+        if entry and entry.get('attempt'):
+            made = (record_of(entry, PHASES[entry['phase']]) if pr in live else record_of(entry, 'ejected', ejected[pr])
+                    if pr in ejected else record_of(entry, 'merged'))
+            write_json(os.path.join(attempts, entry['attempt'], 'queue-entry.json'), made)
+
+
+def stale_entries(attempts, state):
+    """The entries whose ``queue-entry.json`` is missing or unlike what the state says it should hold."""
+    return [e['pr'] for e in state['entries'] if e.get('attempt') and read_json(
+        os.path.join(attempts, e['attempt'], 'queue-entry.json'), 'record', None) != record_of(e, PHASES[e['phase']])]
+
+
+def run(argv, config, source=__file__, out=sys.stdout, stdin=sys.stdin, now=lambda: int(time.time() // 60)):
+    """One command against ``config`` (see ``config_from``); returns the exit code and prints its lines to ``out``."""
+    parser = argparse.ArgumentParser(prog='merge_queue')
+    parser.add_argument('--worktree')
+    parser.add_argument('--target', default=config['target'])
+    commands = parser.add_subparsers(dest='command', required=True)
+    enqueue = commands.add_parser('enqueue')
+    enqueue.add_argument('--attempt', required=True)
+    enqueue.add_argument('--pr', required=True, type=int)
+    enqueue.add_argument('--head', required=True)
+    enqueue.add_argument('--base', required=True)
+    enqueue.add_argument('--at', type=int)
+    for word in ('step', 'status', 'hold', 'release'):
+        parsed = commands.add_parser(word)
+        parsed.add_argument('pr', type=int) if word in ('hold', 'release') else None
+    args = parser.parse_args(argv)
+    if not profile.safe_branch(args.target):
+        raise Cannot('target %r is not a safe branch name' % args.target)
+    directory = os.path.join(config['attempts'], 'merge-queue', args.target)
+    try:
+        with writer(directory, args.target):
+            code, lines = act(args, config, directory, source, stdin, now)
+    except Held as error:
+        code, lines = 1, ['refused ' + str(error)]
+    print(*lines, sep='\n', file=out) if lines else None
+    return code
+
+
+def act(args, config, directory, source, stdin, now):
+    state_path, holds_path = (os.path.join(directory, name) for name in ('state.json', 'holds.json'))
+    state = read_json(state_path, 'state file', {'target': args.target, 'tip': None, 'entries': []})
+    if not (isinstance(state, dict) and 'tip' in state and isinstance(state.get('entries'), list)
+            and all(isinstance(e, dict) and set(ENTRY) <= set(e) for e in state['entries'])):
+        raise Cannot('state file %s is not a queue state (target, tip, entries)' % state_path)
+    holds = read_json(holds_path, 'hold file', [])
+    if not (isinstance(holds, list) and all(isinstance(pr, int) for pr in holds)):
+        raise Cannot('hold file %s is not a list of pull requests' % holds_path)
+    if args.command == 'status':
+        return 0, ['tip %s' % state['tip']] + ['%(pr)s %(head)s %(phase)s since %(since)s' % e for e in state['entries']]
+    if args.command in ('hold', 'release'):
+        holding = args.command == 'hold'
+        if (args.pr in holds) == holding:
+            return 0, ['nothing to do: %d is already %s' % (args.pr, 'held' if holding else 'released')]
+        write_json(holds_path, sorted(set(holds) | {args.pr} if holding else set(holds) - {args.pr}))
+        return 0, ['%s %d' % (args.command, args.pr)]
+    if args.command == 'enqueue':
+        if '/' in args.attempt or not profile.safe_branch(args.attempt) or not os.path.isdir(os.path.join(config['attempts'], args.attempt)):
+            return 1, ['refused attempt folder %s is not a folder of the attempts' % args.attempt]
+        event = dict(kind='enqueue', pr=args.pr, head=args.head, base=args.base, attempt=args.attempt,
+                     at=now() if args.at is None else args.at)
+    else:
+        try:
+            event = json.load(stdin)
+        except ValueError:
+            event = None
+        if not isinstance(event, dict):
+            raise Cannot('the event is not a JSON object')
+        for key in ('holds', 'lock', 'stale'):
+            event.pop(key, None)  # the command's own words, never the caller's
+        if event.get('kind') == 'observe':
+            event.setdefault('now', now())
+            event.update(holds=holds, stale=stale_entries(config['attempts'], state))
+    settings = {'qualified': qualified(config['qualification'], source), 'depth': config['depth'],
+                'head_timeout_minutes': config['timeout'], 'mode': False, 'target': args.target}
+    new, actions = step(settings, state, event)
+    if any(a[0] == 'refused' for a in actions):
+        return 1, ['refused ' + a[1] for a in actions]
+    write_json(state_path, new)
+    write_records(config['attempts'], state, new, actions)
+    return 0, [text_of(a) for a in actions]
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    worktree = argparse.ArgumentParser(add_help=False)
+    worktree.add_argument('--worktree')
+    try:
+        return run(argv, config_from(profile.load(worktree.parse_known_args(argv)[0].worktree)))
+    except (Cannot, profile.Bad) as error:
+        print('merge_queue: cannot run: %s' % (error if isinstance(error, Cannot) else '; '.join(error.lines)),
+              file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
