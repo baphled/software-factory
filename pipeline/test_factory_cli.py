@@ -35,7 +35,8 @@ class FactoryCliTest(Scratch):
                               cwd=cwd or self.repo)
 
     def env(self, **extra):
-        return super().env(**dict(dict(FACTORY_PLAN_HOME=self.plan, FACTORY_HOME=os.path.join(self.tmp, "none")), **extra))
+        return super().env(**dict(dict(FACTORY_PLAN_HOME=self.plan, FACTORY_HOME=os.path.join(self.tmp, "none"),
+                                   FACTORY_INSTALL_ALLOW_WORKTREE="1"), **extra))
 
     def nowhere(self):
         return os.makedirs(os.path.join(self.tmp, "nowhere"), exist_ok=True) or os.path.join(self.tmp, "nowhere")
@@ -246,7 +247,9 @@ class FactoryCliTest(Scratch):
     def test_install_links_the_command_the_prompt_and_the_skill_and_a_second_run_changes_nothing(self):
         links = {os.path.join(self.home, ".local", "bin", "factory"): SCRIPT,
                  os.path.join(self.home, ".pi", "agent", "prompts", "factory.md"): os.path.join(PI, "factory.md"),
-                 os.path.join(self.home, ".pi", "agent", "skills", "software-factory", "SKILL.md"): os.path.join(PI, "SKILL.md")}
+                 os.path.join(self.home, ".pi", "agent", "skills", "software-factory", "SKILL.md"): os.path.join(PI, "SKILL.md"),
+                 os.path.join(self.home, ".pi", "agent", "agents", "factory-signer.md"):
+                     os.path.join(PI, "agents", "factory-signer.md")}
         first = self.run_cli("software", "install")
         self.assertEqual((first.returncode, first.stderr), (0, ""))
         for dst, src in links.items():
