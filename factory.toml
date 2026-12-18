@@ -122,14 +122,14 @@ log = "dry-run.log"
 output = "tail:12"
 
 [review]
-default_agent = "QA-Engineer"
-plan_reviewers = ["plan-reviewer", "QA-Engineer"]
+default_agent = "factory-reviewer"
+plan_reviewers = ["factory-plan-reviewer", "plan-reviewer", "QA-Engineer"]
 review_model = "router/review"         # the review session's model: reviews stay independent of the implementer
 agent_model = "router/smart"            # a session's model when its agent file names none
 thinking = "high"                       # the thinking level a session runs with
 review_timeout = 1500                   # seconds before a review is stopped
 rebase_timeout = 900                    # seconds before a rebase confirmation is stopped
-rebase_agent = "QA-Engineer"
+rebase_agent = "factory-reviewer"
 intro = 'Review of {name} PR #{pr} "{title}".'
 bot_reviewer = ""                       # the bot reviewer's login, matched without case; empty means none
 bot_intro = ""                          # the line printed before the bot's comments; empty means none
