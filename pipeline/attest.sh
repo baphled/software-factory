@@ -1,12 +1,15 @@
 #!/bin/bash
-# attest.sh WORKTREE SLUG PR REVIEWER_SESSION FINDINGS SUMMARY ORACLE BODYFILE
+# attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION FINDINGS SUMMARY ORACLE BODYFILE
+# Run in a signer turn (pi-review.sh --turn --role sign): the signer, attest.py, refuses a running session (PI_SESSION_ID)
+# that is not a persisted session launched as a review.signers agent, or is the reviewer's or the implementer's.
 # Signs review + execution for HEAD, puts the review record's reference in the PR body, then waits and merges.
 # The project is the worktree's profile (profile.sh, profile.py): its home (the signer's Python is its virtualenv),
 # its evidence folder and references, the review records' file names and the PR body's trailer, its repository, and
 # where the scripts and the delivery's state live.
 set -euo pipefail
-wt=$1; slug=$2; pr=$3; rs=$4; findings=$5; summary=$6; oracle=$7; body=$8
-. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "${1:-}"
+[[ $# -eq 9 ]] || { echo "usage: attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION FINDINGS SUMMARY ORACLE BODYFILE" >&2; exit 2; }
+wt=$1; slug=$2; pr=$3; rs=$4; is=$5; findings=$6; summary=$7; oracle=$8; body=$9
 AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py  # the signer, beside the pipeline
 PY=$FACTORY_HOME/venv/bin/python  # the home's virtualenv
 L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this delivery's state
@@ -18,7 +21,7 @@ execution=$(factory_fill "$FACTORY_RECORDS_REVIEW_EXECUTION_FILE" head="$H")
 # Every review conversation, including a bot reviewer's, is answered and resolved before anything is signed.
 "$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" || { echo "attest: not signing PR $pr while review conversations are open (see above)" >&2; exit 1; }
 "$PY" "$AT" review --metadata-ref "$D/$review" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
-    --reviewer-session "$rs" --implementer-session "$PI_SESSION_ID" --findings "$findings" \
+    --reviewer-session "$rs" --implementer-session "$is" --findings "$findings" \
     --summary "$summary" --oracle-evidence "$oracle" \
     --execution-ref "$D/$execution" --out "$A/$review" | tail -1
 "$PY" "$AT" execution --review-file "$A/$review" --out "$A/$execution" | tail -1

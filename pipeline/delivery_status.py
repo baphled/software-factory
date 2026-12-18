@@ -15,7 +15,7 @@ record, one over evidence_store.MAX_RECORD, a slug holding `..` or `/`). The sta
     merged                      the attempt's delivery note exists (records.delivery_file), or an attest or merge log
                                 holds a `MERGED <sha>` line: finished, listed only with --all
     attested, not merged        an attest log, no merge:                       wait-merge.sh
-    review approved / rejected  the newest review output's verdict:            attest.sh / ship.sh ... amend
+    review approved / rejected  the newest review output's verdict:            attest.sh (signer turn) / ship.sh ... amend
     review running / timed out  a review output with no verdict:               review-status.sh
     ready to open the pull request   body and task, no review:                 open-pr.sh
     shipped; body and task missing / message written   a ship log / a message: write them / ship.sh
@@ -195,8 +195,11 @@ def stage(work, slug, files, worktree, pr):
         return "attested, not merged" + shown + last, "pipeline/wait-merge.sh %s %s" % (wt, pr or "PR")
     said = verdict(work, slug, files)
     if said == "APPROVE":
-        return "review approved" + shown, ("pipeline/attest.sh %s %s %s SESSION %s-findings.json SUMMARY ORACLE "
-                                           "%s-body.md" % (wt, slug, pr or "PR", slug, slug))
+        return "review approved" + shown, ("pipeline/pi-review.sh --turn --slug %s --role sign factory-signer %s "
+                                           "PROMPT, the prompt naming the head sha and the PR and running only "
+                                           "pipeline/attest.sh %s %s %s REVIEWER_SESSION IMPLEMENTER_SESSION "
+                                           "%s-findings.json SUMMARY ORACLE %s-body.md"
+                                           % (slug, wt, wt, slug, pr or "PR", slug, slug))
     if said == "REJECT":
         return "review rejected" + shown, ("fix it, then pipeline/ship.sh %s %s %s-msg.txt SOURCE amend, then "
                                            "pipeline/open-pr.sh %s %s TITLE BUDGET_MINUTES" % (wt, slug, slug, slug, wt))

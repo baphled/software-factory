@@ -136,6 +136,9 @@ class Scratch:
         spec.write_session(sessions, spec.REVIEWER, "Code-Reviewer",
                            ["reviewed head %s of PR 7: PASS" % home_spec.HEAD])
         spec.write_session(sessions, spec.AUTHOR, "Senior-Engineer", ["implemented head " + home_spec.HEAD])
+        spec.write_session(sessions, home_spec.SIGNER_SESSION, "factory-signer",
+                           ["sign head %s of PR 7" % home_spec.HEAD])
+        self.signer_session = home_spec.SIGNER_SESSION  # the signer turn's session: `signer` runs the next call as it
         findings = spec.write(os.path.join(self.tmp, "findings.json"), b"[]\n")
         out = os.path.join(attempts, name)
         under = "%s/signer1" % self.values["evidence"]["attempts"]

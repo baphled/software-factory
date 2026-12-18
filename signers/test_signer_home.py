@@ -100,6 +100,7 @@ def mint_keys(folder, keys):
 
 
 copy_modules = spec.copy_modules
+SIGNER_SESSION = "01a4d5e6-aeaf-7061-9621-50a9cec592e4"  # the signer turn that runs `review` and `execution`
 
 
 class SignerHomeTest(unittest.TestCase):
@@ -124,6 +125,7 @@ class SignerHomeTest(unittest.TestCase):
         spec.write_session(self.sessions, spec.REVIEWER, "Code-Reviewer",
                            ["reviewed head {0} of PR 7: PASS".format(HEAD)])
         spec.write_session(self.sessions, spec.AUTHOR, "Senior-Engineer", ["implemented head " + HEAD])
+        spec.write_session(self.sessions, SIGNER_SESSION, "factory-signer", ["sign head %s of PR 7" % HEAD])
         self.findings = write(os.path.join(self.tmp, "findings.json"), b"[]\n")
         self.review_out = os.path.join(self.attempts, "agent-review.json")
         self.execution_out = os.path.join(self.attempts, "review-execution.json")
@@ -206,6 +208,7 @@ class SignerHomeTest(unittest.TestCase):
 
     def env(self, **extra):
         """A clean environment for a process: no FACTORY_HOME, a temporary HOME, the copy's signer importable."""
+        extra.setdefault("PI_SESSION_ID", SIGNER_SESSION)  # the signer turn's session, a third one
         env = {"PATH": os.defpath + os.pathsep + os.path.dirname(shutil.which("git")),
                "HOME": self.user_home, "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",

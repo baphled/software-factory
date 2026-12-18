@@ -563,7 +563,7 @@ class DeliveryTest(Case):
         cls.step('rebase-confirm', 'rebase-confirm.sh', 0, SHIP_PHASES, h.wt, SLUG, h.message, 'Pi', '7', 'fx',
                  'go test ./...', PYTHONPATH=yaml_path(), PI_REPLY='APPROVE',
                  names=lambda: {'PATCHID': cls.patch_id(base, old)})
-        cls.step('attest', 'attest.sh', 0, (), h.wt, SLUG, '7', session, h.attempt + '/findings.json',
+        cls.step('attest', 'attest.sh', 0, (), h.wt, SLUG, '7', session, 'implementer-session-0001', h.attempt + '/findings.json',
                  'No findings', 'nothing was run', h.attempt + '/body.md')
 
     def listed(self, phases):
@@ -718,7 +718,7 @@ class RefusalTest(HarnessCase):
     ARGUMENTS = {'ship.sh': ('WORKTREE', SLUG, 'msg', 'Pi'), 'precheck.sh': ('WORKTREE', 'NEXT'),
                  'open-pr.sh': ('fx', 'WORKTREE', 'TITLE', '20'),
                  'rebase-confirm.sh': ('WORKTREE', SLUG, 'msg', 'Pi', '7', 'fx', 'true'),
-                 'attest.sh': ('WORKTREE', SLUG, '7', 's', 'findings', 'summary', 'oracle', 'body'),
+                 'attest.sh': ('WORKTREE', SLUG, '7', 's', 'i', 'findings', 'summary', 'oracle', 'body'),
                  'wait-merge.sh': ('WORKTREE', '7')}
 
     def test_a_profile_missing_a_required_key_stops_every_script_before_any_gh_call_naming_the_key(self):
