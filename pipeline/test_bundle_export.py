@@ -13,6 +13,7 @@ ROOT = os.path.dirname(HERE)
 BUNDLE = os.path.join(HERE, "bundle.py")
 SKILL = ".pi/agent/skills/software-factory/SKILL.md"
 GUARDS = ("factory-home-guard", "live-checkout-guard")  # the bundled Pi guards, extensions/<name>.ts
+ROLES = ("factory-reviewer", "factory-plan-reviewer")  # the bundled review roles, agents/<name>.md
 
 
 class BundleExportTest(unittest.TestCase):
@@ -36,6 +37,7 @@ class BundleExportTest(unittest.TestCase):
         self.assertEqual(self.export().returncode, 0)
         names = self.files()
         self.assertEqual(names, sorted([".pi/agent/agents/factory-signer.md", ".pi/agent/prompts/factory.md", SKILL,
+                                        *[".pi/agent/agents/%s.md" % n for n in ROLES],
                                         *[".pi/agent/extensions/%s.ts" % n for n in GUARDS],
                                         "SHA256SUMS", "bundle.json"]))
         self.assertFalse(any(os.path.islink(os.path.join(self.out, name)) for name in names))
@@ -52,7 +54,7 @@ class BundleExportTest(unittest.TestCase):
             manifest = json.load(handle)
         self.assertEqual(manifest["schema"], "software-factory-bundle-v1")
         self.assertEqual({e["name"] for e in manifest["files"]},
-                         {"software-factory", "factory", "factory-signer", *GUARDS})
+                         {"software-factory", "factory", "factory-signer", *ROLES, *GUARDS})
         self.assertTrue(all(list(e["targets"]) == ["pi"] for e in manifest["files"]))
         self.assertIn("provider-lanes", {e["name"] for e in manifest["external"]})
 

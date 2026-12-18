@@ -14,6 +14,7 @@ BUNDLE = os.path.join(HERE, "bundle.py")
 PI = os.path.join(ROOT, "templates", "pi")
 SIGNER = os.path.join(PI, "agents", "factory-signer.md")
 GUARDS = ("factory-home-guard", "live-checkout-guard")  # the bundled Pi guards, extensions/<name>.ts
+ROLES = ("factory-reviewer", "factory-plan-reviewer")  # the bundled review roles, agents/<name>.md
 
 
 def read(path):
@@ -40,6 +41,7 @@ class InstallTest(unittest.TestCase):
             os.path.join(self.home, ".pi", "agent", "prompts", "factory.md"): os.path.join(PI, "factory.md"),
             os.path.join(self.home, ".pi", "agent", "skills", "software-factory", "SKILL.md"): os.path.join(PI, "SKILL.md"),
             self.signer: SIGNER,
+            **{os.path.join(self.agents, n + ".md"): os.path.join(PI, "agents", n + ".md") for n in ROLES},
             **{os.path.join(self.home, ".pi", "agent", "extensions", n + ".ts"):
                os.path.join(PI, "extensions", n + ".ts") for n in GUARDS},
         }

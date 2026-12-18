@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,6 +17,7 @@ SIGNER_SHA256 = '06c31cdaf0fadc1c7c33cf708abe8ddd1616dfe8ff08e26098a467ca72794bf
 REVIEW = 'default_agent = "outside"\nrebase_agent = "outside"\nplan_reviewers = ["outside"]\nsigners = ["signer"]\n'
 EXT = {'name': 'guard', 'kind': 'extension', 'source': 'extensions/guard.ts', 'targets': {'pi': '~/.pi/guard.ts'}}
 GUARDS = ('factory-home-guard', 'live-checkout-guard')  # the bundled Pi guards, extensions/<name>.ts
+ROLES = ('factory-reviewer', 'factory-plan-reviewer')  # the bundled review roles, agents/<name>.md
 
 
 def run(*args):
@@ -147,6 +149,61 @@ class Guards(unittest.TestCase):
                 self.assertEqual((code, rel + ':' in err, 'holds a home path' in err), (1, True, True), err)
 
 
+class Roles(unittest.TestCase):
+    """The profile's review roles are the two bundled, project-free role files; the old names stay listed outside."""
+
+    @staticmethod
+    def agent(name):
+        with open(os.path.join(ROOT, 'templates', 'pi', 'agents', name + '.md'), encoding='utf-8') as handle:
+            text = handle.read()
+        head, body = text.split('\n---\n', 1)
+        front = dict(line.split(': ', 1) for line in head.splitlines()[1:] if ': ' in line and not line.startswith('-'))
+        return front, [line[2:] for line in head.splitlines() if line.startswith('- ')], body
+
+    def test_the_profile_names_the_bundled_roles_and_keeps_the_old_ones_listed(self):
+        with open(os.path.join(ROOT, 'factory.toml'), 'rb') as handle:
+            review = tomllib.load(handle)['review']
+        with open(os.path.join(ROOT, 'templates/pi/bundle.json'), encoding='utf-8') as handle:
+            manifest = json.load(handle)
+        bundled = {f['name'] for f in manifest['files'] if f['kind'] == 'agent'}
+        self.assertEqual((review['default_agent'], review['rebase_agent']), ('factory-reviewer',) * 2)
+        self.assertEqual(review['plan_reviewers'][0], 'factory-plan-reviewer')
+        self.assertIn('plan-reviewer', review['plan_reviewers'])
+        self.assertIn('QA-Engineer', review['plan_reviewers'])
+        self.assertLessEqual({review['default_agent'], review['rebase_agent'], review['plan_reviewers'][0]}, bundled)
+        self.assertTrue(set(review['signers'] if 'signers' in review else ['factory-signer']).isdisjoint(
+            review['plan_reviewers']))
+
+    def test_each_role_is_read_only_on_the_review_lane_with_no_project_text(self):
+        for name in ROLES:
+            with self.subTest(name):
+                front, tools, body = self.agent(name)
+                self.assertEqual((front['name'], front['model']), (name, 'router/review'))
+                self.assertEqual(sorted(tools), ['find', 'grep', 'ls', 'read'])
+                with open(os.path.join(ROOT, 'templates', 'pi', 'agents', name + '.md'), encoding='utf-8') as handle:
+                    text = handle.read()
+                for banned in ('Flow' + 'State', '/home/', '~/Projects', '~/Dropbox'):
+                    self.assertNotIn(banned, text)
+
+    def test_the_plan_reviewer_ends_with_the_verdict_and_findings_lines(self):
+        _, _, body = self.agent('factory-plan-reviewer')
+        for needle in ('VERDICT: ACCEPT', 'VERDICT: REVISE', 'FINDINGS:', 'digest'):
+            self.assertIn(needle, body)
+        self.assertIn('prompt', self.agent('factory-reviewer')[2])
+
+    def test_a_role_file_with_project_text_is_refused_by_the_check(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        shutil.copytree(os.path.join(ROOT, 'templates', 'pi'), os.path.join(tmp.name, 'templates', 'pi'))
+        shutil.copy(os.path.join(ROOT, 'factory.toml'), tmp.name)
+        self.assertEqual(run('--root', tmp.name)[0], 0)
+        path = os.path.join(tmp.name, 'templates', 'pi', 'agents', 'factory-reviewer.md')
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write('See /home/someone/x.\n')
+        code, _, err = run('--root', tmp.name)
+        self.assertEqual((code, 'factory-reviewer.md:' in err), (1, True), err)
+
+
 class Repository(unittest.TestCase):
     def test_signer_file_is_the_installed_bytes(self):
         with open(os.path.join(ROOT, 'templates/pi/agents/factory-signer.md'), 'rb') as handle:
@@ -160,7 +217,7 @@ class Repository(unittest.TestCase):
         with open(os.path.join(ROOT, 'templates/pi/bundle.json'), encoding='utf-8') as handle:
             manifest = json.load(handle)
         self.assertEqual({f['name'] for f in manifest['files']},
-                         {'software-factory', 'factory', 'factory-command', 'factory-signer', *GUARDS})
+                         {'software-factory', 'factory', 'factory-command', 'factory-signer', *ROLES, *GUARDS})
         self.assertEqual([(f['name'], f['source'], f['targets']) for f in manifest['files'] if f['kind'] == 'extension'],
                          [(n, 'extensions/%s.ts' % n, {'pi': '~/.pi/agent/extensions/%s.ts' % n}) for n in GUARDS])
         self.assertEqual({e['name'] for e in manifest['external']},

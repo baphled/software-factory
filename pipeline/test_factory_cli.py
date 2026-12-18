@@ -261,7 +261,9 @@ class FactoryCliTest(Scratch):
                  os.path.join(self.home, ".pi", "agent", "prompts", "factory.md"): os.path.join(PI, "factory.md"),
                  os.path.join(self.home, ".pi", "agent", "skills", "software-factory", "SKILL.md"): os.path.join(PI, "SKILL.md"),
                  os.path.join(self.home, ".pi", "agent", "agents", "factory-signer.md"):
-                     os.path.join(PI, "agents", "factory-signer.md")}
+                     os.path.join(PI, "agents", "factory-signer.md"),
+                 **{os.path.join(self.home, ".pi", "agent", "agents", n + ".md"): os.path.join(PI, "agents", n + ".md")
+                    for n in ("factory-reviewer", "factory-plan-reviewer")}}
         first = self.run_cli("software", "install")
         self.assertEqual((first.returncode, first.stderr), (0, ""))
         for dst, src in links.items():
@@ -276,7 +278,7 @@ class FactoryCliTest(Scratch):
         self.assertEqual((before.returncode, "factory-signer pi missing" in before.stdout), (1, True))
         self.assertEqual(self.run_cli("software", "install").returncode, 0)
         after = self.run_cli("software", "bundle", "--check")
-        self.assertEqual((after.returncode, after.stdout.count(" linked")), (0, 5))
+        self.assertEqual((after.returncode, after.stdout.count(" linked")), (0, 7))
 
     def test_install_refuses_a_file_that_differs_and_force_replaces_it(self):
         dst = os.path.join(self.home, ".pi", "agent", "prompts", "factory.md")
