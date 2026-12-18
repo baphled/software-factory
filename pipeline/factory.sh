@@ -11,13 +11,14 @@
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
 #   project ARGS...     make or check a project (new-project.sh)
 #   check               run the factory's own tests (make check)
-#   install [--force]   link the command, the /factory prompt and the skill under $HOME (idempotent)
+#   install [--force]   link the command and every bundled Pi file in templates/pi/bundle.json under $HOME (bundle.py)
 # resume, status, next, jobs and release-due name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
-# Read-only except init, delivery, project, install and release-sync. Exit 1: install or init refused. Exit 2: bad arguments.
+# Read-only except init, delivery, project, install and release-sync. Exit 1: install or init refused (install: a linked
+# worktree, a differing file or uncommitted edits at a target; nothing written, --force replaces a file). Exit 2: bad arguments.
 # A leading repeated `software` (`factory software software VERB`, from the /factory prompt) is dropped once.
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")"); repo=$(dirname "$here")
-usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [[ ${1:-} == software ]] || usage
 shift; if [[ ${1:-} == software ]]; then shift; fi
 verb=${1:-resume}; [[ $# -gt 0 ]] && shift
@@ -84,21 +85,7 @@ case $verb in
     cd "$plan" && exec python3 -I _tools/status.py "$@" ;;
   delivery) [[ $# -eq 1 ]] && set -- "$1" "$PWD"; exec "$here/new-delivery.sh" "$@" ;;
   project) exec "$here/new-project.sh" "$@" ;;
-  install)
-    force=; [[ ${1:-} == --force ]] && force=1
-    link() {  # link SRC DST: a link already right is left alone; a differing file is refused unless --force
-      local src=$1 dst=$2
-      mkdir -p "$(dirname "$dst")"
-      if [[ -e $dst || -L $dst ]]; then
-        [[ $(readlink -f "$dst") == "$(readlink -f "$src")" ]] && return 0
-        [[ -n $force ]] || { echo "factory: $dst differs; not replaced (--force replaces it)" >&2; return 1; }
-        rm -f "$dst" || return 1
-      fi
-      ln -sn "$src" "$dst" && echo "linked $dst"
-    }
-    link "$here/factory.sh" "$HOME/.local/bin/factory" || exit 1
-    link "$repo/templates/pi/factory.md" "$HOME/.pi/agent/prompts/factory.md" || exit 1
-    link "$repo/templates/pi/SKILL.md" "$HOME/.pi/agent/skills/software-factory/SKILL.md" || exit 1 ;;
+  install) exec python3 -I "$here/bundle.py" install --root "$repo" "$@" ;;
   check) cd "$repo" && exec make check ;;
   *) usage ;;
 esac
