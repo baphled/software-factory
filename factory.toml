@@ -75,9 +75,10 @@ real_failure = '^(FAIL|ERROR): |^FAILED \('    # log lines that mean a real fail
 infrastructure = 'runner has received a shutdown signal|lost communication'  # log lines that earn one rerun
 repair_env = "SOFTWARE_FACTORY_REPAIR_NEXT"    # the variable that lets a repair delivery start on a red branch
 repair_note = "next-red-repair.txt"            # under the delivery's folder: the red run it records
-size_budget = 600                              # added lines a pull request may change (deleted lines are free) (size_budget.py)
-size_budget_kinds = { feat = 1200 }            # a feat/* branch whose title type is feat gets 1200, not 600 (size_budget.py)
-size_moved_tests = ["runner/admission/test_*.py"]  # moved test files, which the budget does not count; new tests go in other files
+change_kinds = "feat=feat fix=fix docs=docs"
+size_budget = 600                              # added lines a pull request may change (size_budget.py)
+size_budget_kinds = { feat = 1200 }            # feat/* branches titled feat get 1200 (size_budget.py)
+size_moved_tests = ["runner/admission/test_*.py"]  # moved test files: not counted; new tests go elsewhere
 label_kinds = "fix feature feat research docs refactor chore test"  # the kind words a plan, job or branch label starts with (plan_labels.py); feat is a commit type, kept for the feat/* budget
 
 [icm]                                   # the documentation tree's rules (pipeline/checks/icm.py)

@@ -9,6 +9,7 @@ service: its integration branch is `trunk` on the remote `upstream`, its gates a
 spec asserts what the trace shows: the commands the profile names ran, in the profile's order and with its words, and
 none of the first project's (`make`, `golangci-lint`, `security_gate.py`, `npm`, `origin`, `next`) ran.
 """
+import json
 import os
 import unittest
 
@@ -198,13 +199,16 @@ class WaitMergeTest(SecondTest):
         self.assertEqual((run.code, [line for line in run.trace if "land.sh" in line]), (4, []), run.pin())
 
 
+BUILT = "feat: a title for the second project (P fixture)"  # built from the packet record written by pushed()
+
+
 class OpenPrTest(SecondTest):
     def started(self):
         """nohup records the agent, the review model and the timeout it was started with."""
         test_support.write_executable(os.path.join(self.h.home, "bin", "nohup"),
                                       '#!/bin/bash\necho "$REVIEW_MODEL $REVIEW_TIMEOUT $*" > "$HOME/nohup.seen"\n')
         self.pushed()
-        run = self.h.run("open-pr.sh", "fx", self.h.wt, "fixture: title", "20", GH_PR_CREATE="1",
+        run = self.h.run("open-pr.sh", "fx", self.h.wt, "20", GH_PR_CREATE="1",
                          GH_COPILOT_REVIEWS="1", PYTHONPATH=test_support.yaml_path())
         with open(os.path.join(self.h.home, "nohup.seen")) as handle:
             return run, handle.read()
@@ -216,7 +220,7 @@ class OpenPrTest(SecondTest):
 
     def test_an_agent_given_on_the_command_line_still_wins(self):
         self.pushed()
-        run = self.h.run("open-pr.sh", "fx", self.h.wt, "fixture: title", "20", "minimal", GH_PR_CREATE="1",
+        run = self.h.run("open-pr.sh", "fx", self.h.wt, "20", "minimal", GH_PR_CREATE="1",
                          GH_COPILOT_REVIEWS="1", PYTHONPATH=test_support.yaml_path())
         self.assertIn("PR #7 minimal review started", run.stdout, run.pin())
 
@@ -226,6 +230,11 @@ class OpenPrTest(SecondTest):
         self.assertEqual(('test("second-bot";"i")' in asked[0], "copilot" in asked[0]), (True, False), run.pin())
 
     def pushed(self):
+        record = os.path.join(self.h.tree, "Metadata", "attempts", "fx", "packet.json")  # the new PR's title is built from it
+        os.makedirs(os.path.dirname(record))
+        with open(record, "w") as handle:
+            json.dump({"packet_id": "P/fixture", "title": "feature-second-project-title: a title for the second project"},
+                      handle)
         self.h._write(".cache/example-pipeline/fx-body.md", "## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n")
         self.h._write(".cache/example-pipeline/fx-task.txt", "Task: review the fixture change.\n")
         self.h.git(self.h.wt, "add", "-A")
@@ -234,11 +243,11 @@ class OpenPrTest(SecondTest):
 
     def test_the_pull_request_is_made_against_the_profile_s_branch_and_the_push_checked_on_its_remote(self):
         self.pushed()
-        run = self.h.run("open-pr.sh", "fx", self.h.wt, "fixture: title", "20", GH_PR_CREATE="1",
+        run = self.h.run("open-pr.sh", "fx", self.h.wt, "20", GH_PR_CREATE="1",
                          GH_COPILOT_REVIEWS="1", PYTHONPATH=test_support.yaml_path())
         self.assertEqual(run.code, 0, run.pin())
         self.assertRan(run, ["git ls-remote upstream refs/heads/feature/x",
-                             "gh pr create --base trunk --head feature/x --title fixture: title --body-file "
+                             "gh pr create --base trunk --head feature/x --title " + BUILT + " --body-file "
                              "~/.cache/example-pipeline/fx-body.md"])
         with open(os.path.join(self.h.pipeline, "fx-review.txt")) as handle:
             self.assertIn("(upstream/trunk)", handle.read())

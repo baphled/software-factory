@@ -66,7 +66,7 @@ class StatusTest(HarnessTest):
         self.put("a-task.txt")
         [row] = self.rows()
         self.assertEqual(row[:2], ["a", "ready to open the pull request"])
-        self.assertIn("open-pr.sh a %s TITLE BUDGET_MINUTES" % self.h.wt, row[2])
+        self.assertIn("open-pr.sh a %s BUDGET_MINUTES" % self.h.wt, row[2])
 
     def test_one_of_the_two_is_not_ready(self):
         self.put("a-body.md")

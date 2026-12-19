@@ -202,7 +202,7 @@ def stage(work, slug, files, worktree, pr):
                                            % (slug, wt, wt, slug, pr or "PR", slug, slug))
     if said == "REJECT":
         return "review rejected" + shown, ("fix it, then pipeline/ship.sh %s %s %s-msg.txt SOURCE amend, then "
-                                           "pipeline/open-pr.sh %s %s TITLE BUDGET_MINUTES" % (wt, slug, slug, slug, wt))
+                                           "pipeline/open-pr.sh %s %s BUDGET_MINUTES" % (wt, slug, slug, slug, wt))
     if said == "TIMED OUT":
         return "review timed out", "pipeline/review-status.sh %s, then open-pr.sh again" % slug
     if said == "NO VERDICT":
@@ -211,7 +211,7 @@ def stage(work, slug, files, worktree, pr):
         return "review running", "pipeline/review-status.sh %s" % slug
     body, task = slug + "-body.md" in files, slug + "-task.txt" in files
     if body and task:
-        return "ready to open the pull request", "pipeline/open-pr.sh %s %s TITLE BUDGET_MINUTES" % (slug, wt)
+        return "ready to open the pull request", "pipeline/open-pr.sh %s %s BUDGET_MINUTES" % (slug, wt)
     if body or task:
         missing = "task" if body else "body"
         return missing + " missing", "write %s-%s" % (slug, "task.txt" if body else "body.md")
