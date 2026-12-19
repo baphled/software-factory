@@ -24,10 +24,12 @@ import hashlib
 import os
 import unittest
 
+from test_ship_sh import LOWER_CASE_POLICY, checks_profile
 from test_support import UUID7, HarnessTest, record
 from test_ship_sh import LOOKUP
 
 TITLE = "fixture: a change to review"
+BODY = "## What\n%s\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n"
 TASK = "Task: review the fixture change.\n"
 ARGV = "open-pr.sh fx ~/Projects/example.git/wt-ship " + TITLE + " 20"
 COPILOT_REVIEWS = (r'''gh api repos/example/project/pulls/7/reviews --jq [.[]|select((.user.login|test("copilot";"i")) '''
@@ -147,10 +149,17 @@ gh pr view --json number
 gh pr view --json number --jq .number
 """, ARGV=ARGV, LOOKUP="\n".join(LOOKUP))
 
-CREATED = NORMAL.replace("--- stdout\n", "--- stdout\nhttps://github.com/example/project/pull/7\n").replace(
+# The plain-name check of the title, then the body, after pr_body.py and before gh pr create: the profile's label
+# kinds, its switch and its not-codes (empty, with the space the page would not show), the text last.
+PLAIN_NAMES = ("python3 -I ~/Projects/software-factory/pipeline/checks/plan_labels.py --kinds fix feature feat "
+               "research docs refactor chore test --plain-names on --not-codes  ")
+BODY_FILE = "~/.cache/example-pipeline/fx-body.md"
+CREATED = NORMAL.replace(
+    "--- stdout\n", "--- stdout\nPlain labels OK: " + TITLE + "\nPlain labels OK: " + BODY_FILE
+    + "\nhttps://github.com/example/project/pull/7\n").replace(
     "gh pr view --json number\n", "gh pr view --json number\npython3 -I ~/Projects/software-factory/pipeline/checks/pr_body.py "
-    "--file ~/.cache/example-pipeline/fx-body.md\ngh pr create --base next --head feature/x --title "
-    + TITLE + " --body-file ~/.cache/example-pipeline/fx-body.md\n")
+    "--file " + BODY_FILE + "\n" + PLAIN_NAMES + "--title=" + TITLE + "\n" + PLAIN_NAMES + "--body=" + BODY_FILE
+    + "\ngh pr create --base next --head feature/x --title " + TITLE + " --body-file " + BODY_FILE + "\n")
 UNREVIEWED = NORMAL.replace(COPILOT_REVIEWS + "\n" + COPILOT_COMMENTS + "\n",
                             "\n".join([COPILOT_REVIEWS, "sleep 20"] * 6 + [COPILOT_REVIEWS]) + "\n")
 
@@ -168,7 +177,7 @@ class OpenPrTest(HarnessTest):
     def setUp(self):
         super().setUp()
         self.p = self.h.pipeline
-        self.h._write(".cache/example-pipeline/fx-body.md", "## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n")
+        self.h._write(".cache/example-pipeline/fx-body.md", BODY % "x")
         self.h._write(".cache/example-pipeline/fx-task.txt", TASK)
 
     def pushed(self):
@@ -253,6 +262,79 @@ class OpenPrTest(HarnessTest):
         self.assertEqual(self.open_pr(GH_PR_NUMBER="").pin(), NO_PR)
         self.assertEqual(sorted(name for name in os.listdir(self.p) if name.startswith("fx-")),
                          ["fx-body.md", "fx-task.txt"])
+
+    def create(self, title=TITLE, **extra):
+        return self.h.run("open-pr.sh", "fx", self.h.wt, title, "20", GH_COPILOT_REVIEWS="1", GH_PR_CREATE="1", **extra)
+
+    def publish(self, policy):
+        """The worktree's commit policy file as given, committed and pushed (the script wants a clean, pushed tree)."""
+        self.h._write("Projects/example.git/wt-ship/.commitlintrc.json", policy)
+        self.h.git(self.h.wt, "add", "-A")
+        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture: the commit policy")
+        self.h.git(self.h.wt, "push", "-q")
+
+    def stopped(self, run, fault):
+        """A refusal: exit 1, the check's fault and the script's line, and no PR created nor review started."""
+        self.assertEqual(run.code, 1, run.pin())
+        self.assertIn(fault, run.stderr)
+        self.assertFalse([line for line in run.trace if line.startswith(("gh pr create", "nohup"))], run.pin())
+
+    def test_a_bare_code_in_the_title_is_refused_before_the_pr_is_created(self):
+        self.pushed()
+        run = self.create("feat: ship the scheduler pilot PD3")
+        self.stopped(run, "the --title fails the plain-name check: no PR opened")
+        self.assertIn("line 1: the code ", run.stderr)
+
+    def test_a_bare_code_in_the_body_is_refused_after_the_title_passes(self):
+        self.pushed()
+        self.h._write(".cache/example-pipeline/fx-body.md", BODY % "Packet: PLAN-SF-008/E1")
+        self.stopped(self.create(), "the --body fails the plain-name check: no PR opened")
+
+    def test_the_title_is_checked_before_the_body_and_the_first_refusal_stops(self):
+        self.pushed()
+        self.h._write(".cache/example-pipeline/fx-body.md", BODY % "see PD3 here")
+        run = self.create("feat: ship the scheduler pilot PD3")
+        self.stopped(run, "the --title fails")
+        self.assertNotIn("--body", run.stderr)
+
+    def test_a_title_that_starts_with_a_dash_is_checked_as_text_not_read_as_an_option(self):
+        self.pushed()
+        self.stopped(self.create("-x feat"), "the --title fails the plain-name check")
+
+    def test_an_open_pr_s_text_is_left_alone(self):
+        self.pushed()
+        run = self.open_pr(GH_COPILOT_REVIEWS="1")  # the PR exists: the title is not read
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertFalse([line for line in run.trace if "plan_labels.py" in line])
+
+    def test_no_label_kinds_means_no_text_check_and_a_bare_code_is_accepted(self):
+        checks_profile(self.h, label_kinds="")
+        self.pushed()
+        run = self.create("feat: ship the scheduler pilot PD3")
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertFalse([line for line in run.trace if "plan_labels.py" in line])
+
+    def test_a_reviewed_profile_that_turns_the_check_off_prints_the_line_and_goes_on(self):
+        checks_profile(self.h, plain_names="off")
+        self.pushed()
+        run = self.create("feat: ship the scheduler pilot PD3")
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertEqual(run.stdout.count('Plain names: a reviewed profile turned the checks off'), 2)
+
+    def test_the_worktree_s_own_profile_cannot_turn_the_check_off(self):
+        self.h._write("Projects/example.git/wt-ship/factory.toml", '[checks]\nplain_names = "off"\nlabel_kinds = ""\n')
+        self.pushed()
+        self.stopped(self.create("feat: ship the scheduler pilot PD3"), "the --title fails")
+
+    def test_the_commit_policy_widens_not_codes_and_one_that_is_not_json_refuses(self):
+        checks_profile(self.h, not_codes="H264")
+        self.pushed()
+        title = "fix: decode h264 streams again"
+        self.stopped(self.create(title), "the --title fails")  # no policy file: exact case, so h264 is a code
+        self.publish("not json\n")
+        self.stopped(self.create(title), "the --title fails")
+        self.publish(LOWER_CASE_POLICY)
+        self.assertEqual(self.create(title).code, 0)
 
 
 if __name__ == "__main__":
