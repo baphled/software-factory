@@ -134,7 +134,7 @@ LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
 MAX_BUDGET = 999999
 RELEASE_AUTO = 'release mode'
-RELEASE_AUTO_FORM = re.compile(r'off|on-merge|daily|batch\((?:[1-9]|[1-9][0-9])\)')  # matched whole
+RELEASE_AUTO_FORM = re.compile(r'off|on-merge|daily|plan|batch\((?:[1-9]|[1-9][0-9])\)')  # matched whole
 SHADOW_SUFFIX = '-shadow'  # the shadow publisher's context is the live context plus this
 TRUSTED_ORIGINS = ('base', 'tip')
 TRUSTED_PATH = 'trusted path'  # a relative path of plain parts, none `.git`, no glob or pathspec magic
@@ -318,7 +318,7 @@ def _check(value, kind, key):
             fail('a boolean')
         return value
     if kind == RELEASE_AUTO and not (isinstance(value, str) and RELEASE_AUTO_FORM.fullmatch(value)):
-        fail('off, on-merge, daily or batch(N) with N from 1 to 99')
+        fail('off, on-merge, daily, plan or batch(N) with N from 1 to 99')
     if not isinstance(value, str):
         fail('a string')
     if kind == PLAIN_NAMES and value not in ('on', 'off'):

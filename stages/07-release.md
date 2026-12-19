@@ -16,8 +16,8 @@ nothing is released unless a release set is complete or a person runs it.
   `FACTORY_REPOSITORY_{SLUG,REMOTE,INTEGRATION_BRANCH,RELEASE_BRANCH,RELEASE_WORKTREE}`,
   `FACTORY_EVIDENCE_{ROOT,TREE,PLANS,RELEASE_SETS,ATTEMPTS}`, `FACTORY_PATHS_{LINKS,SCRATCH}`,
   `FACTORY_CHECKS_{REQUIRED,ADMISSION_CONTEXT}` (the required checks when the forge cannot protect the branch),
-  and the optional `[release]` table: `release.auto` (`off`, `on-merge`, `daily` or `batch(N)`; default `off`) and
-  `release.live_checkout` (an absolute path; default empty, which is off).
+  and the optional `[release]` table: `release.auto` (`off`, `on-merge`, `daily`, `plan` or `batch(N)`; default
+  `off`) and `release.live_checkout` (an absolute path; default empty, which is off).
 - Environment: `DRY_RUN` (empty, 0 or 1; anything else stops `make`), `BOUNDARY=<sha>` (the integration tip),
   `RECORD=<dir>` (a restore), `RELEASE_GATE_DRY=1` (the gate stops after its dry run), `GH_REPO`.
 
@@ -30,7 +30,10 @@ what they check), other releases' records, `.factory`.
 2. The policy: with no set due and `release.auto` not `off`, the gate waits up to 45 minutes for the tip's checks,
    then asks `release_policy.py`. It says go only when all hold: the due check passes with every check known; the
    newest release record is neither failed nor pending (the pause, below); and the mode's rule: `on-merge` any,
-   `daily` the last release tag at least 24 hours old, `batch(N)` at least N releasable commits not yet released.
+   `daily` the last release tag at least 24 hours old, `batch(N)` at least N releasable commits not yet released,
+   `plan` a finished plan (every packet delivered, on the integration branch) whose unreleased commits earn a
+   level. The decision is made from the commit types alone: neither the plan's nor a packet's kind decides. A kind
+   that disagrees with its commit will show in `factory software release-due` and needs no recovery.
    No go is one line, `release gate: no automatic release (<why>)`, exit 0, no log folder. Exit 2 or 4 from the
    policy leaves `notice.txt` and `policy.log` in the gate's log folder, and the gate exits the same. The log's
    `due.jsonl` holds the policy's answer and the commit of `factory.toml` that set it.
@@ -68,8 +71,9 @@ Install only from the live checkout (`release.live_checkout`), for the factory a
 worktree. The live checkout carries no local edits: land them by pull request. Its commands run as written, for
 example `pipeline/publisher_install.py --release vX.Y.Z --commit SHA --go` from that checkout.
 
-Owner only: setting `release.auto` and `release.live_checkout`, the content of `RELEASE-SETS.json`, generating
-or rotating a signing key, and a hand edit of the live checkout. An agent never sets them. The owner turns a key
+Owner only: setting `release.auto` (to any mode, `plan` included) and `release.live_checkout`, the content of
+`RELEASE-SETS.json`, generating or rotating a signing key, and a hand edit of the live checkout. An agent never sets
+them. The owner turns a key
 on through a reviewed pull request to `factory.toml` whose body quotes the owner's words; the commit on the
 integration branch is the record.
 
