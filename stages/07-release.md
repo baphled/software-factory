@@ -94,6 +94,9 @@ releasable commit, or the candidate is already on the release branch) is no refu
 `release: nothing to release: <why>`, the gate `release gate: nothing to release`; exit 0, no record.
 Exit 4: no profile. Exit 6: the protection did not read back equal: `make release-restore RECORD=<dir>`.
 `factory software release-due [--json] [--offline]`: exit 10 due, 0 not due, 2 cannot tell, 4 no profile; the first
-line is `release due: yes|no (<bump>, <n> commits): <reasons>`. `factory software release-sync [--tag vX.Y.Z]
-[--wait SECONDS] [--report]`: exit 0 done, off (`live sync: off`), pending or already there; exit 2 refused or
-failed; exit 4 no profile. The policy's exit 10 go, 0 no, 2 cannot tell, 4 no profile.
+line is `release due: yes|no (<bump>, <n> commits): <reasons>`. Online and without `--json`, it then prints
+`policy: <mode>: go|no (<why>)` and, under `plan`, a `waiting:` line per plan that waits, a `rides along:` line per
+finished plan whose commits earn nothing, and each `kind disagrees` or `kind unchecked` line, whatever the policy
+answered (`pipeline/release_explain.py`; read it before a release by hand). `factory software release-sync
+[--tag vX.Y.Z] [--wait SECONDS] [--report]`: exit 0 done, off (`live sync: off`), pending or already
+there; exit 2 refused or failed; exit 4 no profile. The policy's exit 10 go, 0 no, 2 cannot tell, 4 no profile.

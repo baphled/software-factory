@@ -229,7 +229,8 @@ class StagesTest(unittest.TestCase):
     def test_the_release_page_names_the_plan_mode_and_says_the_commit_types_decide(self):
         text = " ".join(page("07-release").split())
         for wanted in ("`plan`", "commit types alone", "neither the plan's nor a packet's kind decides",
-                       "`factory software release-due`", "needs no recovery"):
+                       "`factory software release-due`", "needs no recovery", "`policy: <mode>: go|no (<why>)`",
+                       "`rides along:`", "`pipeline/release_explain.py`"):
             self.assertIn(wanted, text, "stages/07-release.md does not say %s" % wanted)
         self.assertNotRegex(text, r"(?i)release by hand for a (kind )?disagree")
 
