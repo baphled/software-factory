@@ -83,8 +83,9 @@ policy = ""                           # a policy file in the repository (relativ
 gate_cache = ""                       # an absolute folder for the gate's cache; empty means the factory's per-project default
 
 # [release]                           # optional table: automatic releases; left out, nothing is released unattended
-# auto = "off"                        # off, on-merge, daily or batch(N) with N from 1 to 99; the owner turns it on
+# auto = "off"                        # off, on-merge, daily, plan or batch(N), N 1 to 99; the owner turns it on
 # live_checkout = ""                  # an absolute folder, not a project worktree; empty: none
+# max_age_days = 14                   # 1 to 365; under plan, an older unreleased commit releases without a plan
 
 [adr]                                 # optional table: the folder of ADRs that checks/adr.py freezes
 dir = ""                              # a folder of the repository (relative path); empty means none

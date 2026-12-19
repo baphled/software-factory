@@ -20,8 +20,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The base commit's copy of the check and its profile: the pull request cannot loosen the rule it is checked by.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
       - env:
           BODY: ${{ github.event.pull_request.body }}
         run: |
           printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.md"
           python3 -I pipeline/checks/pr_body.py --file "$RUNNER_TEMP/body.md" --template .github/pull_request_template.md
+      # The title, then the body, one text per call; the first refusal stops the step (Actions runs `bash -e`).
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -I base/pipeline/checks/plan_labels.py --profile-at "$BASE_SHA" --worktree base "--title=$TITLE"
+          python3 -I base/pipeline/checks/plan_labels.py --profile-at "$BASE_SHA" --worktree base "--body=$RUNNER_TEMP/body.md"

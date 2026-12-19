@@ -3,6 +3,8 @@
 Each spec runs the real script. The subset is TABLE and LIST, one FROM folder, WHERE of = and != and bare fields, SORT
 and LIMIT in the order written; anything else is exit 1 naming the clause. Run with `python3 -B -m unittest test_check_dataview`.
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -337,6 +339,224 @@ class DataviewTest(unittest.TestCase):
         before = (self.git('status', '--porcelain'), self.git('ls-files', '-s'))
         self.run_dv(add=False)
         self.assertEqual((self.git('status', '--porcelain'), self.git('ls-files', '-s')), before)
+
+
+PLAN = '---\nschema: s\nid: %s\nrevision: r1\nstatus: open\nsupersedes: none\ncreated: 2026-01-01\nscope: x\n---\n# %s\n'
+BLOCK = ('TABLE WITHOUT ID file.name AS "file", id, revision, status, supersedes, created, scope\n'
+         'FROM "plans"\nWHERE schema\nSORT file.name ASC')
+
+
+class FolderModeTest(unittest.TestCase):
+    """`--folder DIR`: the same query subset and output as `--worktree`, read from disk, with no git."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='dv.', dir='/tmp')
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.dir = os.path.join(self.tmp, 'store')
+        for name, text in NOTES.items():
+            self.write(name, text)
+
+    def write(self, path, data, root=None):
+        target = os.path.join(root or self.dir, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, 'wb') as handle:
+            handle.write(data if isinstance(data, bytes) else data.encode())
+
+    def page(self, query, name='INDEX.md'):
+        self.write(name, '# Index\n\n```dataview\n%s\n```\n' % query)
+
+    def run_folder(self, page='INDEX.md', folder=None, fmt=None, env=None, extra=()):
+        argv = [sys.executable, '-I', '-B', SCRIPT] + (['--folder', folder or self.dir] if folder != '' else []) + (
+            ['--file', page] if page else []) + (['--format', fmt] if fmt else []) + list(extra)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=60, env=env)
+
+    def refused(self, done, code, text):
+        self.assertEqual((done.returncode, done.stdout, text in done.stderr, 'Traceback' in done.stderr), (code, '', True, False),
+                         done.stderr)
+
+    def as_repository(self):
+        """A git repository holding a copy of the folder's files, tracked."""
+        repo = os.path.join(self.tmp, 'repo')
+        shutil.copytree(self.dir, repo)
+        for args in (['init', '-q'], ['config', 'user.name', 'Synthetic Fixture'], ['config', 'user.email', 'fixture@example.invalid'],
+                     ['add', '-A', '-f']):
+            subprocess.check_call(['git', *args], cwd=repo)
+        return repo
+
+    def test_a_folder_prints_what_the_same_files_print_as_tracked_pages_in_both_formats(self):
+        queries = ['TABLE status, owner\nFROM "notes"', 'LIST status FROM "notes" WHERE status = "open" SORT owner DESC LIMIT 3',
+                   'TABLE WITHOUT ID file.name, file.folder, tags, n FROM "notes" SORT n DESC', 'LIST FROM "."']
+        self.write('INDEX.md', '# I\n\n' + ''.join('```dataview\n%s\n```\n\n' % query for query in queries))
+        repo = self.as_repository()
+        for fmt in ('json', 'md'):
+            with self.subTest(fmt=fmt):
+                tracked = subprocess.run([sys.executable, '-I', '-B', SCRIPT, '--worktree', repo, '--file', 'INDEX.md', '--format', fmt],
+                                         capture_output=True, text=True, timeout=60)
+                plain = self.run_folder(fmt=fmt)
+                self.assertEqual((tracked.returncode, plain.returncode, plain.stdout, plain.stderr),
+                                 (0, 0, tracked.stdout, ''), tracked.stderr)
+
+    def test_the_plan_index_block_on_two_plan_pages_and_one_page_without_front_matter_prints_two_rows_of_seven_columns(self):
+        self.write('plans/PLAN-A-r1-a.md', PLAN % ('PLAN-A', 'A'))
+        self.write('plans/PLAN-B-r1-b.md', PLAN % ('PLAN-B', 'B'))
+        self.write('plans/loose.md', '# no front matter\n')
+        self.page(BLOCK)
+        got = json.loads(self.run_folder().stdout)
+        self.assertEqual((got[0]['columns'], got[0]['rows']), (
+            ['file', 'id', 'revision', 'status', 'supersedes', 'created', 'scope'],
+            [['PLAN-A-r1-a', 'PLAN-A', 'r1', 'open', 'none', '2026-01-01', 'x'],
+             ['PLAN-B-r1-b', 'PLAN-B', 'r1', 'open', 'none', '2026-01-01', 'x']]))
+
+    def test_a_field_named_id_is_a_key_in_select_where_and_sort_and_without_id_is_read_only_after_table(self):
+        self.write('plans/a.md', PLAN % ('PLAN-A', 'A'))
+        self.write('plans/b.md', PLAN % ('PLAN-B', 'B'))
+        for query, want in (('TABLE id FROM "plans" SORT id DESC', [['plans/b.md', 'PLAN-B'], ['plans/a.md', 'PLAN-A']]),
+                            ('TABLE WITHOUT ID id FROM "plans" WHERE id = "PLAN-A"', [['PLAN-A']]),
+                            ('table without id id, status from "plans" where id limit 1', [['PLAN-A', 'open']])):
+            with self.subTest(query=query):
+                self.page(query)
+                self.assertEqual(json.loads(self.run_folder().stdout)[0]['rows'], want)
+
+    def test_folder_mode_runs_with_no_git_on_the_path(self):
+        self.page('TABLE status FROM "notes" LIMIT 1')
+        bare = os.path.join(self.tmp, 'bare')
+        os.makedirs(bare)
+        done = self.run_folder(env={'PATH': bare})
+        self.assertEqual((done.returncode, json.loads(done.stdout)[0]['rows'], done.stderr), (0, [['notes/a.md', 'open']], ''))
+
+    def test_a_folder_that_is_missing_a_file_or_unreadable_cannot_start_and_exits_2(self):
+        self.page('LIST FROM "notes"')
+        self.write('plain', 'x')
+        locked = os.path.join(self.tmp, 'locked')
+        os.makedirs(locked)
+        self.write('INDEX.md', '# I\n\n```dataview\nLIST FROM "."\n```\n', root=locked)
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        cases = {'missing': os.path.join(self.tmp, 'nowhere'), 'a file': os.path.join(self.dir, 'plain')}
+        if os.geteuid():
+            cases['unreadable'] = locked
+        for name, folder in cases.items():
+            with self.subTest(name=name):
+                done = self.run_folder(folder=folder)
+                self.refused(done, 2, 'dataview cannot start: --folder')
+
+    def test_a_page_removed_after_the_listing_is_exit_1_naming_it_with_empty_stdout_even_after_an_earlier_block(self):
+        sys.path.insert(0, os.path.join(HERE, 'checks'))
+        self.addCleanup(sys.path.remove, os.path.join(HERE, 'checks'))
+        import dataview
+        self.write('gone/x.md', '---\nstatus: open\n---\n')
+        self.write('gone/y.md', '---\nstatus: open\n---\n')
+        self.write('INDEX.md', '# I\n\n```dataview\nLIST FROM "notes"\n```\n\n```dataview\nLIST FROM "gone"\n```\n')
+        listing = dataview.disk_names
+
+        def removes_after_listing(root, folder, links):
+            names = listing(root, folder, links)
+            if folder == 'gone':
+                os.remove(os.path.join(root, 'gone', 'y.md'))
+            return names
+        self.addCleanup(setattr, dataview, 'disk_names', listing)
+        dataview.disk_names = removes_after_listing
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = dataview.main(['--folder', self.dir, '--file', 'INDEX.md'])
+        self.assertEqual((code, out.getvalue(), 'gone/y.md' in err.getvalue(), 'Traceback' in err.getvalue()), (1, '', True, False))
+
+    def test_a_page_that_cannot_be_read_is_exit_1_naming_it_with_empty_stdout(self):
+        if not os.geteuid():
+            self.skipTest('root reads every file')
+        self.page('LIST FROM "notes"')
+        os.chmod(os.path.join(self.dir, 'notes', 'b.md'), 0)
+        self.refused(self.run_folder(), 1, 'notes/b.md')
+
+    def test_a_page_given_as_dot_dot_or_through_a_link_or_absolute_that_leaves_the_folder_is_refused_with_exit_2(self):
+        outside = os.path.join(self.tmp, 'x.md')
+        self.write('x.md', '# Out\n\n```dataview\nLIST FROM "."\n```\n', root=self.tmp)
+        os.symlink(outside, os.path.join(self.dir, 'linked.md'))
+        for page in ('../x.md', 'notes/../../x.md', outside, 'linked.md'):
+            with self.subTest(page=page):
+                self.refused(self.run_folder(page=page), 2, 'dataview cannot start: --file')
+
+    def test_a_page_that_is_a_link_inside_the_folder_or_missing_or_has_no_block_is_exit_1(self):
+        self.page('LIST FROM "notes"', name='real.md')
+        os.symlink('real.md', os.path.join(self.dir, 'inner.md'))
+        self.write('empty.md', '# nothing\n')
+        for page in ('inner.md', 'missing.md', 'empty.md', 'notes'):
+            with self.subTest(page=page):
+                self.refused(self.run_folder(page=page), 1, page)
+
+    def test_a_from_folder_of_dot_dot_or_through_a_link_that_leaves_the_folder_is_exit_1_naming_the_clause(self):
+        outside = os.path.join(self.tmp, 'elsewhere')
+        self.write('o.md', '---\nstatus: open\n---\n', root=outside)
+        os.symlink(outside, os.path.join(self.dir, 'door'))
+        for folder in ('..', 'notes/../..', '../elsewhere', 'door', '/'):
+            with self.subTest(folder=folder):
+                self.page('LIST FROM "%s"' % folder)
+                self.refused(self.run_folder(), 1, 'FROM "%s" leaves the root' % folder)
+
+    def test_a_link_under_a_from_folder_is_not_followed_and_is_not_a_page(self):
+        outside = os.path.join(self.tmp, 'elsewhere')
+        self.write('o.md', '---\nstatus: open\n---\n', root=outside)
+        os.symlink('a.md', os.path.join(self.dir, 'notes', 'link.md'))
+        os.symlink(os.path.join(outside, 'o.md'), os.path.join(self.dir, 'notes', 'out.md'))
+        os.symlink(outside, os.path.join(self.dir, 'notes', 'dir'))
+        os.symlink('sub', os.path.join(self.dir, 'notes', 'subs'))
+        self.page('LIST FROM "notes"')
+        self.assertEqual([row[0] for row in json.loads(self.run_folder().stdout)[0]['rows']], PATHS)
+
+    def test_dot_folders_and_the_skipped_folders_hold_no_pages_in_either_mode(self):
+        for name in ('.hid', '_archive', 'node_modules', 'raw', '_templates'):
+            self.write('notes/%s/h.md' % name, '---\nstatus: open\n---\n')
+        self.page('LIST FROM "notes"')
+        self.assertEqual([row[0] for row in json.loads(self.run_folder().stdout)[0]['rows']], PATHS)
+
+    def test_rows_come_in_the_same_order_on_two_runs_and_in_both_modes(self):
+        for number in range(30, 0, -1):
+            self.write('many/p%02d/q.md' % number, '---\nn: %d\n---\n' % (number % 3))
+            self.write('many/p%02d.md' % number, '---\nn: %d\n---\n' % (number % 3))
+        self.write('many/Z.md', '---\nn: 1\n---\n')
+        for query in ('LIST FROM "many"', 'TABLE n FROM "many" SORT n DESC', 'LIST n FROM "many" WHERE n LIMIT 40'):
+            with self.subTest(query=query):
+                self.page(query)
+                repo = self.as_repository()
+                first, second = self.run_folder(), self.run_folder()
+                tracked = subprocess.run([sys.executable, '-I', '-B', SCRIPT, '--worktree', repo, '--file', 'INDEX.md'],
+                                         capture_output=True, text=True, timeout=60)
+                shutil.rmtree(repo)
+                self.assertEqual((first.returncode, first.stdout, second.stdout), (0, tracked.stdout, tracked.stdout), first.stderr)
+
+    def test_both_flags_or_neither_is_exit_2_with_the_usage_line(self):
+        self.page('LIST FROM "notes"')
+        both = self.run_folder(extra=['--worktree', self.dir])
+        neither = self.run_folder(folder='')
+        nofile = self.run_folder(page='')
+        self.refused(both, 2, 'not allowed with argument')
+        self.assertIn('usage: dataview.py', both.stderr)
+        self.refused(neither, 2, 'one of the arguments --worktree --folder is required')
+        self.refused(nofile, 2, '--file')
+
+    def test_a_folder_of_pages_over_the_byte_limit_is_refused_naming_the_limit(self):
+        sys.path.insert(0, os.path.join(HERE, 'checks'))
+        self.addCleanup(sys.path.remove, os.path.join(HERE, 'checks'))
+        import dataview
+        self.page('LIST FROM "notes"')
+        self.addCleanup(setattr, dataview, 'MAX_BYTES', dataview.MAX_BYTES)
+        dataview.MAX_BYTES = 100
+        with self.assertRaises(dataview.icm.Cannot) as caught:
+            dataview.evaluate(self.dir, 'INDEX.md', on_disk=True)
+        self.assertIn('over the limit', str(caught.exception))
+
+    def test_a_from_folder_holding_a_nul_byte_holds_no_page_and_never_a_traceback(self):
+        self.write('INDEX.md', '# I\n\n```dataview\nLIST FROM "no\0tes"\n```\n')
+        self.refused(self.run_folder(), 1, 'holds no page')
+
+    def test_the_run_writes_nothing_into_the_folder(self):
+        self.page('LIST FROM "notes"')
+        before = sorted((dirpath, sorted(names), sorted((n, os.stat(os.path.join(dirpath, n)).st_mtime_ns) for n in names))
+                        for dirpath, _dirs, names in os.walk(self.dir))
+        self.assertEqual(self.run_folder().returncode, 0)
+        after = sorted((dirpath, sorted(names), sorted((n, os.stat(os.path.join(dirpath, n)).st_mtime_ns) for n in names))
+                       for dirpath, _dirs, names in os.walk(self.dir))
+        self.assertEqual(after, before)
 
 
 if __name__ == '__main__':

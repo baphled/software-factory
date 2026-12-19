@@ -1063,21 +1063,29 @@ class ReleaseKeysTest(unittest.TestCase):
         return '\n'.join(raised.exception.lines)
 
     def test_a_profile_without_the_table_gets_auto_off_and_no_live_checkout(self):
-        self.assertEqual(self.load()['release'], {'auto': 'off', 'live_checkout': ''})
+        self.assertEqual(self.load()['release'], {'auto': 'off', 'live_checkout': '', 'max_age_days': 14})
 
     def test_each_mode_loads(self):
-        for mode in ('off', 'on-merge', 'daily', 'batch(1)', 'batch(7)', 'batch(99)'):
+        for mode in ('off', 'on-merge', 'daily', 'plan', 'batch(1)', 'batch(7)', 'batch(99)'):
             with self.subTest(mode=mode):
                 self.assertEqual(self.load('\n[release]\nauto = "%s"\n' % mode)['release']['auto'], mode)
 
     def test_every_other_value_is_refused_naming_the_key_and_the_choices(self):
         for bad in ('"batch(0)"', '"batch(100)"', '"batch()"', '"batch(-1)"', '"batch(07)"', '"on"', '"weekly"',
-                    '"ON-MERGE"', '"on-merge "', '" daily"', '"off\\n"', '"batch(5)x"', '"xbatch(5)"', '""',
+                    '"ON-MERGE"', '"on-merge "', '" daily"', '"off\\n"', '"batch(5)x"', '"xbatch(5)"', '""', '"plan(3)"', '"Plan"', '"plan "',
                     '1', 'true', '["daily"]', '{ a = 1 }'):
             with self.subTest(value=bad):
                 message = self.refusal('\n[release]\nauto = %s\n' % bad)
                 self.assertIn('release.auto', message)
                 self.assertIn('on-merge', message)
+
+    def test_max_age_days_is_an_integer_from_1_to_365_and_defaults_to_14(self):
+        for good in (1, 14, 365):
+            self.assertEqual(self.load('\n[release]\nmax_age_days = %d\n' % good)['release']['max_age_days'], good)
+        self.assertEqual(self.load('\n[release]\nauto = "daily"\nmax_age_days = 3\n')['release']['max_age_days'], 3)
+        for bad in ('0', '366', 'true', '"7"', '7.5'):
+            with self.subTest(value=bad):
+                self.assertIn('release.max_age_days', self.refusal('\n[release]\nmax_age_days = %s\n' % bad))
 
     def test_an_unknown_release_key_is_refused_by_name(self):
         self.assertIn("unknown key 'release.every'", self.refusal('\n[release]\nevery = 1\n'))
@@ -1104,6 +1112,59 @@ class ReleaseKeysTest(unittest.TestCase):
         values = self.load()
         near = values['repository']['release_worktree'] + '-live'
         self.assertEqual(self.load('\n[release]\nlive_checkout = "%s"\n' % near)['release']['live_checkout'], near)
+
+
+class EvidenceVaultTest(unittest.TestCase):
+    """evidence.vault: optional, an absolute path (a leading ~ expanded) or empty, the default, which means
+    evidence.root. It is the folder a person opens as a vault, so the plans folder's path inside it is what a
+    Dataview query can name; the loader checks the shape alone."""
+
+    def load(self, line=''):
+        import tomllib
+        text = fixture_text()
+        if line:
+            text = text.replace('plans = "Knowledge/Plans"', 'plans = "Knowledge/Plans"\n' + line, 1)
+            assert line in text, line
+        return profile.validate(tomllib.loads(text), profile.SCHEMA)
+
+    def refusal(self, line):
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(line)
+        return '\n'.join(raised.exception.lines)
+
+    def test_a_profile_without_the_key_has_an_empty_vault(self):
+        self.assertEqual(self.load()['evidence']['vault'], '')
+
+    def test_an_absolute_path_loads_and_a_leading_tilde_is_expanded(self):
+        self.assertEqual(self.load('vault = "/srv/vault"')['evidence']['vault'], '/srv/vault')
+        self.assertEqual(self.load('vault = "~/vault"')['evidence']['vault'],
+                         os.path.join(os.path.expanduser('~'), 'vault'))
+        self.assertEqual(self.load('vault = ""')['evidence']['vault'], '')
+
+    def test_a_relative_path_a_dotted_path_or_another_type_is_refused_naming_the_key(self):
+        for bad in ('vault = "vault"', 'vault = "../vault"', 'vault = "/srv/../vault"', 'vault = 3',
+                    'vault = ["/srv/vault"]'):
+            with self.subTest(line=bad):
+                self.assertIn('evidence.vault', self.refusal(bad))
+
+
+class QueueKeysTest(unittest.TestCase):
+    """The optional [queue] table and `evidence.queue_qualification`: defaults when left out, bad values refused."""
+
+    def load(self, extra=''):
+        import tomllib
+        return profile.validate(tomllib.loads(fixture_text() + extra), profile.SCHEMA)
+
+    def test_defaults_set_values_and_bad_values(self):
+        loaded = self.load()
+        self.assertEqual(loaded['queue'], {'speculative_depth': 0, 'head_timeout_minutes': 60})
+        self.assertEqual(loaded['evidence']['queue_qualification'], 'Knowledge/Plans/QUEUE-QUALIFICATION.json')
+        self.assertEqual(self.load('\n[queue]\nspeculative_depth = 2\nhead_timeout_minutes = 5\n')['queue'],
+                         {'speculative_depth': 2, 'head_timeout_minutes': 5})
+        for key, bad in (('speculative_depth', '-1'), ('speculative_depth', 'true'), ('head_timeout_minutes', '0')):
+            with self.subTest(key=key, value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('\n[queue]\n%s = %s\n' % (key, bad))
+            self.assertIn('queue.' + key, '\n'.join(raised.exception.lines))
 
 
 class SignersTest(unittest.TestCase):

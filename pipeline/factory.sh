@@ -6,7 +6,7 @@
 #   status [--all] [--forge]  where each delivery stands and its next command (delivery_status.py)
 #   next [PLAN_FILE]    name the next ready packet, its command and what blocks the rest (next_packet.py)
 #   plans               print each plan's title, kind and status, with its receipt count (plan_list.py; read-only)
-#   release-due [--json] [--offline]  is a release due, and how big (release_due.py; reads, never fetches)
+#   release-due [--json] [--offline]  is a release due, and how big (release_explain.py over release_due.py; reads, never fetches)
 #   release-sync [--tag vX.Y.Z]  move the live checkout to a release tag and reinstall (live_sync.py)
 #   jobs                where each planned job stands (the project's plan folder, _tools/status.py)
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
@@ -84,7 +84,7 @@ case $verb in
   release-sync) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
     exec python3 -I "$here/live_sync.py" --worktree "$work" "$@" ;;
   release-due) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
-    exec python3 -I "$here/release_due.py" --worktree "$work" "$@" ;;
+    exec python3 -B -I "$here/release_explain.py" --worktree "$work" "$@" ;;
   jobs) plan=$(resolve plan) || { echo "$plan" >&2; exit 2; }
     runs_plan || { echo "no jobs folder for $(resolve slug)"; exit 0; }
     cd "$plan" && exec python3 -I _tools/status.py "$@" ;;

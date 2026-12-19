@@ -226,6 +226,14 @@ class StagesTest(unittest.TestCase):
                        "--source-worktree", "FACTORY_SOURCE_WORKTREE", "-I -B", "60 seconds", "plan approval is off"):
             self.assertIn(wanted, text, "stages/%s.md does not name %s" % (PLAN_APPROVAL, wanted))
 
+    def test_the_release_page_names_the_plan_mode_and_says_the_commit_types_decide(self):
+        text = " ".join(page("07-release").split())
+        for wanted in ("`plan`", "commit types alone", "neither the plan's nor a packet's kind decides",
+                       "`factory software release-due`", "needs no recovery", "`policy: <mode>: go|no (<why>)`",
+                       "`rides along:`", "`pipeline/release_explain.py`"):
+            self.assertIn(wanted, text, "stages/07-release.md does not say %s" % wanted)
+        self.assertNotRegex(text, r"(?i)release by hand for a (kind )?disagree")
+
     def test_the_entry_file_routes_by_what_just_happened_and_links_every_page(self):
         entry = read(ENTRY)
         self.assertLess(len(entry.splitlines()), 60)

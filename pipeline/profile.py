@@ -133,8 +133,8 @@ HEADING_FORM = re.compile(r'#{1,6} [^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x0
 LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
 MAX_BUDGET = 999999
-RELEASE_AUTO = 'release mode'
-RELEASE_AUTO_FORM = re.compile(r'off|on-merge|daily|batch\((?:[1-9]|[1-9][0-9])\)')  # matched whole
+RELEASE_AUTO, RELEASE_AGE = 'release mode', 'release age'
+RELEASE_AUTO_FORM = re.compile(r'off|on-merge|daily|plan|batch\((?:[1-9]|[1-9][0-9])\)')  # matched whole
 SHADOW_SUFFIX = '-shadow'  # the shadow publisher's context is the live context plus this
 TRUSTED_ORIGINS = ('base', 'tip')
 TRUSTED_PATH = 'trusted path'  # a relative path of plain parts, none `.git`, no glob or pathspec magic
@@ -147,6 +147,7 @@ WORD_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 # What no not_codes entry may be: a work code (specs/plain-names/settings.md, rule 6), in either letter case.
 WORK_CODE = re.compile(r'PLAN-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|[A-Z]+-[A-Z]+-[0-9]{3}',
                        re.IGNORECASE)
+QUEUE_DEPTH, QUEUE_TIMEOUT = 'queue depth', 'queue head timeout'
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
 
@@ -186,10 +187,13 @@ SCHEMA = {
     'name': SCALAR,
     'repository': {'slug': SLUG, 'integration_branch': BRANCH, 'release_branch': BRANCH,
                    'release_worktree': ABS, 'remote': REMOTE_NAME},
-    'evidence': {'root': ABS, 'tree': REL, 'attempts': REL, 'ref_prefix': STR, 'ref_pattern': REGEX,
-                 'plans': REL, 'research': Opt(REL_OR_EMPTY, ''), 'notes': Opt(REL_OR_EMPTY, ''),
+    # `vault` is optional and absent from the blank profile, the example and this repository's own: a project that
+    # does not set it is read as one whose vault is `evidence.root`, so every project keeps one code path.
+    'evidence': {'root': ABS, 'vault': Opt('abspath-or-empty', ''), 'tree': REL, 'attempts': REL, 'ref_prefix': STR,
+                 'ref_pattern': REGEX, 'plans': REL, 'research': Opt(REL_OR_EMPTY, ''), 'notes': Opt(REL_OR_EMPTY, ''),
                  'reports': Opt(REL_OR_EMPTY, ''), 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
                  'release_sets': REL, 'pack': REL, 'pack_manifest': REL,
+                 'queue_qualification': Opt(REL, 'Knowledge/Plans/QUEUE-QUALIFICATION.json'),
                  'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),
                  'read_roots': Opt(List(SUB), ()),
                  'repair_hint': STR, 'read_source': STR},
@@ -204,7 +208,10 @@ SCHEMA = {
     'adr': Opt({'dir': Opt(POLICY_PATH, '')}, {}),  # the ADR folder checks/adr.py judges; empty means none
     # Optional, so a project that does not declare it (and every older loader) is unchanged. Off by default: the
     # owner turns automatic releases on in the project's own reviewed profile.
-    'release': Opt({'auto': Opt(RELEASE_AUTO, 'off'), 'live_checkout': Opt('abspath-or-empty', '')}, {}),
+    'release': Opt({'auto': Opt(RELEASE_AUTO, 'off'), 'live_checkout': Opt('abspath-or-empty', ''),
+               'max_age_days': Opt(RELEASE_AGE, 14)}, {}),
+    # The merge queue's settings (specs/merge-queue/, pipeline/merge_queue.py); the defaults are the queue's built-in.
+    'queue': Opt({'speculative_depth': Opt(QUEUE_DEPTH, 0), 'head_timeout_minutes': Opt(QUEUE_TIMEOUT, 60)}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -300,16 +307,25 @@ def _check(value, kind, key):
         if isinstance(value, bool) or not isinstance(value, int):
             fail('an integer')
         return value
+    if kind == RELEASE_AGE:
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 365:
+            fail('an integer from 1 to 365')
+        return value
     if kind == BARE_LIMIT:
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_BARE_CODE_LIMIT:
             fail('an integer from 0 to %d' % MAX_BARE_CODE_LIMIT)
+        return value
+    if kind in (QUEUE_DEPTH, QUEUE_TIMEOUT):
+        low = 0 if kind == QUEUE_DEPTH else 1
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= MAX_BUDGET:
+            fail('an integer from %d to %d' % (low, MAX_BUDGET))
         return value
     if kind == BOOL:
         if not isinstance(value, bool):
             fail('a boolean')
         return value
     if kind == RELEASE_AUTO and not (isinstance(value, str) and RELEASE_AUTO_FORM.fullmatch(value)):
-        fail('off, on-merge, daily or batch(N) with N from 1 to 99')
+        fail('off, on-merge, daily, plan or batch(N) with N from 1 to 99')
     if not isinstance(value, str):
         fail('a string')
     if kind == PLAIN_NAMES and value not in ('on', 'off'):

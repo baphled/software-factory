@@ -95,6 +95,21 @@ class Pin(unittest.TestCase):
             self.assertEqual(_pinned_validator_sha256(handle.read()), digest)
         self.assertEqual(check_validator_pin(validator, index), validator)
 
+    def test_the_pin_is_read_the_same_on_a_page_that_holds_the_dataview_block(self):
+        """Spec (d) of the index block: the signer's reader finds the same digest with the block on the page, which
+        holds only because no line of the block carries a pipe, the character the reader splits each line on."""
+        validator, index = self._install()
+        with open(index, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("```dataview", text)
+        body = text[text.index("```dataview"):]
+        self.assertEqual([line for line in body[:body.index("\n```", 3)].splitlines() if "|" in line], [])
+        with open(validator, "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+        with open(index, "rb") as handle:
+            self.assertEqual(_pinned_validator_sha256(handle.read()), digest)
+        self.assertEqual(check_validator_pin(validator, index), validator)
+
     def test_a_tampered_validator_is_refused(self):
         validator, index = self._install()
         with open(validator, "ab") as handle:
