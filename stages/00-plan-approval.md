@@ -109,10 +109,10 @@ sessions differ per plan.
 `--as-written NAME` needs a line `AS-WRITTEN: NAME` in that plan's review. The index gains an `Installed by:` line
 per plan; the signer's pin read is unchanged.
 
-The index is also a Dataview page: below those lines and above the generated table, the installer writes one
-`dataview` block listing the plans folder's pages from their front matter. The folder is named as seen from the
-vault, `evidence.vault` or, unset, `evidence.root`. The page is written whole, so a block is replaced, never
-duplicated, and every refusal of a vault or a folder comes before the first write.
+The index is a Dataview page: between those lines and the generated table the installer writes a `dataview` block
+of the plans folder's pages and their front matter, the folder as the vault (`evidence.vault`, else
+`evidence.root`) names it. It is written whole: a block is replaced, never doubled, and a vault or folder is
+refused before any write. Read it by `factory software index`, never by opening the page.
 
 ## Inputs
 - Arguments: the packet record's path (directly in an attempt folder under the evidence tree); the reviewer's
