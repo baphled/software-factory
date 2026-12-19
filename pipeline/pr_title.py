@@ -16,10 +16,18 @@ Nothing is cut: when neither fits, building is refused and the caller needs `--t
 `header-max-length` (the whole title) and `subject-max-length` (the text after `: `); with no policy, 72 columns for
 the whole title. A level 2 `subject-case` of `lower-case` lower-cases the whole text after `: `, bracket included;
 the fit is measured on the text as sent. Standard library only; the checks are imported by path.
+
+    pr_title.py [--kinds TEXT] [--policy PATH] RECORD
+
+prints the title built from the packet record RECORD (read with evidence_store.read_json) and exits 0. It exits 1,
+printing one line to stderr, for a record that is absent or unreadable, a `title` or `packet_id` that is missing or
+not text, a `packet_id` or built title holding a control character, or a title no rule lets it build; 2 for a bad call.
+open-pr.sh refuses the PR on these for a call without `--title`; with `--title` the typed text is the title.
 """
 import importlib.util
 import os
 import re
+import sys
 from collections import namedtuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -157,3 +165,49 @@ def advice(policy_path, title, packet_id):
             return None
         reason = "neither the heading words nor the label words fit the title limit"
     return "the PR needs open-pr.sh --title TEXT: " + reason
+
+
+def title_of(record, kinds_text, policy):
+    """The title built from the packet record's fields; TitleError (or a policy or kinds error) when none can be."""
+    title, packet_id = record.get("title"), record.get("packet_id")
+    if not isinstance(title, str) or not title.strip():
+        raise TitleError("the packet record has no title that is text")
+    if not isinstance(packet_id, str) or not packet_id.strip():
+        raise TitleError("the packet record has no packet_id that is text")
+    if CONTROL.search(packet_id) or CONTROL.search(title):
+        raise TitleError("the title or packet_id holds a control character")
+    built = build(title, packet_id, change_kinds(kinds_text), load_rules(policy))
+    if CONTROL.search(built):
+        raise TitleError("the built title holds a control character")
+    return built
+
+
+def main(argv):
+    """Print the title built from the record named last; the options are --kinds TEXT and --policy PATH."""
+    kinds, policy, rest = "", "", list(argv)
+    while len(rest) > 1 and rest[0] in ("--kinds", "--policy"):
+        if rest[0] == "--kinds":
+            kinds = rest[1]
+        else:
+            policy = rest[1]
+        rest = rest[2:]
+    if len(rest) != 1 or rest[0].startswith("--"):
+        print("usage: pr_title.py [--kinds TEXT] [--policy PATH] RECORD", file=sys.stderr)
+        return 2
+    sys.path.insert(0, HERE)  # evidence_store: the record reader every script shares
+    import evidence_store
+    record = evidence_store.read_json(rest[0])
+    if record is None:
+        print("the packet record %s is absent, unreadable, over 64 KiB or not a JSON object" % plain(rest[0]),
+              file=sys.stderr)
+        return 1
+    try:
+        print(title_of(record, kinds, policy))
+    except (TitleError, subject().PolicyError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        print(" ".join(plain(str(error)).split()), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

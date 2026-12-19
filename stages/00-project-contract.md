@@ -39,7 +39,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `repository.integration_branch`, `repository.remote` | required | a safe branch name; a remote name | `ship.sh`, `open-pr.sh`, `rebase-confirm.sh`, `gates.py`, `release_gate.sh`, `release_gate.py`, `release_cut.py`, `runner/common.py` |
 | `repository.release_branch` | required | a safe branch name | `release_gate.sh`, `release_gate.py`, `release_cut.py`, `pi-review.sh`, `runner/common.py` |
 | `repository.release_worktree` | required | an absolute path (`~` expanded) | `release_gate.sh`, `pi-review.sh` |
-| `evidence.root`, `evidence.tree`, `evidence.attempts` | required | absolute folder; its folder under root; per-delivery folder under tree | `attest.sh`, `ship.sh`, `release_gate.sh`, `release_gate.py`, `release_cut.py`, `delivery_status.py`, `runner/common.py` |
+| `evidence.root`, `evidence.tree`, `evidence.attempts` | required | absolute folder; its folder under root; per-delivery folder under tree | `attest.sh`, `open-pr.sh`, `ship.sh`, `release_gate.sh`, `release_gate.py`, `release_cut.py`, `delivery_status.py`, `runner/common.py` |
 | `evidence.ref_prefix` | required | text; a reference is prefix + `/` + a path under tree | `attest.sh`, `ship.sh`, `runner/common.py` |
 | `evidence.ref_pattern` | required | a Python regex of accepted references | `runner/common.py` |
 | `evidence.plans`, `evidence.release_sets` | required | folder under tree; file under plans | `release_gate.sh`, `release_gate.py` |
@@ -54,7 +54,7 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `records.plan_approval_type`, `records.activation_type` | required | record type names | `signers/plan_approval.py` |
 | `records.delivery_type`, `records.delivery_file` | required | a type name; a file name | `record_delivery.py`, `release_gate.py` |
 | `records.admission_file` | required | a file name under a delivery's folder | `ship.sh`, `build_record.py` |
-| `records.packet_file` | required | a file name | `build_record.py`, `record_delivery.py` |
+| `records.packet_file` | required | a file name | `build_record.py`, `open-pr.sh`, `record_delivery.py` |
 | `records.plan_approval_file` | required | a file name | `build_record.py`, `signers/plan_approval.py` |
 | `records.agent_review_file`, `records.review_execution_file`, `records.review_trailer` | required | names with `{head}`; the PR body's trailer | `attest.sh` |
 | `records.signature_domain` | optional | the domain text a review signature covers: letters, digits, dot, underscore, hyphen; empty when none is signed | none yet (`profile.py` validates) |
@@ -65,9 +65,10 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
 | `checks.admission_result` | required | the check that mirrors it; `ci.yml` defines it by a job named exactly so that uses the composite `.github/actions/merge-admission-result` (a project copies `templates/merge-admission-result-caller.yml`, pinned to a tag's commit SHA), which runs `python3 -m runner.admission.monitor --watch HEAD --profile <the caller's factory.toml>` (passes with a notice while no `admission_bot_logins` are set) | `wait-merge.sh`, `admission_onboard.py` (`--check` looks for the job, `--require` requires it) |
 | `checks.repair_env`, `checks.repair_note` | required | a variable name; a file name | `ship.sh` (it passes the variable's name on to the next-red check) |
 | `checks.workflow`, `checks.red_job_prefix` | required | a workflow path; a job prefix | `next_red.sh` |
-| `checks.commit_policy` | optional | a commitlint-style JSON file in the repository, empty for none; bound as `$FACTORY_CHECKS_COMMIT_POLICY` | `gates.py` (the gate runs `pipeline/checks/subject.py`) |
+| `checks.commit_policy` | optional | a commitlint-style JSON file in the repository, empty for none; bound as `$FACTORY_CHECKS_COMMIT_POLICY` | `gates.py` (the gate runs `pipeline/checks/subject.py`), `open-pr.sh` (the title's rules, `pipeline/pr_title.py`) |
 | `checks.branch_pattern` | optional | a Python regex the whole branch name must match, empty for none; `$FACTORY_CHECKS_BRANCH_PATTERN` | `gates.py` (the gate runs `pipeline/checks/branch.py`) |
-| `checks.budgets`, `checks.budget_prefix`, `checks.change_kinds` | optional | a `KEY=VALUE` budgets file; the keys' common prefix (`PREFIX_LINES`, `PREFIX_FILES`, each with a `_<TYPE>` override); `type=branchprefix` words | `gates.py` (the gate runs `pipeline/checks/budget.py` and `pipeline/checks/size.py`) |
+| `checks.budgets`, `checks.budget_prefix` | optional | a `KEY=VALUE` budgets file; the keys' common prefix (`PREFIX_LINES`, `PREFIX_FILES`, each with a `_<TYPE>` override) | `gates.py` (the gate runs `pipeline/checks/budget.py` and `pipeline/checks/size.py`) |
+| `checks.change_kinds` | optional | `type=branchprefix` words | `gates.py` (the gate runs `pipeline/checks/budget.py` and `pipeline/checks/size.py`); `open-pr.sh` (the type of the title it builds, `pipeline/pr_title.py`) |
 | `checks.label_kinds` | optional | the kind words (lower-case, space separated) a plan, packet, job or branch name starts with, empty for none; `$FACTORY_CHECKS_LABEL_KINDS` | `gates.py` (the gate runs `pipeline/checks/plan_labels.py`), `new_packet.py` |
 | `checks.plain_names` | optional | `on` (the default) or `off`, the switch of every plain-name check; a missing key is `on`, any other value is refused; `$FACTORY_CHECKS_PLAIN_NAMES`; see `specs/plain-names/settings.md` | `gates.py` |
 | `checks.bare_code_limit` | optional | the most bare work codes a plan may hold, an integer from 0 to 1000, default 0 (a string or a number outside the range is refused); `$FACTORY_CHECKS_BARE_CODE_LIMIT` | `gates.py` |

@@ -1,14 +1,24 @@
 # 03_open-pr - open the pull request for the pushed branch and start its review
 
 One job: the pull request exists for the branch and a review session runs on its exact head, with everything the
-reviewer needs in one prompt file. Command: `pipeline/open-pr.sh KEY WORKTREE TITLE BUDGET_MINUTES [AGENT]`.
+reviewer needs in one prompt file. Command: `pipeline/open-pr.sh [--title TEXT] KEY WORKTREE BUDGET_MINUTES [AGENT]`.
+The title of a new pull request is built from the packet's plain title; `--title` is the exception.
 
 ## Inputs
 - Arguments: KEY, the prefix of this pull request's files in `paths.work` (`W`); the worktree, clean and pushed
-  at its HEAD (after stage 02); the title; the budget in minutes; AGENT, a definition under
+  at its HEAD (after stage 02); the budget in minutes; AGENT, a definition under
   `~/.pi/agent/agents/` (default `review.default_agent`).
 - Files in `W`: `$W/$K-body.md`, the pull request's body, written by hand to the pull request template (`templates/body.md`; stage 05 appends its trailer); `pipeline/checks/pr_body.py` refuses a body without every heading and its text, and no pull request is opened;
   `$W/$K-task.txt`, what the reviewer is to check.
+- The packet record, at `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS}` / `$K` / `FACTORY_RECORDS_PACKET_FILE`:
+  the title builder (`pr_title.py`) builds the title from its `title` and `packet_id` (read with `evidence_store.read_json`),
+  using `FACTORY_CHECKS_CHANGE_KINDS` and `FACTORY_CHECKS_COMMIT_POLICY`. A KEY that is not a plain name (letters,
+  digits, `.`, `_`, `-`; no `..`) is refused before the path is built. A record that is absent or unreadable, a title or
+  packet_id that is not text, or a control character in either refuses the PR for a call without `--title` (exit 1, no
+  `gh pr create`); with `--title` the typed text is the title, and it still goes through the plain-name check.
+- `--title TEXT` (first, optional): used only when the built title does not fit (none builds, or the plain-name check
+  refuses it); it is refused when the built title fits, and an empty or control-character text is refused. A pull
+  request that exists keeps its own title, which the review's intro carries; the record is then not read.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`,
   `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (the branch the pull request targets, the remote the push is
   read on), `FACTORY_DOCS_BASE_NAME` (how the scope line names the base),
