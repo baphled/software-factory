@@ -6,6 +6,7 @@ after a stop.
 
 ## Inputs
 - Arguments: the worktree, its HEAD the head the checks and the status are read for; the pull request number.
+  With the queue it also reads `$W/KEY.num` (the key stage 04 needs for this PR) and `$W/pr-PR-attest.argv`.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_LINKS`,
   `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about; `software-factory-publisher.service`: the factory's
   own publisher, judged by its unit and by `health`; any other name: the old status service), `FACTORY_NAME`,
@@ -48,10 +49,29 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    status is read every `WAIT_MERGE_RETRY` seconds in place of the sleep, and the merge command runs on a
    `success`; a `pending` after a `success` was seen also runs it. This stays inside the poll and the timeout.
    A `failure` never runs the merge command; the command's own head match (`--match-head-commit`) is untouched.
-6. Prints `admission=<state> <description>`, then `<state> <merge commit>`.
+6. The merge queue (`merge_queue.py`; `specs/merge-queue/README.md`): stage 05 queued this head with
+   `merge_queue.py enqueue`, and the saved arguments of that run are in `$W/pr-PR-attest.argv`. After each read of
+   the checks the script gives the queue what it saw (`observe`) and does what the queue answers: it merges only when
+   its entry is the head (the first entry its hold file does not hold), with the head pinned; the retry window
+   of step 5 runs only after the queue has said merge. Only the head's script sends `observe` (the queue's one
+   `rebase` order is for the head); the others read `merge_queue.py status` and wait.
+   When the base moved, the queue asks for a rebase: the script runs
+   `rebase-confirm.sh` (stage 04; its message file is `$W/SLUG-queue-msg.txt`, the head's own message), then
+   `attest.sh` again with the saved arguments and `FACTORY_REATTEST=1`, which signs the new head and rewrites
+   `queue-entry.json` in the entry's place; the waits for checks and admission start over on the new head. A failed
+   head (exit 2, 5, 6) is ejected, a head that is not at the front waits behind it. A stage 04 exit 2 or 3, a failed
+   re-attest, a head pushed by someone else: the entry is ejected, the reason printed, exit 8. A PR with no
+   `queue-entry.json` (queued before the queue, or refused by stage 05 as a second entry without the qualification
+   record) waits and merges as before. An entry that no wait is left to end stays live; `hold PR` and `release PR` are
+   the queue's only operator commands and none removes an entry (a known gap for the queue file's owner). Known
+   gaps, open: a `rebased` or `merged` event lost to a held lock is not retried; a rebase that leaves the head
+   unchanged ("already on") makes the queue re-attest on every poll until the timeout; a failed `git fetch` is not
+   reported; `$W/pr-PR-attest.argv` and `$W/SLUG-queue-msg.txt` are never removed.
+7. Prints `admission=<state> <description>`, then `<state> <merge commit>`.
 
 ## Outputs
-- The merge, by the profile's merge command. Nothing is written.
+- The merge, by the profile's merge command. With the queue: `$W/SLUG-queue-msg.txt` (the head's message, for stage 04)
+  and the entry's `queue-entry.json`.
 
 ## Check
 Exit 0 and the last line `MERGED <merge commit>`: stage 05 goes on to the delivery note. Exit 2: a real check
@@ -60,6 +80,7 @@ failing or `policy_unacknowledged` (the line names why; `systemctl --user status
 again). Exit 4, two meanings: the script's own, not merged in
 time (run again); or no profile, said before any poll (a worktree with no profile: the loader's refusal).
 Exit 4 also: a required job stayed pending after its one re-run (the line `STUCK CHECK (<job>)`).
-Exit 7: the PR is merged at a head other than this worktree's: do not record a delivery for it; read the PR.
+Exit 8: the queue ejected this entry; the reason is printed and in its `queue-entry.json`: fix it, then stage 05
+again. Exit 7: the PR is merged at a head other than this worktree's: do not record a delivery for it; read the PR.
 Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review
 conversations open: fix or reply, resolve them, run again.

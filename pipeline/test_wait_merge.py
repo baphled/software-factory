@@ -8,6 +8,8 @@ the publisher is not asked about at all (the blank profile has none). The projec
 trunk holding the blank profile and its home naming that commit; review_threads.sh is linked where the profile says
 the scripts are, as install.sh links them. Nothing here reaches GitHub or a user unit."""
 import gc
+import hashlib
+import json
 import os
 import shutil
 import stat
@@ -472,6 +474,262 @@ class StuckCheckTest(WaitMergeTest):
         self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued')))
         self.assertEqual(self.merge_calls(), [])
 
+QUEUE_GH = r"""#!/bin/bash
+# The forge for pull requests 7 and 8 at once: each one's head is $STUB_DIR/head-PR, merged-PR marks it merged, ci-PR
+# (default pass) holds its `unit` check; a merge lands the head on origin's trunk, as the forge does.
+pr=$(grep -oE '(view|checks|merge) [0-9]+' <<<"$*" | head -n 1 | cut -d' ' -f2)
+head=$(cat "$STUB_DIR/head-$pr" 2>/dev/null); done=; [[ -e $STUB_DIR/merged-$pr ]] && done=1
+echo "gh $*" >> "$STUB_DIR/calls.log"
+case "$1 $2" in
+  "api graphql") ;;
+  "pr checks") printf 'unit\t%s\n' "$(cat "$STUB_DIR/ci-$pr" 2>/dev/null || echo pass)";;
+  "pr merge") echo "merge $pr $head $*" >> "$STUB_DIR/merges.log"; git -C "$ROOT" push -q -f origin "$head:refs/heads/trunk"
+    touch "$STUB_DIR/merged-$pr";;
+  "run list") ;;
+  "pr view")
+    case "$*" in
+      *"--jq .headRefOid"*) echo "$head";;
+      *"--json state --jq .state"*) [[ $done ]] && echo MERGED || echo OPEN;;
+      *mergeCommit*) [[ $done ]] && echo "MERGED $head" || echo "OPEN ";;
+      *) [[ $done ]] && echo "MERGED $head" || echo "OPEN $head";;
+    esac;;
+  "api repos/example/blank/commits/"*) case "$*" in *description*) echo admitted;; *)
+    # admission-seq: the states to answer, one a read (then success); `move` lands a change on trunk and says pending
+    first=$(head -n 1 "$STUB_DIR/admission-seq" 2>/dev/null); [[ -z $first ]] || sed -i 1d "$STUB_DIR/admission-seq"
+    if [[ $first == move ]]; then echo x > "$STUB_DIR/seed/landed2"; git -C "$STUB_DIR/seed" add -A
+      git -C "$STUB_DIR/seed" -c user.name=t -c user.email=t@t commit -q -m moved
+      git -C "$STUB_DIR/seed" push -q "$STUB_DIR/origin.git" trunk; first=pending; fi
+    echo "${first:-success}";; esac;;
+  *) echo "gh stub: no answer for: $*" >&2; exit 1;;
+esac
+"""
+REBASE = r"""#!/bin/bash
+# rebase-confirm.sh WT ATTEMPT MSG LABEL PR KEY TESTCMD: stage 04. rebase-exit-PR (default 0) is its exit code.
+echo "rebase-confirm $5 $6" >> "$STUB_DIR/stages.log"
+code=$(cat "$STUB_DIR/rebase-exit-$5" 2>/dev/null || echo 0)
+[[ $code == 0 ]] || { echo "stage 04 said $code"; exit "$code"; }
+git -C "$1" fetch -q origin trunk && git -C "$1" -c user.name=t -c user.email=t@t rebase -q origin/trunk || exit 1
+git -C "$1" rev-parse HEAD > "$STUB_DIR/head-$5"; echo "confirmed: $(cat "$STUB_DIR/head-$5")"
+"""
+REATTEST = r"""#!/bin/bash
+# attest.sh as the queue calls it for a rebased head (stage 05): it enqueues the new head, as the real one does.
+echo "attest $3 $(git -C "$1" rev-parse HEAD) ${FACTORY_REATTEST:-}" >> "$STUB_DIR/stages.log"
+[[ ! -e $STUB_DIR/attest-exit-$3 ]] || { echo "the signer refused"; exit 1; }
+python3 -B "$(dirname "$0")/merge_queue.py" --worktree "$1" enqueue --attempt "$2" --pr "$3" \
+  --head "$(git -C "$1" rev-parse HEAD)" --base "$(git -C "$1" log -1 --format=%P)" || exit 1
+cp "$ATTEMPTS/merge-queue/trunk/state.json" "$STUB_DIR/after-attest-$3.json"
+"""
+
+
+class MergeQueueTest(WaitMergeTest):
+    """The merge queue (merge_queue.py) behind wait-merge.sh: pull requests 7 and 8, each in a worktree of its own,
+    with a signed-for entry (what attest.sh leaves) and the saved arguments of that attest. Stages 04 and 05 and the
+    forge are stubs; the queue is the real one, in the fixture's qualification mode (a passing record) when two
+    entries are made."""
+
+    def setUp(self):
+        super().setUp()
+        write_executable(os.path.join(self.bindir, 'gh'), QUEUE_GH)
+        write_executable(os.path.join(self.bindir, 'sleep'), '#!/bin/bash\nexec /bin/sleep 0.05\n')
+        for name in os.listdir(HERE):
+            if name.endswith('.py') and not name.startswith('test_'):
+                os.symlink(os.path.join(HERE, name), os.path.join(self.links, name))
+        os.symlink(os.path.join(HERE, 'checks'), os.path.join(self.links, 'checks'))
+        write_executable(os.path.join(self.links, 'rebase-confirm.sh'), REBASE)
+        write_executable(os.path.join(self.links, 'attest.sh'), REATTEST)
+        evidence = os.path.join(self.home, 'factory', 'evidence', 'blank')
+        os.makedirs(os.path.join(evidence, 'Knowledge', 'Plans'))
+        self.worktrees = {}
+
+    @property
+    def root(self):
+        return os.path.join(self.tmp, 'project.git')
+
+    @property
+    def attempts(self):
+        return os.path.join(self.home, 'factory', 'evidence', 'blank', 'Metadata', 'attempts')
+
+    def env(self, **extra):
+        return super().env(ROOT=self.root, ATTEMPTS=self.attempts, **extra)
+
+    def pull_request(self, pr, at):
+        """PR `pr`: a commit adding one file on trunk, in a worktree of its own, entered in the queue at minute `at`."""
+        wt = self.wt if pr == 7 else os.path.join(self.tmp, 'wt%d' % pr)
+        if pr != 7:
+            self.git('-C', self.root, 'worktree', 'add', '-q', '-b', 'pr%d' % pr, wt, 'trunk')
+        else:
+            self.git('-C', wt, 'checkout', '-q', '-b', 'pr7')
+        with open(os.path.join(wt, 'f%d' % pr), 'w') as handle:
+            handle.write('%d\n' % pr)
+        self.git('-C', wt, 'add', '-A')
+        self.git('-C', wt, 'commit', '-q', '-m', 'change %d' % pr)
+        self.worktrees[pr] = wt
+        head = self.git('-C', wt, 'rev-parse', 'HEAD')
+        with open(os.path.join(self.tmp, 'head-%d' % pr), 'w') as handle:
+            handle.write(head + '\n')
+        slug = 'attempt-%d' % pr
+        os.makedirs(os.path.join(self.attempts, slug))
+        for name, text in (('fx%d.num' % pr, str(pr)), ('fx%d.sid' % pr, 'session')):
+            with open(os.path.join(self.links, name), 'w') as handle:
+                handle.write(text + '\n')
+        with open(os.path.join(self.links, 'pr-%d-attest.argv' % pr), 'wb') as handle:
+            handle.write(b'\0'.join(arg.encode() for arg in (wt, slug, str(pr), 'rs', 'is', 'f', 'S', 'o', 'b')) + b'\0')
+        self.queue('--worktree', wt, 'enqueue', '--attempt', slug, '--pr', str(pr), '--head', head,
+                   '--base', self.git('-C', wt, 'log', '-1', '--format=%P'), '--at', str(at))
+        return wt, head
+
+    def queue(self, *args):
+        result = subprocess.run(['python3', '-B', os.path.join(self.links, 'merge_queue.py'), *args], env=self.env(),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def qualify(self):
+        with open(os.path.join(HERE, 'merge_queue.py'), 'rb') as source:
+            digest = hashlib.sha256(source.read()).hexdigest()
+        record = {key: 'x' for key in ('kind', 'queue_digest', 'commit', 'max_value', 'result', 'baseline', 'pilot',
+                                       'pilot_run', 'review', 'written_by', 'date')}
+        record.update(kind='queue-qualification', result='pass', queue_digest=digest)
+        with open(os.path.join(self.home, 'factory', 'evidence', 'blank', 'Knowledge', 'Plans',
+                               'QUEUE-QUALIFICATION.json'), 'w') as handle:
+            handle.write(json.dumps(record))
+
+    def trunk_moves(self):
+        """Another change lands on the integration branch: the base of every open pull request has moved."""
+        seed = os.path.join(self.tmp, 'seed')
+        with open(os.path.join(seed, 'landed'), 'w') as handle:
+            handle.write('x\n')
+        self.git('-C', seed, 'add', '-A')
+        self.git('-C', seed, 'commit', '-q', '-m', 'landed')
+        self.git('-C', seed, 'push', '-q', os.path.join(self.tmp, 'origin.git'), 'trunk')
+
+    def start(self, pr, **extra):
+        return subprocess.Popen(['bash', SCRIPT, self.worktrees[pr], str(pr)], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=self.env(**{'WAIT_MERGE_ITERS': '400', **extra}))
+
+    def finish(self, child):
+        out, err = child.communicate(timeout=120)
+        return child.returncode, out + err
+
+    def record(self, pr):
+        with open(os.path.join(self.attempts, 'attempt-%d' % pr, 'queue-entry.json')) as handle:
+            return json.load(handle)
+
+    def log(self, name):
+        try:
+            with open(os.path.join(self.tmp, name)) as handle:
+                return handle.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def merged_prs(self):
+        return [line.split()[1] for line in self.log('merges.log')]
+
+    def test_one_entry_merges_as_a_pull_request_with_no_queue_does(self):
+        _, head = self.pull_request(7, 1)
+        code, text = self.finish(self.start(7))
+        self.assertEqual((code, self.merged_prs(), self.record(7)['state'], self.log('stages.log')), (0, ['7'], 'merged', []), text)
+        self.assertIn('merge 7 %s ' % head, self.log('merges.log')[0])
+
+    def test_two_entries_merge_in_order_and_the_second_is_rebased_and_re_attested_in_its_place(self):
+        self.qualify()
+        _, first = self.pull_request(7, 1)
+        wt, second = self.pull_request(8, 2)
+        late = self.start(8)  # the second entry waits first: it must not merge before the head
+        time.sleep(0.5)
+        head = self.start(7)
+        results = (self.finish(head)[0], self.finish(late))
+        self.assertEqual((results[0], results[1][0], self.merged_prs()), (0, 0, ['7', '8']), results[1][1])
+        new = self.git('-C', wt, 'rev-parse', 'HEAD')
+        self.assertNotEqual(new, second)
+        self.assertEqual(self.log('stages.log'), ['rebase-confirm 8 fx8', 'attest 8 %s 1' % new])
+        self.assertIn('merge 8 %s ' % new, self.log('merges.log')[1])
+        with open(os.path.join(self.tmp, 'after-attest-8.json')) as handle:
+            after = json.load(handle)
+        self.assertEqual([(e['pr'], e['head'], e['arrived'], e['phase']) for e in after['entries']],
+                         [(8, new, 2, 'c')])  # the entry kept its minute and its place; its head is the new one
+        self.assertEqual((self.record(8)['state'], self.record(8)['head']), ('merged', new))
+
+    def test_a_red_head_is_ejected_and_the_next_one_is_rebased_and_merged(self):
+        self.qualify()
+        self.pull_request(7, 1)
+        self.pull_request(8, 2)
+        with open(os.path.join(self.tmp, 'ci-7'), 'w') as handle:
+            handle.write('fail\n')
+        late = self.start(8)
+        red = self.finish(self.start(7))
+        self.assertEqual(red[0], 2, red[1])
+        self.assertEqual((self.finish(late)[0], self.merged_prs()), (0, ['8']))
+        self.assertEqual((self.record(7)['state'], self.record(8)['state']), ('ejected', 'merged'))
+        self.assertEqual(self.log('stages.log'), [])  # nothing landed, so the base of the next one has not moved
+        self.assertIn('wait-merge exit 2', self.record(7)['reason'])
+
+    def ejected_by_stage_04(self, code):
+        self.pull_request(7, 1)
+        self.trunk_moves()
+        with open(os.path.join(self.tmp, 'rebase-exit-7'), 'w') as handle:
+            handle.write('%d\n' % code)
+        status, text = self.finish(self.start(7))
+        self.assertEqual((status, self.merged_prs(), self.record(7)['state']), (8, [], 'ejected'), text)
+        self.assertIn('rebase-confirm exit %d: stage 04 said %d' % (code, code), text)
+        self.assertEqual(self.log('stages.log'), ['rebase-confirm 7 fx7'])
+
+    def test_a_rebase_confirmation_that_exits_2_ejects_the_entry_and_names_the_exit(self):
+        self.ejected_by_stage_04(2)
+
+    def test_a_rebase_confirmation_that_exits_3_ejects_the_entry_and_names_the_exit(self):
+        self.ejected_by_stage_04(3)
+
+    def test_a_head_pushed_by_someone_else_is_ejected_and_never_merged(self):
+        self.pull_request(7, 1)
+        with open(os.path.join(self.tmp, 'head-7'), 'w') as handle:
+            handle.write('f' * 40 + '\n')
+        status, text = self.finish(self.start(7))
+        self.assertEqual((status, self.merged_prs(), self.record(7)['state']), (8, [], 'ejected'), text)
+        self.assertIn('pushed by someone else', text)
+
+    def test_a_re_attest_that_fails_ejects_the_entry(self):
+        self.pull_request(7, 1)
+        self.trunk_moves()
+        with open(os.path.join(self.tmp, 'attest-exit-7'), 'w') as handle:
+            handle.write('1\n')
+        status, text = self.finish(self.start(7))
+        self.assertEqual((status, self.merged_prs()), (8, []), text)
+        self.assertEqual(self.record(7)['state'], 'ejected')
+        self.assertIn('the signer refused', text)
+
+    def test_a_held_head_never_merges_in_the_retry_window(self):
+        _, head = self.pull_request(7, 1)
+        self.queue('--worktree', self.wt, 'hold', '7')
+        with open(os.path.join(self.tmp, 'admission-seq'), 'w') as handle:
+            handle.write('pending\nsuccess\nsuccess\n')
+        code, text = self.finish(self.start(7, WAIT_MERGE_ITERS='4', WAIT_MERGE_POLL='3'))
+        self.assertEqual((code, self.merged_prs()), (4, []), text)
+
+    def test_a_tip_that_moves_in_the_retry_window_is_not_merged_at_the_old_base(self):
+        _, head = self.pull_request(7, 1)
+        with open(os.path.join(self.tmp, 'admission-seq'), 'w') as handle:
+            handle.write('pending\nmove\nsuccess\n')
+        code, text = self.finish(self.start(7, WAIT_MERGE_POLL='3'))
+        self.assertEqual((code, self.log('stages.log')[:1]), (0, ['rebase-confirm 7 fx7']), text)
+        self.assertNotIn(head, self.log('merges.log')[0])
+
+    def test_a_waiter_behind_the_head_leaves_the_heads_rebase_to_the_head(self):
+        self.qualify()
+        self.pull_request(7, 1)
+        self.pull_request(8, 2)
+        late = self.start(8)
+        time.sleep(0.5)
+        self.trunk_moves()  # while 7 is the head: 8 polls first and would be answered `rebase 7`
+        time.sleep(0.5)
+        head = self.finish(self.start(7, WAIT_MERGE_ITERS='60'))
+        self.assertEqual((head[0], self.merged_prs()[:1]), (0, ['7']), head[1])
+        self.assertEqual((self.finish(late)[0], self.merged_prs()), (0, ['7', '8']))
+        self.assertIn('rebase-confirm 7 fx7', self.log('stages.log'))
+
+
+for _name in [name for name in dir(WaitMergeTest) if name.startswith('test_')]:
+    setattr(MergeQueueTest, _name, None)  # the queue's cases only: not the plain wait's again
 
 if __name__ == '__main__':
     unittest.main()

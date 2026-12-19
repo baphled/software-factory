@@ -2,7 +2,10 @@
 # attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION FINDINGS SUMMARY ORACLE BODYFILE
 # Run in a signer turn (pi-review.sh --turn --role sign): the signer, attest.py, refuses a running session (PI_SESSION_ID)
 # that is not a persisted session launched as a review.signers agent, or is the reviewer's or the implementer's.
-# Signs review + execution for HEAD, puts the review record's reference in the PR body, then waits and merges.
+# Signs review + execution for HEAD, puts the review record's reference in the PR body, joins the merge queue
+# (merge_queue.py enqueue: its entry's queue-entry.json lands in the attempt folder), then waits for its turn and merges.
+# FACTORY_REATTEST=1 (wait-merge.sh sets it for the queue's own rebase of the head): sign and enqueue the new head,
+# keeping the entry's place, then stop with exit 0 before any wait.
 # The project is the worktree's profile (profile.sh, profile.py): its home (the signer's Python is its virtualenv),
 # its evidence folder and references, the review records' file names and the PR body's trailer, its repository, and
 # where the scripts and the delivery's state live.
@@ -31,6 +34,17 @@ execution=$(factory_fill "$FACTORY_RECORDS_REVIEW_EXECUTION_FILE" head="$H")
 awk 'index($0, ENVIRON["FACTORY_RECORDS_REVIEW_TRAILER"] ":") != 1' "$body" > "$body.tmp"
 printf '\n%s: %s\n' "$FACTORY_RECORDS_REVIEW_TRAILER" "$D/$review" >> "$body.tmp"; mv "$body.tmp" "$body"
 gh pr edit "$pr" --body-file "$body" >/dev/null
+# The arguments are kept (after the queue takes the PR) for the queue's re-attest of a head it rebased (wait-merge.sh
+# runs this script again). A second live entry without the qualification record is refused: the PR, signed by now,
+# waits unqueued as before (no saved arguments, no queue-entry.json); any other refusal stops here.
+if queued=$(python3 -B "$L/merge_queue.py" --worktree "$wt" enqueue --attempt "$slug" --pr "$pr" --head "$H" --base "$B" 2>&1); then
+  printf '%s\0' "$@" > "$W/pr-$pr-attest.argv"
+elif [[ $queued == *"no qualification record"* && -z ${FACTORY_REATTEST:-} ]]; then
+  echo "attest: PR $pr waits unqueued, as before: $queued" >&2; rm -f "$W/pr-$pr-attest.argv"
+else
+  echo "attest: the merge queue did not take PR $pr: $queued" >&2; exit 1
+fi
+[[ -z ${FACTORY_REATTEST:-} ]] || exit 0
 "$L/wait-merge.sh" "$wt" "$pr"; rc=$?
 [[ $rc -eq 0 ]] || exit "$rc"
 # A merged packet gets its delivery note, then the release gate checks whether a release set is complete.
