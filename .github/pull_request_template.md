@@ -4,7 +4,8 @@
 
 ## Why
 
-<!-- The problem it solves, or the decision it carries out; link the job or packet if there is one. -->
+<!-- The problem it solves, or the decision it carries out; name the job or packet by its plain title,
+with its code in a trailing bracket. -->
 
 ## How it is checked
 
