@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,6 +18,7 @@ TOOL = os.path.join(HERE, 'checks', 'plan_labels.py')
 KINDS = 'fix feature feat research docs refactor chore test'
 FIXTURES = os.path.join(HERE, '..', 'specs', 'plain-names', 'fixtures')
 POLICY = os.path.join(HERE, '..', 'admission-policy.json')
+WORKFLOW = os.path.join(HERE, '..', '.github', 'workflows', 'pr-body.yml')
 PINNED = os.path.join(HERE, 'checks', 'plain_names_legacy.txt')
 
 PLAN = '''---
@@ -569,8 +571,8 @@ class Text(unittest.TestCase):
             self.assertEqual(done.returncode, want)
 
 
-class ProfileAt(unittest.TestCase):
-    """--profile-at COMMIT --worktree DIR: the settings are the profile at that commit; no other source is read."""
+class ProfileRepo(unittest.TestCase):
+    """A scratch repository whose commits hold a profile and a commit policy file."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -606,6 +608,10 @@ class ProfileAt(unittest.TestCase):
 
     def at(self, commit, text='PD3', *extra, mode='--title'):
         return run('--profile-at', commit, '--worktree', self.tmp.name, mode + '=' + text, *extra)
+
+
+class ProfileAt(ProfileRepo):
+    """--profile-at COMMIT --worktree DIR: the settings are the profile at that commit; no other source is read."""
 
     def test_the_base_profile_is_on_and_the_head_profile_off_so_a_bare_code_title_is_still_refused(self):
         base = self.commit()
@@ -646,6 +652,97 @@ class ProfileAt(unittest.TestCase):
             self.assertEqual((code, out, len(err.splitlines())), (2, '', 1), args)
         self.commit(policy='not-json-policy.json')
         self.assertEqual(self.at(self.git('rev-parse', 'HEAD'))[0], 2)
+
+
+def workflow_steps():
+    """The steps of the PR body workflow, each as its text."""
+    with open(WORKFLOW, encoding='utf-8') as handle:
+        return re.split(r'(?m)^      - ', handle.read().split('\n    steps:\n', 1)[1])[1:]
+
+
+def text_step():
+    """The step that runs the PR text check: (its index, its text, its script)."""
+    found = [(at, step) for at, step in enumerate(workflow_steps()) if 'plan_labels.py' in step]
+    assert len(found) == 1, found
+    return found[0][0], found[0][1], textwrap.dedent(found[0][1].split('run: |\n', 1)[1])
+
+
+class CiStep(ProfileRepo):
+    """The PR body workflow's text step, its commands run on a scratch repository: the base commit holds the check and
+    a profile that is on, the head (the folder the step runs in) a copy that passes all and a profile that is off."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ('profile.py', os.path.join('checks', 'plan_labels.py')):
+            target = os.path.join(self.tmp.name, 'pipeline', name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy(os.path.join(HERE, name), target)
+        self.base = self.commit()
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = work.name
+        self.git('clone', '-q', '--no-checkout', '.', os.path.join(self.work, 'base'))
+        subprocess.run(['git', '-C', os.path.join(self.work, 'base'), 'checkout', '-q', '--detach', self.base],
+                       env=self.env, check=True)
+        os.makedirs(os.path.join(self.work, 'pipeline', 'checks'))
+        with open(os.path.join(self.work, 'pipeline', 'checks', 'plan_labels.py'), 'w', encoding='utf-8') as handle:
+            handle.write('import sys\nsys.exit(0)\n')
+        with open(os.path.join(self.work, 'factory.toml'), 'w', encoding='utf-8') as handle:
+            handle.write(self.example.replace('[checks]\n', '[checks]\nplain_names = "off"\n', 1))
+        os.makedirs(os.path.join(self.work, 'bin'))
+        os.symlink(sys.executable, os.path.join(self.work, 'bin', 'python3'))
+
+    def go(self, title, body, script=None):
+        """(exit code, stderr) of the step's SCRIPT under the env the workflow gives it, the way Actions runs it."""
+        env = dict(self.env, TITLE=title, BASE_SHA=self.base, PATH=os.path.join(self.work, 'bin') + ':' + self.env['PATH'],
+                   RUNNER_TEMP=os.path.dirname(body_file(self, body)))
+        done = subprocess.run(['bash', '-e', '-c', script or text_step()[2]], cwd=self.work, env=env, capture_output=True,
+                              text=True, check=False)
+        return done.returncode, done.stderr
+
+    def commands(self):
+        return [line for line in text_step()[2].splitlines() if 'plan_labels.py' in line]
+
+    def test_the_step_follows_the_body_step_takes_its_text_through_env_and_is_never_guarded(self):
+        steps, (at, step, script) = workflow_steps(), text_step()
+        first, second = steps[0], steps[1]
+        self.assertEqual(first.splitlines()[0], second.splitlines()[0])  # the same pinned action line
+        for line in ('path: base', 'ref: ${{ github.event.pull_request.base.sha }}', 'persist-credentials: false'):
+            self.assertIn(line, second)
+        self.assertGreater(at, next(n for n, s in enumerate(steps) if 'body.md' in s and 'pr_body.py' in s))
+        self.assertIn('TITLE: ${{ github.event.pull_request.title }}', step)
+        self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha }}', step)
+        self.assertNotIn('${{', script)
+        with open(WORKFLOW, encoding='utf-8') as handle:
+            self.assertIsNone(re.search(r'(?m)^\s*(- )?if:', handle.read()))
+
+    def test_two_commands_run_the_base_copy_title_then_body_and_each_names_only_flags_the_base_lists(self):
+        title, body = self.commands()
+        self.assertEqual(len(self.commands()), 2)
+        self.assertTrue(('--title=' in title) and ('--body=' in body) and not ('--body' in title or '--title' in body))
+        helped = subprocess.run([sys.executable, '-I', '-B', os.path.join(self.work, 'base', 'pipeline', 'checks', 'plan_labels.py'),
+                                 '--help'], capture_output=True, text=True, check=True).stdout
+        for command in (title, body):
+            self.assertTrue(command.startswith('python3 -I base/pipeline/checks/plan_labels.py '), command)
+            for flag in re.findall(r'--[a-z][a-z-]*', command):
+                self.assertIn(flag, helped, command)
+
+    def test_the_base_copy_and_the_base_profile_decide_though_the_head_copy_passes_all_and_the_head_profile_is_off(self):
+        self.assertEqual(self.go('PD3', 'Plain words here\n')[0], 1)
+        self.assertEqual(self.go('feat: two plain words (PD3)', 'PD3\n')[0], 1)
+
+    def test_a_good_title_and_body_pass_and_a_bad_one_is_refused_at_its_own_call_with_no_call_after(self):
+        good, title = 'It runs python3 and checks sha256 digests\n', 'feat: parallel delivery scheduler (PLAN-SF-020 PD3)'
+        self.assertEqual(self.go(title, good), (0, ''))
+        code, err = self.go('feat: PD3 scheduler', 'fine\nPacket PD3 failed\n')
+        self.assertEqual((code, err.startswith('line 1: '), 'line 2' in err), (1, True, False))  # the title call stops it
+        code, err = self.go(title, 'fine\nPacket PD3 failed\n')
+        self.assertEqual((code, err.startswith('line 2: ')), (1, True))
+
+    def test_one_call_with_both_texts_is_exit_2_so_the_step_never_makes_one(self):
+        both = 'python3 -I base/pipeline/checks/plan_labels.py --profile-at "$BASE_SHA" --worktree base "--title=$TITLE" "--body=$RUNNER_TEMP/body.md"'
+        self.assertEqual(self.go('feat: two plain words (PD3)', 'fine\n', both)[0], 2)
+        self.assertFalse(any('--title' in line and '--body' in line for line in text_step()[2].splitlines()))
 
 
 class Usage(unittest.TestCase):
