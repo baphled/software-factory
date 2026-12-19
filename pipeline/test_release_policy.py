@@ -14,6 +14,9 @@ from unittest import mock
 import release_policy
 import test_release_due as base
 from test_profile_home import PROFILE
+import plans_install
+from test_plans_install import POLICY
+from test_release_plans import plan_text
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 
@@ -334,6 +337,164 @@ class ReadOnlyTest(PolicyCase):
         for line in self.logged().splitlines():
             self.assertTrue(line.startswith("api "), line)
             self.assertNotIn("--method", line)
+
+
+class PlanTest(PolicyCase):
+    """Mode `plan`: go only when a finished plan's commits earn a level; the level and the answer come from the
+    commit types, never from a packet's kind."""
+    MODE = "plan"
+
+    def setUp(self):
+        super().setUp()
+        self.n = 0
+        self.install("PLAN-SF-001", ("feat-a: First", "feat-b: Second"))
+
+    def install(self, plan_id, titles, ids=("WM1", "WM2")):
+        """Write the plan into the plans folder with the repository's validator and list it in the index."""
+        self.extra(plan_id + ".md", plan_text(titles=titles, ids=ids, plan_id=plan_id))
+
+    def extra(self, name, text):
+        folder = os.path.dirname(self.sets)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "validate_plan.py"), encoding="utf-8") as src:
+            plan_id, packet = plans_install.grammar(POLICY)
+            rendered = plans_install.rendered(src.read(), plan_id, packet, POLICY["section"])
+        with open(os.path.join(folder, "validate_plan.py"), "w", encoding="utf-8") as handle:
+            handle.write(rendered)
+        for file, mode, body in ((name, "w", text), ("PLAN-INDEX.md", "a", "\n| `%s` |\n" % name)):
+            with open(os.path.join(folder, file), mode, encoding="utf-8") as handle:
+                handle.write(body)
+
+    def deliver(self, plan_id, packet, message=None, raw=None):
+        folder = os.path.join(self.attempts, "%s-%s-%d" % (plan_id.lower(), packet.lower(), self.n))
+        self.n += 1
+        os.makedirs(folder)
+        body = raw if raw is not None else json.dumps({"commit": self.commit(message)})
+        for file, text in (("packet.json", json.dumps({"packet_id": "%s/%s" % (plan_id, packet)})),
+                           ("delivery.json", body)):
+            with open(os.path.join(folder, file), "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+    def finished_p(self):
+        self.deliver("PLAN-SF-001", "WM1", "feat: a (#1)")
+        self.deliver("PLAN-SF-001", "WM2", "feat: b (#2)")
+
+    def test_a_finished_plan_that_earns_a_level_goes_and_the_why_names_it(self):
+        self.finished_p()
+        code, answer, err = self.policy()
+        self.assertEqual((code, err), (10, ""))
+        self.assertEqual(answer["why"], "plan: PLAN-SF-001 finished (its commits earn minor), 2 packets delivered since "
+                                        "the last release; minor release, 2 unreleased commits")
+        self.assertEqual(answer["mode"], "plan")
+
+    def test_a_finished_plan_earning_none_with_a_stray_fix_is_no_and_waits_for_none(self):
+        self.install("PLAN-SF-002", ("docs-a: A", "docs-b: B"))
+        self.deliver("PLAN-SF-002", "WM1", "docs: a (#1)")
+        self.deliver("PLAN-SF-002", "WM2", "docs: b (#2)")
+        self.commit("fix: hotfix (#9)")
+        code, answer, err = self.policy()
+        self.assertEqual((code, err, answer["go"]), (0, "", False))
+        self.assertEqual(answer["why"], "plan: no finished plan earns a release (waiting: none)")
+
+    def test_the_same_plan_with_no_stray_commit_is_not_due_and_the_plan_rule_is_not_reached(self):
+        self.install("PLAN-SF-002", ("docs-a: A", "docs-b: B"))
+        self.deliver("PLAN-SF-002", "WM1", "docs: a (#1)")
+        self.deliver("PLAN-SF-002", "WM2", "docs: b (#2)")
+        code, answer, _ = self.policy()
+        self.assertEqual((code, answer["go"]), (0, False))
+        self.assertIn("release not due: bump none", answer["why"])
+
+    def test_the_answer_names_the_plan_that_earns_not_the_one_that_does_not(self):
+        self.install("PLAN-SF-000", ("docs-a: A", "docs-b: B"))
+        self.deliver("PLAN-SF-000", "WM1", "docs: a (#1)")
+        self.deliver("PLAN-SF-000", "WM2", "docs: b (#2)")
+        self.finished_p()
+        code, answer, _ = self.policy()
+        self.assertEqual(code, 10)
+        self.assertIn("plan: PLAN-SF-001 finished", answer["why"])
+        self.assertNotIn("PLAN-SF-000", answer["why"])
+
+    def test_an_unfinished_plan_is_no_and_is_named_as_waiting(self):
+        self.install("PLAN-SF-003", ("feat-a: A", "feat-b: B"))
+        self.deliver("PLAN-SF-003", "WM1", "feat: a (#1)")
+        code, answer, _ = self.policy()
+        self.assertEqual((code, answer["go"]), (0, False))
+        self.assertEqual(answer["why"], "plan: no finished plan earns a release (waiting: PLAN-SF-003)")
+
+    def test_several_waiting_plans_are_joined_with_a_comma_and_a_space_by_id(self):
+        for plan_id in ("PLAN-SF-005", "PLAN-SF-004"):
+            self.install(plan_id, ("feat-a: A", "feat-b: B"))
+            self.deliver(plan_id, "WM1", "feat: a (#1)")
+        self.assertEqual(self.policy()[1]["why"],
+                         "plan: no finished plan earns a release (waiting: PLAN-SF-004, PLAN-SF-005)")
+
+    def test_a_failed_release_record_and_a_red_forge_come_first(self):
+        self.finished_p()
+        self.record("2026-12-14-release-failed-abc123", age=7200)
+        self.assertIn("paused", self.policy()[1]["why"])
+        os.rmdir(os.path.join(self.attempts, "2026-12-14-release-failed-abc123"))
+        code, answer, _ = self.policy(FAKE_CI="failure")
+        self.assertEqual((code, answer["go"]), (0, False))
+        self.assertIn("release not due: ci", answer["why"])
+
+    def test_the_kind_does_not_decide_a_docs_titled_packet_delivered_by_feat_goes(self):
+        self.install("PLAN-SF-002", ("docs-a: A", "docs-b: B"))
+        self.deliver("PLAN-SF-002", "WM1", "feat: a (#1)")
+        self.deliver("PLAN-SF-002", "WM2", "feat: b (#2)")
+        self.assertEqual(self.policy()[0], 10)
+
+    def test_the_kind_does_not_decide_a_feature_titled_packet_delivered_by_docs_does_not_go(self):
+        self.install("PLAN-SF-002", ("feat-a: A", "feat-b: B"))
+        self.deliver("PLAN-SF-002", "WM1", "docs: a (#1)")
+        self.deliver("PLAN-SF-002", "WM2", "docs: b (#2)")
+        self.commit("fix: hotfix (#9)")
+        code, answer, _ = self.policy()
+        self.assertEqual((code, answer["go"]), (0, False))
+        self.assertIn("(waiting: none)", answer["why"])
+
+    def test_a_fix_titled_packet_delivered_by_docs_alone_is_not_due_and_the_answer_has_four_keys(self):
+        self.install("PLAN-SF-002", ("fix-a: A", "fix-b: B"))
+        self.deliver("PLAN-SF-002", "WM1", "docs: a (#1)")
+        self.deliver("PLAN-SF-002", "WM2", "docs: b (#2)")
+        code, answer, _ = self.policy()
+        self.assertEqual((code, sorted(answer)), (0, ["go", "mode", "policy_commit", "why"]))
+        self.assertIn("release not due: bump none", answer["why"])
+
+    def test_a_bad_rule_file_is_not_due_and_not_an_error(self):
+        self.finished_p()
+        self.project.put(".releaserc.json", "{not json")
+        base.git(self.repo, "add", ".releaserc.json")
+        self.commit("chore: rules")
+        code, answer, err = self.policy()
+        self.assertEqual((code, err, answer["go"]), (0, "", False))
+        self.assertIn("release not due: bump: .releaserc.json cannot be read", answer["why"])
+
+    def cannot(self):
+        self.commit("feat: x (#9)")
+        code, answer, err = self.policy()
+        self.assertEqual((code, answer), (2, None))
+        self.assertTrue(err.startswith("release policy: "), err)
+        self.assertEqual(err.count("\n"), 1)
+
+    def test_exit_two_a_plan_file_with_no_id(self):
+        self.extra("noid.md", plan_text(plan_id="PLAN-SF-009").replace("id: PLAN-SF-009\n", ""))
+        self.cannot()
+
+    def test_exit_two_a_plan_file_with_no_revision(self):
+        self.extra("norev.md", plan_text(plan_id="PLAN-SF-009").replace("revision: r1\n", ""))
+        self.cannot()
+
+    def test_exit_two_a_delivery_with_an_empty_commit(self):
+        self.deliver("PLAN-SF-001", "WM1", raw='{"commit": ""}')
+        self.cannot()
+
+    def test_exit_two_a_delivery_whose_commit_the_repository_does_not_hold(self):
+        self.deliver("PLAN-SF-001", "WM1", raw=json.dumps({"commit": "a" * 40}))
+        self.cannot()
+
+    def test_exit_two_a_plan_the_validator_cannot_parse(self):
+        self.extra("broken.md", "---\nid: PLAN-SF-002\nrevision: r1\n---\nno packets\n")
+        self.cannot()
 
 
 if __name__ == "__main__":

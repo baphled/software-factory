@@ -1066,13 +1066,13 @@ class ReleaseKeysTest(unittest.TestCase):
         self.assertEqual(self.load()['release'], {'auto': 'off', 'live_checkout': ''})
 
     def test_each_mode_loads(self):
-        for mode in ('off', 'on-merge', 'daily', 'batch(1)', 'batch(7)', 'batch(99)'):
+        for mode in ('off', 'on-merge', 'daily', 'plan', 'batch(1)', 'batch(7)', 'batch(99)'):
             with self.subTest(mode=mode):
                 self.assertEqual(self.load('\n[release]\nauto = "%s"\n' % mode)['release']['auto'], mode)
 
     def test_every_other_value_is_refused_naming_the_key_and_the_choices(self):
         for bad in ('"batch(0)"', '"batch(100)"', '"batch()"', '"batch(-1)"', '"batch(07)"', '"on"', '"weekly"',
-                    '"ON-MERGE"', '"on-merge "', '" daily"', '"off\\n"', '"batch(5)x"', '"xbatch(5)"', '""',
+                    '"ON-MERGE"', '"on-merge "', '" daily"', '"off\\n"', '"batch(5)x"', '"xbatch(5)"', '""', '"plan(3)"', '"Plan"', '"plan "',
                     '1', 'true', '["daily"]', '{ a = 1 }'):
             with self.subTest(value=bad):
                 message = self.refusal('\n[release]\nauto = %s\n' % bad)

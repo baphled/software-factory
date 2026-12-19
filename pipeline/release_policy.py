@@ -14,7 +14,8 @@ Go needs every one of:
       `make release-restore`, which closes a pending record); nothing else records the pause;
   (3) release_due.py says due with every check known (online): a check it cannot answer is no go;
   (4) the mode's rule: `on-merge` any; `daily` the last release tag on the release branch at least 24 hours old (no
-      tag is no go); `batch(N)` at least N releasable commits not yet on the release branch.
+      tag is no go); `batch(N)` at least N releasable commits not yet on the release branch; `plan` a finished plan
+      whose unreleased commits earn a level (release_plans.py; the commit types decide, never a packet's kind).
 `policy_commit` is the last commit of the integration ref that changed the profile: the reviewed commit that
 carried the owner's choice, which the gate writes into its log.
 """
@@ -30,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import profile  # noqa: E402
 import release_cut as rc  # noqa: E402
 import release_due as due  # noqa: E402
+import release_plans  # noqa: E402
 from release_transport import Transport  # noqa: E402
 
 DAY = 24 * 60 * 60
@@ -79,6 +81,16 @@ def last_tag_age(where, ctx, now):
     return tag, int(now.timestamp()) - int(out.strip())
 
 
+def plan_answer(loaded, where, ctx):
+    """(plan, why): the lowest-id finished plan whose commits earn a level, else (None, the no-go why)."""
+    found = release_plans.plans(loaded, where, ctx)
+    for plan in found:  # sorted by id
+        if plan["due"] and plan["level"] != "none":
+            return plan, ""
+    waiting = ", ".join(p["id"] for p in found if p["waits"]) or "none"
+    return None, "plan: no finished plan earns a release (waiting: %s)" % waiting
+
+
 def decide(loaded, where, now, run=due.gh_get):
     """The answer as a dict; `Cannot` when it cannot be worked out."""
     mode = loaded["release"]["auto"]
@@ -117,8 +129,17 @@ def decide(loaded, where, now, run=due.gh_get):
         if have < int(batch.group(1)):
             answer["why"] = "%s: %d releasable commits; %s are needed" % (mode, have, batch.group(1))
             return answer
+    detail = ""
+    if mode == "plan":
+        plan, why = plan_answer(loaded, where, ctx)
+        if plan is None:
+            answer["why"] = why
+            return answer
+        sent = sum(1 for packet in plan["packets"] if packet["unreleased"])
+        detail = "%s finished (its commits earn %s), %d packets delivered since the last release; " % (
+            plan["id"], plan["level"], sent)
     answer["go"] = True
-    answer["why"] = "%s: %s release, %d unreleased commits" % (mode, report["bump"], report["commits"])
+    answer["why"] = "%s: %s%s release, %d unreleased commits" % (mode, detail, report["bump"], report["commits"])
     return answer
 
 
