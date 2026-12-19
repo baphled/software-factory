@@ -1,5 +1,25 @@
 # Software Factory Changelog
 
+## [1.36.0](https://github.com/baphled/software-factory/compare/v1.35.0...v1.36.0) (2026-12-19)
+
+### Features
+
+* **ci:** check a pull request's title and body for plain names ([#208](https://github.com/baphled/software-factory/issues/208)) ([56ea5e0](https://github.com/baphled/software-factory/commit/56ea5e0422bfe3cd181dbd9014c1aaa5a9feeacd))
+* **dataview:** read a page from a folder that is not a worktree ([#200](https://github.com/baphled/software-factory/issues/200)) ([fa064be](https://github.com/baphled/software-factory/commit/fa064becd2ccaf59024b5e9a9e6c9756ac396312))
+* **pipeline:** read which plans have finished and their level ([#201](https://github.com/baphled/software-factory/issues/201)) ([6c90e77](https://github.com/baphled/software-factory/commit/6c90e77f40c027b181a29386ab49cc4c93361f4b))
+* **pipeline:** release.auto accepts plan, and a finished plan makes a release due ([#202](https://github.com/baphled/software-factory/issues/202)) ([6dda3b5](https://github.com/baphled/software-factory/commit/6dda3b5113dd8c4ef00aabd9cfbfcf5c2854708b))
+* **pipeline:** the plain-name check reads a pull request title, body and commit subject ([#205](https://github.com/baphled/software-factory/issues/205)) ([9cc0d39](https://github.com/baphled/software-factory/commit/9cc0d39b5d34ad35caf77b4b1cd1a7cb6d03480c))
+* **pipeline:** under plan, an old commit or a breaking fix releases without a plan ([#203](https://github.com/baphled/software-factory/issues/203)) ([f6cdead](https://github.com/baphled/software-factory/commit/f6cdeade3a8989190af0faf942d22589253a5e8a))
+* **plans:** the plan check reads every mention, table and field ([#198](https://github.com/baphled/software-factory/issues/198)) ([04a556c](https://github.com/baphled/software-factory/commit/04a556cc5bf81f457e4cb7c0dcbfd0931a4ce5c0))
+* **plans:** the plan index holds a Dataview block of its plan rows ([#206](https://github.com/baphled/software-factory/issues/206)) ([daf7701](https://github.com/baphled/software-factory/commit/daf770199c1038929c1c3c2ee9cc422e479657a1))
+* **queue:** add the reference merge queue that reproduces the vectors ([#196](https://github.com/baphled/software-factory/issues/196)) ([65eb55c](https://github.com/baphled/software-factory/commit/65eb55c8739e081c90f083077441081288eedd4c))
+
+### Bug Fixes
+
+* **pipeline:** release-due writes no bytecode and survives an odd plan ([#204](https://github.com/baphled/software-factory/issues/204)) ([70b86bf](https://github.com/baphled/software-factory/commit/70b86bf2cd9a2c78976d402faa1fb3853be592f5))
+* **plans:** accept a plain name beside an id in the plan validator ([#194](https://github.com/baphled/software-factory/issues/194)) ([7915b7c](https://github.com/baphled/software-factory/commit/7915b7c448d5723ca6c302c8e172fa5a1b66034c))
+* **plans:** keep the index rows of plans an install is not asked for ([#197](https://github.com/baphled/software-factory/issues/197)) ([467ae98](https://github.com/baphled/software-factory/commit/467ae985090d66d65c5bf6d37581b45e6f4f8d56))
+
 ## [1.35.0](https://github.com/baphled/software-factory/compare/v1.34.1...v1.35.0) (2026-12-18)
 
 ### Features
