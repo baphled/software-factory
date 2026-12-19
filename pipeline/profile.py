@@ -142,6 +142,8 @@ ARGV = 'source command'  # an argv list: a relative .py file of the source check
 KIND_SIZES = 'size table'  # a table whose keys are branch prefixes (slugs) and whose values are positive SIZEs
 KIND_KEY = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 PLAIN_NAMES, BARE_LIMIT, NOT_CODES = 'plain-names switch', 'bare-code limit', 'not-codes list'
+LABEL_KINDS = 'kind words'  # text with at least one word: an empty value is refused, never read as no check
+DEFAULT_LABEL_KINDS = 'feature feat fix docs refactor chore test research'
 MAX_BARE_CODE_LIMIT = 1000
 WORD_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 # What no not_codes entry may be: a work code (specs/plain-names/settings.md, rule 6), in either letter case.
@@ -224,7 +226,7 @@ SCHEMA = {
                'repair_env': VARIABLE_NAME, 'repair_note': REL,
                'commit_policy': Opt(REL_OR_EMPTY, ''), 'branch_pattern': Opt(REGEX, ''),
                'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, ''),
-               'label_kinds': Opt(STR, ''), 'plain_names': Opt(PLAIN_NAMES, 'on'),
+               'label_kinds': Opt(LABEL_KINDS, DEFAULT_LABEL_KINDS), 'plain_names': Opt(PLAIN_NAMES, 'on'),
                'bare_code_limit': Opt(BARE_LIMIT, 0), 'not_codes': Opt(NOT_CODES, ''),
                'admission_bot_logins': Opt(List(LOGIN), ()), 'size_budget': Opt(SIZE, 0),
                'size_budget_kinds': Opt(KIND_SIZES, {}),
@@ -330,6 +332,9 @@ def _check(value, kind, key):
         fail('a string')
     if kind == PLAIN_NAMES and value not in ('on', 'off'):
         fail('on or off')
+    if kind == LABEL_KINDS and not value.strip():
+        fail('kind words, or no line at all (an empty value is refused: delete the line to take the default, '
+             'or set plain_names = "off" in [checks] to turn the plain-name checks off)')
     if kind == NOT_CODES:
         for word in value.split():
             if not WORD_TOKEN.fullmatch(word):

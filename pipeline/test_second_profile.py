@@ -92,7 +92,8 @@ class ShipTest(SecondTest):
         run = self.ship()
         lines = [line for line in run.stdout.split("HEAD=")[0].splitlines()
                  if not line.startswith(("docs_precheck", "pending record", "record:"))]
-        self.assertEqual(lines, ["message-check: ok", "second-commit: test: ship the fixture", "unit: 12 passed",
+        self.assertEqual(lines, ["Plain labels OK: test: ship the fixture", "message-check: ok",
+                                 "second-commit: test: ship the fixture", "unit: 12 passed",
                                  "error: model.py:3 a type", "FINDINGS: 0",
                                  " * [new branch]      feature/x -> feature/x"], run.pin())
 
@@ -134,7 +135,7 @@ class ShipTest(SecondTest):
                 '"created_at": "2026-12-01T19:00:00Z", "html_url": "https://github.com/second/service/actions/runs/9"}]}')
         jobs = '{"jobs": [{"name": "Unit (linux)", "conclusion": "failure"}]}'
         run = self.ship(GH_RUNS=runs, GH_JOBS=jobs)
-        self.assertEqual((run.code, run.stdout, run.stderr), (1, "", (
+        self.assertEqual((run.code, run.stdout, run.stderr), (1, "Plain labels OK: test: ship the fixture\n", (
             "TRUNK IS RED at NEXT (https://github.com/second/service/actions/runs/9):\n  Unit (linux): failure\n"
             "Repair trunk in its own PR first; ship that PR with "
             "SECOND_REPAIR_TRUNK=https://github.com/second/service/actions/runs/9.\n"

@@ -102,7 +102,11 @@ class Project:
                        "local:/evidence")
         text = set_key(set_key(text, "admission", "policy", "admission-policy.json"),
                        "records", "packet_type", PACKET_TYPE)
-        text = set_key(set_key(text, "checks", "label_kinds", kinds), "checks", "commit_policy", policy)
+        text = set_key(text, "checks", "commit_policy", policy)
+        if kinds:
+            settings["label_kinds"] = kinds
+        else:
+            settings.setdefault("plain_names", "off")  # the specs that mean no plain-name check
         self.put("factory.toml", add_checks(text, **settings))
         self.git("init", "-q", "-b", "trunk")
         self.git("add", "-A")
@@ -184,10 +188,10 @@ class Packet(unittest.TestCase):
         return values, RecordGrammar.from_values(values), plan_ids, plan_raw
 
     def test_a_the_written_record_loads_and_holds_the_fields(self):
-        run = self.project.run("att-a", "WM1")
+        run = self.project.run("feature-att-a", "WM1")
         self.assertEqual((run.returncode, run.stderr), (0, ""))
-        raw = self.record("att-a")
-        self.assertEqual(stat.S_IMODE(os.stat(self.project.record_path("att-a")).st_mode), 0o600)
+        raw = self.record("feature-att-a")
+        self.assertEqual(stat.S_IMODE(os.stat(self.project.record_path("feature-att-a")).st_mode), 0o600)
         values, grammar, plan_ids, plan_raw = self.grammar_and_ids()
         record = load_packet(raw, plan_ids, grammar)
         evidence = values["evidence"]
@@ -207,10 +211,10 @@ class Packet(unittest.TestCase):
                             and len(item["statement"].strip()) >= MIN_STATEMENT for item in disposition.values()))
 
     def test_b_an_existing_record_is_refused_and_kept(self):
-        self.assertEqual(self.project.run("att-b", "WM1").returncode, 0)
-        before = self.record("att-b")
-        self.assertEqual(self.project.run("att-b", "WM1").returncode, 1)
-        self.assertEqual(self.record("att-b"), before)
+        self.assertEqual(self.project.run("feature-att-b", "WM1").returncode, 0)
+        before = self.record("feature-att-b")
+        self.assertEqual(self.project.run("feature-att-b", "WM1").returncode, 1)
+        self.assertEqual(self.record("feature-att-b"), before)
 
     def test_b_a_symlinked_attempt_folder_is_refused_and_nothing_lands_outside(self):
         outside = tempfile.mkdtemp(prefix="new-packet-outside.")
@@ -221,21 +225,21 @@ class Packet(unittest.TestCase):
         self.assertEqual((run.returncode, os.listdir(outside)), (1, []))
 
     def test_b_a_refusal_leaves_no_temporary_file(self):
-        self.assertEqual(self.project.run("att-t", "WM1").returncode, 0)
-        self.assertEqual(self.project.run("att-t", "WM1").returncode, 1)
-        folder = os.path.dirname(self.project.record_path("att-t"))
+        self.assertEqual(self.project.run("feature-att-t", "WM1").returncode, 0)
+        self.assertEqual(self.project.run("feature-att-t", "WM1").returncode, 1)
+        folder = os.path.dirname(self.project.record_path("feature-att-t"))
         self.assertEqual(os.listdir(folder), ["packet.json"])
-        self.assertEqual(os.stat(self.project.record_path("att-t")).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.project.record_path("feature-att-t")).st_mode & 0o777, 0o600)
 
     def test_c_the_author_session_is_demanded(self):
-        for slug, session in (("att-c0", None), ("att-c1", "not-a-uuid")):
+        for slug, session in (("feature-att-c0", None), ("feature-att-c1", "not-a-uuid")):
             with self.subTest(session=session):
                 run = self.project.run(slug, "WM1", session=session)
                 self.assertEqual((run.returncode, "PI_SESSION_ID" in run.stderr), (1, True))
                 self.assertFalse(os.path.exists(self.project.record_path(slug)))
 
     def test_a_dot_slug_is_a_usage_error_and_writes_nothing(self):
-        root = os.path.dirname(os.path.dirname(self.project.record_path("att-x")))  # the attempts folder
+        root = os.path.dirname(os.path.dirname(self.project.record_path("feature-att-x")))  # the attempts folder
         listing = lambda: sorted(os.listdir(root)) if os.path.isdir(root) else None
         before = listing()
         for slug in (".", ".."):
@@ -246,24 +250,24 @@ class Packet(unittest.TestCase):
                 self.assertFalse(os.path.exists(os.path.join(root, "packet.json")))
 
     def test_d_dependencies_resolve_to_delivered_attempts(self):
-        run = self.project.run("att-d", "WM2")
+        run = self.project.run("feature-att-d", "WM2")
         self.assertEqual(run.returncode, 1)  # no attempt at all
         self.project.deliver("dep-one", "PLAN-SF-001/WM1", with_delivery=False)
-        run = self.project.run("att-d", "WM2")
+        run = self.project.run("feature-att-d", "WM2")
         self.assertEqual(run.returncode, 1)  # packet.json without a delivery.json beside it
-        self.assertFalse(os.path.exists(self.project.record_path("att-d")))
+        self.assertFalse(os.path.exists(self.project.record_path("feature-att-d")))
         self.project.deliver("dep-one", "PLAN-SF-001/WM1", with_delivery=True)
-        run = self.project.run("att-d", "WM2")
+        run = self.project.run("feature-att-d", "WM2")
         self.assertEqual((run.returncode, run.stderr), (0, ""))
         values, grammar, plan_ids, _ = self.grammar_and_ids()
-        record = load_packet(self.record("att-d"), plan_ids, grammar)
+        record = load_packet(self.record("feature-att-d"), plan_ids, grammar)
         prefix, attempts = values["evidence"]["ref_prefix"], values["evidence"]["attempts"]
         self.assertEqual(record["dependencies"], [{"packet_id": "PLAN-SF-001/WM1",
                                                    "packet_ref": "%s/%s/dep-one/packet.json" % (prefix, attempts),
                                                    "delivery_ref": "%s/%s/dep-one/delivery.json" % (prefix, attempts)}])
 
     def test_e_the_printed_digests_are_the_bytes(self):
-        run = self.project.run("att-e", "WM1")
+        run = self.project.run("feature-att-e", "WM1")
         self.assertEqual(run.returncode, 0)
         self.assertEqual(run.stdout.count("\n"), 1)
         found = re.fullmatch(r"packet (.+) \((\S+)\) packet_sha256=([0-9a-f]{64}) plan_sha256=([0-9a-f]{64})\n",
@@ -271,44 +275,44 @@ class Packet(unittest.TestCase):
         self.assertTrue(found, run.stdout)
         self.assertEqual(found[1], "First packet")
         self.assertEqual(found[2], "PLAN-SF-001/WM1")
-        self.assertEqual(found[3], hashlib.sha256(self.record("att-e")).hexdigest())
+        self.assertEqual(found[3], hashlib.sha256(self.record("feature-att-e")).hexdigest())
         with open(os.path.join(self.project.evidence_dir("plans"), "plan.md"), "rb") as handle:
             self.assertEqual(found[4], hashlib.sha256(handle.read()).hexdigest())
 
     def test_f_a_bad_slug_or_plan_name_is_usage(self):
         for name, slug, plan in (("slash slug", "a/b", "plan.md"), ("dotdot slug", "..", "plan.md"),
-                                 ("slash plan", "att-f", "x/y.md"), ("dotdot plan", "att-f", ".."),
+                                 ("slash plan", "feature-att-f", "x/y.md"), ("dotdot plan", "feature-att-f", ".."),
                                  ("leading dash", "-x", "plan.md")):
             with self.subTest(name=name):
                 run = self.project.run(slug, "WM1", plan=plan)
                 self.assertEqual(run.returncode, 2)
-                self.assertFalse(os.path.exists(self.project.record_path("att-f")))
+                self.assertFalse(os.path.exists(self.project.record_path("feature-att-f")))
 
     def test_g_the_plan_ref_is_the_prefix_and_fits_the_grammar(self):
-        run = self.project.run("att-g", "WM1")
+        run = self.project.run("feature-att-g", "WM1")
         self.assertEqual(run.returncode, 0)
         values, grammar, plan_ids, _ = self.grammar_and_ids()
-        record = load_packet(self.record("att-g"), plan_ids, grammar)
+        record = load_packet(self.record("feature-att-g"), plan_ids, grammar)
         self.assertTrue(record["plan_ref"].startswith(values["evidence"]["ref_prefix"]))
         self.assertIsNotNone(grammar.plan.fullmatch(record["plan_ref"]))
 
     def test_h_a_packet_absent_from_the_plan_is_refused(self):
-        run = self.project.run("att-h", "WM9")
+        run = self.project.run("feature-att-h", "WM9")
         self.assertEqual(run.returncode, 1)
         self.assertIn("WM9", run.stderr)
-        self.assertFalse(os.path.exists(self.project.record_path("att-h")))
+        self.assertFalse(os.path.exists(self.project.record_path("feature-att-h")))
 
     def test_i_a_plan_the_validator_refuses_is_refused(self):
         with open(os.path.join(self.project.evidence_dir("plans"), "bad.md"), "w", encoding="utf-8") as handle:
             handle.write(PLAN_TEXT.replace("revision: r1", "revision: 2"))
-        run = self.project.run("att-i", "WM1", plan="bad.md")
+        run = self.project.run("feature-att-i", "WM1", plan="bad.md")
         self.assertEqual(run.returncode, 1)
-        self.assertFalse(os.path.exists(self.project.record_path("att-i")))
+        self.assertFalse(os.path.exists(self.project.record_path("feature-att-i")))
 
 
 class PlainLabels(unittest.TestCase):
-    """With `checks.label_kinds` set, a coded plan or slug is refused before anything is written; with it empty the
-    tool behaves as before (the specs above run with it empty)."""
+    """A coded plan or slug is refused before anything is written, on the kinds the profile sets or the default
+    kinds; the specs above run with `plain_names = "off"` and slugs that carry a kind word."""
 
     def project(self, plan_text, kinds=KINDS, **settings):
         project = Project(kinds, **settings)
@@ -355,9 +359,18 @@ class PlainLabels(unittest.TestCase):
         self.assertIn("att-j", run.stderr)
         self.assertEqual(len(run.stderr.splitlines()), 1)
 
-    def test_the_key_empty_leaves_a_coded_plan_and_slug_alone(self):
+    def test_the_off_switch_leaves_a_coded_plan_alone(self):
         project = self.project(PLAN_TEXT, kinds="")
-        self.assertEqual(project.run("att-k", "WM1").returncode, 0)
+        self.assertEqual(project.run("feature-att-k", "WM1").returncode, 0)
+
+    def test_a_project_that_sets_no_kinds_gets_the_default_kinds(self):
+        project = self.project(PLAN_TEXT, kinds="", plain_names="on")
+        coded = project.run("att-k", "WM1")
+        self.assertEqual((coded.returncode, coded.stdout), (1, ""))
+        self.assertIn("att-k", coded.stderr)
+        plan = project.run("research-att-k", "WM1")
+        self.assertEqual(plan.returncode, 1)  # the default kinds hold research, the coded plan is the fault
+        self.assertIn("line ", plan.stderr)
 
     def test_malformed_kinds_refuse_and_write_nothing(self):
         project = self.project(LABELLED, kinds="fix|.*")
@@ -374,8 +387,7 @@ class PlainLabels(unittest.TestCase):
 
     def test_the_reviewed_commit_on_wins_over_a_worktree_that_says_off(self):
         project = self.project(LATER)
-        project.put("factory.toml", add_checks(set_key(blank_text(), "checks", "label_kinds", KINDS),
-                                               plain_names="off"))  # the worktree's copy, never read
+        project.put("factory.toml", add_checks(blank_text(), label_kinds=KINDS, plain_names="off"))  # the worktree's copy, never read
         run = project.run("feature-demo-slug", "WM1")
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("WM2", run.stderr)
@@ -408,7 +420,7 @@ class PrTitleAdvice(unittest.TestCase):
     words fit (measured with the longest allowed type) or the commit policy cannot be used, and the record is the
     same either way. The commit policy is read from the worktree."""
 
-    def packet(self, title, policy="", fixture=None, slug="att-p", text=None):
+    def packet(self, title, policy="", fixture=None, slug="feature-att-p", text=None):
         project = Project("", policy)
         self.addCleanup(project.remove)
         if fixture:
@@ -423,13 +435,13 @@ class PrTitleAdvice(unittest.TestCase):
         run = project.run(slug, "WM1")
         return project, run
 
-    def sha(self, project, slug="att-p"):
+    def sha(self, project, slug="feature-att-p"):
         with open(project.record_path(slug), "rb") as handle:
             return hashlib.sha256(handle.read()).hexdigest()
 
     def test_the_record_keeps_today_s_key_set_and_digest_binding(self):
         project, run = self.packet("First packet")
-        with open(project.record_path("att-p"), encoding="utf-8") as handle:
+        with open(project.record_path("feature-att-p"), encoding="utf-8") as handle:
             self.assertEqual(sorted(json.load(handle)), KEYS)
         self.assertEqual(re.search(r"packet_sha256=([0-9a-f]{64})", run.stdout)[1], self.sha(project))
         self.assertEqual(run.stdout.count("\n"), 1)
@@ -443,18 +455,18 @@ class PrTitleAdvice(unittest.TestCase):
         lines = run.stdout.splitlines()
         self.assertEqual((run.returncode, run.stderr, len(lines)), (0, "", 2))
         self.assertTrue(lines[1].startswith(OPEN_PR + ":"), lines[1])
-        self.assertTrue(os.path.exists(project.record_path("att-p")))
+        self.assertTrue(os.path.exists(project.record_path("feature-att-p")))
 
     def test_a_heading_that_fits_after_feat_but_not_after_refactor_gives_the_second_line(self):
         # no policy: 72 columns for the whole title, measured with `refactor`; the bracket is `(PLAN-SF-001 WM1)`
         room = 72 - len("refactor: ") - len(" (PLAN-SF-001 WM1)")
         project, run = self.packet("a" * room)
         self.assertEqual(run.stdout.count("\n"), 1)
-        project, run = self.packet("a" * (room + 1), slug="att-q")
+        project, run = self.packet("a" * (room + 1), slug="feature-att-q")
         self.assertEqual(len(run.stdout.splitlines()), 2)
 
     def test_the_bad_policies_give_the_second_line_and_the_no_policy_record(self):
-        baseline = self.sha(*self.packet(LONG_HEADING, slug="att-base")[:1], "att-base")
+        baseline = self.sha(*self.packet(LONG_HEADING, slug="feature-att-base")[:1], "feature-att-base")
         for label, fixture in (("missing", None), ("not JSON", "not-json-policy.json"),
                                ("rules not an object", "rules-not-object-policy.json"),
                                ("upper-case", "upper-case-policy.json")):
@@ -466,7 +478,7 @@ class PrTitleAdvice(unittest.TestCase):
                 self.assertEqual(self.sha(project), baseline)
 
     def test_a_policy_the_loader_accepts_but_lists_no_usable_type_gives_the_second_line(self):
-        baseline = self.sha(*self.packet("First packet", slug="att-base")[:1], "att-base")
+        baseline = self.sha(*self.packet("First packet", slug="feature-att-base")[:1], "feature-att-base")
         for types in ("[]", "[3]"):
             for level in (1, 2):
                 with self.subTest(types=types, level=level):
@@ -485,7 +497,7 @@ class PrTitleAdvice(unittest.TestCase):
         title = "\u0130" + "a" * (room - 1)
         project, run = self.packet(title, "commit-policy.json", "lower-case-policy.json")
         self.assertEqual(len(run.stdout.splitlines()), 2, run.stdout)
-        no_policy, run = self.packet("\u0130" + "a" * 29, slug="att-r")
+        no_policy, run = self.packet("\u0130" + "a" * 29, slug="feature-att-r")
         self.assertEqual(len(run.stdout.splitlines()), 1, run.stdout)
 
 
