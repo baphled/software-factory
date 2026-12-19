@@ -6,6 +6,7 @@
 #   status [--all] [--forge]  where each delivery stands and its next command (delivery_status.py)
 #   next [PLAN_FILE]    name the next ready packet, its command and what blocks the rest (next_packet.py)
 #   plans               print each plan's title, kind and status, with its receipt count (plan_list.py; read-only)
+#   index [--format md] print the rows of the plan index's Dataview block (plan_rows.py; read-only)
 #   release-due [--json] [--offline]  is a release due, and how big (release_explain.py over release_due.py; reads, never fetches)
 #   release-sync [--tag vX.Y.Z]  move the live checkout to a release tag and reinstall (live_sync.py)
 #   jobs                where each planned job stands (the project's plan folder, _tools/status.py)
@@ -15,7 +16,7 @@
 #   install [--force]   link the command and every bundled Pi file in templates/pi/bundle.json under $HOME (bundle.py)
 #   bundle [--check]    read-only: each bundled file's state per runtime; --check exits 1 on drift
 #   export DIR [--runtime R] [--force]  copy R's bundled files (default pi) into DIR, with bundle.json and SHA256SUMS
-# resume, status, next, plans, jobs and release-due name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
+# resume, status, next, plans, index, jobs and release-due name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
 # Read-only except init, delivery, project, install, export (writes only DIR) and release-sync. Exit 1: install or init refused (install: a linked
 # worktree, a file that differs; nothing written, --force replaces it), bundle --check found drift or export was refused. Exit 2: bad arguments.
 # A leading repeated `software` (`factory software software VERB`, from the /factory prompt) is dropped once.
@@ -27,7 +28,7 @@ shift; if [[ ${1:-} == software ]]; then shift; fi
 verb=${1:-resume}; [[ $# -gt 0 ]] && shift
 proj=${FACTORY_PROJECT:-}; rest=()
 while [[ $# -gt 0 ]]; do  # --project SLUG is for the verbs that read the project
-  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|next|plans|jobs|release-due|release-sync)$ ]]; then proj=$2; shift 2
+  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|next|plans|index|jobs|release-due|release-sync)$ ]]; then proj=$2; shift 2
   else rest+=("$1"); shift; fi
 done
 set -- ${rest[@]+"${rest[@]}"}
@@ -81,6 +82,8 @@ case $verb in
     exec python3 -I "$here/next_packet.py" --worktree "$work" --jobs "$plan/jobs" "$@" ;;
   plans) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
     exec python3 -I "$here/plan_list.py" --worktree "$work" "$@" ;;
+  index) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
+    exec python3 -I "$here/plan_rows.py" --worktree "$work" "$@" ;;
   release-sync) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
     exec python3 -I "$here/live_sync.py" --worktree "$work" "$@" ;;
   release-due) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
