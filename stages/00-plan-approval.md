@@ -30,7 +30,7 @@ A plan's structure is the factory's, the same in every project (below); who writ
 Every plan, packet, requirement, job and branch is named with a kind word and a plain description; a bare code
 (`E1`, `REQ-X-01`) is never the only name.
 - **Kind words:** the project's `checks.label_kinds`, never written into a script. This repository's are fix,
-  feature, feat, research, docs, refactor, chore and test (`feat` is a commit type, kept for the `feat/*` size budget).
+  feature, feat, research, docs, refactor, chore and test (`feat` is the commit type of `feat/*`).
 - **Branch prefix:** a branch's prefix is its commit type: `feat/` means kind feature, `fix/` fix, `docs/` docs.
 - **Grammar:** a label is `<kind>-<word>-<word>...`: the kind, then two or more lower-case words of letters and
   digits joined by `-`, at least two of them letters only. A title or packet heading is `<label>` or
@@ -44,7 +44,7 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
   ends the item, holds one ` (` after a name that is not blank, and neither the name nor the bracket text holds a
   bracket; any other shape, such as `(PD2)`, is one unknown id. A plain name holds no comma:
   the field splits on `, `, so `the reader, writer (PD2)` is two items and `the reader` is refused as unknown.
-- **Good:** `### E1 — fix-factory-polish-findings: the open findings`; `2026-12-15-feature-plain-labels-check`.
+- **Good:** `### E1 — fix-factory-polish-findings: the open findings`.
   **Refused:** `### E1 — Close the open findings` (no kind); `fix-polish` (one word); `F1`.
 - **Check:** `pipeline/checks/plan_labels.py --kinds WORDS` with `--plan FILE`, `--name NAME`, `--branch NAME` or
   `--current`: exit 0, 1 with one `line N: ...` per fault, or 2. `new_packet.py` runs the plan and slug checks when
