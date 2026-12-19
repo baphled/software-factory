@@ -32,7 +32,7 @@ import unittest
 
 import test_support
 from test_support import HarnessTest, logged, record, yaml_path
-from test_ship_sh import DEPENDENCIES, LINT_GATE, LOADER, LOOKUP, PENDING_RECORD
+from test_ship_sh import DEPENDENCIES, LINT_GATE, LOADER, LOOKUP, PENDING_RECORD, PLAIN_NAMES
 
 RULES = "# Rules\n\nA short rule.\n\nA second rule, merged to next.\n"
 MOVED_NEXT = RULES.replace("# Rules", "# The rules")  # far from the approved patch: the patch-id survives
@@ -64,8 +64,9 @@ The runtime home of the project, the folder named .factory, next to the worktree
 REBASE_PROMPT_SHA = "4471f6ca88d15f6c9729515d32850d4b0a0177fe602fd7af4a9782cd224645a4"
 BEFORE_SHIP = [ARGV, *LOOKUP, "git fetch -q origin next", "git rev-parse HEAD", "git log -1 --format=%P HEAD",
                "git rev-parse origin/next", "git diff OB OLD", "git patch-id --stable", SHIP]
-# ship.sh reads the profile again before anything else (the same six lines), in the four records that reach it.
-SHIP_TO_THE_COMMIT = list(LOOKUP) + [
+# ship.sh reads the profile again before anything else (the same six lines), then checks the subject (the plain-name
+# check, before any fetch or rebase), in the four records that reach it.
+SHIP_TO_THE_COMMIT = list(LOOKUP) + [PLAIN_NAMES,
     "git branch --show-current", "git fetch -q origin next", "git rev-parse origin/next",
     "git merge-base HEAD NEXT", "git add -A", "git diff --cached --binary HEAD", "git reset -q --hard HEAD",
     "git rebase -q NEXT", "git reset -q --soft NEXT", "git rev-parse HEAD", "git add -A",

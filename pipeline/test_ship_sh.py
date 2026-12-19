@@ -65,12 +65,18 @@ LOOKUP = ['python3 -I ~/Projects/software-factory/pipeline/profile.py env --work
           'git -C ~/Projects/example.git rev-parse --verify <commit>^{commit}',
           'git -C ~/Projects/example.git ls-tree -l -z <commit> -- factory.toml',
           'git -C ~/Projects/example.git cat-file blob <commit>:factory.toml']
+# The plain-name check of the commit subject, straight after the loader's lines: the label kinds of the profile, its
+# switch and its not-codes (empty, with the space the page would not show), and the message file's first line.
+PLAIN_NAMES = ('python3 -I ~/Projects/software-factory/pipeline/checks/plan_labels.py --kinds fix feature feat '
+               'research docs refactor chore test --plain-names on --not-codes  --subject=test: ship the fixture')
+PLAIN_OK = 'Plain labels OK: test: ship the fixture'
 LOADER = LOOKUP[1:]  # the loader's own git calls, after every helper that reads a project
 NEXT_RED = "next_red.sh NEXT example/project EXAMPLE_REPAIR_NEXT"
 
 NORMAL = record("""\
 exit 0
 --- stdout
+@PLAIN_OK@
 docs_precheck ok (2 markdown files)
 pending record: base=NEXT[:12]
 check_test_contract: ok
@@ -86,6 +92,7 @@ HEAD=HEAD BASE=NEXT
 --- trace
 ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
+@PLAIN_NAMES@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -122,13 +129,14 @@ python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratc
 git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none NEXT HEAD --
 git push -f -u origin feature/x
 git ls-remote origin refs/heads/feature/x
-""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
+""", LOOKUP="\n".join(LOOKUP), PLAIN_NAMES=PLAIN_NAMES, PLAIN_OK=PLAIN_OK, RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
     BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED, DEPENDENCIES=DEPENDENCIES,
     LINT_GATE=LINT_GATE)
 
 PUSH_REJECTED = record("""\
 exit 1
 --- stdout
+@PLAIN_OK@
 docs_precheck ok (2 markdown files)
 pending record: base=NEXT[:12]
 check_test_contract: ok
@@ -145,6 +153,7 @@ push failed (exit 1); full output in ~/.cache/example-scratch/ship.XXXXXX/push.X
 --- trace
 ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
+@PLAIN_NAMES@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -180,13 +189,14 @@ golangci-lint run --new-from-rev=NEXT ./... (GOTOOLCHAIN=go1.23.0)
 python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratch/ship.XXXXXX/security.XXXXXX/report
 git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none NEXT HEAD --
 git push -f -u origin feature/x
-""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
+""", LOOKUP="\n".join(LOOKUP), PLAIN_NAMES=PLAIN_NAMES, PLAIN_OK=PLAIN_OK, RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER),
     BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED, DEPENDENCIES=DEPENDENCIES,
     LINT_GATE=LINT_GATE)
 
 COMMIT_FAILED = record("""\
 exit 1
 --- stdout
+@PLAIN_OK@
 docs_precheck ok (2 markdown files)
 pending record: base=NEXT[:12]
 check_test_contract: ok
@@ -196,6 +206,7 @@ commit failed
 --- trace
 ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
+@PLAIN_NAMES@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -214,11 +225,12 @@ git -C ~/Projects/example.git/wt-ship diff --cached -U0 NEXT -- docs/NEW.md
 python3 -B scripts/check_test_contract.py --base NEXT --worktree
 make ai-commit FILE=~/msg.txt RECORD=~/evidence/example/Metadata/attempts/fixture-packet/admission.json
 git rev-parse HEAD
-""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER), NEXT_RED=NEXT_RED)
+""", LOOKUP="\n".join(LOOKUP), PLAIN_NAMES=PLAIN_NAMES, PLAIN_OK=PLAIN_OK, RUNS_PARSE=RUNS_PARSE, PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER), NEXT_RED=NEXT_RED)
 
 NEXT_IS_RED = record("""\
 exit 1
 --- stdout
+@PLAIN_OK@
 --- stderr
 NEXT IS RED at NEXT (https://github.com/example/project/actions/runs/7):
   Test (macos-latest): failure
@@ -227,6 +239,7 @@ ship: next is red; not starting new work (see above)
 --- trace
 ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
+@PLAIN_NAMES@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -236,13 +249,14 @@ gh api repos/example/project/actions/runs?head_sha=NEXT&event=push&status=comple
 @RUNS_PARSE@
 gh api repos/example/project/actions/runs/7/jobs?per_page=100
 @JOBS_PARSE@
-""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT,
+""", LOOKUP="\n".join(LOOKUP), PLAIN_NAMES=PLAIN_NAMES, PLAIN_OK=PLAIN_OK, RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT,
     NEXT_RED=NEXT_RED)
 
 # A red next with the profile's repair variable set: the delivery goes on, and the run is recorded in the note.
 REPAIRED = record("""\
 exit 0
 --- stdout
+@PLAIN_OK@
 docs_precheck ok (2 markdown files)
 pending record: base=NEXT[:12]
 check_test_contract: ok
@@ -262,6 +276,7 @@ ship: repairing the red next run https://github.com/example/project/actions/runs
 --- trace
 ship.sh ~/Projects/example.git/wt-ship fixture-packet ~/msg.txt Pi
 @LOOKUP@
+@PLAIN_NAMES@
 git branch --show-current
 git fetch -q origin next
 git rev-parse origin/next
@@ -300,7 +315,7 @@ python3 -B scripts/security_gate.py --base NEXT --output ~/.cache/example-scratc
 git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none NEXT HEAD --
 git push -f -u origin feature/x
 git ls-remote origin refs/heads/feature/x
-""", LOOKUP="\n".join(LOOKUP), RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT,
+""", LOOKUP="\n".join(LOOKUP), PLAIN_NAMES=PLAIN_NAMES, PLAIN_OK=PLAIN_OK, RUNS_PARSE=RUNS_PARSE, JOBS_PARSE=JOBS_PARSE, REPAIR_HINT=REPAIR_HINT,
     PENDING_RECORD=PENDING_RECORD, LOADER="\n".join(LOADER), BUILD_RECORD=BUILD_RECORD, SHIP_SECURITY=SHIP_SECURITY, NEXT_RED=NEXT_RED, DEPENDENCIES=DEPENDENCIES,
     LINT_GATE=LINT_GATE)
 
@@ -524,6 +539,93 @@ class ProfileLibraryTest(HarnessTest):
                                 text=True, env=self.h.env())
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertEqual(result.stdout, "Example admission.json True False\n")  # an array stays in the shell
+
+
+LOWER_CASE_POLICY = ('{"rules": {"type-enum": [2, "always", ["feat", "fix", "docs", "refactor", "test", "chore"]],\n'
+                     '  "subject-case": [2, "always", "lower-case"]}}\n')
+
+
+def checks_profile(h, label_kinds=None, plain_names=None, not_codes=None):
+    """The example profile with its plain-name settings changed, installed as the reviewed profile: label_kinds
+    (a string, "" for none), plain_names ("off") and not_codes (a string). A setting left None stays as it is."""
+    text = test_support.fixture_text(test_support.PROFILE)
+    if label_kinds is not None:
+        text = text.replace('label_kinds = "fix feature feat research docs refactor chore test"',
+                            'label_kinds = "%s"' % label_kinds, 1)
+    extra = ""
+    if plain_names is not None:
+        extra += 'plain_names = "%s"\n' % plain_names
+    if not_codes is not None:
+        extra += 'not_codes = "%s"\n' % not_codes
+    text = text.replace('commit_policy = ".commitlintrc.json"', extra + 'commit_policy = ".commitlintrc.json"', 1)
+    path = os.path.join(h.home, "tmp", "factory-plain-names.toml")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    h.use_profile(name=path)
+
+
+class PlainNamesTest(HarnessTest):
+    """ship.sh checks the commit subject (the message file's first line) straight after the loader, so a refusal
+    stages, commits and fetches nothing."""
+
+    def ship(self, subject, *mode, trailer="", **extra):
+        with open(self.h.message, "w", encoding="utf-8") as handle:
+            handle.write(subject + "\n" + trailer)
+        return self.h.run("ship.sh", self.h.wt, test_support.SLUG, self.h.message, "Pi", *mode, **extra)
+
+    def refused(self, run):
+        """A refusal: exit 1, the check's own fault and the script's line, and no git call that changes anything."""
+        self.assertEqual(run.code, 1, run.pin())
+        self.assertIn("line 1: the code ", run.stderr)
+        self.assertIn("ship: the commit subject fails the plain-name check", run.stderr)
+        self.assertEqual(self.h.git(self.h.wt, "rev-parse", "HEAD"), self.h.next_sha)
+        for line in run.trace:
+            self.assertFalse(line.startswith(("git add", "git fetch", "git rebase", "git reset", "git -c ")), line)
+
+    def test_a_bare_code_in_the_subject_is_refused_before_anything_is_staged(self):
+        self.refused(self.ship("feat: ship the scheduler pilot PD3"))
+
+    def test_an_amend_is_checked_before_any_fetch_or_rebase(self):
+        self.refused(self.ship("feat: ship the scheduler pilot PD3", "amend"))
+
+    def test_a_code_in_one_trailing_bracket_passes_and_the_trailer_line_is_never_read(self):
+        run = self.ship("test: ship the fixture (PLAN-SF-020 PD3)", trailer="\nSoftware-Factory-Metadata: PD3 x\n")
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertIn("Plain labels OK: test: ship the fixture (PLAN-SF-020 PD3)\n", run.stdout)
+
+    def test_a_profile_with_no_label_kinds_runs_no_text_check_and_accepts_a_bare_code(self):
+        checks_profile(self.h, label_kinds="")
+        run = self.ship("feat: ship the scheduler pilot PD3")
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertFalse([line for line in run.trace if "plan_labels.py" in line])
+
+    def test_a_reviewed_profile_that_turns_the_check_off_prints_the_line_and_goes_on(self):
+        checks_profile(self.h, plain_names="off")
+        run = self.ship("feat: ship the scheduler pilot PD3")
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertIn('Plain names: a reviewed profile turned the checks off (checks.plain_names = "off")\n',
+                      run.stdout)
+
+    def test_the_worktree_s_own_profile_cannot_turn_the_check_off(self):
+        """The reviewed profile says on; a factory.toml in the worktree says off: the bare code is still refused."""
+        self.h._write("Projects/example.git/wt-ship/factory.toml", '[checks]\nplain_names = "off"\nlabel_kinds = ""\n')
+        self.refused(self.ship("feat: ship the scheduler pilot PD3"))
+
+    def test_the_commit_policy_widens_not_codes_to_either_case_and_a_missing_one_is_skipped(self):
+        checks_profile(self.h, not_codes="H264")
+        subject = "test: decode h264 streams again"
+        self.refused(self.ship(subject))  # no policy file in the worktree: exact case, so h264 is a code
+        self.h._write("Projects/example.git/wt-ship/.commitlintrc.json", LOWER_CASE_POLICY)
+        self.h.forget_trace()
+        run = self.ship(subject)
+        self.assertEqual(run.code, 0, run.pin())
+
+    def test_a_commit_policy_that_is_not_json_is_refused_and_nothing_is_committed(self):
+        self.h._write("Projects/example.git/wt-ship/.commitlintrc.json", "not json\n")
+        run = self.ship("test: ship the fixture")
+        self.assertEqual((run.code, self.h.git(self.h.wt, "rev-parse", "HEAD")), (1, self.h.next_sha), run.pin())
+        self.assertIn("ship: the commit subject fails the plain-name check", run.stderr)
+        self.assertFalse([line for line in run.trace if line.startswith(("git add", "git fetch"))])
 
 
 if __name__ == "__main__":

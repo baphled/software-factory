@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -436,6 +437,215 @@ class Current(unittest.TestCase):
 
     def test_worktree_without_current_is_exit_2(self):
         self.assertEqual(run('--kinds', KINDS, '--name', 'fix-demo-thing', '--worktree', self.tmp.name)[0], 2)
+
+
+def text_check(mode, value, *extra, plain='on'):
+    """The PR text check on one title, subject or body file, with the settings a script passes it."""
+    return run('--kinds', KINDS, '--plain-names', plain, mode + '=' + value, *extra)
+
+
+def body_file(case, text):
+    """A body file holding TEXT in a folder of the test CASE (removed after it)."""
+    folder = tempfile.TemporaryDirectory()
+    case.addCleanup(folder.cleanup)
+    path = os.path.join(folder.name, 'body.md')
+    with open(path, 'w', encoding='utf-8', newline='') as handle:
+        handle.write(text)
+    return path
+
+
+class Text(unittest.TestCase):
+    """The PR text check: a title, a commit subject or a body names work in plain words; a code sits only in a bracket."""
+
+    def verdicts(self, mode, vectors, *extra):
+        for text, want in vectors:
+            code, out, err = text_check(mode, text, *extra)
+            self.assertEqual(code, want, (text, err))
+            if want:
+                self.assertTrue(err.startswith('line 1: ') and out == '', (text, err))
+            else:
+                self.assertTrue(out.startswith('Plain labels OK: ') and err == '', (text, out, err))
+
+    def test_a_title_names_work_in_plain_words_and_keeps_a_code_in_one_trailing_bracket(self):
+        self.verdicts('--title', (
+            ('PD3', 1), ('feat: PD3 M5a', 1), ('feat: ship the new checker PNC1', 1), ('feat: ship the new checker TSF1', 1),
+            ('feat: the scheduler (PD3) and more', 1), ('feat: one (PD3) (M5a)', 1), ('feat(PD3): the scheduler pilot', 1),
+            ('feat: PD3 (the scheduler)', 1), ('feat: scheduler', 1), ('feat: ship the new checker', 0),
+            ('fix: read the sha256 (PD3)', 1), ('feat: ship the new checker (PNC1)', 0),
+            ('feat: parallel delivery scheduler (PLAN-SF-020 PD3)', 0),
+            ('fix: read utf8 and sha256 digests again (PLAN-SF-020 PD3)', 0),
+            ('feat: ship the new checker pnc1', 0), ('fix(checks)!: the scheduler stops early (plan-sf-020 pd3)', 0),
+            ('two plain words (REQ-PN-04)', 0), ('-x feat', 1), ('feat: two plain words\nand more', 1),
+            ('feat: two plain words\r', 1)))
+
+    def test_the_release_merge_subject_is_exempt_in_subject_mode_only(self):
+        subject = "Merge branch 'next' into main for release"
+        self.assertEqual((text_check('--subject', subject)[0], text_check('--title', subject)[0]), (0, 0))
+        self.assertEqual(text_check('--subject', subject + ' PD3')[0], 1)
+
+    def test_a_subject_is_checked_as_a_title_is_and_the_lower_case_policy_widens_not_codes_only(self):
+        self.verdicts('--subject', (('feat(checks): ka2a', 1), ('feat(checks): the adr gate freezes an accepted decision ka2a', 1),
+                                    ('feat(checks): the adr gate freezes an accepted decision (ka2a)', 0)))
+        policy = os.path.join(FIXTURES, 'lower-case-policy.json')
+        checker = os.path.join(HERE, 'checks', 'subject.py')
+        lower = 'feat(checks): the adr gate freezes an accepted decision (ka2a)'
+        for subject, plan_labels, subject_py in ((lower, 0, 0), (lower.replace('ka2a', 'KA2a'), 0, 1)):
+            done = subprocess.run([sys.executable, '-I', '-B', checker, '--config', policy, '--header', subject],
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual((text_check('--subject', subject, '--commit-policy', policy)[0], done.returncode),
+                             (plan_labels, subject_py), subject)
+
+    def test_a_not_codes_word_is_plain_text_in_its_exact_case_or_either_case_under_a_lower_case_policy(self):
+        title = 'fix: decode H264 streams again (PLAN-SF-020 PD3)'
+        lower, upper = (os.path.join(FIXTURES, name) for name in ('lower-case-policy.json', 'upper-case-policy.json'))
+        for words, policy, want in (('', None, 1), ('H264', None, 0), ('h264', None, 1), ('h264', upper, 1), ('h264', lower, 0)):
+            extra = ('--not-codes', words) + (('--commit-policy', policy) if policy else ())
+            self.assertEqual(text_check('--title', title, *extra)[0], want, (words, policy))
+        self.verdicts('--title', (('feat: handle e2e runs again', 1),), '--not-codes', '')
+        self.verdicts('--title', (('feat: handle e2e runs again', 0),), '--not-codes', 'e2e')
+
+    def test_a_body_code_stands_only_in_a_bracket_after_plain_words(self):
+        for text, want in (
+                ('It runs python3 and checks sha256 and utf8 digests (PLAN-SF-020 PD3)\n', 0),
+                ('It runs python3 with sha256 and utf8 (PLAN-SF-020 PD3)\n', 1), ('see PD3 here\n', 1),
+                ('It runs e2e and i18n and a11y suites\n', 1), ('It checks SHA256 and UTF8 digests\n', 1),
+                ('### PD3 \u2014 x\n', 0), ('### PD3 - x\n', 1), ('Run `PD3` now\n', 1),
+                ('```\nPD3 M5a\n```\n', 0), ('```\nPD3\n', 1), ('---\nPD3\n---\n', 1), ('', 0),
+                ('Packet: PLAN-SF-008/E1\n', 1), ('Packet: the scheduler pilot (PLAN-SF-008 E1)\n', 0),
+                ('Packet: the scheduler pilot (PLAN-SF-008/E1)\n', 0), ('A plain line.\r\nPD3\r\n', 1),
+                ('The scheduler pilot (PD3)\r\n', 0)):
+            code, out, err = text_check('--body', body_file(self, text))
+            self.assertEqual(code, want, (text, err))
+        listed = text_check('--body', body_file(self, 'It runs e2e and i18n and a11y suites\n'), '--not-codes', 'e2e i18n a11y')
+        self.assertEqual(listed[0], 0)
+
+    def test_a_body_fixture_that_is_plain_passes_and_one_with_a_bare_code_names_its_line(self):
+        self.assertEqual(text_check('--body', os.path.join(FIXTURES, 'pr-body-good.md'))[0], 0)
+        code, out, err = text_check('--body', os.path.join(FIXTURES, 'pr-body-bare-code.md'))
+        self.assertEqual((code, out, err.startswith('line 7: the code ')), (1, '', True))
+        self.assertEqual(len(err.splitlines()), 2)  # the packet id and the ledger row are two codes, on line 7
+
+    def test_the_switch_off_prints_one_line_and_exits_0(self):
+        code, out, err = text_check('--title', 'PD3', plain='off')
+        self.assertEqual((code, out, err), (0, 'Plain names: a reviewed profile turned the checks off '
+                                               '(checks.plain_names = "off")\n', ''))
+
+    def test_what_cannot_be_read_or_a_misuse_is_exit_2_with_one_line(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        binary = body_file(self, '')
+        with open(binary, 'wb') as handle:
+            handle.write(b'\xff\xfe plain words\n')
+        policies = (os.path.join(folder.name, 'none.json'), os.path.join(FIXTURES, 'not-json-policy.json'),
+                    os.path.join(FIXTURES, 'rules-not-object-policy.json'))
+        oversize = body_file(self, 'plain words here\n' * 70000)
+        for mode, extra in (('--body', ()), ('--title', ('--commit-policy', policies[0])),
+                            ('--title', ('--commit-policy', policies[1])), ('--title', ('--commit-policy', policies[2])),
+                            ('--title', ('--not-codes', 'a|b')), ('--title', ('--subject=a subject here',)),
+                            ('--title', ('--bare-code-limit', '1')), ('--title', ('--policy', POLICY)),
+                            ('--title', ('--plans', folder.name)), ('--title', ('--pinned', PINNED)),
+                            ('--title', ('--worktree', folder.name))):
+            value = os.path.join(folder.name, 'none.md') if mode == '--body' else 'a title of words'
+            code, out, err = text_check(mode, value, *extra)
+            self.assertEqual((code, out, len(err.splitlines())), (2, '', 1), (mode, extra))
+        for path in (binary, folder.name, oversize):
+            code, out, err = text_check('--body', path)
+            self.assertEqual((code, out, len(err.splitlines())), (2, '', 1), path)
+        for args in (('--kinds', KINDS, '--plain-names', 'on'), ('--kinds', KINDS, '--title=a title of words'),
+                     ('--plain-names', 'on', '--title=a title of words'),
+                     ('--kinds', KINDS, '--plain-names', 'on', '--title=a title of words', '--subject=a subject of words'),
+                     ('--kinds', KINDS, '--plain-names', 'on', '--name', 'fix-demo-thing', '--commit-policy', 'x')):
+            code, out, err = run(*args)
+            self.assertEqual((code, out, len(err.splitlines())), (2, '', 1), args)
+
+    def test_the_gate_copy_of_the_check_runs_alone_and_never_reads_the_profile_for_a_text(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        alone = os.path.join(folder.name, 'plan_labels.py')
+        shutil.copy(TOOL, alone)
+        for title, want in (('feat: two plain words (PD3)', 0), ('PD3', 1)):
+            done = subprocess.run([sys.executable, '-I', '-B', alone, '--kinds', KINDS, '--plain-names', 'on',
+                                   '--title=' + title], capture_output=True, text=True, check=False)
+            self.assertEqual(done.returncode, want)
+
+
+class ProfileAt(unittest.TestCase):
+    """--profile-at COMMIT --worktree DIR: the settings are the profile at that commit; no other source is read."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = {'PATH': os.environ['PATH'], 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+        self.git('init', '-q', '-b', 'main')
+        with open(os.path.join(HERE, 'testdata', 'example-profile.toml'), encoding='utf-8') as handle:
+            self.example = handle.read()
+
+    def git(self, *args):
+        done = subprocess.run(['git', '-C', self.tmp.name, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c',
+                               'commit.gpgsign=false', *args], env=self.env, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    def commit(self, policy='lower-case-policy.json', **settings):
+        """A commit whose factory.toml is the example profile with SETTINGS under [checks], and the worktree's
+        commit policy file (`.commitlintrc.json`) a copy of the fixture POLICY (none when POLICY is empty)."""
+        text = self.example
+        for key, value in settings.items():
+            line = '%s = %s' % (key, json.dumps(value))
+            text, count = re.subn(r'(?m)^%s = .*$' % key, lambda _: line, text, count=1)
+            text = text if count else text.replace('[checks]\n', '[checks]\n' + line + '\n', 1)
+        target = os.path.join(self.tmp.name, '.commitlintrc.json')
+        if policy:
+            shutil.copy(os.path.join(FIXTURES, policy), target)
+        elif os.path.exists(target):
+            os.remove(target)
+        with open(os.path.join(self.tmp.name, 'factory.toml'), 'w', encoding='utf-8') as handle:
+            handle.write(text)
+        self.git('add', '-A')
+        self.git('commit', '-q', '--allow-empty', '-m', 'profile')
+        return self.git('rev-parse', 'HEAD')
+
+    def at(self, commit, text='PD3', *extra, mode='--title'):
+        return run('--profile-at', commit, '--worktree', self.tmp.name, mode + '=' + text, *extra)
+
+    def test_the_base_profile_is_on_and_the_head_profile_off_so_a_bare_code_title_is_still_refused(self):
+        base = self.commit()
+        self.commit(plain_names='off')
+        code, out, err = self.at(base)
+        self.assertEqual((code, out, err.startswith('line 1: ')), (1, '', True))
+        self.assertEqual(self.at(base, 'feat: two plain words (PD3)', mode='--subject')[0], 0)
+
+    def test_a_base_profile_that_is_off_turns_the_check_off_and_says_so(self):
+        code, out, err = self.at(self.commit(plain_names='off'))
+        self.assertEqual((code, out.count('\n'), err), (0, 1, ''))
+        self.assertIn('a reviewed profile turned', out)
+
+    def test_not_codes_come_from_the_base_profile_and_the_commit_policy_from_the_worktree(self):
+        title = 'fix: decode H264 streams again (PLAN-SF-020 PD3)'
+        self.assertEqual(self.at(self.commit(), title)[0], 1)
+        self.assertEqual(self.at(self.commit(not_codes='H264'), title)[0], 0)
+        self.assertEqual(self.at(self.commit(not_codes='h264'), title)[0], 0)  # the lower-case policy: either case
+        self.assertEqual(self.at(self.commit(policy='upper-case-policy.json', not_codes='h264'), title)[0], 1)
+        self.assertEqual(self.at(self.commit(policy='', not_codes='h264'), title)[0], 1)  # a missing file is skipped
+
+    def test_a_profile_with_no_label_kinds_checks_nothing(self):
+        self.assertEqual(self.at(self.commit())[0], 1)
+        code, out, err = self.at(self.commit(label_kinds=''))
+        self.assertEqual((code, out.count('\n'), err), (0, 1, ''))
+
+    def test_what_cannot_be_read_is_exit_2_and_a_setting_beside_the_profile_is_refused(self):
+        base = self.commit()
+        here = ('--worktree', self.tmp.name)
+        for args in (('--profile-at', '0' * 40, *here, '--title=PD3'), ('--profile-at', 'main', *here, '--title=PD3'),
+                     ('--profile-at', base, '--title=PD3'), ('--profile-at', base, '--worktree', self.tmp.name + '/none', '--title=PD3'),
+                     ('--profile-at', base, *here), ('--profile-at', base, *here, '--plan', 'x.md'),
+                     ('--profile-at', base, *here, '--title=PD3', '--kinds', KINDS),
+                     ('--profile-at', base, *here, '--title=PD3', '--plain-names', 'off'),
+                     ('--profile-at', base, *here, '--title=PD3', '--not-codes', 'PD3'),
+                     ('--profile-at', base, *here, '--title=PD3', '--commit-policy', 'x')):
+            code, out, err = run(*args)
+            self.assertEqual((code, out, len(err.splitlines())), (2, '', 1), args)
+        self.commit(policy='not-json-policy.json')
+        self.assertEqual(self.at(self.git('rev-parse', 'HEAD'))[0], 2)
 
 
 class Usage(unittest.TestCase):

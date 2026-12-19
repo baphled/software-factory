@@ -20,6 +20,16 @@ cd "$WT"; BR=$(git branch --show-current); H=$(git rev-parse HEAD); B=$(git log 
 [ -z "$(git status --porcelain)" ] || { echo "worktree is dirty: no review started"; exit 1; }
 if ! gh pr view --json number >/dev/null 2>&1; then
   python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/pr_body.py" --file "$W/$K-body.md" >/dev/null || { echo "the body does not follow the pull request template: no PR opened"; exit 1; }
+  # The plain-name check of the title, then the body (the first refusal stops), only for a PR still to be opened; it
+  # runs only when the reviewed profile sets label kinds, and reads the worktree's commit policy when it is there.
+  if [[ -n ${FACTORY_CHECKS_LABEL_KINDS//[[:space:]]/} ]]; then
+    args=(--kinds "$FACTORY_CHECKS_LABEL_KINDS" --plain-names "$FACTORY_CHECKS_PLAIN_NAMES" --not-codes "$FACTORY_CHECKS_NOT_CODES")
+    [[ -z $FACTORY_CHECKS_COMMIT_POLICY || ! -r $WT/$FACTORY_CHECKS_COMMIT_POLICY ]] || args+=(--commit-policy "$WT/$FACTORY_CHECKS_COMMIT_POLICY")
+    for text in "--title=$TITLE" "--body=$W/$K-body.md"; do
+      python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/plan_labels.py" "${args[@]}" "$text" \
+        || { echo "the ${text%%=*} fails the plain-name check: no PR opened" >&2; exit 1; }
+    done
+  fi
   gh pr create --base "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" --head "$BR" --title "$TITLE" --body-file "$W/$K-body.md" | tail -1
 fi
 N=$(gh pr view --json number --jq .number); [ -n "$N" ] || { echo "no PR: no review started"; exit 1; }

@@ -278,6 +278,7 @@ class Calls:
         self.signer_path = self.short(os.path.join(harness.tool, 'signers', 'attest.py'))
         self.loader = self.short(os.path.join(harness.tool, 'pipeline', 'profile.py'))  # as the scripts call it
         self.pr_body = self.short(os.path.join(harness.tool, 'pipeline', 'checks', 'pr_body.py'))  # open-pr.sh's own check
+        self.plain_names = self.short(os.path.join(harness.tool, 'pipeline', 'checks', 'plan_labels.py'))  # and ship.sh's
         self.entries = [(('gate', index), gate['phase'], gate['argv'], gate['timeout'])
                          for index, gate in enumerate(profile['gates'])]
         self.entries += [(('command', name), None, command['argv'], 0)
@@ -343,7 +344,7 @@ class Calls:
             return  # uuid7, the JSON parses of next_red.sh, the agent file parse of pi-review.sh
         script = next((word for word in args if word.endswith('.py')), '')
         folder, name = os.path.split(script)
-        if (folder == self.links and name in self.helpers) or script in (self.loader, self.pr_body):
+        if (folder == self.links and name in self.helpers) or script in (self.loader, self.pr_body, self.plain_names):
             return
         if script == self.signer_path:
             return self.signer_call(args)

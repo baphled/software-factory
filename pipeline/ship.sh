@@ -9,6 +9,16 @@
 set -euo pipefail
 wt=$1; slug=$2; msg=$3; source=$4; mode=${5:-}
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+# The plain-name check of the commit subject (the message file's first line: a trailer is a later line), before the
+# disk guard, the fetch and the amend rebase, so a refusal changes nothing. It runs only when the reviewed profile
+# sets label kinds; the commit policy is the worktree's file, skipped when it is missing (as approve.sh does).
+if [[ -n ${FACTORY_CHECKS_LABEL_KINDS//[[:space:]]/} ]]; then
+  subject=$(head -n 1 -- "$msg") || { echo "ship: the message file $msg cannot be read: nothing committed" >&2; exit 1; }
+  args=(--kinds "$FACTORY_CHECKS_LABEL_KINDS" --plain-names "$FACTORY_CHECKS_PLAIN_NAMES" --not-codes "$FACTORY_CHECKS_NOT_CODES")
+  [[ -z $FACTORY_CHECKS_COMMIT_POLICY || ! -r $wt/$FACTORY_CHECKS_COMMIT_POLICY ]] || args+=(--commit-policy "$wt/$FACTORY_CHECKS_COMMIT_POLICY")
+  python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/plan_labels.py" "${args[@]}" --subject="$subject" \
+    || { echo "ship: the commit subject fails the plain-name check: write plain words, a code only in a bracket at the end (nothing committed)" >&2; exit 1; }
+fi
 # Disk guard: a full disk shows up as "build failed". The profile's free_disk command (a regenerable cache) frees it.
 free_kb=$(df --output=avail -k "$HOME" | tail -1 | tr -d " ")
 if [ "${free_kb:-0}" -lt 5000000 ]; then
