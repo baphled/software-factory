@@ -133,7 +133,7 @@ HEADING_FORM = re.compile(r'#{1,6} [^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x0
 LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
 MAX_BUDGET = 999999
-RELEASE_AUTO = 'release mode'
+RELEASE_AUTO, RELEASE_AGE = 'release mode', 'release age'
 RELEASE_AUTO_FORM = re.compile(r'off|on-merge|daily|plan|batch\((?:[1-9]|[1-9][0-9])\)')  # matched whole
 SHADOW_SUFFIX = '-shadow'  # the shadow publisher's context is the live context plus this
 TRUSTED_ORIGINS = ('base', 'tip')
@@ -206,7 +206,8 @@ SCHEMA = {
     'adr': Opt({'dir': Opt(POLICY_PATH, '')}, {}),  # the ADR folder checks/adr.py judges; empty means none
     # Optional, so a project that does not declare it (and every older loader) is unchanged. Off by default: the
     # owner turns automatic releases on in the project's own reviewed profile.
-    'release': Opt({'auto': Opt(RELEASE_AUTO, 'off'), 'live_checkout': Opt('abspath-or-empty', '')}, {}),
+    'release': Opt({'auto': Opt(RELEASE_AUTO, 'off'), 'live_checkout': Opt('abspath-or-empty', ''),
+               'max_age_days': Opt(RELEASE_AGE, 14)}, {}),
     # The merge queue's settings (specs/merge-queue/, pipeline/merge_queue.py); the defaults are the queue's built-in.
     'queue': Opt({'speculative_depth': Opt(QUEUE_DEPTH, 0), 'head_timeout_minutes': Opt(QUEUE_TIMEOUT, 60)}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
@@ -303,6 +304,10 @@ def _check(value, kind, key):
     if kind == INT:
         if isinstance(value, bool) or not isinstance(value, int):
             fail('an integer')
+        return value
+    if kind == RELEASE_AGE:
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 365:
+            fail('an integer from 1 to 365')
         return value
     if kind == BARE_LIMIT:
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_BARE_CODE_LIMIT:

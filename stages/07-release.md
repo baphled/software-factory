@@ -32,7 +32,9 @@ what they check), other releases' records, `.factory`.
    newest release record is neither failed nor pending (the pause, below); and the mode's rule: `on-merge` any,
    `daily` the last release tag at least 24 hours old, `batch(N)` at least N releasable commits not yet released,
    `plan` a finished plan (every packet delivered, on the integration branch) whose unreleased commits earn a
-   level. The decision is made from the commit types alone: neither the plan's nor a packet's kind decides. A kind
+   level; with no plan finished, a breaking `fix` commit, or an unreleased commit older than `release.max_age_days`
+   (14 by default, whole days) that earns a level, also goes (the valves: the other checks still apply). The
+   decision is made from the commit types alone: neither the plan's nor a packet's kind decides. A kind
    that disagrees with its commit will show in `factory software release-due` and needs no recovery.
    No go is one line, `release gate: no automatic release (<why>)`, exit 0, no log folder. Exit 2 or 4 from the
    policy leaves `notice.txt` and `policy.log` in the gate's log folder, and the gate exits the same. The log's
