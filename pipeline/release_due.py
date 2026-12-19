@@ -317,7 +317,7 @@ def parser():
     return parse
 
 
-def main(argv=None):
+def main(argv=None, run=gh_get):
     args = parser().parse_args(argv)
     where = args.worktree or os.getcwd()
     try:
@@ -330,7 +330,7 @@ def main(argv=None):
         print("release due: %s" % line(error, 400), file=sys.stderr)
         return profile.REFUSED
     try:
-        count, checks = collect(loaded, where, args.offline)
+        count, checks = collect(loaded, where, args.offline, run)
     except (Cannot, OSError, ValueError, KeyError) as error:
         print("release due: %s" % line(error), file=sys.stderr)
         return 2
