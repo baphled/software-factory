@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """plan_labels.py: check that a plan, a job or attempt name and a branch carry a plain label, never a bare code.
 
-  plan_labels.py --kinds WORDS (--plan FILE | --name NAME | --branch NAME | --current [--worktree DIR])
+  plan_labels.py --kinds WORDS (--plan FILE --plain-names on|off [--policy FILE] [--plans DIR] [--bare-code-limit N]
+                                [--not-codes WORDS] [--commit-policy FILE] [--pinned FILE]
+                                | --name NAME | --branch NAME | --current [--worktree DIR])
 
 WORDS are the kind words (`checks.label_kinds`: lower-case words of letters and digits, space separated); none is
 held here. A label is a kind word, then two or more words joined by `-`, each `[a-z][a-z0-9]*`, at least two of them
@@ -12,12 +14,27 @@ packet id or a requirement id (outside the front matter and code fences) is on a
 the codes are read from the plan, never listed here. --name refuses a job or attempt name (an optional `YYYY-MM-DD-`
 prefix) that is no label; --branch and --current (the branch checked out in --worktree, default here) refuse a
 branch that is not `<kind>/<description>`, one slash. A `\\r` in a plan and a fence that never closes are faults.
+With --plain-names on, --plan reads every mention of a code, not the first alone (the full rule, plan section 6 of
+the plain-names plan): a plan, packet or requirement id, a code of the shapes the policy (--policy, required) gives
+a packet id and a plan id, a requirement id, or a ledger row (`A-B-001`), whether the plan's own or foreign. A code is
+plain only beside its own label on the line, or alone in one bracket after two plain words (`the scheduler (PD2)`);
+a table row and a `Readiness`, `Test oracle`, `Requirements` or `Dependencies` field are lines like any other. More
+bare codes than --bare-code-limit (default 0) are faults. A word of --not-codes is plain text (matched whole and in
+its exact case, or in either case when --commit-policy holds a lower-case `subject-case`). A label with a part that
+is a code, a packet id another plan of --plans already uses, a --not-codes word that is a packet id of the plan or
+of any plan of --plans, and a comma inside a plain name of `Requirements` or `Dependencies` are faults. A plan whose
+sha256 is a line of the pinned list (--pinned, default plain_names_legacy.txt beside this file) keeps the
+first-mention rule. --plain-names off prints one line saying a reviewed profile turned the checks off, and exits 0.
 Standard library and `git` (for --current) only; no home, no network.
 
 Exits: 0 (one OK line on stdout); 1 (one line on stderr per fault, `line N: ...`, after the whole input is read);
-2 the check cannot run: empty or malformed kinds, an unreadable plan, no option or two, a detached HEAD.
+2 the check cannot run: empty or malformed kinds, an unreadable plan, policy, plans folder or pinned list, no option or
+two, a detached HEAD.
 """
 import argparse
+import hashlib
+import json
+import os
 import re
 import subprocess
 import sys
@@ -30,6 +47,16 @@ FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 TITLE = re.compile(r'^# (\S+) \u2014 (.*)$')
 HEADING = re.compile(r'^### (\S+) \u2014 (.*)$')
 ROW = re.compile(r'^\| (REQ-[A-Z0-9]+-[0-9]{2,3}) \| (.*)$')
+FIELD = re.compile(r'^\s*[-*] \*\*(Requirements|Dependencies):\*\* (.*)$')
+BRACKET = re.compile(r'\(([^()]*)\)')
+PLAIN_WORD = re.compile(r'(?<![A-Za-z0-9_-])[A-Za-z]{2,}\s*$')
+TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+DIGEST = re.compile(r'[0-9a-f]{64}')
+REQUIREMENT_ID = r'REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+'
+LEDGER_ROW = r'[A-Z]+-[A-Z]+-[0-9]{3}'
+MAX_LIMIT = 1000
+PINNED = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'plain_names_legacy.txt')
+OFF_LINE = 'Plain names: a reviewed profile turned the checks off (checks.plain_names = "off")'
 
 
 def parse_kinds(text):
@@ -100,8 +127,176 @@ def _blank(lines):
     return kept, faults
 
 
-def check_plan(text, kinds):
-    """The faults of a plan TEXT: a list of `(line, fault)`, in line order."""
+class Rules:
+    """What the full rule reads: the code shapes of a policy, the limit, the words that are no codes, the plans."""
+
+    def __init__(self, shapes, limit=0, not_codes=(), lower=False, plans=None):
+        self.shapes, self.limit, self.lower = shapes, limit, lower
+        self.plans = plans or {}  # packet id -> the other plan id that uses it
+        self.not_codes = frozenset(word.lower() if lower else word for word in not_codes)
+
+    def exempt(self, word):
+        return (word.lower() if self.lower else word) in self.not_codes
+
+
+class Shapes:
+    """The code shapes of a plan policy (`plan.id`, `plan.heading`, `plan.section`) and the two shapes of the tool."""
+
+    def __init__(self, policy):
+        try:
+            plan = policy['plan']
+            self.id_text, self.heading_text, self.section_text = plan['id'], plan['heading'], plan['section']
+            plan_id = re.fullmatch(r'\(\?m\)\^id: \((.*)\)\$', self.id_text)[1]
+            packet = re.fullmatch(r'\(\?m\)\^### \((.*)\) \u2014 ', self.heading_text)[1]
+            self.id, self.heading = re.compile(self.id_text), re.compile(self.heading_text)
+            self.section = re.compile(self.section_text)
+            self.code = re.compile(r'(?<![A-Za-z0-9_-])(?:%s)(?![A-Za-z0-9_-])' % '|'.join(
+                (plan_id, REQUIREMENT_ID, LEDGER_ROW, packet)))
+            self.part = re.compile(packet, re.IGNORECASE)
+        except (KeyError, TypeError, IndexError, re.error):
+            raise ValueError('the policy holds no usable plan.id, plan.section and plan.heading') from None
+
+    def packets(self, text):
+        """The packet ids of a plan TEXT: the headings of its packet section (the whole text without one)."""
+        found = self.section.search(text)
+        return self.heading.findall(found[0] if found else text)
+
+
+def read_shapes(path):
+    try:
+        with open(path, 'rb') as handle:
+            return Shapes(json.loads(handle.read().decode('utf-8')))
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        if isinstance(error, ValueError) and str(error).startswith('the policy holds'):
+            raise
+        raise ValueError('the policy %s cannot be read: %s' % (path, error)) from None
+
+
+def lower_case_subjects(path):
+    """Whether the commit policy at PATH (a JSON file) holds `subject-case` at level 2 as lower-case."""
+    try:
+        with open(path, 'rb') as handle:
+            rules = json.loads(handle.read().decode('utf-8')).get('rules', {})
+    except (OSError, UnicodeDecodeError, ValueError, AttributeError) as error:
+        raise ValueError('the commit policy %s cannot be read: %s' % (path, error)) from None
+    if not isinstance(rules, dict):
+        raise ValueError('the commit policy %s holds `rules` that is not an object' % path)
+    rule = rules.get('subject-case')
+    return isinstance(rule, list) and len(rule) == 3 and rule[0] == 2 and rule[2] == 'lower-case'
+
+
+def read_plans(folder, shapes, own):
+    """The packet ids of every plan of FOLDER but the plans of id OWN: a dict packet id -> its plan id."""
+    try:
+        names = sorted(name for name in os.listdir(folder) if name.endswith('.md'))
+        found = {}
+        for name in names:
+            with open(os.path.join(folder, name), 'rb') as handle:
+                text = handle.read().decode('utf-8')
+            plan = shapes.id.search(text)
+            if plan and plan[1] != own:
+                for packet in shapes.packets(text):
+                    found.setdefault(packet, plan[1])
+        return found
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError('the plans folder %s cannot be read: %s' % (folder, error)) from None
+
+
+def read_pinned(path):
+    """The sha256 values of the pinned list at PATH, one per line; ValueError for a line that is not one."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            lines = [line.strip() for line in handle.read().split('\n') if line.strip()]
+    except (OSError, UnicodeDecodeError) as error:
+        raise ValueError('the pinned list %s cannot be read: %s' % (path, error)) from None
+    for line in lines:
+        if not DIGEST.fullmatch(line):
+            raise ValueError('the pinned list %s holds a line that is no sha256: %r' % (path, line))
+    return frozenset(lines)
+
+
+def parse_limit(text):
+    if not re.fullmatch(r'[0-9]+', text) or int(text) > MAX_LIMIT:
+        raise ValueError('--bare-code-limit is a whole number from 0 to %d: %r' % (MAX_LIMIT, text))
+    return int(text)
+
+
+def parse_words(text):
+    words = text.split()
+    for word in words:
+        if not TOKEN.fullmatch(word):
+            raise ValueError('a --not-codes word holds letters, digits, dot, underscore and hyphen: %r' % word)
+    return words
+
+
+def _plain(number, line, span, labels, rules, own):
+    """Whether the code at SPAN of LINE (the NUMBER-th) is written in a place that keeps a code plain: the id of a
+    title, a packet heading or a requirement row; one bracket of codes after a plain word; or a line that holds its own
+    label."""
+    for pattern, group in ((TITLE, 1), (HEADING, 1), (ROW, 1)):
+        found = pattern.match(line)
+        if found and found.span(group) == span and (pattern is not TITLE or number == own):
+            return True
+    word = line[span[0]:span[1]]
+    if labels.get(word) and labels[word] in line:
+        return True
+    for bracket in BRACKET.finditer(line):
+        inside = bracket.span(1)
+        if inside[0] <= span[0] and span[1] <= inside[1] and PLAIN_WORD.search(line[:bracket.start()]) \
+                and not re.sub(r'[\s,;/]+', '', rules.shapes.code.sub('', bracket[1])):
+            return True
+    return False
+
+
+def _fields(kept, rules):
+    """The faults of the `Requirements` and `Dependencies` fields: an item that is a plain name with no code in its
+    bracket is a plain name cut by a comma (the validator splits a field on `, `)."""
+    faults = []
+    for number, line in enumerate(kept):
+        field = FIELD.match(line)
+        for item in (field[2].split(', ') if field else ()):
+            if item.strip() not in ('', 'none') and not rules.shapes.code.search(item):
+                faults.append((number + 1, 'a comma inside a plain name of %s: %r holds no code, and the validator '
+                               'splits the field on `, `' % (field[1], item.strip())))
+    return faults
+
+
+def _label_parts(kept, kinds, rules):
+    """The faults of a label with a code for a part (`g3`, `pb1`): the first word of a title, heading or row cell."""
+    faults = []
+    for number, line in enumerate(kept):
+        found = TITLE.match(line) or HEADING.match(line) or ROW.match(line)
+        cell = LABEL.match(found[2]) if found else None
+        if cell and found[2][cell.end():cell.end() + 1] in ('', ':'):
+            codes = [part for part in cell[0].split('-') if rules.shapes.part.fullmatch(part)]
+            if codes:
+                faults.append((number + 1, 'the label %s has a part that is a code (%s): write plain words'
+                               % (cell[0], ' '.join(codes))))
+    return faults
+
+
+def _mentions(kept, labels, own, rules):
+    """The faults of the full rule: every mention of a code that is not written in a plain place, all of them when
+    there are more than the limit."""
+    bare = []
+    for number, line in enumerate(kept):
+        for found in rules.shapes.code.finditer(line):
+            if not rules.exempt(found[0]) and not _plain(number, line, found.span(), labels, rules, own):
+                bare.append((number + 1, 'the code %s is bare: put its label beside it, or the code alone in one '
+                             'bracket after plain words' % found[0]))
+    return bare if len(bare) > rules.limit else []
+
+
+def _packets(kept, rules):
+    """The faults of a packet id that another plan already uses."""
+    return [(number + 1, 'the packet %s is already a packet of %s: a plan\'s packet ids are its own'
+             % (found[1], rules.plans[found[1]]))
+            for number, line in enumerate(kept) for found in [HEADING.match(line)] if found and found[1] in rules.plans]
+
+
+def check_plan(text, kinds, rules=None):
+    """The faults of a plan TEXT: a list of `(line, fault)`, in line order. With RULES the full rule reads every
+    mention of a code; without, only the first mention of each code needs its label."""
     lines = text.split('\n')
     faults = [(number + 1, 'a carriage return (\\r): the plan must use \\n line ends')
               for number, line in enumerate(lines) if '\r' in line]
@@ -129,6 +324,11 @@ def check_plan(text, kinds):
                            % (kind, match[1])))
             found = None
         codes.setdefault(match[1], found)
+    if rules:
+        labelled = {code: found for code, found in codes.items() if found}
+        faults += _mentions(kept, labelled, title, rules) + _fields(kept, rules) + _packets(kept, rules)
+        faults += _label_parts(kept, kinds, rules)
+        return sorted(set(faults))
     for code, found in codes.items():
         mention = re.compile(r'(?<![A-Za-z0-9_-])' + re.escape(code) + r'(?![A-Za-z0-9_-])')
         first = next((number for number, line in enumerate(kept) if mention.search(line)), None)
@@ -150,6 +350,25 @@ def current(worktree):
     return name
 
 
+def check_plan_bytes(raw, kinds, policy, plans=None, limit=0, not_codes=(), lower=False, pinned=PINNED):
+    """The faults of a plan's bytes RAW under the settings of a reviewed profile: the first-mention rule for a plan
+    whose sha256 is in the pinned list at PINNED, the full rule for any other. POLICY and PLANS are paths (the plan
+    policy, and a folder of plans or None); ValueError when one cannot be read or a not-codes word is a packet id."""
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError as error:
+        raise ValueError('the plan cannot be read: %s' % error) from None
+    shapes = read_shapes(policy)
+    if hashlib.sha256(raw).hexdigest() in read_pinned(pinned):
+        return check_plan(text, kinds)
+    own = shapes.id.search(text)
+    taken = read_plans(plans, shapes, own and own[1]) if plans is not None else {}
+    for word in not_codes:
+        if word.lower() in {packet.lower() for packet in list(taken) + shapes.packets(text)}:
+            raise ValueError('a not-codes word is a packet id of a plan: %s' % word)
+    return check_plan(text, kinds, Rules(shapes, limit, not_codes, lower, taken))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument('--kinds', required=True, help='the kind words (checks.label_kinds)')
@@ -158,6 +377,13 @@ def main(argv=None):
     parser.add_argument('--branch', help='a branch name')
     parser.add_argument('--current', action='store_true', help='the branch checked out here')
     parser.add_argument('--worktree', help='with --current: the folder to read the branch from')
+    parser.add_argument('--plain-names', choices=('on', 'off'), help='with --plan: checks.plain_names')
+    parser.add_argument('--policy', help='with --plan: the plan policy (admission-policy.json)')
+    parser.add_argument('--plans', help='with --plan: a folder of plans whose packet ids this plan may not use')
+    parser.add_argument('--bare-code-limit', default='0', help='with --plan: checks.bare_code_limit')
+    parser.add_argument('--not-codes', default='', help='with --plan: checks.not_codes')
+    parser.add_argument('--commit-policy', help='with --plan: the commit policy (lower-case subjects: not-codes)')
+    parser.add_argument('--pinned', default=PINNED, help='with --plan: the pinned list of approved plans')
     args = parser.parse_args(argv)
     try:
         kinds = parse_kinds(args.kinds)
@@ -167,13 +393,25 @@ def main(argv=None):
             raise ValueError('give exactly one of --plan, --name, --branch and --current')
         if args.worktree is not None and not args.current:
             raise ValueError('--worktree goes with --current')
+        if args.plan is None and (args.policy or args.plans or args.commit_policy):
+            raise ValueError('--policy, --plans and --commit-policy go with --plan')
         if args.plan is not None:
+            if args.plain_names is None:
+                raise ValueError('--plan needs --plain-names on or off (checks.plain_names of the reviewed profile)')
+            subject = args.plan
+            if args.plain_names == 'off':
+                print(OFF_LINE)
+                return 0
+            if args.policy is None:
+                raise ValueError('--plan needs --policy: the code shapes are the policy\'s')
             try:
                 with open(args.plan, 'rb') as handle:
-                    faults = check_plan(handle.read().decode('utf-8'), kinds)
-            except (OSError, UnicodeDecodeError) as error:
+                    raw = handle.read()
+            except OSError as error:
                 raise ValueError('the plan cannot be read: %s' % error) from None
-            subject = args.plan
+            lower = lower_case_subjects(args.commit_policy) if args.commit_policy else False
+            faults = check_plan_bytes(raw, kinds, args.policy, args.plans, parse_limit(args.bare_code_limit),
+                                      parse_words(args.not_codes), lower, args.pinned)
         elif args.name is not None:
             faults, subject = check_name(args.name, kinds), args.name
         else:

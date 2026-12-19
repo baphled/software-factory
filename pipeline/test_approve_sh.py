@@ -3,13 +3,18 @@ and the session id the plan-review turn saved, and it refuses before the signer 
 or empty. Nothing reaches GitHub, the real ~/.cache, a real evidence folder or a key; the signer is a stub in the
 virtualenv path that records its argv and its environment.
 """
+import json
 import os
+import shutil
 import subprocess
 import unittest
+from unittest import mock
 
 import test_support
 from test_support import HarnessTest, write_executable
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FIXTURES = os.path.join(ROOT, "specs", "plain-names", "fixtures")
 SESSION_ID = "01a217ce-07d3-738b-9863-28a360afef28"
 STUB = ('#!/bin/bash\n# Stub for the signer\'s Python: records the signer\'s argv and environment, exits 0.\n'
         'NAME=python\n' + test_support.LOG + 'log "$@"\n'
@@ -20,6 +25,30 @@ STUB = ('#!/bin/bash\n# Stub for the signer\'s Python: records the signer\'s arg
 
 
 class ApproveTest(HarnessTest):
+    def setUp(self):
+        super().setUp()
+        self.packet = os.path.join(self.h.attempt, "packet.json")
+        self.put_plan("good-plan.md")
+
+    def put_plan(self, name):
+        """The plan the packet record names (plan_ref) is a fixture plan in the evidence tree's plans folder; the
+        profile reads the plan policy from the worktree."""
+        plans = os.path.join(self.h.tree, "Knowledge", "Plans")
+        shutil.copy(os.path.join(FIXTURES, name), os.path.join(plans, name))
+        policy = os.path.join(self.h.wt, "admission-policy.json")
+        if not os.path.exists(policy):
+            shutil.copy(os.path.join(ROOT, "admission-policy.json"), policy)
+        with open(self.packet, "w") as handle:
+            json.dump({"packet_id": test_support.PACKET, "plan_ref": "local:/evidence/Knowledge/Plans/" + name}, handle)
+
+    def profile_with(self, **settings):
+        """The reviewed commit's profile with plain-name settings added under [checks]."""
+        original = test_support.fixture_text
+        lines = "".join("%s = %s\n" % (key, json.dumps(value)) for key, value in settings.items())
+        with mock.patch.object(test_support, "fixture_text",
+                               lambda name: original(name).replace("[checks]\n", "[checks]\n" + lines, 1)):
+            self.h.use_profile()
+
     def signer_argv(self):
         with open(os.path.join(self.h.state, "signer.argv"), "rb") as handle:
             return handle.read().decode().split("\0")[:-1]  # the last split is the empty tail after the final NUL
@@ -139,6 +168,74 @@ class ApproveTest(HarnessTest):
                 self.assertFalse(os.path.exists(argv), "the signer ran")
                 self.assertEqual(sorted(os.listdir(os.path.join(self.h.attempt))),
                                  ["body.md", "findings.json", "packet.json"], run.pin())
+
+    def approve(self):
+        return self.h.run("approve.sh", self.h.wt, test_support.SLUG, os.path.join(self.h.attempt, "findings.json"))
+
+    def refused_before_the_signer(self, run, text):
+        self.assertEqual((run.code, run.stdout), (1, ""), run.pin())
+        self.assertIn(text, run.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.h.state, "signer.argv")), "the signer ran")
+
+    def test_a_plan_with_a_later_bare_mention_is_refused_before_the_signer(self):
+        """The plan the record names is read in full under the reviewed profile's settings, then signed or not."""
+        self.install_stub_signer()
+        self.save_session()
+        self.put_plan("later-bare-mention.md")
+        run = self.approve()
+        self.refused_before_the_signer(run, "line 20: ")
+        self.assertIn("PD1", run.stderr)
+
+    def test_the_reviewed_commit_on_wins_over_a_worktree_profile_that_says_off(self):
+        self.install_stub_signer()
+        self.save_session()
+        self.put_plan("later-bare-mention.md")
+        with open(os.path.join(self.h.wt, "factory.toml"), "w") as handle:  # never read: the commit's profile is
+            handle.write('[checks]\nplain_names = "off"\n')
+        self.refused_before_the_signer(self.approve(), "line 20: ")
+
+    def test_the_reviewed_commit_off_or_a_higher_bare_code_limit_signs(self):
+        self.install_stub_signer()
+        self.save_session()
+        self.put_plan("later-bare-mention.md")
+        for settings in ({"plain_names": "off"}, {"bare_code_limit": 1}):
+            with self.subTest(settings=settings):
+                self.profile_with(**settings)
+                run = self.approve()
+                self.assertEqual((run.code, run.stdout), (0, "signed\n"), run.pin())
+
+    def test_the_plans_folder_is_passed_so_a_packet_id_another_plan_uses_is_refused(self):
+        self.install_stub_signer()
+        self.save_session()
+        shutil.copy(os.path.join(FIXTURES, "other-plan.md"), os.path.join(self.h.tree, "Knowledge", "Plans", "other-plan.md"))
+        self.put_plan("packet-another-plan-uses.md")
+        self.refused_before_the_signer(self.approve(), "line 11: ")
+
+    def test_not_codes_and_the_commit_policy_are_passed_to_the_check(self):
+        self.install_stub_signer()
+        self.save_session()
+        self.put_plan("prose-h264.md")
+        self.refused_before_the_signer(self.approve(), "H264")
+        self.profile_with(not_codes="H264")
+        self.assertEqual(self.approve().code, 0)
+        os.remove(os.path.join(self.h.state, "signer.argv"))
+        self.profile_with(not_codes="h264")  # the exact case only, without a lower-case commit policy
+        self.refused_before_the_signer(self.approve(), "H264")
+        shutil.copy(os.path.join(FIXTURES, "lower-case-policy.json"), os.path.join(self.h.wt, ".commitlintrc.json"))  # the profile's commit_policy
+        self.profile_with(not_codes="h264")
+        run = self.approve()
+        self.assertEqual((run.code, run.stdout), (0, "signed\n"), run.pin())
+
+    def test_a_record_that_names_no_readable_plan_refuses_before_the_signer(self):
+        self.install_stub_signer()
+        self.save_session()
+        with open(self.packet, "w") as handle:
+            json.dump({"packet_id": test_support.PACKET}, handle)
+        self.refused_before_the_signer(self.approve(), "plan_ref")
+        os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "good-plan.md"))
+        self.put_plan("good-plan.md")
+        os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "good-plan.md"))
+        self.refused_before_the_signer(self.approve(), "plain-name check")
 
 
 if __name__ == "__main__":

@@ -48,7 +48,11 @@ KINDS = "fix feature docs"
 LABELLED = PLAN_TEXT.replace("A fixture plan", "feature-fixture-plan: A fixture plan").replace(
     "| REQ-XX-01 | A behaviour |", "| REQ-XX-01 | feature-fixture-row: A behaviour |").replace(
     "\u2014 First packet", "\u2014 fix-first-packet: First packet").replace(
-    "\u2014 Second packet", "\u2014 docs-second-packet: Second packet")
+    "\u2014 Second packet", "\u2014 docs-second-packet: Second packet").replace(
+    "**Requirements:** REQ-XX-01", "**Requirements:** the fixture behaviour (REQ-XX-01)").replace(
+    "**Dependencies:** WM1", "**Dependencies:** the first packet (WM1)")
+# a later bare mention of a packet id, in the risks section, after both headings
+LATER = LABELLED.replace("## 11. Risks and recovery\n\nText.", "## 11. Risks and recovery\n\nThe slip risk is in WM2.")
 
 
 def blank_text():
@@ -67,6 +71,12 @@ def set_key(text, table, key, value):
     raise KeyError("%s.%s is not one line of the blank profile" % (table, key))
 
 
+def add_checks(text, **settings):
+    """The profile's text with each `key = value` added under `[checks]` (the blank profile holds none of them)."""
+    lines = "".join("%s = %s\n" % (key, json.dumps(value)) for key, value in settings.items())
+    return text.replace("[checks]\n", "[checks]\n" + lines, 1)
+
+
 def git_env(home):
     """A hermetic git: no global or system config, no FACTORY_HOME."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "FACTORY_HOME"}
@@ -78,7 +88,7 @@ class Project:
     """A scratch checkout whose committed profile names this repository's admission-policy.json (the packet type
     and the WM4 ref prefix set), home beside it; the installer and the tool run as commands on it."""
 
-    def __init__(self, kinds="", policy=""):
+    def __init__(self, kinds="", policy="", **settings):
         self.tmp = tempfile.mkdtemp(prefix="new-packet.")
         self.worktree = os.path.join(self.tmp, "project")
         self.home = os.path.join(self.worktree, ".factory")
@@ -93,7 +103,7 @@ class Project:
         text = set_key(set_key(text, "admission", "policy", "admission-policy.json"),
                        "records", "packet_type", PACKET_TYPE)
         text = set_key(set_key(text, "checks", "label_kinds", kinds), "checks", "commit_policy", policy)
-        self.put("factory.toml", text)
+        self.put("factory.toml", add_checks(text, **settings))
         self.git("init", "-q", "-b", "trunk")
         self.git("add", "-A")
         self.git(*COMMIT, "commit", "-q", "-m", "one")
@@ -300,8 +310,8 @@ class PlainLabels(unittest.TestCase):
     """With `checks.label_kinds` set, a coded plan or slug is refused before anything is written; with it empty the
     tool behaves as before (the specs above run with it empty)."""
 
-    def project(self, plan_text, kinds=KINDS):
-        project = Project(kinds)
+    def project(self, plan_text, kinds=KINDS, **settings):
+        project = Project(kinds, **settings)
         self.addCleanup(project.remove)
         plan = os.path.join(project.tmp, "plan.md")
         with open(plan, "w", encoding="utf-8") as handle:
@@ -354,6 +364,30 @@ class PlainLabels(unittest.TestCase):
         run = project.run("feature-demo-slug", "WM1")
         self.assertEqual(run.returncode, 1)
         self.nothing_written(project, "feature-demo-slug")
+
+    def test_a_later_bare_mention_is_refused_and_nothing_is_written(self):
+        project = self.project(LATER)
+        run = project.run("feature-demo-slug", "WM1")
+        self.assertEqual((run.returncode, run.stdout, len(run.stderr.splitlines())), (1, "", 1), run.stderr)
+        self.assertIn("WM2", run.stderr)
+        self.nothing_written(project, "feature-demo-slug")
+
+    def test_the_reviewed_commit_on_wins_over_a_worktree_that_says_off(self):
+        project = self.project(LATER)
+        project.put("factory.toml", add_checks(set_key(blank_text(), "checks", "label_kinds", KINDS),
+                                               plain_names="off"))  # the worktree's copy, never read
+        run = project.run("feature-demo-slug", "WM1")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("WM2", run.stderr)
+
+    def test_the_reviewed_commit_off_skips_the_plan_and_the_limit_and_not_codes_apply(self):
+        later = LATER
+        self.assertEqual(self.project(later, plain_names="off").run("feature-demo-slug", "WM1").returncode, 0)
+        self.assertEqual(self.project(later, bare_code_limit=1).run("feature-demo-slug", "WM1").returncode, 0)
+        named = self.project(later.replace("WM2.", "H264."), not_codes="H264")
+        self.assertEqual(named.run("feature-demo-slug", "WM1").returncode, 0)
+        coded = self.project(LABELLED, plain_names="off").run("att-j", "WM1")  # the slug is checked even when off
+        self.assertEqual(coded.returncode, 1)
 
 
 BLOCK = """```json

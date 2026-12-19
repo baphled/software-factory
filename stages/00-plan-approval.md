@@ -38,7 +38,7 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
   `<label>: <text>`; a requirement row's second cell starts `<label>: `; a job or attempt name is a label, optionally
   after `YYYY-MM-DD-`; a branch is `<kind>/<description>`.
 - **Forced codes:** the plan, packet and requirement ids come from the project's policy and stay; the label goes
-  beside the code in its title, heading or row, and on the code's first mention. `Kind` keeps a bare id.
+  beside the code in its title, heading or row, and on every later mention. `Kind` keeps a bare id.
   An item of `Requirements` or `Dependencies` is a bare id, or a plain name with its id in a trailing bracket,
   `the scheduler (PD2)`. The validator reads the id from the bracket and judges it as a bare id: a known requirement,
   an earlier packet, `PLAN-ID/PACKET` or `none`; an unknown id in a bracket is refused, naming it. A trailing bracket
@@ -50,7 +50,11 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
   `feat/polish`.
 - **Check:** `pipeline/checks/plan_labels.py --kinds WORDS` with `--plan FILE`, `--name NAME`, `--branch NAME` or
   `--current`: exit 0, 1 with one `line N: ...` per fault, or 2. `new_packet.py` runs the plan and slug checks when
-  `checks.label_kinds` is set.
+  `checks.label_kinds` is set; `approve.sh` runs it again before signing.
+- **Plan check:** `--plan FILE --plain-names on|off --policy FILE` reads every line, table and field.
+  It refuses a bare own or foreign code, a code as a label part, a packet id another plan uses, a comma in a plain
+  name, and more bare codes than `checks.bare_code_limit`. Plans in `pipeline/checks/plain_names_legacy.txt`
+  keep the first-mention rule. Unreadable input exits 2.
 
 ### Research packets
 
