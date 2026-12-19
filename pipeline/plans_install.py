@@ -21,7 +21,11 @@ and compiles bare; anything off that shape is refused and nothing is written. SE
 Then, under `<evidence.root>/<evidence.tree>/<evidence.plans>`, it writes validate_plan.py (the checkout's copy
 with the three `None` constants replaced), one copy of every PLAN named, and PLAN-INDEX.md: the signer's table
 (signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan,
-then plan_list.py's table of every plan in the folder and in the run (computed before the first write).
+then a Dataview block that lists each plan page of the plans folder from its front matter, then plan_list.py's table
+of every plan in the folder and in the run (computed before the first write). The block's folder is the plans folder
+relative to the vault, which is `evidence.vault` or, unset, `evidence.root`; a vault that cannot be resolved, a
+plans folder outside it and a path inside it that the query cannot carry are refused before the first write.
+The page is written whole, so an index that holds a block has it replaced and never gains a second.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
 pin only with --ack-validator; --as-written NAME (repeatable, a plan of the run) lists that plan's sha256 in the
@@ -214,6 +218,38 @@ def write(path, raw):
 
 ROW = re.compile(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$")
 ACCEPTED = "Accepted as written (earlier checks only): "
+# The index's Dataview block. Its lines hold no pipe and no backticked `.md` name, so the signer's pin reader and
+# the next-packet answer read the page as they did before it.
+BLOCK = ('```dataview\n'
+         'TABLE WITHOUT ID file.name AS "file", id, revision, status, supersedes, created, scope\n'
+         'FROM "%s"\n'
+         'WHERE schema\n'
+         'SORT file.name ASC\n'
+         '```\n')
+UNQUOTABLE = re.compile(r'["`\\]|[\x00-\x1f\x7f]')  # what no FROM folder of the block may hold
+
+
+def queried_folder(evidence, folder):
+    """FOLDER, the plans folder, relative to the vault, its parts joined by `/`: the block's FROM.
+
+    The vault is `evidence.vault`, resolved and required to be there, or, unset, `evidence.root`, which an install
+    may still have to make. A plans folder outside the vault, or a relative path the query cannot carry, is refused.
+    """
+    named = evidence["vault"]
+    if named:
+        try:
+            vault = os.path.realpath(os.path.expanduser(named), strict=True)
+        except OSError as error:
+            raise Refused("the vault %s cannot be resolved: %s" % (named, error.strerror)) from None
+    else:
+        vault = os.path.realpath(os.path.expanduser(evidence["root"]))
+    here = os.path.realpath(folder)
+    if here != vault and not here.startswith(vault + os.sep):
+        raise Refused("the plans folder %s is not inside the vault %s" % (here, vault))
+    relative = "/".join(os.path.relpath(here, vault).split(os.sep))
+    if UNQUOTABLE.search(relative):
+        raise Refused("the plans folder is %r inside the vault, which no Dataview query can name" % relative)
+    return relative
 
 
 def kept_rows(folder, evidence, run):
@@ -290,6 +326,7 @@ def install(loaded, args, out=sys.stdout):
     signer, pairs = check_sessions(values, args, raws)
     evidence = values["evidence"]
     folder = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
+    block = BLOCK % queried_folder(evidence, folder)  # before any write
     kept, kept_notes, kept_accepted = kept_rows(folder, evidence, bases)
     shas = dict(kept)
     listed |= {shas[name] for name in kept_accepted}
@@ -343,7 +380,7 @@ def install(loaded, args, out=sys.stdout):
     accepted = set(args.as_written) | kept_accepted
     if accepted:
         text += "\n%s%s\n" % (ACCEPTED, ", ".join(sorted(accepted)))
-    write(os.path.join(folder, evidence["plan_index"]), (text + "\n" + listing).encode("utf-8"))
+    write(os.path.join(folder, evidence["plan_index"]), (text + "\n" + block + "\n" + listing).encode("utf-8"))
     print("installed %s and %s in %s (%d plan(s))"
           % (evidence["plan_validator"], evidence["plan_index"], folder, len(plans)), file=out)
     return 0
