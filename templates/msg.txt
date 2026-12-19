@@ -1,4 +1,6 @@
 type(scope): a subject line in the imperative, under 72 characters
 
-Say what changed and why in a few lines, wrapped at 72 columns. ship.sh (stage 02) gives this file to the
-project's commit command, which checks the subject line; a body line is free text. Delete this paragraph.
+The subject names the work in plain words, with a code only as a trailing bracket, in the case the project's
+commit policy asks. Say what changed and why in a few lines, wrapped at 72 columns. ship.sh (stage 02) gives
+this file to the project's commit command, which checks the subject line; a body line is free text. Delete this
+paragraph.
