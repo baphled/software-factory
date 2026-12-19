@@ -2,6 +2,7 @@
 r"""dataview.py: the rows of a Dataview query, read from the tracked pages of a worktree, outside Obsidian.
 
   dataview.py --worktree DIR --file PAGE [--format json|md]
+  dataview.py --folder DIR --file PAGE [--format json|md]
 
 For each top-level ```dataview block of the tracked PAGE (the reader of `icm.py`) it prints one JSON line
 `[{"columns": [...], "rows": [[...]]}]` of what the query selects, or with `--format md` one markdown table per block
@@ -9,6 +10,11 @@ For each top-level ```dataview block of the tracked PAGE (the reader of `icm.py`
 and `false`, null empty; tables one blank line apart; zero columns print `|  |` and `| --- |`). Markdown diverges from the
 JSON in two ways: a value holding `, ` reads like a list, and a renderer trims a cell's edge spaces. Pages and PAGE come from the index of DIR, never the
 folder; nothing is written. Standard library and `git`; the helpers come from `icm.py`.
+
+`--folder DIR` is the same query over a folder that is not a worktree (an evidence store), and exactly one of the two flags
+is given. PAGE and every FROM folder are relative to DIR and read from disk: the `.md` files under a FROM folder, in the same
+order and outside the same skipped folders. A symbolic link under a FROM folder is not followed and is not a page; PAGE is
+a regular file, not a link. Folder mode runs no `git`, and the rest of this page holds for it with "tracked" read as "on disk".
 
 The subset, and nothing else: `TABLE [WITHOUT ID] field [AS "label"], ...` or `LIST [field]`; `FROM "folder"` (tracked
 .md files under it, outside dot-folders and the link walk's skipped folders; `"."` or `""` is the repository); `WHERE`
@@ -28,15 +34,17 @@ null sorts last ascending and first descending; text sorts by code point; rows w
 Dataview's exact rendering, use Obsidian.
 
 Exits: 0 rows printed; 1 PAGE not a tracked regular file or without a block, a clause outside the subset, a FROM folder
-that leaves the root or holds no tracked page, an unreadable object or a failed git call (reason on stderr, stdout empty,
-never a Traceback; a page unmerged in the index is skipped as a row source); 2 usage, DIR not a worktree's top level,
-`git`, `icm.py` or `_tools/links.py` missing. DIR is checked before PAGE.
+that leaves the root (by `..` or by a link, in folder mode) or holds no tracked page, an unreadable object or page, a page
+that vanishes after the listing or a failed git call (reason on stderr, stdout empty, never a Traceback; a page unmerged in
+the index is skipped as a row source); 2 usage, DIR not a worktree's top level (`--worktree`) or not a readable folder
+(`--folder`), PAGE leaving DIR (`--folder`), `git`, `icm.py` or `_tools/links.py` missing. DIR is checked before PAGE.
 """
 import argparse
 import json
 import os
 import posixpath
 import re
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script's folder off sys.path
@@ -288,33 +296,90 @@ def rows_of(query, pages, links):
                      for page, data in chosen]}
 
 
-def evaluate(root, page):
-    """The results of every dataview block of the tracked `page`; Cannot or Unsupported for anything else."""
+def inside(root, path):
+    """True when `path`, links resolved, is `root` (already resolved) or lies under it."""
+    return os.path.commonpath([root, os.path.realpath(path)]) == root
+
+
+def disk_names(root, folder, links):
+    """The regular files under `folder` of `root`, as names relative to `root`; a link is neither followed nor listed."""
+    top, out, todo = os.path.join(root, folder), [], []
+    if '\0' in folder:
+        return out  # no such folder; the file system calls would raise ValueError
+    if not inside(root, top):
+        raise icm.Cannot('FROM "%s" leaves the root' % folder)
+    if os.path.isdir(top):
+        todo.append(top)
+    while todo:
+        here = todo.pop()
+        try:
+            with os.scandir(here) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if not (entry.name.startswith('.') or entry.name in links.SKIP):
+                            todo.append(entry.path)
+                    elif entry.is_file(follow_symlinks=False):
+                        out.append(os.path.relpath(entry.path, root))
+        except OSError as error:
+            raise icm.Cannot('%s: cannot be listed: %s' % (os.path.relpath(here, root), error.strerror)) from None
+    return out
+
+
+def read_file(root, name, limit):
+    """The bytes of the regular file `name` under `root` (never through a link), at most `limit` of them; Cannot otherwise."""
+    try:
+        fd = os.open(os.path.join(root, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise icm.Cannot('%s: not a regular file' % name)
+            data = handle.read(limit + 1)
+    except OSError as error:
+        raise icm.Cannot('%s: cannot be read: %s' % (name, error.strerror)) from None
+    if len(data) > limit:
+        raise icm.Cannot('%s: holds more bytes than the %d the evaluator reads: it is over the limit' % (name, MAX_BYTES))
+    return data
+
+
+def evaluate(root, page, on_disk=False):
+    """The results of every dataview block of the `page` (tracked, or on disk under `root`); Cannot or Unsupported otherwise."""
     links = icm.load_links()
-    reason, data = icm.tracked_blob(root, page)
-    if reason:
-        raise icm.Cannot('%s: %s' % (page, icm.REASONS[reason] or 'not tracked'))
+    if on_disk:
+        if not inside(root, os.path.join(root, page)):
+            raise icm.Start('--file %s leaves --folder' % page)
+        data = read_file(root, os.path.normpath(page), MAX_BYTES)
+    else:
+        reason, data = icm.tracked_blob(root, page)
+        if reason:
+            raise icm.Cannot('%s: %s' % (page, icm.REASONS[reason] or 'not tracked'))
     blocks = icm.dataview_blocks(data.decode('utf-8-sig', 'replace'))
     if not blocks:
         raise icm.Cannot('%s: no dataview block' % page)
     queries = [parse(block) for block in blocks]
-    _names, regular = icm.index_files(root)
+    regular = {} if on_disk else icm.index_files(root)[1]
     out = []
     for query in queries:
         folder = posixpath.normpath(query['folder'] or '.')
         if folder.startswith(('/', '..')):
             raise icm.Cannot('FROM "%s" leaves the root' % query['folder'])
-        names = sorted(name for name in regular if name.endswith('.md') and (folder == '.' or name.startswith(folder + '/'))
+        found = disk_names(root, folder, links) if on_disk else regular
+        names = sorted(name for name in found if name.endswith('.md') and (folder == '.' or name.startswith(folder + '/'))
                        and not any(part.startswith('.') or part in links.SKIP for part in name.split('/')[:-1]))
         if not names:
-            raise icm.Cannot('FROM "%s" holds no tracked page' % query['folder'])
-        sizes = icm.object_sizes(root, [regular[name] for name in names])
-        if sum(sizes[regular[name]] for name in names) > MAX_BYTES:
-            raise icm.Cannot('FROM "%s" holds more page bytes than the %d the evaluator reads: it is over the limit' % (
-                query['folder'], MAX_BYTES))
-        blobs = read_blobs(root, [regular[name] for name in names])
-        pages = [(name, front(blobs[regular[name]].decode('utf-8-sig', 'replace'), links)) for name in names]
-        out.append(rows_of(query, pages, links))
+            raise icm.Cannot('FROM "%s" holds no %spage' % (query['folder'], '' if on_disk else 'tracked '))
+        if on_disk:
+            texts = {}
+            for name in names:
+                texts[name] = read_file(root, name, MAX_BYTES - sum(len(text) for text in texts.values()))
+        else:
+            sizes = icm.object_sizes(root, [regular[name] for name in names])
+            if sum(sizes[regular[name]] for name in names) > MAX_BYTES:
+                raise icm.Cannot('FROM "%s" holds more page bytes than the %d the evaluator reads: it is over the limit' % (
+                    query['folder'], MAX_BYTES))
+            blobs = read_blobs(root, [regular[name] for name in names])
+            texts = {name: blobs[regular[name]] for name in names}
+        out.append(rows_of(query, [(name, front(texts[name].decode('utf-8-sig', 'replace'), links)) for name in names], links))
     return out
 
 
@@ -339,15 +404,28 @@ def markdown(results):
     return '\n\n'.join(tables) + '\n'
 
 
+def readable(folder):
+    try:
+        os.listdir(folder)
+    except OSError:
+        return False
+    return True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='dataview.py', description=__doc__.splitlines()[0], allow_abbrev=False)
-    parser.add_argument('--worktree', required=True)
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument('--worktree')
+    where.add_argument('--folder')
     parser.add_argument('--file', required=True)
     parser.add_argument('--format', choices=('json', 'md'), default='json')
     args = parser.parse_args(argv)
     try:
-        icm.start(args.worktree)
-        results = evaluate(os.path.realpath(args.worktree), args.file)
+        if args.folder is None:
+            icm.start(args.worktree)
+        elif not os.path.isdir(args.folder) or not readable(args.folder):
+            raise icm.Start('--folder %s is not a readable folder' % args.folder)
+        results = evaluate(os.path.realpath(args.worktree or args.folder), args.file, args.folder is not None)
     except icm.Start as error:
         print('dataview cannot start: %s' % error, file=sys.stderr)
         return 2
