@@ -1114,6 +1114,40 @@ class ReleaseKeysTest(unittest.TestCase):
         self.assertEqual(self.load('\n[release]\nlive_checkout = "%s"\n' % near)['release']['live_checkout'], near)
 
 
+class EvidenceVaultTest(unittest.TestCase):
+    """evidence.vault: optional, an absolute path (a leading ~ expanded) or empty, the default, which means
+    evidence.root. It is the folder a person opens as a vault, so the plans folder's path inside it is what a
+    Dataview query can name; the loader checks the shape alone."""
+
+    def load(self, line=''):
+        import tomllib
+        text = fixture_text()
+        if line:
+            text = text.replace('plans = "Knowledge/Plans"', 'plans = "Knowledge/Plans"\n' + line, 1)
+            assert line in text, line
+        return profile.validate(tomllib.loads(text), profile.SCHEMA)
+
+    def refusal(self, line):
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(line)
+        return '\n'.join(raised.exception.lines)
+
+    def test_a_profile_without_the_key_has_an_empty_vault(self):
+        self.assertEqual(self.load()['evidence']['vault'], '')
+
+    def test_an_absolute_path_loads_and_a_leading_tilde_is_expanded(self):
+        self.assertEqual(self.load('vault = "/srv/vault"')['evidence']['vault'], '/srv/vault')
+        self.assertEqual(self.load('vault = "~/vault"')['evidence']['vault'],
+                         os.path.join(os.path.expanduser('~'), 'vault'))
+        self.assertEqual(self.load('vault = ""')['evidence']['vault'], '')
+
+    def test_a_relative_path_a_dotted_path_or_another_type_is_refused_naming_the_key(self):
+        for bad in ('vault = "vault"', 'vault = "../vault"', 'vault = "/srv/../vault"', 'vault = 3',
+                    'vault = ["/srv/vault"]'):
+            with self.subTest(line=bad):
+                self.assertIn('evidence.vault', self.refusal(bad))
+
+
 class QueueKeysTest(unittest.TestCase):
     """The optional [queue] table and `evidence.queue_qualification`: defaults when left out, bad values refused."""
 

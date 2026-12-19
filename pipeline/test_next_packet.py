@@ -5,6 +5,7 @@ decision of a job is the named block; a delivered packet is never printed as nex
 a packet with two attempts takes the furthest; the command never runs; an unreadable attempts folder exits 2."""
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -87,6 +88,23 @@ class NextPacket(unittest.TestCase):
         self.assertEqual(run.stderr, "")
         self.assertEqual(run.stdout.replace(other.tmp, "TMP"), self.run_next().stdout.replace(self.project.tmp, "TMP"))
         self.assertIn("blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1", run.stdout.splitlines())
+
+    def test_the_index_block_adds_no_backticked_name_so_the_answer_is_the_same_without_it(self):
+        """Spec (e) of the index block: the answer reads every backticked `.md` name of the page, so the block must
+        hold none; the same reading with the block removed gives the same lines."""
+        index = os.path.join(self.project.evidence_dir("plans"), "PLAN-INDEX.md")
+        with open(index, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("```dataview", text)
+        body = text[text.index("```dataview"):]
+        block = body[:body.index("\n```", 3)] + "\n```\n"
+        self.assertEqual(re.findall(r"`([^`/ ]+\.md)`", block), [])  # the reader of next_packet.py
+        with_block = self.run_next()
+        with open(index, "w", encoding="utf-8") as handle:
+            handle.write(text.replace(block, ""))
+        self.assertEqual((with_block.returncode, with_block.stderr), (0, ""))
+        self.assertEqual(self.run_next().stdout, with_block.stdout)
+        self.assertIn("next: PLAN-SF-001/WM1", with_block.stdout)
 
     def test_a_dependency_with_a_receipt_but_no_delivery_is_not_delivered(self):
         self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json")

@@ -72,6 +72,13 @@ def blank_text():
         return handle.read()
 
 
+def add_key(text, table, line):
+    """The profile's text with LINE added at the top of `[table]`: a key the blank profile does not hold."""
+    lines = text.split("\n")
+    start = next(i for i, item in enumerate(lines) if item.startswith("[%s]" % table))
+    return "\n".join(lines[:start + 1] + [line] + lines[start + 1:])
+
+
 def set_key(text, table, key, value):
     """The profile's text with the `key = ...` line of `[table]` replaced (a JSON literal is a TOML value)."""
     lines = text.split("\n")
@@ -213,6 +220,23 @@ class Project:
         evidence = profile.load(self.worktree, self.home)["evidence"]
         return os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
 
+    def profile_text(self):
+        with open(os.path.join(self.worktree, "factory.toml"), encoding="utf-8") as handle:
+            return handle.read()
+
+    def reprofile(self, text):
+        """Commit TEXT as this project's profile and point the home at the new head (the loader reads the commit)."""
+        self.put("factory.toml", text)
+        self.git("add", "-A")
+        self.git(*COMMIT, "commit", "-q", "-m", "profile")
+        self.repoint(self.git("rev-parse", "HEAD"))
+
+    def set_vault(self, path):
+        """Commit this project's profile with `vault = PATH` in its [evidence] table (the blank profile holds no
+        such key, so an earlier line is dropped first)."""
+        kept = "\n".join(line for line in self.profile_text().split("\n") if not line.startswith("vault = "))
+        self.reprofile(add_key(kept, "evidence", "vault = %s" % json.dumps(path)))
+
     def remove(self):
         shutil.rmtree(self.tmp, True)
 
@@ -345,7 +369,7 @@ class Install(unittest.TestCase):
         self.assertIn("AS_WRITTEN = (%r,)" % digest, validator)
         self.assertTrue(os.path.exists(os.path.join(folder, "old.md")))
         with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
-            lines = handle.read().split("\n| file |")[0].splitlines()  # the pin table's part
+            lines = handle.read().split("\n" + FENCE)[0].splitlines()  # the part above the dataview block
         self.assertEqual(lines[-1], "Accepted as written (earlier checks only): old.md")
         self.assertEqual(lines[-2], "")
         # the same run without the flag writes nothing and is refused; the pin moves only with the ack
@@ -375,6 +399,162 @@ class Install(unittest.TestCase):
             self.assertIn("\nAS_WRITTEN = ()\n", handle.read())
         with open(os.path.join(folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
             self.assertNotIn("Accepted as written", handle.read())
+
+
+FENCE = "```dataview"
+QUERY = ['TABLE WITHOUT ID file.name AS "file", id, revision, status, supersedes, created, scope',
+         'FROM "%s"', "WHERE schema", "SORT file.name ASC"]
+EVALUATOR = os.path.join(ROOT, "pipeline", "checks", "dataview.py")
+
+
+class IndexBlock(unittest.TestCase):
+    """Specs (a) to (j) of the index block: where the block sits, what the evaluator reads from it, and the refusals
+    that come before the first write. The query carries the plans folder's path inside the vault and nothing else,
+    so only that path's characters are guarded; a quote in the vault's own name never reaches the query. A path
+    holding a control character is refused by the loader, before the installer sees it; both exits are 1 and both
+    write nothing."""
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.plan = self.project.source("PLAN-SF-001-r1-feature-x.md", standard_plan("PLAN-SF-001", "r1", [PACKET]))
+        self.other = self.project.source("PLAN-SF-002-r1-feature-y.md", standard_plan("PLAN-SF-002", "r1", [PACKET]))
+
+    def evidence(self):
+        return profile.load(self.project.worktree, self.project.home)["evidence"]
+
+    def index_path(self):
+        return os.path.join(self.project.plans_dir(), self.evidence()["plan_index"])
+
+    def index(self, path=None):
+        with open(path or self.index_path(), encoding="utf-8") as handle:
+            return handle.read()
+
+    def from_path(self):
+        """What the block's FROM holds: the plans folder, relative to the vault, its parts joined by `/`."""
+        evidence = self.evidence()
+        return "/".join((evidence["tree"], evidence["plans"]))
+
+    def block(self, text):
+        """The lines of the page's one dataview block."""
+        self.assertEqual(text.count(FENCE), 1, text)
+        body = text[text.index(FENCE) + len(FENCE):]
+        return body[:body.index("\n```")].strip().splitlines()
+
+    def result(self):
+        """The evaluator's reading of the index's block, in folder mode, with the vault as the folder."""
+        evidence = self.evidence()
+        vault = os.path.realpath(os.path.expanduser(evidence["vault"] or evidence["root"]))
+        page = os.path.relpath(os.path.realpath(self.index_path()), vault)
+        run = subprocess.run([sys.executable, "-I", "-B", EVALUATOR, "--folder", vault, "--file", page],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+        return json.loads(run.stdout)[0]
+
+    def test_a_the_page_holds_the_pin_table_the_lines_one_block_then_the_generated_table(self):
+        run = self.project.install(self.plan)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        text = self.index()
+        self.assertEqual(self.block(text), [QUERY[0], QUERY[1] % self.from_path(), QUERY[2], QUERY[3]])
+        places = [text.index("| name | sha256 |"), text.index("Installed by: "), text.index(FENCE),
+                  text.index("\n| file |")]
+        self.assertEqual(places, sorted(places), text)
+
+    def test_b_the_evaluator_prints_one_row_per_installed_plan_page(self):
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertEqual(self.project.install(self.other).returncode, 0)
+        result = self.result()
+        self.assertEqual(result["columns"], ["file", "id", "revision", "status", "supersedes", "created", "scope"])
+        self.assertEqual([row[0] for row in result["rows"]],
+                         ["PLAN-SF-001-r1-feature-x", "PLAN-SF-002-r1-feature-y"])  # the index page itself has no row
+        self.assertEqual([row[1:3] for row in result["rows"]], [["PLAN-SF-001", "r1"], ["PLAN-SF-002", "r1"]])
+
+    def test_b_a_vault_above_the_store_gives_the_same_rows_from_the_longer_path(self):
+        vault = os.path.dirname(os.path.realpath(self.project.tmp))
+        self.project.set_vault(vault)
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        inside = os.path.relpath(os.path.realpath(self.project.plans_dir()), vault)
+        self.assertEqual(self.block(self.index())[1], QUERY[1] % inside)
+        self.assertEqual([row[0] for row in self.result()["rows"]], ["PLAN-SF-001-r1-feature-x"])
+
+    def test_c_a_second_install_leaves_one_block(self):
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertEqual(self.project.install(self.other).returncode, 0)
+        text = self.index()
+        self.assertEqual(text.count(FENCE), 1)
+        self.assertEqual(len(self.block(text)), 4)
+
+    def test_f_a_plans_path_holding_a_quote_a_backslash_a_backtick_or_a_newline_is_refused(self):
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        path = self.index_path()
+        before = self.index(path)
+        for folder in ('Knowledge/P"lans', "Knowledge/P" + chr(92) + "lans", "Knowledge/P`lans",
+                       "Knowledge/P\nlans"):
+            with self.subTest(folder=folder):
+                self.project.reprofile(set_key(self.project.profile_text(), "evidence", "plans", folder))
+                run = self.project.install(self.other)
+                self.assertEqual(run.returncode, 1, run.stdout)
+                self.assertEqual(self.index(path), before)
+
+    def test_g_a_vault_that_cannot_be_resolved_or_that_excludes_the_plans_is_refused_before_any_write(self):
+        other = os.path.join(self.project.tmp, "other-vault")
+        os.mkdir(other)
+        for vault, reason in ((os.path.join(self.project.tmp, "no-such-vault"), "cannot be resolved"),
+                              (other, "not inside the vault")):
+            with self.subTest(vault=vault):
+                self.project.set_vault(vault)
+                run = self.project.install(self.plan)
+                self.assertEqual(run.returncode, 1, run.stdout)
+                self.assertIn(reason, run.stderr)
+                self.assertFalse(os.path.isdir(self.project.plans_dir()))
+
+    def test_g_a_default_vault_whose_root_is_not_there_yet_installs_and_writes_the_block(self):
+        root = os.path.join(self.project.tmp, "store")  # no folder: the install makes it
+        self.project.reprofile(set_key(self.project.profile_text(), "evidence", "root", root))
+        self.assertFalse(os.path.exists(root))
+        run = self.project.install(self.plan)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(self.block(self.index())[1], QUERY[1] % self.from_path())
+
+    def test_h_a_refusal_leaves_the_validator_the_plans_and_the_index_as_they_were(self):
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        folder = self.project.plans_dir()
+        before = {name: open(os.path.join(folder, name), "rb").read() for name in sorted(os.listdir(folder))}
+        self.project.set_vault(os.path.join(self.project.tmp, "no-such-vault"))
+        run = self.project.install(self.other)
+        self.assertEqual(run.returncode, 1, run.stdout)
+        self.assertEqual({name: open(os.path.join(folder, name), "rb").read()
+                          for name in sorted(os.listdir(folder))}, before)
+
+    def test_i_the_pin_table_and_its_lines_keep_their_bytes_across_an_install_of_the_same_plan(self):
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        before = self.index().split(FENCE)[0]
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertEqual(self.index().split(FENCE)[0], before)
+        self.assertIn("| name | sha256 |", before)
+        self.assertIn("Installed by: ", before)
+
+    def test_j_the_kept_row_reader_reads_a_page_that_holds_the_block(self):
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertIn(FENCE, self.index())
+        run = self.project.install(self.other)  # the second run reads the first run's page, block and all
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        text = self.index()
+        self.assertEqual(re.findall(r"^\| `([^`]+)` \| `[0-9a-f]{64}` \|$", text, re.M),
+                         ["validate_plan.py", "PLAN-SF-001-r1-feature-x.md", "PLAN-SF-002-r1-feature-y.md"])
+        self.assertIn("Installed by: PLAN-SF-001-r1-feature-x.md: ", text)
+
+    def test_the_block_names_the_folder_of_the_profile_and_no_path_of_the_store(self):
+        """REQ-PIR-08 for this packet: the query carries the profile's relative folder; neither the page nor the
+        installer's own source names the store's path or any folder of it."""
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        text = self.index()
+        self.assertIn('FROM "%s"' % self.from_path(), text)
+        self.assertNotIn(os.path.realpath(self.project.tmp), text)
+        with open(INSTALLER, encoding="utf-8") as handle:
+            source = handle.read()
+        for word in (self.from_path(), self.evidence()["tree"], self.evidence()["plans"].split("/")[0]):
+            self.assertNotIn(word, source)
 
 
 class Sessions(unittest.TestCase):

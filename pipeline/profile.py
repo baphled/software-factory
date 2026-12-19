@@ -187,8 +187,10 @@ SCHEMA = {
     'name': SCALAR,
     'repository': {'slug': SLUG, 'integration_branch': BRANCH, 'release_branch': BRANCH,
                    'release_worktree': ABS, 'remote': REMOTE_NAME},
-    'evidence': {'root': ABS, 'tree': REL, 'attempts': REL, 'ref_prefix': STR, 'ref_pattern': REGEX,
-                 'plans': REL, 'research': Opt(REL_OR_EMPTY, ''), 'notes': Opt(REL_OR_EMPTY, ''),
+    # `vault` is optional and absent from the blank profile, the example and this repository's own: a project that
+    # does not set it is read as one whose vault is `evidence.root`, so every project keeps one code path.
+    'evidence': {'root': ABS, 'vault': Opt('abspath-or-empty', ''), 'tree': REL, 'attempts': REL, 'ref_prefix': STR,
+                 'ref_pattern': REGEX, 'plans': REL, 'research': Opt(REL_OR_EMPTY, ''), 'notes': Opt(REL_OR_EMPTY, ''),
                  'reports': Opt(REL_OR_EMPTY, ''), 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
                  'release_sets': REL, 'pack': REL, 'pack_manifest': REL,
                  'queue_qualification': Opt(REL, 'Knowledge/Plans/QUEUE-QUALIFICATION.json'),
