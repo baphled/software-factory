@@ -1,5 +1,5 @@
 """This repository's own profile releases by finished plan: `release.auto = "plan"`, the age ceiling at its default and
-no live checkout (owner-reserved). Packet PLAN-SF-022/JWE1. It reads the worktree's `factory.toml`, as
+the live clone named (owner's word of 18 December). Packets PLAN-SF-022/JWE1 and PLAN-SF-027/LCS1. It reads the worktree's `factory.toml`, as
 test_evidence_root.py does, because release_policy.py reads the profile from the reviewed commit."""
 import os
 import subprocess
@@ -15,12 +15,12 @@ FILE = os.path.join(ROOT, 'factory.toml')
 
 
 class OwnReleaseModeTest(unittest.TestCase):
-    def test_the_profile_releases_by_finished_plan_and_leaves_the_owner_s_key_unset(self):
+    def test_the_profile_releases_by_finished_plan_and_names_the_live_clone(self):
         with open(FILE, 'rb') as handle:
             release = profile.validate(tomllib.load(handle), profile.SCHEMA)['release']
         self.assertEqual(release['auto'], 'plan')
         self.assertEqual(release['max_age_days'], 14)
-        self.assertEqual(release['live_checkout'], '')
+        self.assertEqual(release['live_checkout'], os.path.expanduser('~/Projects/software-factory'))
 
     def test_profile_check_accepts_the_file(self):
         done = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'pipeline', 'profile.py'), 'check', '--file', FILE],
