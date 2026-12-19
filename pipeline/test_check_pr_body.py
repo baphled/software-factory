@@ -1,5 +1,6 @@
 """pr_body.py: a pull request body must carry every heading of the template, each with text of its own."""
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,19 @@ class PrBody(unittest.TestCase):
     def test_the_unfilled_template_fails(self):
         with open(os.path.join(HERE, '..', '.github', 'pull_request_template.md')) as handle:
             self.assertEqual(run(handle.read())[0], 1)
+
+    def test_both_body_templates_share_headings_and_ask_for_the_plain_title(self):
+        def read(*parts):
+            with open(os.path.join(HERE, '..', *parts)) as handle:
+                return handle.read()
+        texts = [read('templates', 'body.md'), read('.github', 'pull_request_template.md')]
+        headings = [re.findall(r'^## .*$', text, re.M) for text in texts]
+        self.assertEqual(headings[0], headings[1])
+        for text in texts:
+            self.assertIn('plain title, with its code in a trailing bracket', ' '.join(text.split()))
+        msg = ' '.join(read('templates', 'msg.txt').split())
+        self.assertTrue(msg.startswith('type(scope): '))
+        self.assertIn('names the work in plain words, with a code only as a trailing bracket', msg)
 
     def test_the_headings_come_from_a_template_when_one_is_given(self):
         with tempfile.TemporaryDirectory() as tmp:
