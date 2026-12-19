@@ -38,4 +38,5 @@ Every change here is one job there, made and checked by the stages in [workflow/
 - Changes reach `next` by pull request only; a release is `make release` alone, which merges `next` into `main`.
 - A stage's check is its exit code and the line it prints, not a `check.md`: a script has no one to write the file, and
   an exit code cannot be edited afterwards. This breaks ICM invariant 6 on purpose.
+- An accepted ADR (`docs/adr/`) changes only by a new, superseding ADR.
 - Never edit `CHANGELOG.md` or `VERSION` (the release bot writes them), never tag by hand, never merge `main` into `next`.

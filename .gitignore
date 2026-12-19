@@ -41,6 +41,10 @@
 !pipeline/checks/plain_names_legacy.txt
 !pipeline/testdata/
 !pipeline/testdata/*.toml
+# The factory's ADR folder (PLAN-SF-002 KA1): the template, the log and the decisions.
+!docs/
+!docs/adr/
+!docs/adr/*.md
 # The stage pages, one per delivery step (the contracts AGENTS.md routes to): allow the folder and its pages.
 !stages/
 !stages/*.md
