@@ -57,9 +57,18 @@ Do NOT load: the runtime home `.factory` (keys, config, state: never read or lis
    files; the review record, then the receipt, is signed. The signer's id goes to no record.
 3. BODYFILE: drops every old trailer line, appends `<FACTORY_RECORDS_REVIEW_TRAILER>: <the record's reference>`;
    `gh pr edit --body-file`.
-4. `wait-merge.sh WORKTREE PR` (stage 06); its exit is this script's when not 0.
-5. `record_delivery.py`: the delivery note of the merge commit (an existing note naming another commit: exit 1).
-6. `release_gate.sh WORKTREE` in the background (stage 07), its log in `$W/$slug-release.log`.
+4. `merge_queue.py enqueue` (the pipeline's queue; `specs/merge-queue/README.md`): the new head's place, its
+   `queue-entry.json` under `<attempts>/SLUG/`; once the queue takes it, the arguments are saved in
+   `$W/pr-PR-attest.argv`. Without the qualification record the queue refuses a second live entry ("no qualification
+   record"): the script says on stderr that the PR waits unqueued, as before, removes any saved arguments and goes on
+   to stage 06 (exit 0 is still possible); any other refusal is exit 1. An entry whose wait ended without a merge or
+   an eject (a killed wait, a closed PR) stays live and so makes every later PR wait unqueued. `merge_queue.py` has
+   `hold PR` and `release PR` only; no command removes an entry: a known gap for the queue file's owner (today the
+   operator edits the queue's `state.json`). With `FACTORY_REATTEST=1` (the queue re-attesting a rebased head, from
+   stage 06) the script ends here, exit 0.
+5. `wait-merge.sh WORKTREE PR` (stage 06); its exit is this script's when not 0 (8: ejected from the queue).
+6. `record_delivery.py`: the delivery note of the merge commit (an existing note naming another commit: exit 1).
+7. `release_gate.sh WORKTREE` in the background (stage 07), its log in `$W/$slug-release.log`.
 
 ## Outputs
 - Signed, under `<attempts>/SLUG/`: the review record and the execution receipt, as `[records]` names them

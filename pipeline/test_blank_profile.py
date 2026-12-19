@@ -682,7 +682,7 @@ class DeliveryTest(Case):
         self.assertEqual(body.splitlines()[-1], '%s: %s/%s' % (records['review_trailer'], prefix, review))
         self.assertEqual(sorted(os.listdir(attempt)), sorted([
             'body.md', 'findings.json', records['packet_file'], records['admission_file'], review, execution,
-            records['delivery_file']]))
+            records['delivery_file'], 'queue-entry.json']))  # the queue's record of the attested head
         logs = [gate['log'].replace('$FACTORY_SLUG', SLUG) for gate in profile['gates'] if gate['log']]
         self.assertEqual(sorted(name for name in os.listdir(paths['work']) if name.startswith(SLUG)),
                          sorted([SLUG + '-records.json', SLUG + '-release.log'] + logs))  # the gate's log, by its name
