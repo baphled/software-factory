@@ -845,25 +845,26 @@ class ReleaseTableTest(unittest.TestCase):
         import tomllib
         import profile
         text = self.text()
-        for line in ('# [release]', '# auto = "off"', '# live_checkout = ""'):
+        for line in ('# [release]', '# auto = "off"', '# live_checkout = ""', '# max_age_days = 14'):
             self.assertIn(line, text)
         self.assertNotIn('\n[release]', text)
         self.assertEqual(profile.validate(tomllib.loads(text), profile.SCHEMA)['release'],
-                         {'auto': 'off', 'live_checkout': ''})
+                         {'auto': 'off', 'live_checkout': '', 'max_age_days': 14})
 
     def test_uncommenting_the_table_gives_a_valid_profile(self):
         import tomllib
         import profile
         text = self.text()
-        for line in ('[release]', 'auto = "off"', 'live_checkout = ""'):
+        for line in ('[release]', 'auto = "off"', 'live_checkout = ""', 'max_age_days = 14'):
             text = text.replace('# ' + line, line, 1)
         self.assertIn('\n[release]', text)
         self.assertEqual(profile.validate(tomllib.loads(text), profile.SCHEMA)['release']['auto'], 'off')
 
     def test_no_line_of_the_table_passes_120_columns(self):
         lines = [line for line in self.text().splitlines() if line.startswith(('# [release]', '# auto =',
-                                                                              '# live_checkout ='))]
-        self.assertEqual(len(lines), 3)
+                                                                              '# live_checkout =',
+                                                                              '# max_age_days ='))]
+        self.assertEqual(len(lines), 4)
         self.assertEqual([len(line) for line in lines if len(line) > 120], [])
 
 

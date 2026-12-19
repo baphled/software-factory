@@ -126,6 +126,15 @@ def section(text, heading):
 
 
 class ProjectContractTest(unittest.TestCase):
+    def test_the_release_valves_are_on_the_contract_page_and_the_release_page(self):
+        row = next(line for line in page().splitlines() if line.startswith('| `release.max_age_days`'))
+        for wanted in ('1 to 365', '14', '`plan`', '`release_policy.py`'):
+            self.assertIn(wanted, row)
+        with open(os.path.join(ROOT, 'stages', '07-release.md'), encoding='utf-8') as handle:
+            text = ' '.join(handle.read().split())
+        for wanted in ('`release.max_age_days`', 'breaking `fix`', 'the other checks still apply'):
+            self.assertIn(wanted, text)
+
     def test_the_page_has_the_contract_headings_in_order_and_its_do_not_load_line(self):
         text = page()
         found = [text.find(heading) for heading in HEADINGS]

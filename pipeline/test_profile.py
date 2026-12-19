@@ -1063,7 +1063,7 @@ class ReleaseKeysTest(unittest.TestCase):
         return '\n'.join(raised.exception.lines)
 
     def test_a_profile_without_the_table_gets_auto_off_and_no_live_checkout(self):
-        self.assertEqual(self.load()['release'], {'auto': 'off', 'live_checkout': ''})
+        self.assertEqual(self.load()['release'], {'auto': 'off', 'live_checkout': '', 'max_age_days': 14})
 
     def test_each_mode_loads(self):
         for mode in ('off', 'on-merge', 'daily', 'plan', 'batch(1)', 'batch(7)', 'batch(99)'):
@@ -1078,6 +1078,14 @@ class ReleaseKeysTest(unittest.TestCase):
                 message = self.refusal('\n[release]\nauto = %s\n' % bad)
                 self.assertIn('release.auto', message)
                 self.assertIn('on-merge', message)
+
+    def test_max_age_days_is_an_integer_from_1_to_365_and_defaults_to_14(self):
+        for good in (1, 14, 365):
+            self.assertEqual(self.load('\n[release]\nmax_age_days = %d\n' % good)['release']['max_age_days'], good)
+        self.assertEqual(self.load('\n[release]\nauto = "daily"\nmax_age_days = 3\n')['release']['max_age_days'], 3)
+        for bad in ('0', '366', 'true', '"7"', '7.5'):
+            with self.subTest(value=bad):
+                self.assertIn('release.max_age_days', self.refusal('\n[release]\nmax_age_days = %s\n' % bad))
 
     def test_an_unknown_release_key_is_refused_by_name(self):
         self.assertIn("unknown key 'release.every'", self.refusal('\n[release]\nevery = 1\n'))

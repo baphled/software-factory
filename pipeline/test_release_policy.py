@@ -497,5 +497,142 @@ class PlanTest(PolicyCase):
         self.cannot()
 
 
+class ValveTest(PolicyCase):
+    """Mode `plan`, plan R unfinished (R/A delivered, R/B not): an old unreleased commit or a breaking fix goes
+    anyway; the commits decide, never a kind."""
+    MODE = "plan"
+    install, extra, deliver = PlanTest.install, PlanTest.extra, PlanTest.deliver
+
+    def setUp(self):
+        super().setUp()
+        self.n = 0
+        self.install("PLAN-SF-001", ("feat-a: First", "feat-b: Second"))
+
+    def old(self, message, days, plan="PLAN-SF-001"):
+        """A delivery of R/A by a commit dated `days` before NOW."""
+        when = NOW - timedelta(days=days)
+        dated(self.repo, when, "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit",
+              "-q", "--allow-empty", "-m", message)
+        self.sync()
+        head = base.git(self.repo, "rev-parse", "HEAD")
+        self.deliver(plan, "WM1", raw=json.dumps({"commit": head}))
+        return head
+
+    def fresh(self, mode="plan"):
+        """Back to the released state with no delivery, the plan R still installed."""
+        self.reset()
+        for name in os.listdir(self.attempts):
+            if name.startswith("plan-sf-"):
+                shutil.rmtree(os.path.join(self.attempts, name))
+        self.set_mode(mode)
+
+    def with_age(self, days):
+        self.set_mode("plan", '\n[release]\nauto = "plan"\nmax_age_days = %d\n' % days)
+
+    def test_a_commit_older_than_the_ceiling_goes_and_the_why_says_how_old(self):
+        self.old("feat: a (#1)", 15)
+        code, answer, err = self.policy()
+        self.assertEqual((code, err), (10, ""))
+        self.assertIn("plan: the oldest unreleased commit is 15 days old; 14 are allowed", answer["why"])
+
+    def test_fourteen_days_waits_and_names_the_waiting_plan(self):
+        self.old("feat: a (#1)", 14)
+        code, answer, _ = self.policy()
+        self.assertEqual((code, answer["go"]), (0, False))
+        self.assertEqual(answer["why"], "plan: no finished plan earns a release (waiting: PLAN-SF-001)")
+
+    def test_a_partial_day_over_the_ceiling_is_not_a_day(self):
+        self.old("feat: a (#1)", 14)
+        self.assertEqual(self.policy(now=NOW + timedelta(hours=23))[0], 0)
+        self.assertEqual(self.policy(now=NOW + timedelta(days=1))[0], 10)
+
+    def test_the_ceiling_is_the_profiles(self):
+        self.with_age(30)
+        self.old("feat: a (#1)", 15)
+        self.assertEqual(self.policy()[0], 0)
+        self.with_age(7)
+        self.old("feat: b (#2)", 10)
+        self.assertEqual(self.policy()[0], 10)
+
+    def test_a_commit_that_earns_nothing_is_not_counted_for_its_age(self):
+        self.old("docs: a (#1)", 20)
+        self.commit("feat: new (#2)")
+        code, answer, _ = self.policy()
+        self.assertEqual((code, answer["go"]), (0, False))
+        self.assertIn("waiting: PLAN-SF-001", answer["why"])
+
+    def test_a_date_in_the_future_is_age_zero(self):
+        self.old("feat: a (#1)", -1)
+        self.assertEqual(self.policy()[0], 0)
+
+    def test_a_git_log_that_fails_is_exit_two_naming_the_policy(self):
+        self.old("feat: a (#1)", 15)
+        wrapper = os.path.join(self.project.tmp, "wrap")
+        os.makedirs(wrapper)
+        real = shutil.which("git")
+        with open(os.path.join(wrapper, "git"), "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\ncase "$*" in *%%ct*) exit 1;; esac\nexec %s "$@"\n' % real)
+        os.chmod(os.path.join(wrapper, "git"), 0o755)
+        code, answer, err = self.policy(path=wrapper + os.pathsep + self.bin + os.pathsep + os.environ["PATH"])
+        self.assertEqual((code, answer), (2, None))
+        self.assertTrue(err.startswith("release policy:"), err)
+
+    def test_a_date_that_is_not_a_number_is_exit_two_naming_the_commit(self):
+        from unittest import mock as m
+        head = self.old("feat: a (#1)", 15)
+        real = release_policy.due.git
+
+        def bad(where, *args):
+            out, err, code = real(where, *args)
+            return (out.replace(" %s" % int((NOW - timedelta(days=15)).timestamp()), " soon"), err, code)
+        with m.patch.object(release_policy.due, "git", bad):
+            code, answer, err = self.policy()
+        self.assertEqual((code, answer), (2, None))
+        self.assertIn(head[:12], err)
+
+    def test_a_breaking_fix_goes_by_bang_or_by_footer_and_a_breaking_feat_waits(self):
+        for message, want in (("fix!: a (#1)", 10), ("fix: a (#1)\n\nBREAKING CHANGE: it changes", 10),
+                              ("feat!: a (#1)", 0)):
+            with self.subTest(message):
+                self.fresh()
+                head = self.old(message, 1, plan="PLAN-SF-001")
+                code, answer, err = self.policy()
+                self.assertEqual(code, want)
+                if want == 10:
+                    self.assertEqual((err, answer["why"].split(";")[0]), ("", "plan: breaking fix " + head[:7]))
+
+    def test_the_kinds_never_matter_either_way(self):
+        self.install("PLAN-SF-002", ("feature-a: A", "feature-b: B"))
+        self.old("fix!: a (#1)", 1, plan="PLAN-SF-002")
+        code, answer, err = self.policy()
+        self.assertEqual((code, err), (10, ""))
+        self.assertIn("plan: breaking fix", answer["why"])
+        self.fresh()
+        self.install("PLAN-SF-003", ("docs-a: A", "docs-b: B"))
+        self.old("feat: a (#1)", 15, plan="PLAN-SF-003")
+        code, answer, err = self.policy()
+        self.assertEqual((code, err), (10, ""))
+        self.assertIn("oldest unreleased commit is 15 days old", answer["why"])
+
+    def test_a_valve_never_skips_the_paused_record_or_a_red_forge(self):
+        self.old("fix!: a (#1)", 1)
+        code, answer, _ = self.policy(FAKE_CI="failure")
+        self.assertEqual((code, answer["go"]), (0, False))
+        self.assertIn("release not due: ci", answer["why"])
+        self.record("2026-12-14-release-failed-abc123", age=7200)
+        code, answer, _ = self.policy()
+        self.assertEqual((code, answer["go"]), (0, False))
+        self.assertIn("paused", answer["why"])
+
+    def test_the_other_modes_do_not_read_the_age(self):
+        for mode in ("daily", "batch(3)"):
+            with self.subTest(mode):
+                self.fresh(mode)
+                if mode == "daily":
+                    self.make_tag("v1.0.0", NOW - timedelta(hours=1))
+                self.old("feat: a (#1)", 15)
+                self.assertEqual(self.policy()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
