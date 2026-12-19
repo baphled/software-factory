@@ -1243,7 +1243,29 @@ class PlainNameSettingsTest(unittest.TestCase):
         values = self.read({})['checks']
         for key, want in self.vectors()['defaults'].items():
             self.assertEqual((values[key], type(values[key])), (want, type(want)))
-        self.assertEqual(values['label_kinds'], '')  # unchanged here
+        self.assertEqual(values['label_kinds'], profile.DEFAULT_LABEL_KINDS)  # not a vector key: the schema default
+        self.assertEqual(values['label_kinds'], 'feature feat fix docs refactor chore test research')
+
+    def test_an_empty_kinds_value_is_refused_naming_the_fix(self):
+        for value in ('', '   ', ' \t '):
+            with self.subTest(value=value):
+                with self.assertRaises(profile.Refusal) as caught:
+                    self.read({'label_kinds': value})
+                message = str(caught.exception)
+                self.assertIn('checks.label_kinds', message)
+                self.assertIn('delete the line to take the default', message)
+                self.assertIn('plain_names = "off"', message)
+
+    def test_a_kinds_value_that_is_not_text_is_refused(self):
+        for value in (7, True, ['fix']):
+            with self.subTest(value=value):
+                with self.assertRaises(profile.Refusal) as caught:
+                    self.read({'label_kinds': value})
+                self.assertIn('checks.label_kinds', str(caught.exception))
+
+    def test_kinds_set_by_the_project_and_the_off_switch_are_kept(self):
+        values = self.read({'label_kinds': 'fix feature', 'plain_names': 'off'})['checks']
+        self.assertEqual((values['label_kinds'], values['plain_names']), ('fix feature', 'off'))
 
     def test_no_vector_names_a_language(self):
         with open(self.VECTORS, encoding='utf-8') as handle:

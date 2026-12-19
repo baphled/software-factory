@@ -633,10 +633,11 @@ class ProfileAt(ProfileRepo):
         self.assertEqual(self.at(self.commit(policy='upper-case-policy.json', not_codes='h264'), title)[0], 1)
         self.assertEqual(self.at(self.commit(policy='', not_codes='h264'), title)[0], 1)  # a missing file is skipped
 
-    def test_a_profile_with_no_label_kinds_checks_nothing(self):
+    def test_a_profile_with_an_empty_label_kinds_is_refused_naming_the_fix(self):
         self.assertEqual(self.at(self.commit())[0], 1)
         code, out, err = self.at(self.commit(label_kinds=''))
-        self.assertEqual((code, out.count('\n'), err), (0, 1, ''))
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('delete the line to take the default', err)
 
     def test_what_cannot_be_read_is_exit_2_and_a_setting_beside_the_profile_is_refused(self):
         base = self.commit()

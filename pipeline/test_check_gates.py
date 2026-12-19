@@ -24,9 +24,12 @@ KEYS = {'commit_policy': 'policy.json', 'branch_pattern': BRANCHES, 'budgets': '
 
 
 def with_keys(text, **keys):
-    """The profile text with the optional `checks` keys set (the blank profile holds each, empty)."""
+    """The profile text with the optional `checks` keys set (a key the blank profile lacks is added)."""
     for key, value in keys.items():
-        text, count = re.subn(r'(?m)^%s = .*$' % key, lambda _: '%s = %s' % (key, json.dumps(value)), text)
+        line = '%s = %s' % (key, json.dumps(value))
+        text, count = re.subn(r'(?m)^%s = .*$' % key, lambda _: line, text)
+        if not count:
+            text, count = re.subn(r'(?m)^\[checks\]\n', lambda _: '[checks]\n%s\n' % line, text, count=1)
         assert count == 1, key
     return text
 
@@ -103,6 +106,16 @@ class ChecksAsGates(GateCase):
     def test_the_plain_labels_gate_fails_when_the_profile_leaves_the_kinds_empty(self):
         self.adopt(toml_gate('labels', ['python3', '-I', CHECKS + 'plan_labels.py', '--kinds',
                                         '$FACTORY_CHECKS_LABEL_KINDS', '--current'], 'pre-push'), label_kinds='')
+        run = self.run_phase('pre-push')
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('delete the line to take the default', run.stdout + run.stderr)
+
+    def test_the_plain_labels_gate_takes_the_default_kinds_when_the_profile_has_no_line(self):
+        self.adopt(toml_gate('labels', ['python3', '-I', CHECKS + 'plan_labels.py', '--kinds',
+                                        '$FACTORY_CHECKS_LABEL_KINDS', '--current'], 'pre-push'), plain_names='on')
+        self.git('checkout', '-q', '-b', 'research/two-words')  # a kind only the default lists
+        self.assertEqual(self.run_phase('pre-push').returncode, 0)
+        self.git('checkout', '-q', '-b', 'wibble/two-words')
         self.assertEqual(self.run_phase('pre-push').returncode, 1)
 
     def test_budget_and_size_run_together_in_one_gate_and_a_change_over_its_kind_s_budget_fails(self):
@@ -250,11 +263,12 @@ class ScanAsAGate(GateCase):
 
 
 class Schema(unittest.TestCase):
-    def test_the_keys_are_optional_strings_the_blank_profile_leaves_empty(self):
+    def test_the_keys_are_optional_strings_the_blank_profile_leaves_empty_but_the_kinds(self):
         import profile
         for key in KEYS:
             self.assertIsInstance(profile.SCHEMA['checks'][key], profile.Opt, key)
-            self.assertEqual(profile.SCHEMA['checks'][key].default, '', key)
+            want = profile.DEFAULT_LABEL_KINDS if key == 'label_kinds' else ''
+            self.assertEqual(profile.SCHEMA['checks'][key].default, want, key)
 
 
 if __name__ == '__main__':
