@@ -62,8 +62,9 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    head (exit 2, 5, 6) is ejected, a head that is not at the front waits behind it. A stage 04 exit 2 or 3, a failed
    re-attest, a head pushed by someone else: the entry is ejected, the reason printed, exit 8. A PR with no
    `queue-entry.json` (queued before the queue, or refused by stage 05 as a second entry without the qualification
-   record) waits and merges as before. An entry that no wait is left to end stays live; `hold PR` and `release PR` are
-   the queue's only operator commands and none removes an entry (a known gap for the queue file's owner). Known
+   record) waits and merges as before. An entry that no wait is left to end stays live; `hold PR` and `release PR` hold
+   or free an entry. When a stale entry (its PR merged or closed by another route) blocks the queue, or stage 05 is
+   refused a second entry, run `python3 -B pipeline/merge_queue.py prune`: it drops every merged or closed entry. Known
    gaps, open: a `rebased` or `merged` event lost to a held lock is not retried; a rebase that leaves the head
    unchanged ("already on") makes the queue re-attest on every poll until the timeout; a failed `git fetch` is not
    reported; `$W/pr-PR-attest.argv` and `$W/SLUG-queue-msg.txt` are never removed.
