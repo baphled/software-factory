@@ -83,6 +83,10 @@ def test_commands():
 
 
 TEST_COMMANDS = test_commands()
+RUN_TESTS = 'python3 -B pipeline/run_tests.py --jobs 4 --all'
+# The only README commands ci.yml leaves to run_tests.py --all (pipeline and runner/admission); a new one must be run.
+RUN_TESTS_COVERS = {"python3 -B -m unittest discover -s pipeline -p 'test_*.py'",
+                    "python3 -B -m unittest discover -s runner/admission -t . -p 'test_*.py'"}
 
 
 def workflow_texts():
@@ -174,6 +178,14 @@ class WorkflowTest(unittest.TestCase):
         for name in WORKFLOW_FILES:
             self.assertNotIn('pull_request_target', workflow_texts()[name], name)
 
+    def test_the_pipeline_job_runs_the_suites_in_parallel_under_its_unchanged_name(self):
+        wf = workflow('ci.yml')
+        self.assertEqual(job_names(wf), {'Test (signers)', 'Test (pipeline)', 'Merge Admission Result'})
+        job = wf['jobs']['pipeline']
+        self.assertEqual(job['name'], 'Test (pipeline)')
+        runs = [step['run'] for step in job['steps'] if 'run' in step]
+        self.assertEqual(runs, [RUN_TESTS])
+
     def test_the_body_check_has_a_workflow_of_its_own_that_never_skips_it_and_does_not_share_the_tests_concurrency(self):
         """A required check must come from a workflow that fires on every event that can change what it judges. `PR body`
         judges the body (so `edited` runs it) and `Test (...)` judge the head (so `edited` must not run them, or must
@@ -225,6 +237,9 @@ class WorkflowTest(unittest.TestCase):
                         if 'setup-python' in step.get('uses', '')]
             self.assertTrue(versions and all(version == '3.14' for version in versions), (name, versions))
             for command in TEST_COMMANDS:
+                if name == 'ci.yml' and command in RUN_TESTS_COVERS:
+                    self.assertIn(RUN_TESTS, runs)
+                    continue
                 self.assertIn(command, runs, (name, command))
 
     def test_the_release_job_installs_semantic_release_from_the_lockfile_and_runs_it_with_the_release_token(self):

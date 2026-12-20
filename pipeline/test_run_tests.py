@@ -1,5 +1,6 @@
 """run_tests.py: the local, parallel runner of the suites the README names. It never replaces the README commands
-(CI runs those); it only picks which pipeline spec files run and runs each in its own process."""
+(`make check`, ci-next.yml and release.yml run those; ci.yml runs this with --all); it picks which pipeline spec files
+run and runs each in its own process."""
 import io
 import os
 import subprocess
@@ -125,6 +126,16 @@ class Run(unittest.TestCase):
         done = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'run_tests.py'), '--only', 'signers'],
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_all_runs_every_pipeline_spec_file_signers_and_admission(self):
+        seen = []
+        real = run_tests.run_tasks
+        run_tests.run_tasks = lambda tasks, *rest: seen.extend(tasks) or 0
+        self.addCleanup(setattr, run_tests, 'run_tasks', real)
+        self.assertEqual(run_tests.main(['--all']), 0)
+        labels = {label for label, _, _ in seen}
+        specs = {'pipeline/' + name for name in os.listdir(HERE) if name.startswith('test_') and name.endswith('.py')}
+        self.assertEqual(labels, specs | {'signers', 'runner/admission'})
 
 
 if __name__ == '__main__':

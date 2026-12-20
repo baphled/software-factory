@@ -108,8 +108,9 @@ python3 -B -m unittest discover -s runner/admission -t . -p 'test_*.py'
 
 For local runs, `make fast` (`pipeline/run_tests.py`; `JOBS=N`, `ALL=1`) runs the same suites with each pipeline spec
 file in its own process, four at a time, and leaves out `test_check_differential.py` (about two minutes) unless
-`pipeline/checks/`, `pipeline/profile.py` or the specs it uses changed against `origin/next`. CI and `make check`
-run the three commands above.
+`pipeline/checks/`, `pipeline/profile.py` or the specs it uses changed against `origin/next`. PR CI (`ci.yml`) runs
+them through `python3 -B pipeline/run_tests.py --jobs 4 --all`; `make check`, the push and release workflows run the three
+commands above.
 
 Run them as written: `python3 -m unittest pipeline.<module>` from the repository root resolves `profile` to the standard
 library's module rather than `pipeline/profile.py` and finds no `test_support`, so the specs that import the tool's

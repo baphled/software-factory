@@ -1,4 +1,4 @@
-# A pull request to next runs the test commands of README.md on Python 3.14, the Python the README names for them.
+# A pull request to next runs the suites of README.md (signers; pipeline and admission via run_tests.py) on Python 3.14.
 # The job names are the checks factory.toml requires for a merge (`PR body` is in pr-body.yml, which also runs on
 # `edited`: attest.sh edits the body, and an edit must not re-run or cancel the tests of an unchanged head); every
 # action is pinned to a commit id.
@@ -39,8 +39,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - run: python3 -B -m unittest discover -s pipeline -p 'test_*.py'
-      - run: python3 -B -m unittest discover -s runner/admission -t . -p 'test_*.py'
+      - run: python3 -B pipeline/run_tests.py --jobs 4 --all
   admission:
     name: Merge Admission Result
     needs: [signers, pipeline]
