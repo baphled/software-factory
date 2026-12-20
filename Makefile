@@ -59,7 +59,14 @@ release:
 	set -- --worktree .
 	[[ $$DRY_RUN == 1 ]] && set -- "$$@" --dry-run
 	[[ -n $${BOUNDARY:-} ]] && set -- "$$@" --boundary "$$BOUNDARY"
+	tag() { git fetch -q --tags origin main && git describe --tags --abbrev=0 origin/main 2>/dev/null || true; }
+	before=$$(tag)
 	python3 -B pipeline/release_cli.py "$$@"
+	# Only a release really cut moves the live checkout: not a dry run, not the "nothing to release" answer (exit 0).
+	[[ $$DRY_RUN == 1 ]] && exit 0
+	after=$$(tag)
+	[[ -n $$after && $$after != "$$before" ]] || exit 0
+	python3 -B pipeline/live_sync.py --worktree . --tag "$$after"
 
 release-restore:
 	@python3 -B pipeline/release_cli.py --restore "$${RECORD:-}"
