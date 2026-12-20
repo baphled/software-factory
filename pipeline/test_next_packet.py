@@ -2,7 +2,8 @@
 depends on WM1 and WM3 on PLAN-SF-009/XX1, a packet of another plan. Each names what fails without the rule: a
 dependency with a receipt but no delivery.json is not delivered (WM2 stays blocked); an unanswered `Owner-only:`
 decision of a job is the named block; a delivered packet is never printed as next; a cross-plan dependency counts;
-a packet with two attempts takes the furthest; the command never runs; an unreadable attempts folder exits 2."""
+a packet with two attempts takes the furthest; the command never runs; an unreadable attempts folder exits 2; a
+packet the title line of a landed job names is delivered, and nothing else of a job delivers one."""
 import json
 import os
 import re
@@ -46,10 +47,13 @@ class NextPacket(unittest.TestCase):
             with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
                 handle.write("{}\n")
 
-    def job(self, text):
-        os.makedirs(os.path.join(self.jobs, "j1"), exist_ok=True)
-        with open(os.path.join(self.jobs, "j1", "decide.md"), "w", encoding="utf-8") as handle:
-            handle.write(text)
+    def job(self, text, folder="j1", landed=False):
+        os.makedirs(os.path.join(self.jobs, folder), exist_ok=True)
+        with open(os.path.join(self.jobs, folder, "decide.md"), "wb") as handle:
+            handle.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+        if landed:
+            with open(os.path.join(self.jobs, folder, "landed.md"), "w", encoding="utf-8") as handle:
+                handle.write("# Landed\n")
 
     def run_next(self, *extra):
         env = git_env(self.project.user_home)
@@ -148,6 +152,39 @@ class NextPacket(unittest.TestCase):
     def test_a_default_decision_does_not_block(self):
         self.job("PLAN-SF-001 WM1\nOwner decision: which name?\nDefault: the short one\n")
         self.assertTrue(self.run_next().stdout.startswith("next: PLAN-SF-001/WM1"))
+
+    def test_a_landed_job_whose_title_names_a_packet_has_delivered_it(self):
+        self.attempt("a1", "PLAN-SF-001/WM1")  # delivered wins over an earlier state
+        self.job("# first-thing: PLAN-SF-001 packet WM1, the first packet\nChange: it.\n", landed=True)
+        out = self.run_next().stdout
+        self.assertTrue(out.startswith("next: PLAN-SF-001/WM2 -- "), out)
+        self.assertNotIn("WM1", out)
+
+    def test_landed_jobs_alone_deliver_every_packet_in_either_title_shape(self):
+        self.job("# both: PLAN-SF-001 packet WM1 and PLAN-SF-001 packet WM2\n", landed=True)
+        self.job("# third-thing: the third packet (PLAN-SF-001 packet WM3)\n", "j2", landed=True)
+        run = self.run_next()
+        self.assertEqual((run.stdout, run.stderr), ("done: every packet delivered\n", ""))
+
+    def test_a_job_that_is_not_landed_or_names_the_packet_elsewhere_delivers_nothing(self):
+        """Each case gives the answer of the project with no job: no landed.md; landed-1.md instead; the phrase in
+        the body only; a longer packet id; another plan's id; a decide.md that is empty, missing or not text."""
+        plain = self.run_next()
+        self.assertEqual(plain.stderr, "")
+        title = "# first-thing: PLAN-SF-001 packet WM1\n"
+        self.job(title)
+        self.job(title, "j2")
+        with open(os.path.join(self.jobs, "j2", "landed-1.md"), "w", encoding="utf-8") as handle:
+            handle.write("# Landed\n")
+        self.job("# a plain title\nIt follows PLAN-SF-001 packet WM1.\n", "j3", landed=True)
+        self.job("# longer: PLAN-SF-001 packet WM1a\n", "j4", landed=True)
+        self.job("# other plan: PLAN-SF-009 packet WM1\n", "j5", landed=True)
+        self.job("", "j6", landed=True)
+        self.job(b"# PLAN-SF-001 packet WM1 \xff\n", "j7", landed=True)
+        self.job(title, "j8", landed=True)
+        os.remove(os.path.join(self.jobs, "j8", "decide.md"))
+        run = self.run_next()
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, plain.stdout, ""))
 
     def test_a_named_plan_alone_and_it_writes_nothing(self):
         before = sorted(os.listdir(self.project.evidence_dir("plans")))
