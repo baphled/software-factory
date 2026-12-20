@@ -15,6 +15,8 @@ Entry file for every agent (Claude Code, Pi, OpenCode, Gemini, others). Read it 
 - Never commit to `main` or `next`. Changes reach `next` by pull request; a release is `make release`, nothing by hand.
 - Never edit `CHANGELOG.md` or `VERSION`, never tag by hand, never merge `main` into `next`.
 - Commit subjects are conventional (`type(scope): subject`).
+- Plans, packets, jobs and branches carry a kind word and a plain name; the factory checks this unless a reviewed
+  profile pull request sets `checks.plain_names = "off"`.
 
 ## Where the rules are
 

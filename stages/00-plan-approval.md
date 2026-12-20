@@ -29,8 +29,9 @@ A plan's structure is the factory's, the same in every project (below); who writ
 ### Plain labels
 Every plan, packet, requirement, job and branch is named with a kind word and a plain description; a bare code
 (`E1`, `REQ-X-01`) is never the only name.
-- **Kind words:** the project's `checks.label_kinds`, never written into a script. This repository's are fix,
-  feature, feat, research, docs, refactor, chore and test (`feat` is the commit type of `feat/*`).
+- **Kind words:** `checks.label_kinds`, never in a script; default feature, feat, fix, docs, refactor, chore, test,
+  research (`feat` is for the `feat/*` budget). On unless a reviewed profile sets `checks.plain_names = "off"`; an
+  empty `label_kinds` is refused (delete the line).
 - **Branch prefix:** a branch's prefix is its commit type: `feat/` means kind feature, `fix/` fix, `docs/` docs.
 - **Grammar:** a label is `<kind>-<word>-<word>...`: the kind, then two or more lower-case words of letters and
   digits joined by `-`, at least two of them letters only. A title or packet heading is `<label>` or
@@ -47,8 +48,8 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
 - **Good:** `### E1 — fix-factory-polish-findings: the open findings`.
   **Refused:** `### E1 — Close the open findings` (no kind); `fix-polish` (one word); `F1`.
 - **Check:** `pipeline/checks/plan_labels.py --kinds WORDS` with `--plan FILE`, `--name NAME`, `--branch NAME` or
-  `--current`: exit 0, 1 with one `line N: ...` per fault, or 2. `new_packet.py` runs the plan and slug checks when
-  `checks.label_kinds` is set; `approve.sh` runs it again before signing.
+  `--current`: exit 0, 1 with one `line N: ...` per fault, or 2. `new_packet.py` runs the plan and slug checks;
+  `approve.sh` runs it again before signing.
 - **Plan check:** `--plan FILE --plain-names on|off --policy FILE` reads every line, table and field.
   It refuses a bare own or foreign code, a code as a label part, a packet id another plan uses, a comma in a plain
   name, and more bare codes than `checks.bare_code_limit`. Plans in `pipeline/checks/plain_names_legacy.txt`

@@ -89,7 +89,7 @@ def set_key(text, table, key, value):
     lines = text.split("\n")
     start = next(i for i, line in enumerate(lines) if line.startswith("[%s]" % table))
     for i in range(start + 1, len(lines)):
-        if re.match(r"^%s\s*=" % re.escape(key), lines[i]):
+        if re.match(r"^(# )?%s\s*=" % re.escape(key), lines[i]):
             lines[i] = "%s = %s" % (key, json.dumps(value))
             return "\n".join(lines)
     raise KeyError("%s.%s is not one line of the blank profile" % (table, key))

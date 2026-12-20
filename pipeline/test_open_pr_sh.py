@@ -339,11 +339,12 @@ class OpenPrTest(HarnessTest):
         self.assertEqual(run.code, 0, run.pin())
         self.assertFalse([line for line in run.trace if "plan_labels.py" in line])
 
-    def test_no_label_kinds_means_no_text_check_and_a_bare_code_is_accepted(self):
+    def test_an_empty_label_kinds_is_refused_naming_the_fix_and_no_text_check_runs(self):
         checks_profile(self.h, label_kinds="")
         self.pushed()
         run = self.typed("feat: ship the scheduler pilot PD3")
-        self.assertEqual(run.code, 0, run.pin())
+        self.assertNotEqual(run.code, 0, run.pin())
+        self.assertIn("delete the line to take the default", run.stderr)
         self.assertFalse([line for line in run.trace if "plan_labels.py" in line])
 
     def test_a_reviewed_profile_that_turns_the_check_off_prints_the_line_and_goes_on(self):
