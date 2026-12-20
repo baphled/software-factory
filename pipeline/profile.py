@@ -195,7 +195,7 @@ SCHEMA = {
     # does not set it is read as one whose vault is `evidence.root`, so every project keeps one code path.
     'evidence': {'root': ABS, 'vault': Opt('abspath-or-empty', ''), 'tree': REL, 'attempts': REL, 'ref_prefix': STR,
                  'ref_pattern': REGEX, 'plans': REL, 'research': Opt(REL_OR_EMPTY, ''), 'notes': Opt(REL_OR_EMPTY, ''),
-                 'reports': Opt(REL_OR_EMPTY, ''), 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
+                 'reports': Opt(REL_OR_EMPTY, ''), 'jobs': Opt(REL_OR_EMPTY, ''), 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
                  'release_sets': REL, 'pack': REL, 'pack_manifest': REL,
                  'queue_qualification': Opt(REL, 'Knowledge/Plans/QUEUE-QUALIFICATION.json'),
                  'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),

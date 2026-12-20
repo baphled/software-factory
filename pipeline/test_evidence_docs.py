@@ -46,11 +46,12 @@ class Case(unittest.TestCase):
         self.plans = os.path.join(self.tree, 'Knowledge', 'Plans')
         os.makedirs(self.plans)
 
-    def toml(self, on=True, notes='', reports='', research_folder='Knowledge/Research', root=None):
+    def toml(self, on=True, notes='', reports='', research_folder='Knowledge/Research', root=None, jobs=''):
         text = BLANK
         for key, value in (('root', root or os.path.join(self.tmp, 'evidence')), ('tree', 't'), ('notes', notes),
                            ('reports', reports), ('research', research_folder)):
             text = re.sub(r'(?m)^%s = .*$' % key, lambda _m: '%s = "%s"' % (key, value), text, count=1)
+        text = text.replace('plans = ', 'jobs = "%s"\nplans = ' % jobs, 1)
         text = text.replace('columns = 120', 'columns = 120\nevidence_check = %s' % ('true' if on else 'false'))
         path = os.path.join(self.tmp, 'factory.toml')
         with open(path, 'w', encoding='utf-8') as handle:
@@ -90,6 +91,23 @@ class KindsTest(Case):
         self.put(os.path.join(self.tree, 'Knowledge', 'Reports'), 'a-report.md', page())
         self.put(os.path.join(self.jobs, '2026-12-20-x'), 'decide.md', 'Chosen on 2026-12-20.\n')
         self.assertEqual(self.faults(notes='Knowledge/Notes', reports='Knowledge/Reports'), (0, []))
+
+    def test_the_jobs_key_stands_in_for_the_option_and_the_option_wins(self):
+        self.put(os.path.join(self.tmp, 'evidence', 'J', 'a-job'), 'decide.md', LONG + '\n')
+        self.put(os.path.join(self.jobs, 'b-job'), 'decide.md', 'Short.\n')
+        code, out, _ = self.run_check(jobs='J')
+        self.assertEqual((code, len(out)), (1, 1), out)
+        self.assertIn('a-job/decide.md:1: line is', out[0])
+        self.assertEqual(self.run_check(jobs='')[:2], (0, ['evidence_docs: no --jobs folder named: job files were not read']))
+        self.assertEqual(self.run_check('--jobs', self.jobs, jobs='J')[:2], (0, []))
+
+    def test_a_jobs_key_that_resolves_outside_the_root_is_unavailable(self):
+        outside = os.path.join(self.tmp, 'elsewhere')
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(self.tmp, 'evidence', 'J'))
+        code, out, err = self.run_check(jobs='J')
+        self.assertEqual((code, out), (2, []))
+        self.assertIn('evidence.jobs leaves the evidence root', err[0])
 
     def test_the_key_off_prints_one_line_and_reads_nothing(self):
         self.put(self.plans, 'PLAN-X-001-r1-a.md', plan(scope='a: b'))
