@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import pathlib
 import re
 import shlex
 import shutil
@@ -249,6 +250,64 @@ class Tree(Stub):
         for name in names:
             with open(os.path.join(SHIPPED, name), encoding='utf-8') as handle:
                 self.assertNotIn(STORE, handle.read(), name)
+
+class StoreCheck(Tree):
+    """ESS8: with `docs.evidence_check` on, --check runs checks/evidence_docs.py after its own lines."""
+
+    def keyed(self, on=True, **keys):
+        """A saved profile with the key set, a made tree and a page in the notes folder that breaks the rules."""
+        path = self.saved(notes='Knowledge/Notes', **keys)
+        with open(path, encoding='utf-8') as handle:
+            body = handle.read()
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(body.replace('columns = 120', 'columns = 120\nevidence_check = %s' % str(on).lower(), 1))
+        evidence_tree.make(self.values(notes='Knowledge/Notes', **keys))
+        self.page = os.path.join(self.top, 'Knowledge', 'Notes', 'bad.md')
+        with open(self.page, 'w', encoding='utf-8') as handle:
+            handle.write('no front matter\n')
+        return path
+
+    def test_p_key_on_a_bad_page_gives_its_fault_line_and_exit_1_and_nothing_is_written(self):
+        path = self.keyed()
+        before = (tree(self.root), pathlib.Path(self.page).read_bytes())
+        done = self.tool('--file', path, '--check')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertTrue([line for line in done.stdout.splitlines() if line.startswith(self.page + ':')], done.stdout)
+        self.assertNotIn('fix: ', done.stdout)
+        self.assertEqual((tree(self.root), pathlib.Path(self.page).read_bytes()), before)
+
+    def test_q_the_missing_file_lines_and_the_fix_come_before_the_page_faults(self):
+        path = self.keyed()
+        gone = os.path.join(self.top, 'NOTE-TEMPLATE.md')
+        os.remove(gone)
+        lines = self.tool('--file', path, '--check').stdout.splitlines()
+        marks = {name: [n for n, line in enumerate(lines) if line.startswith(name)]
+                 for name in ('missing: ', 'fix: ', self.page + ':')}
+        self.assertEqual(lines[marks['missing: '][0]], 'missing: ' + gone)
+        self.assertTrue(max(marks['missing: ']) < marks['fix: '][0] < marks[self.page + ':'][0], lines)
+
+    def test_r_the_worktree_form_reads_the_profile_at_the_commit(self):
+        path = self.keyed()
+        with open(path, encoding='utf-8') as handle:
+            base = self.commit('chore: profile', handle.read())
+        done = self.tool('--worktree', self.wt, '--base', base, '--check')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn(self.page + ':', done.stdout)
+
+    def test_s_key_off_prints_what_it_did_before_the_key_existed(self):
+        path = self.keyed(on=False)
+        code, out = self.main('--file', path, '--check')
+        self.assertEqual((code, out), (0, 'complete: %s\n' % self.top))
+
+    def test_t_a_store_check_that_cannot_run_is_said_so_and_is_not_clean(self):
+        path = self.keyed()
+        stub = os.path.join(self.tmp, 'stub.py')
+        with open(stub, 'w', encoding='utf-8') as handle:
+            handle.write('import sys\nprint("no tree", file=sys.stderr)\nsys.exit(2)\n')
+        with mock.patch.object(evidence_tree, 'STORE_CHECK', stub):
+            code, out = self.main('--file', path, '--check')
+        self.assertEqual(code, 2, out)
+        self.assertIn('store check cannot run: no tree', out.splitlines())
 
 
 if __name__ == '__main__':
