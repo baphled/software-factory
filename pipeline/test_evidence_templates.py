@@ -39,6 +39,10 @@ PINNED = {
 # Listed on the page, not pinned to a writer here: named so that none is skipped silently.
 UNPINNED = ('queue-entry.json', 'activation record')
 KINDS = plan_labels.parse_kinds('feature fix chore')
+RULES_PAGE = os.path.join(SHIPPED, 'documentation-rules.md')
+RULE_KINDS = ['Front matter', 'Status words', 'Dates', 'File names', 'Width', 'Links', 'Plain names', 'Store first']
+# Job status words belong to a workspace's job tools: built from fragments so this file names none whole.
+JOB_WORDS = ('op' + 'en', 'clai' + 'med', 'land' + 'ed', 'aband' + 'oned')
 
 
 def read(path):
@@ -169,6 +173,100 @@ class OtherTemplates(unittest.TestCase):
             writer_keys('no_such_writer_module', 'note', False)
 
 
+def table_rows(text, heading):
+    """The cells of each body row of the first table after the `## HEADING` line."""
+    lines = text.split('\n')
+    rows = []
+    for line in lines[lines.index('## ' + heading) + 1:]:
+        if line.startswith('|'):
+            rows.append([cell.strip() for cell in line.strip('|').split('|')])
+        elif rows:
+            break
+    return rows[2:]
+
+
+def dead_links(text, folder):
+    """Relative link targets in TEXT that name no file in FOLDER."""
+    targets = re.findall(r'\]\(([^)#]+)(?:#[^)]*)?\)', text)
+    return [target for target in targets if not os.path.exists(os.path.join(folder, target))]
+
+
+def job_words_in(text):
+    return [word for word in JOB_WORDS if '`' + word + '`' in text]
+
+
+def long_lines(text):
+    """Lines over 120 columns that are not table rows or fenced."""
+    found, fenced = [], False
+    for line in text.split('\n'):
+        fenced ^= line.startswith('```')
+        if not fenced and not line.startswith('|') and len(line) > 120:
+            found.append(line)
+    return found
+
+
+class RulesPage(unittest.TestCase):
+    def setUp(self):
+        self.page = read(RULES_PAGE)
+
+    def test_n_one_row_per_rule_kind(self):
+        self.assertEqual([row[0] for row in table_rows(self.page, 'The rules')], RULE_KINDS)
+        for row in table_rows(self.page, 'The rules'):
+            self.assertEqual(len(row), 3, row)
+            self.assertTrue(row[2], row)
+
+    def test_o_the_kinds_table_has_the_seven_rows_and_the_two_keys(self):
+        rows = table_rows(self.page, 'The kinds')
+        self.assertEqual([row[0] for row in rows], ['plan', 'research note', 'note', 'report', 'job file',
+                                                    'delivery work file', 'skipped'])
+        self.assertIn('`evidence.notes`', rows[2][1])
+        self.assertIn('only when that key is set', rows[2][1])
+        self.assertIn('`evidence.reports`', rows[3][1])
+        self.assertIn('only when that key is set', rows[3][1])
+
+    def test_o2_the_page_claims_only_the_checks_that_exist(self):
+        rules = table_rows(self.page, 'The rules')
+        by_name = {row[0]: row[2] for row in rules}
+        self.assertIn('plan_labels.py --name', by_name['File names'])
+        self.assertIn('plan validator', by_name['Dates'])
+        self.assertNotIn('What the check asks', self.page)
+        self.assertIn('No check reads either folder yet', self.page.replace('\n', ' '))
+        for path in ('pipeline/checks/plan_labels.py', 'pipeline/checks/research.py', 'pipeline/validate_plan.py'):
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, path)), path)
+
+    def test_p_the_plan_words_are_the_two_the_validator_accepts(self):
+        status = dict((row[0], row[1]) for row in table_rows(self.page, 'Status words'))
+        words = re.findall(r'`([^`]+)`', status['plan'])
+        self.assertEqual(words, ['draft', 'review-candidate'])
+        filled = read(TEMPLATE).replace('{plan id}', 'PLAN-SF-001')
+        for word in words:
+            self.assertEqual(judged(filled.replace('status: draft\n', 'status: %s\n' % word)), (0, ''), word)
+        for other in ('final', 'open', 'approved'):
+            status, message = judged(filled.replace('status: draft\n', 'status: %s\n' % other))
+            self.assertEqual(status, 1, other)
+            self.assertIn('status', message)
+
+    def test_q_the_other_kinds_use_draft_and_final(self):
+        rows = dict((row[0], row[1]) for row in table_rows(self.page, 'Status words'))
+        for kind in ('research note', 'note', 'report'):
+            self.assertEqual(re.findall(r'`([^`]+)`', rows[kind]), ['draft', 'final'], kind)
+
+    def test_r_no_line_outside_a_table_is_over_120_columns(self):
+        self.assertEqual(long_lines(self.page), [])
+        self.assertEqual(long_lines('x' * 121 + '\n| ' + 'y' * 130 + ' |'), ['x' * 121])
+
+    def test_s_every_link_resolves_and_a_dead_one_is_seen(self):
+        self.assertEqual(dead_links(self.page, SHIPPED), [])
+        self.assertEqual(dead_links('see [a](no-such-page.md) and [b](README.md#top)', SHIPPED), ['no-such-page.md'])
+
+    def test_t_it_names_no_job_status_word_and_a_planted_one_is_seen(self):
+        self.assertEqual(job_words_in(self.page), [])
+        self.assertEqual(job_words_in('a job is `' + JOB_WORDS[2] + '`'), [JOB_WORDS[2]])
+
+    def test_u_the_readme_links_to_it(self):
+        self.assertIn('](documentation-rules.md)', read(os.path.join(SHIPPED, 'README.md')))
+
+
 class InTheTree(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='evidence-templates-')
@@ -188,6 +286,17 @@ class InTheTree(unittest.TestCase):
         for name in NEW:
             self.assertEqual(evidence_tree.TEMPLATES.get(name), '')
             self.assertEqual(read(os.path.join(self.top, name)), read(os.path.join(SHIPPED, name)))
+
+    def test_e3_a_made_tree_holds_the_rules_page_and_an_edited_copy_is_kept(self):
+        self.assertEqual(evidence_tree.TEMPLATES.get('documentation-rules.md'), '')
+        os.makedirs(self.top)
+        mine = os.path.join(self.top, 'documentation-rules.md')
+        evidence_tree.make(self.values)
+        self.assertEqual(read(mine), read(RULES_PAGE))
+        with open(mine, 'w', encoding='utf-8') as handle:
+            handle.write('my own\n')
+        evidence_tree.make(self.values)
+        self.assertEqual(read(mine), 'my own\n')
 
     def test_f_a_copy_the_project_edited_is_left_alone(self):
         os.makedirs(self.top)
