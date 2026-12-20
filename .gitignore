@@ -41,6 +41,10 @@
 !pipeline/checks/plain_names_legacy.txt
 !pipeline/testdata/
 !pipeline/testdata/*.toml
+# The queue pilot's fixture: its deliveries and its gate.
+!pipeline/testdata/merge-queue-pilot/
+!pipeline/testdata/merge-queue-pilot/*.json
+!pipeline/testdata/merge-queue-pilot/*.sh
 # The factory's ADR folder (PLAN-SF-002 KA1): the template, the log and the decisions.
 !docs/
 !docs/adr/
