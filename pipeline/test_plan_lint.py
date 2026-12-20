@@ -77,8 +77,8 @@ class PlanLintTest(unittest.TestCase):
         os.makedirs(os.path.join(self.project.tmp, "jobs", "build-it"))
         self.assertEqual(self.lint(self.plan(text)).returncode, 0)
 
-    def test_a_profile_with_no_label_kinds_skips_the_label_check(self):
-        self.project.reprofile(self.profile())
+    def test_a_profile_with_plain_names_off_skips_the_label_check(self):
+        self.project.reprofile(self.profile().replace("[checks]\n", '[checks]\nplain_names = "off"\n', 1))
         done = self.lint(self.plan(good_plan(" See WM1.")))
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertEqual(done.stdout, "plan_lint: OK PLAN-SF-001.md\n"

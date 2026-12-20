@@ -593,10 +593,11 @@ class PlainNamesTest(HarnessTest):
         self.assertEqual(run.code, 0, run.pin())
         self.assertIn("Plain labels OK: test: ship the fixture (PLAN-SF-020 PD3)\n", run.stdout)
 
-    def test_a_profile_with_no_label_kinds_runs_no_text_check_and_accepts_a_bare_code(self):
+    def test_a_profile_with_an_empty_label_kinds_is_refused_naming_the_fix(self):
         checks_profile(self.h, label_kinds="")
         run = self.ship("feat: ship the scheduler pilot PD3")
-        self.assertEqual(run.code, 0, run.pin())
+        self.assertNotEqual(run.code, 0, run.pin())
+        self.assertIn("delete the line to take the default", run.stderr)
         self.assertFalse([line for line in run.trace if "plan_labels.py" in line])
 
     def test_a_reviewed_profile_that_turns_the_check_off_prints_the_line_and_goes_on(self):
