@@ -3,6 +3,7 @@
 
     python3 -B release_cli.py [--worktree DIR] [--boundary SHA] [--dry-run]
     python3 -B release_cli.py --restore RECORD
+    python3 -B release_cli.py --resume
 
 The project is the worktree's profile (pipeline/profile.py, read from the reviewed commit of the worktree's
 repository): its repository (slug, branches, remote), its checks and the evidence folder the record is written
@@ -17,6 +18,10 @@ writes the record with the lift payload it would apply, without lifting, merging
 holds nothing to lift, no review rule and admins not enforced, is named instead: nothing would be put, and it
 would be read back after the release). A pending record of a release that did not end under the attempts folder
 refuses a release and a dry run alike (exit 2), naming the record and the command that puts its protection back.
+``--resume`` finishes a release whose Release workflow stopped after the merge (``release_cut.resume``): it refuses
+unless the release branch holds commits after the last tag and no release commit, and its tip has a failed or
+cancelled Release run; it lifts protection as a release does, reruns the failed jobs (twice at most), waits,
+restores protection with the read-back on every exit and prints the live checkout command.
 ``--restore`` puts a record's protection backup back and reads it back, and closes a record still on the pending
 name once the read-back equals the backup: what was put and read back is kept in it, it is sealed with the outcome
 ``restored`` and renamed ``<day>-release-restored-<sha12>``, so it refuses no longer; a read-back that differs
@@ -173,7 +178,7 @@ def wait_for_release(ctx, merge_sha, sleep, interval=POLL_INTERVAL, timeout=POLL
             if run and run.get("status") == "completed":
                 if run.get("conclusion") == "success":
                     return "success"
-                raise rc.ReleaseError("Release workflow concluded " + str(run.get("conclusion")))
+                raise rc.RunFailed("Release workflow concluded " + str(run.get("conclusion")))
             sleep(interval)
         raise rc.ReleaseError("timed out waiting for the Release workflow on " + merge_sha)
     finally:
@@ -338,6 +343,9 @@ def _parser():
                         "the command runs in)")
     parser.add_argument("--boundary", help="an explicit candidate SHA on the integration tip (default: the tip)")
     parser.add_argument("--dry-run", action="store_true", help="run the prepare checks only; no lift/merge/push")
+    parser.add_argument("--resume", action="store_true",
+                        help="finish a release that stopped after the merge to the release branch: rerun its failed "
+                             "Release workflow jobs and restore protection")
     parser.add_argument("--restore", metavar="RECORD",
                         help="restore the release branch's protection from a release record dir; a pending record "
                              "so restored is closed")
@@ -346,7 +354,10 @@ def _parser():
 
 def main(argv=None):
     """Resolve the candidate and the assets and run the release; returns the process exit code."""
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.resume and (args.dry_run or args.boundary is not None or args.restore):
+        parser.error("--resume cannot be combined with --dry-run, --boundary or --restore")
     try:
         ctx = build_context(args.worktree)
     except (profile.Refusal, OSError) as error:
@@ -402,6 +413,11 @@ def _run(args, ctx):
     before = _records(ctx)
     try:
         assets = expected_assets(args.worktree)
+        if args.resume:
+            path, tag = rc.resume(ctx, assets, lambda sha: wait_for_release(ctx, sha, time.sleep))
+            print("release record:", path)
+            print("live checkout: python3 -B pipeline/live_sync.py --tag " + tag)
+            return 0
         candidate = args.boundary or ctx.transport.api(ctx.repo, ctx.integration_branch)[1]
         if args.dry_run:
             path = dry_run(ctx, candidate)

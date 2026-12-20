@@ -29,6 +29,11 @@ equal check is vacuous, and the record logs exactly that). Restore reads the pro
 and a mismatch raises ``RestoreMismatch`` (exit 6), which takes priority over any other failure, even when the
 release itself succeeded.
 
+``resume`` finishes a release whose Release workflow stopped after the merge to the release branch: it refuses
+(leaving no record, so it never pauses automatic releases) unless that branch holds commits after the last tag and
+no release commit and its tip has a failed or cancelled Release run; it then lifts, reruns the failed jobs (twice
+at most, and only after a failed or cancelled conclusion), waits, verifies and restores as ``cut`` does.
+
 Every collaborator (the project, the transport, the git runner, the clock and the attempts directory) is
 injected through a ``Context``, so the whole flow is testable with fakes.
 """
@@ -40,12 +45,14 @@ import release_git as rgit
 import release_protection as prot
 import release_record as rec
 import release_verify
-from release_transport import ProtectionUnavailable
+from release_transport import ProtectionUnavailable, TransportError
 
 RELEASABLE = ("feat", "fix", "perf", "refactor")
 HEADER = re.compile(r"^([a-z]+)(\([^)]*\))?(!)?:")
 BREAKING = re.compile(r"^BREAKING[ -]CHANGE:", re.M)
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+RERUNS = 2  # the most a resume reruns the Release workflow
 BOT = re.compile(r"^chore\(release\): ([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)")
 
 
@@ -368,3 +375,74 @@ def cut(ctx, candidate, expected_assets, wait):
             if restore_error is not None:
                 raise restore_error
     return final
+
+
+class RunFailed(ReleaseError):
+    """The Release run ended failed or cancelled (not a timeout or an interrupt): the one wait result a resume reruns."""
+
+
+def _failed_run(ctx, tip):
+    """The id (digits, as a string) of the failed or cancelled Release run on ``tip``; a ReleaseError when there is
+    none or the forge's answer cannot be read."""
+    try:
+        runs = [r for r in ctx.transport.release_runs(ctx.repo, tip) if str(r.get("name")).lower() == "release"]
+    except (TransportError, AttributeError, TypeError) as error:
+        raise ReleaseError("run state of %s is unreadable: %s" % (tip, error)) from None
+    failed = [r for r in runs if r.get("status") == "completed" and r.get("conclusion") in ("failure", "cancelled")]
+    if not failed:
+        raise ReleaseError("no failed or cancelled Release run on %s: nothing to rerun" % tip)
+    run_id = str(failed[0].get("id"))
+    if not re.fullmatch(r"[0-9]+", run_id):
+        raise ReleaseError("run state of %s is unreadable: run id %r is not digits" % (tip, run_id))
+    return run_id
+
+
+def _stranded(ctx):
+    """The tip of the release branch when it holds commits after the last tag and no release commit; else a
+    ReleaseError naming why not."""
+    rgit.require_worktree(ctx.git, ctx.remote, ctx.integration_branch, ctx.release_branch)
+    _git_ok(ctx.git(["fetch", "-q", "--tags", ctx.remote]), "fetch --tags")
+    tip = _git_ok(ctx.git(["rev-parse", ctx.release_ref]), "rev-parse " + ctx.release_ref).strip()
+    tag = _git_ok(ctx.git(["describe", "--tags", "--abbrev=0", "--match", "v*", ctx.release_ref]), "describe").strip()
+    if not TAG.fullmatch(tag):
+        raise ReleaseError("the last tag %r is not vN.N.N" % tag)
+    after = _git_ok(ctx.git(["log", "--format=%s", "%s..%s" % (tag, ctx.release_ref)]), "log " + tag).splitlines()
+    if any(BOT.match(subject) for subject in after):
+        raise ReleaseError("%s already holds a release commit after %s: nothing to resume" % (ctx.release_branch, tag))
+    if not after:
+        raise ReleaseError("no commit after %s on %s: nothing to resume" % (tag, ctx.release_branch))
+    return tip
+
+
+def resume(ctx, expected_assets, wait):
+    """Finish a release that stopped after the merge to the release branch: refuse unless the branch holds commits
+    after the last tag and no release commit, and its tip has a failed or cancelled Release run; lift protection as
+    ``cut`` does, rerun the failed jobs (at most ``RERUNS``, one per failed wait), wait, verify, and always
+    restore, seal and finalize. Returns (record path, tag)."""
+    if not os.path.isdir(ctx.attempts):
+        raise ReleaseError("the attempts folder %s does not exist: nothing to resume" % ctx.attempts)
+    _require_no_pending(ctx, None)
+    tip = _stranded(ctx)
+    run_id = _failed_run(ctx, tip)  # every refusal comes before the record starts
+    staging = rec.start(ctx.attempts, tip[:12], ctx.now())
+    prepared, outcome, version = None, "failed", None
+    try:
+        backup, unavailable = protection(ctx, staging)
+        prepared = Prepared(backup, unavailable, tip, [])
+        lift(ctx, staging, backup)
+        for attempt in range(RERUNS):
+            ctx.transport.rerun_failed(ctx.repo, run_id)
+            rec.log(staging, "reran the failed jobs of run %s (%d)" % (run_id, attempt + 1), ctx.now())
+            try:
+                wait(tip)
+                break
+            except RunFailed:
+                if attempt == RERUNS - 1:
+                    raise
+        version = verify(ctx, expected_assets, staging)[0]
+        outcome = "released"
+    finally:
+        final, restore_error = _finish(ctx, staging, prepared, tip, outcome, version)
+        if restore_error is not None:
+            raise restore_error
+    return final, "v" + version
