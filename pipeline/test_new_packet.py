@@ -136,6 +136,12 @@ class Project:
         return subprocess.run([sys.executable, "-I", "-B", TOOL, self.worktree, slug, heading, plan],
                               env=env, capture_output=True, text=True, check=False)
 
+    def run_batch(self, *args, session=SESSION_ID):
+        env = git_env(self.user_home)
+        env.update(FACTORY_HOME=self.home, PI_SESSION_ID=session)
+        return subprocess.run([sys.executable, "-I", "-B", TOOL, self.worktree, *args],
+                              env=env, capture_output=True, text=True, check=False)
+
     def values(self):
         return profile.load(self.worktree, self.home).values
 
@@ -304,6 +310,60 @@ class Packet(unittest.TestCase):
         run = self.project.run("att-i", "WM1", plan="bad.md")
         self.assertEqual(run.returncode, 1)
         self.assertFalse(os.path.exists(self.project.record_path("att-i")))
+
+    def test_batch_writes_every_record_and_prints_every_digest(self):
+        self.project.deliver("d1", "PLAN-SF-001/WM1")
+        run = self.project.run_batch("plan.md", "b-one=WM1", "b-two=WM2")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        lines = run.stdout.splitlines()
+        self.assertEqual(len(lines), 2, run.stdout)
+        for slug, line in zip(("b-one", "b-two"), lines):
+            self.assertIn("packet_sha256=" + hashlib.sha256(self.record(slug)).hexdigest(), line)
+        self.assertEqual(json.loads(self.record("b-two"))["packet_id"], "PLAN-SF-001/WM2")
+
+    def test_batch_refuses_a_repeated_slug_and_writes_nothing(self):
+        run = self.project.run_batch("plan.md", "b-one=WM1", "b-one=WM2")
+        self.assertEqual((run.returncode, "twice" in run.stderr), (2, True), run.stderr)
+        self.assertFalse(os.path.exists(self.project.record_path("b-one")))
+
+    def test_batch_across_two_plans_is_a_usage_error(self):
+        run = self.project.run_batch("plan.md", "b-one=WM1", "other.md", "b-two=WM2")
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertFalse(os.path.exists(self.project.record_path("b-one")))
+
+    def test_batch_with_one_bad_packet_writes_none(self):
+        run = self.project.run_batch("plan.md", "b-one=WM1", "b-two=WM9")
+        self.assertEqual((run.returncode, "WM9" in run.stderr), (1, True), run.stderr)
+        self.assertFalse(os.path.exists(self.project.record_path("b-one")))
+        self.assertEqual(self.project.run("b-one", "WM1").returncode, 0)
+        run = self.project.run_batch("plan.md", "b-new=WM1", "b-one=WM1")  # an existing record refuses the batch
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertFalse(os.path.exists(self.project.record_path("b-new")))
+
+    def test_the_old_arguments_are_never_read_as_a_batch(self):
+        run = self.project.run("b-old", "WM1")
+        self.assertEqual((run.returncode, len(run.stdout.splitlines())), (0, 1), run.stderr)
+        self.assertEqual(self.project.run_batch("plan.md", "b-y=WM1", "WM2").returncode, 1)  # a bare id is not a pair
+        self.assertFalse(os.path.exists(self.project.record_path("b-y")))
+        # Four arguments whose last holds no `=` are the old form, even with `=` in the packet id: the id is refused
+        # as no packet of the plan, not read as a pair.
+        run = self.project.run("b-eq", "WM=1")
+        self.assertEqual((run.returncode, "packet WM=1 is not a packet" in run.stderr), (1, True), run.stderr)
+        self.assertEqual(self.project.run("b-eq=x", "WM1").returncode, 2)  # no name holds `=`
+        self.assertEqual(self.project.run("b-eq", "WM1", plan="p=q.md").returncode, 2)
+
+    def test_an_empty_packet_id_is_refused_in_the_old_form_and_a_usage_error_in_a_batch(self):
+        self.assertEqual(self.project.run("b-e", "").returncode, 1)
+        self.assertEqual(self.project.run_batch("plan.md", "b-e=").returncode, 2)
+
+    def test_batch_with_a_symlinked_second_folder_writes_nothing(self):
+        outside = tempfile.mkdtemp(prefix="new-packet-outside.")
+        self.addCleanup(shutil.rmtree, outside, True)
+        self.project.deliver("d1", "PLAN-SF-001/WM1")  # WM2 depends on WM1
+        os.symlink(outside, os.path.join(self.project.evidence_dir("attempts"), "escape"))
+        run = self.project.run_batch("plan.md", "b-one=WM1", "escape=WM2")
+        self.assertEqual((run.returncode, os.listdir(outside)), (1, []), run.stderr)
+        self.assertFalse(os.path.exists(self.project.record_path("b-one")))
 
 
 class PlainLabels(unittest.TestCase):

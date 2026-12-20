@@ -100,6 +100,13 @@ A packet's `author_session` must be a persisted Pi session: run `new_packet.py` 
 --turn` whose prompt runs only that command, never in a subagent, whose session is not persisted. It is never the
 reviewer's.
 
+A plan's ready packets go in one batch: one author turn runs `new_packet.py WORKTREE PLAN_FILE SLUG=PACKET_ID...`
+(one plan; a repeated slug or a second plan is refused, nothing written) and prints every digest; one plan-review
+turn with `--slug` the first slug holds every digest; one signer turn runs `approve.sh WORKTREE FINDINGS SLUG SLUG...`
+(four or more arguments; three are always the one-packet form). It signs each receipt with the signer, unchanged,
+stops at the first refusal naming its slug, keeps the receipts already signed and signs nothing after it; a packet
+whose digest the reviewer's transcript lacks is refused by the signer.
+
 ### Installing a plan
 
 An agent installs a plan with `plans_install.py`, in a signer turn (REQ-AS-01, REQ-AS-02).
