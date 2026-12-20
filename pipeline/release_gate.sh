@@ -4,9 +4,9 @@
 # Runs the release tool (pipeline/release_cli.py) against the release worktree (the profile's
 # repository.release_worktree): a dry run first, then the release. Exits 0 when nothing is due, when the dry run
 # finds nothing to release, or when the release succeeded; otherwise the tool's exit (2 refused, 4 no profile,
-# 6 protection restore mismatch). Every release log goes to <attempts>/<date>-release-gate/. RELEASE_GATE_DRY=1
-# stops after the dry run. One release runs at a time: the tool takes a lock shared with `make release` (release_cli.py),
-# and a run that finds it held ends "release gate: another release is running; skipped" with exit 0. A dry run or
+# 6 protection restore mismatch, 7 released but the publisher install failed). Every release log goes to
+# <attempts>/<date>-release-gate/. RELEASE_GATE_DRY=1 stops after the dry run. One release runs at a time: the tool
+# takes a lock shared with `make release` (release_cli.py), and a run that finds it held ends "release gate: another release is running; skipped" with exit 0. A dry run or
 # release that fails any other way leaves <log>/notice.txt (the exit, the record, the next command); the exit is the
 # tool's all the same.
 # Automatic releases: when no release set is due and the profile's release.auto is not off (the default), the gate waits
@@ -106,6 +106,21 @@ if [[ $rc -eq 0 ]]; then
   rm -f "$LOG/notice.txt"  # a notice of an earlier failure the same day is stale now
   TAG=$(git -C "$ROOT" describe --tags --abbrev=0 "$MAIN_REF" 2>/dev/null)
   echo "RELEASED: $TAG"
+  # A tool that ships pipeline/publisher_install.py installs the release it cut into the publisher: a clean checkout
+  # of the tag's commit, the installer with --go. The release is already cut, so a failure here is its own exit 7.
+  # Off while release.live_checkout is set: the installer takes only that checkout, so live_sync.py installs there.
+  if [[ -z ${FACTORY_RELEASE_LIVE_CHECKOUT:-} && -n $TAG && -f $TOOL/pipeline/publisher_install.py ]]; then
+    PUB=$FACTORY_PATHS_SCRATCH/publisher-install.$$; rm -rf "$PUB"
+    SHA=$(git -C "$ROOT" rev-parse "$TAG^{commit}"); : > "$LOG/publisher-install.log"
+    if git clone -q "$ROOT" "$PUB" && git -C "$PUB" checkout -q --detach "$SHA" \
+      && python3 -B "$TOOL/pipeline/publisher_install.py" --release "$TAG" --commit "$SHA" --checkout "$PUB" \
+           --source "$(git -C "$ROOT" remote get-url "$REMOTE")" --go > "$LOG/publisher-install.log" 2>&1; then
+      tail -1 "$LOG/publisher-install.log"; rm -rf "$PUB"
+    else
+      echo "release gate: $TAG is released but the publisher install failed; see $LOG/publisher-install.log" >&2
+      notice 7 "$LOG/publisher-install.log" "publisher install"; rm -rf "$PUB"; exit 7
+    fi
+  fi
   # Off while release.live_checkout is empty; otherwise live_sync.py moves that checkout to the tag and reinstalls,
   # detached (it waits for a running delivery, so the gate never does), logging to <log>/sync.log.
   if [[ -n ${FACTORY_RELEASE_LIVE_CHECKOUT:-} && -n $TAG ]]; then
