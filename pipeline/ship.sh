@@ -6,6 +6,9 @@
 # start on a red branch, the one that names the records during a push, where the scripts, the delivery's state and
 # the scratch live, its gates (pre-commit, then pre-push: gates.py runs them) and its commit, push and free_disk
 # commands (gates.py runs those too, the built-in commit and push when the profile gives none).
+# With `evidence.deliveries = "store"` the delivery's files (the records file, a gate's log) go to the folder
+# delivery_dir.sh names, and the gates' and the push's output is kept by the digest rule (keep_log below); the
+# scratch is removed on exit. With the key off nothing changes.
 set -euo pipefail
 wt=$1; slug=$2; msg=$3; source=$4; mode=${5:-}
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
@@ -26,10 +29,28 @@ if [ "${free_kb:-0}" -lt 5000000 ]; then
 fi
 VENV=$FACTORY_HOME/venv  # the home's virtualenv: the push runs with it on the path
 L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK; S=$FACTORY_PATHS_SCRATCH  # scripts; this delivery's state; temporary files
+store=0; D=$W; [[ ${FACTORY_EVIDENCE_DELIVERIES:-work} != store ]] || store=1
+if (( store )); then
+  D=$("$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/delivery_dir.sh" "$slug") || exit 1
+  [[ -w $D ]] || { echo "ship: $D is not writable: nothing committed" >&2; exit 1; }
+fi
+# keep_log NAME FILE EXIT: a bulk log by the digest rule, in the delivery's folder: the verdict, exit status, size and
+# sha256 always (NAME.digest); the log whole (NAME.log) when it is at most evidence.log_max_bytes, else NAME.head and NAME.tail.
+keep_log() {
+  local n=$D/$slug-$1 f=$2 rc=$3 size=0 sum
+  rm -f -- "$n.log" "$n.head" "$n.tail" "$n.digest"  # one run's record only: nothing of an earlier run stays beside it
+  [[ ! -e $f ]] || size=$(stat -c %s -- "$f")
+  sum=$({ cat -- "$f" 2>/dev/null || true; } | sha256sum | cut -d' ' -f1)
+  printf 'verdict: %s\nexit: %s\nsize: %s\nsha256: %s\n' "$( ((rc)) && echo fail || echo pass)" "$rc" "$size" "$sum" > "$n.digest"
+  if (( size == 0 )); then return 0
+  elif (( size <= FACTORY_EVIDENCE_LOG_MAX_BYTES )); then cp -- "$f" "$n.log"
+  else head -n 50 -- "$f" > "$n.head"; tail -n 50 -- "$f" > "$n.tail"; fi
+}
 remote=$FACTORY_REPOSITORY_REMOTE; integ=$FACTORY_REPOSITORY_INTEGRATION_BRANCH  # where the base is fetched from
 A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug  # this delivery's folder
 REF=$FACTORY_EVIDENCE_REF_PREFIX/$FACTORY_EVIDENCE_ATTEMPTS/$slug/$FACTORY_RECORDS_ADMISSION_FILE  # its reference
 export TMPDIR=$(mktemp -d "$S/ship.XXXXXX")
+(( ! store )) || trap 'rm -rf -- "$TMPDIR"' EXIT
 cd "$wt"; branch=$(git branch --show-current)
 git fetch -q "$remote" "$integ"; BASE=$(git rev-parse "$remote/$integ")
 if [[ $mode == amend ]]; then
@@ -83,14 +104,20 @@ sec_dir=$(mktemp -d "$TMPDIR/security.XXXXXX")  # the scan creates its report un
 # names the record in the commit message (gates.py); a project's own commit command gets them bound too.
 vars=(--var "BASE_SHA=$BASE" --var "SLUG=$slug" --var "BRANCH=$branch" --var "MSG=$msg" --var "RECORD=$AFILE"
       --var "REPORT=$sec_dir/report" --var "META_REF=$REF" --var "TRAILER=$FACTORY_RECORDS_METADATA_TRAILER")
-factory_gates --phase pre-commit --worktree . "${vars[@]}" || { echo "ship: a gate failed: nothing committed" >&2; exit 1; }
+FACTORY_PATHS_WORK=$D factory_gates --phase pre-commit --worktree . "${vars[@]}" || { echo "ship: a gate failed: nothing committed" >&2; exit 1; }
 factory_command commit --worktree . "${vars[@]}" || true  # whether it committed is read from HEAD below
 HEAD=$(git rev-parse HEAD); [[ $HEAD != "$BASE" ]] || { echo "commit failed" >&2; exit 1; }
-python3 "$L/build_record.py" "$wt" "$HEAD" "$BASE" "$REF" "$A" "$source" "$W/$slug-records.json"
-export "$FACTORY_COMMANDS_RECORDS_ENV=$W/$slug-records.json"  # the profile's variable names the records file for the pre-push gates and the push
+python3 "$L/build_record.py" "$wt" "$HEAD" "$BASE" "$REF" "$A" "$source" "$D/$slug-records.json"
+export "$FACTORY_COMMANDS_RECORDS_ENV=$D/$slug-records.json"  # the profile's variable names the records file for the pre-push gates and the push
 # The profile's pre-push gates, in order: the blocking ones stop here, the advisory ones (the security scan, the
 # dependency audit) are reported. CI enforces the repository's own policy on pull requests.
-factory_gates --phase pre-push --worktree . "${vars[@]}" || { echo "ship: a gate failed; not pushing" >&2; exit 1; }
+gates_rc=0
+(( ! store )) || rm -f -- "$D/${slug}-push".{digest,log,head,tail}  # no push yet: nothing of an earlier push stays
+if (( store )); then  # the output is shown as it comes and kept by the digest rule, whether the gates pass or not
+  set +e; FACTORY_PATHS_WORK=$D factory_gates --phase pre-push --worktree . "${vars[@]}" 2>&1 | tee -- "$TMPDIR/gates.log"
+  gates_rc=${PIPESTATUS[0]}; set -e; keep_log gates "$TMPDIR/gates.log" "$gates_rc"
+else factory_gates --phase pre-push --worktree . "${vars[@]}" || gates_rc=$?; fi
+[[ $gates_rc -eq 0 ]] || { echo "ship: a gate failed; not pushing" >&2; exit 1; }
 # Capture the push output first, then filter it, so the filter can never interrupt the push.
 push_log=$(mktemp "$TMPDIR/push.XXXXXX")
 # The pre-push hook runs the full test suite while git holds the SSH connection open; on a busy machine
@@ -98,6 +125,7 @@ push_log=$(mktemp "$TMPDIR/push.XXXXXX")
 # Keep the connection alive for the hook's duration, keeping any command the caller set.
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o ServerAliveInterval=30 -o ServerAliveCountMax=40"
 push_rc=0; PATH="$VENV/bin:$PATH" factory_command push --worktree . "${vars[@]}" --capture "$push_log" || push_rc=$?
+(( ! store )) || { keep_log push "$push_log" "$push_rc"; [[ $push_rc -eq 0 ]] || { echo "push failed (exit $push_rc); digest in ${D}/${slug}-push.digest" >&2; exit 1; }; }
 [[ $push_rc -eq 0 ]] || { echo "push failed (exit $push_rc); full output in $push_log" >&2; exit 1; }
 [[ $(git ls-remote "$remote" "refs/heads/$branch" | cut -f1) == "$HEAD" ]] || { echo "push reported success but the remote branch is not at $HEAD" >&2; exit 1; }
 echo "HEAD=$HEAD BASE=$BASE"
