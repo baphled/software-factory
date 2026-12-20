@@ -1,7 +1,9 @@
 """Specs for the plan template in templates/evidence/: it follows the validator's own lists (META, SECTIONS, FIELDS),
 passes the strict validator and the label check once its id is filled in, is refused while the id holds a brace, and
-is copied to the top of a tree. The validator is this repository's, rendered with the policy's grammar."""
+is copied to the top of a tree. The review, note and record templates are held to their own shapes below. The
+validator is this repository's, rendered with the policy's grammar."""
 import io
+import ast
 import contextlib
 import json
 import os
@@ -22,7 +24,20 @@ from checks import plan_labels  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 POLICY_PATH = os.path.join(ROOT, 'admission-policy.json')
-TEMPLATE = os.path.join(ROOT, 'templates', 'evidence', 'PLAN-TEMPLATE.md')
+SHIPPED = os.path.join(ROOT, 'templates', 'evidence')
+TEMPLATE = os.path.join(SHIPPED, 'PLAN-TEMPLATE.md')
+NEW = ('PLAN-REVIEW-TEMPLATE.md', 'DEVILS-ADVOCATE-TEMPLATE.md', 'NOTE-TEMPLATE.md', 'RECORDS.md')
+BANNED = ('flow' + 'state', 'anthro' + 'pic', 'open' + 'ai', 'cla' + 'ude', 'gem' + 'ini', 'co' + 'pilot')
+# The five records the page is pinned to: record -> (writer module, function, the signer adds `attestation`).
+PINNED = {
+    'packet.json': ('new_packet', 'make', False),
+    'plan-approval.json': ('plan_approval', 'build_receipt', True),
+    'agent-review-*.json': ('attest', 'cmd_review', True),
+    'review-execution-*.json': ('attest', 'cmd_execution', True),
+    'delivery.json': ('record_delivery', 'note', False),
+}
+# Listed on the page, not pinned to a writer here: named so that none is skipped silently.
+UNPINNED = ('queue-entry.json', 'activation record')
 KINDS = plan_labels.parse_kinds('feature fix chore')
 
 
@@ -65,8 +80,93 @@ class PlanTemplate(unittest.TestCase):
         self.assertTrue(message.strip())
 
     def test_d_it_names_no_project_and_no_model_provider(self):
-        banned = ('flow' + 'state', 'anthro' + 'pic', 'open' + 'ai', 'cla' + 'ude', 'gem' + 'ini', 'co' + 'pilot')
-        self.assertEqual([word for word in banned if word in self.raw.lower()], [])
+        for name in sorted(os.listdir(SHIPPED)):
+            text = read(os.path.join(SHIPPED, name)).lower()
+            self.assertEqual([word for word in BANNED if word in text], [], name)
+
+
+def writer_keys(module, function, signed):
+    """The string keys of the first dict literal in function FUNCTION of the writer's source file (read, not imported:
+    a signer module needs a factory home to import; a file that cannot be read or a function that is gone fails the
+    spec), plus `attestation` for a record its signer seals."""
+    found = [os.path.join(root, module + '.py') for root in (HERE, os.path.join(ROOT, 'signers'))
+             if os.path.isfile(os.path.join(root, module + '.py'))]
+    if not found:
+        raise OSError('no writer source named %s.py' % module)
+    path = found[0]
+    tree = ast.parse(read(path))
+    node = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == function)
+    literal = next(node for node in ast.walk(node) if isinstance(node, ast.Dict))
+    keys = {key.value for key in literal.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+    return keys | {'attestation'} if signed else keys
+
+
+def page_records():
+    """{record name: set of keys} from RECORDS.md: a `## name` heading, then a table whose rows start with `key`."""
+    found, name = {}, None
+    for line in read(os.path.join(SHIPPED, 'RECORDS.md')).split('\n'):
+        if line.startswith('## '):
+            name = line[3:].strip().strip('`')
+            found[name] = set()
+        elif name and re.match(r'^\| `[a-z0-9_]+` \|', line):
+            found[name].add(line.split('`')[1])
+    return found
+
+
+def drift(page, writer):
+    return sorted(page ^ writer)
+
+
+class OtherTemplates(unittest.TestCase):
+    def test_h_each_review_template_starts_with_a_verdict_and_ends_in_a_findings_table(self):
+        for name in ('PLAN-REVIEW-TEMPLATE.md', 'DEVILS-ADVOCATE-TEMPLATE.md'):
+            lines = read(os.path.join(SHIPPED, name)).rstrip('\n').split('\n')
+            self.assertTrue(lines[0].startswith('verdict:'), name)
+            self.assertTrue(lines[-1].startswith('| '), name)
+            self.assertIn('| Finding |', '\n'.join(lines[-4:]), name)
+            self.assertRegex(lines[-2], r'^\|[ :|-]+\|$', name)
+
+    def test_h2_the_plan_review_template_uses_the_verdict_and_severity_words_of_the_reviewer_and_the_signer(self):
+        template = read(os.path.join(SHIPPED, 'PLAN-REVIEW-TEMPLATE.md'))
+        reviewer = read(os.path.join(ROOT, 'templates', 'pi', 'agents', 'factory-plan-reviewer.md'))
+        signer = read(os.path.join(ROOT, 'signers', 'plan_approval.py'))
+        self.assertEqual(template.split('\n')[0], 'verdict: ACCEPT or REVISE')
+        for word in ('VERDICT: ACCEPT', 'VERDICT: REVISE'):
+            self.assertIn(word, reviewer)
+        self.assertIn('"VERDICT: ACCEPT"', signer)
+        self.assertIn('P0 to P2', signer)
+        self.assertIn('`P0` to `P3`', template)
+        self.assertEqual([word for word in ('APPROVE', 'REQUEST-CHANGES', 'blocker') if word in template], [])
+
+    def test_i_the_note_template_has_its_two_keys_and_its_headings(self):
+        lines = read(os.path.join(SHIPPED, 'NOTE-TEMPLATE.md')).split('\n')
+        self.assertEqual(lines[0], '---')
+        front = lines[1:lines.index('---', 1)]
+        self.assertEqual([line.split(': ', 1)[0] for line in front], ['status', 'created'])
+        for line in front:
+            value = line.split(': ', 1)[1]
+            self.assertTrue(value and ': ' not in value and ' #' not in value, line)
+        self.assertEqual([line for line in lines if line.startswith('## ')], ['## Context', '## Notes'])
+
+    def test_j_the_page_lists_the_pinned_records_first_then_the_unpinned_ones(self):
+        self.assertEqual(list(PINNED), ['packet.json', 'plan-approval.json', 'agent-review-*.json',
+                                        'review-execution-*.json', 'delivery.json'])
+        self.assertEqual(list(page_records())[:len(PINNED)], list(PINNED))
+        self.assertEqual(sorted(list(page_records())[len(PINNED):]),
+                         sorted(UNPINNED))
+
+    def test_k_for_each_pinned_record_the_page_keys_equal_the_writers_keys(self):
+        page = page_records()
+        for record, (module, function, signed) in PINNED.items():
+            self.assertEqual(drift(page[record], writer_keys(module, function, signed)), [], record)
+
+    def test_l_a_key_added_to_a_writer_and_not_to_the_page_is_seen(self):
+        keys = writer_keys('record_delivery', 'note', False)
+        self.assertEqual(drift(keys, keys | {'extra'}), ['extra'])
+
+    def test_m_a_writer_that_cannot_be_read_fails_and_does_not_skip(self):
+        with self.assertRaises(OSError):
+            writer_keys('no_such_writer_module', 'note', False)
 
 
 class InTheTree(unittest.TestCase):
@@ -82,6 +182,12 @@ class InTheTree(unittest.TestCase):
         evidence_tree.make(self.values)
         self.assertEqual(read(os.path.join(self.top, 'PLAN-TEMPLATE.md')), read(TEMPLATE))
         self.assertFalse(os.path.exists(os.path.join(self.top, 'p', 'PLAN-TEMPLATE.md')))
+
+    def test_e2_a_made_tree_holds_the_four_new_files_at_its_top(self):
+        evidence_tree.make(self.values)
+        for name in NEW:
+            self.assertEqual(evidence_tree.TEMPLATES.get(name), '')
+            self.assertEqual(read(os.path.join(self.top, name)), read(os.path.join(SHIPPED, name)))
 
     def test_f_a_copy_the_project_edited_is_left_alone(self):
         os.makedirs(self.top)
