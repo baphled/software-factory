@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE : make a delivery's work-packet record (packet.json).
+new_packet.py WORKTREE PLAN_FILE SLUG=PACKET_ID... : the batch form, one record per pair, one plan: every pair is
+checked first (a repeated slug, an existing record, a plan or packet fault refuses with nothing written), then all
+are written and each line printed. The batch form is the one whose arguments after the plan all hold `=`; no name holds `=` (a SLUG or PLAN_FILE
+with one is a usage error), so four arguments whose last one has no `=` are always the one-packet form, a PACKET_ID
+holding `=` then being refused as no packet of the plan, and a second plan file in a batch is a usage error.
 
 The profile is read through profile.load of WORKTREE; the plan's live bytes come from the installed plans folder
 (`<evidence.root>/<evidence.tree>/<evidence.plans>/PLAN_FILE`) and are refused unless the installed validator (the
@@ -41,7 +46,8 @@ from runner.admission.reconcile.gate import PlanLayout  # noqa: E402
 from runner.admission.reconcile.records import SESSION, RecordGrammar, load_packet  # noqa: E402
 
 STATEMENT = "This packet touches no release topic: it changes delivery tooling alone, so every topic is out of scope."
-USAGE = "usage: new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE"
+USAGE = ("usage: new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE\n"
+         "       new_packet.py WORKTREE PLAN_FILE SLUG=PACKET_ID...")
 
 
 class Refused(Exception):
@@ -122,18 +128,25 @@ def _delivered(attempts, packet_file, delivery_file, wanted):
     return None
 
 
+def _check_folder(attempts, slug):
+    """The attempt folder of SLUG (made or not) must be a real folder directly inside the attempts folder: a symlink
+    is refused. The dry run and the write both call it, so a batch is refused whole. Returns the folder path."""
+    folder = os.path.join(attempts, slug)
+    if os.path.islink(folder):
+        raise Refused("%s is a symbolic link: an attempt folder must be a real folder" % folder)
+    if os.path.lexists(folder) and os.path.dirname(os.path.realpath(folder)) != os.path.realpath(attempts):
+        raise Refused("%s is not a folder directly inside %s" % (folder, attempts))
+    return folder
+
+
 def _write_new(attempts, slug, name, payload):
     """Write PAYLOAD as <attempts>/SLUG/NAME, a new file: the attempt folder must be a real folder inside the attempts
     folder (a symlink there is refused, so nothing lands outside the evidence tree), and the record appears whole or not
     at all (written to a temporary sibling, then linked into place, which refuses an existing record)."""
     os.makedirs(attempts, exist_ok=True)
-    real = os.path.realpath(attempts)
-    folder = os.path.join(attempts, slug)
-    if os.path.islink(folder):
-        raise Refused("%s is a symbolic link: an attempt folder must be a real folder" % folder)
+    folder = _check_folder(attempts, slug)
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    if os.path.dirname(os.path.realpath(folder)) != real or os.path.islink(folder):
-        raise Refused("%s is not a folder directly inside %s" % (folder, attempts))
+    _check_folder(attempts, slug)
     target = os.path.join(folder, name)
     if os.path.dirname(os.path.realpath(target)) != os.path.realpath(folder):
         raise Refused("%s is not a file directly inside %s" % (target, folder))
@@ -161,8 +174,8 @@ def _dependencies(attempts, block, plan_id, prefix, attempts_name, packet_file, 
     return entries
 
 
-def make(loaded, worktree, slug, heading, plan_name, session):
-    """Build, check and write one packet record; the stdout line."""
+def make(loaded, worktree, slug, heading, plan_name, session, write=True):
+    """Build, check and write one packet record (with WRITE false: check only); the stdout line."""
     values, evidence = loaded.values, loaded.values["evidence"]
     root = os.path.expanduser(evidence["root"])
     plans = os.path.join(root, evidence["tree"], evidence["plans"])
@@ -209,38 +222,57 @@ def make(loaded, worktree, slug, heading, plan_name, session):
     # worktree's, and one that cannot be used, or words that do not fit, only add the second line.
     commit_policy = values["checks"]["commit_policy"]
     advice = pr_title.advice(os.path.join(worktree, commit_policy) if commit_policy else "", title, packet_id)
-    _write_new(attempts, slug, records["packet_file"], payload)
+    if write:
+        _write_new(attempts, slug, records["packet_file"], payload)
+    else:
+        _check_folder(attempts, slug)
+        if os.path.lexists(os.path.join(attempts, slug, records["packet_file"])):
+            raise Refused("%s exists: a packet record is never replaced" % os.path.join(attempts, slug))
     line = "packet %s (%s) packet_sha256=%s plan_sha256=%s" % (pr_title.plain(title), packet_id,
                                                                hashlib.sha256(payload).hexdigest(),
                                                                hashlib.sha256(raw).hexdigest())
     return line if advice is None else line + "\n" + advice
 
 
+def _plain(name):
+    return bool(name) and "=" not in name and name not in (".", "..") and "/" not in name and ".." not in name and not name.startswith("-")
+
+
 def main(argv):
     """Exit status: 0 written, 1 refused, 2 usage, 4 no profile."""
-    if len(argv) != 4:
+    batch = len(argv) >= 3 and "=" not in argv[1] and all("=" in a for a in argv[2:])
+    if len(argv) != 4 and not batch:
         sys.stderr.write(USAGE + "\n")
         return 2
-    worktree, slug, heading, plan_name = argv
-    for name in (slug, plan_name):
-        if not name or name in (".", "..") or "/" in name or ".." in name or name.startswith("-"):
-            sys.stderr.write("new_packet: SLUG and PLAN_FILE are plain names: no '/', no '.' or '..', no leading '-'\n%s\n"
-                             % USAGE)
-            return 2
+    if batch:
+        worktree, plan_name = argv[0], argv[1]
+        pairs = [tuple(a.split("=", 1)) for a in argv[2:]]
+    else:
+        worktree, slug, heading, plan_name = argv
+        pairs = [(slug, heading)]
+    if not _plain(plan_name) or not all(_plain(slug) for slug, _ in pairs) or (batch and not all(h for _, h in pairs)):
+        sys.stderr.write("new_packet: SLUG and PLAN_FILE are plain names: no '/', no '.' or '..', no leading '-'\n%s\n"
+                         % USAGE)
+        return 2
+    if len({slug for slug, _ in pairs}) != len(pairs):
+        sys.stderr.write("new_packet: a slug is named twice: one record per slug\n%s\n" % USAGE)
+        return 2
     session = os.environ.get("PI_SESSION_ID")
     if session is None or not SESSION.fullmatch(session):
         sys.stderr.write("new_packet: PI_SESSION_ID is unset or not a session id\n")
         return 1
     try:
         loaded = profile.load(worktree)
-        line = make(loaded, worktree, slug, heading, plan_name, session)
+        for slug, heading in pairs:  # check every record before any is written
+            make(loaded, worktree, slug, heading, plan_name, session, write=False)
+        lines = [make(loaded, worktree, slug, heading, plan_name, session) for slug, heading in pairs]
     except profile.Refusal as error:
         sys.stderr.write("new_packet: " + " ".join(str(error).split()) + "\n")
         return 4
     except (Refused, OSError, ReconcileError) as error:
         sys.stderr.write("new_packet: " + " ".join(str(error).split()) + "\n")
         return 1
-    print(line)
+    print("\n".join(lines))
     return 0
 
 
