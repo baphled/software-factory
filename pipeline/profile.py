@@ -242,7 +242,8 @@ SCHEMA = {
                'report': STR, 'rebase': STR},
     'source': {'modules': List(REL), 'worktree': ABS, 'packet_ids': Opt(ARGV, ()), 'load_packet': Opt(ARGV, ()),
                'check_approval': Opt(ARGV, ())},
-    'docs': {'columns': INT, 'citation': REGEX, 'pr_number': REGEX, 'base_name': STR},
+    'docs': {'columns': INT, 'citation': REGEX, 'pr_number': REGEX, 'base_name': STR,
+             'evidence_check': Opt(BOOL, False)},
     'app': {'name': STR, 'url': STR, 'record_type': STR, 'install_text': STR},
 }
 
