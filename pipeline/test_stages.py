@@ -226,6 +226,15 @@ class StagesTest(unittest.TestCase):
                        "--source-worktree", "FACTORY_SOURCE_WORKTREE", "-I -B", "60 seconds", "plan approval is off"):
             self.assertIn(wanted, text, "stages/%s.md does not name %s" % (PLAN_APPROVAL, wanted))
 
+    def test_the_plan_approval_page_names_each_planning_step_its_agent_file_its_pin_and_the_429_rule(self):
+        text = section(page(PLAN_APPROVAL), "### Who writes a plan").split("\n### ")[0]
+        for wanted in ("`analyst.md`", "`planner.md`", "`plan-reviewer.md`", "`anthropic/claude-fable-5-2`, no failover",
+                       "never a lane", "429", "pi auth check --provider anthropic", "never retry on another model",
+                       "read, grep, find, ls, graphify, write", "bash", "read-only",
+                       "validate_plan.py", "plan_labels.py", "plan_sources.py", "write scope",
+                       "`anthropic/claude-sonnet-5-5`", "`anthropic-account-2/claude-sonnet-5-5`", "--kinds WORDS", "--plain-names on --policy POLICY", "`approve.sh` loop", "no subagent"):
+            self.assertIn(wanted, text, "the part 'Who writes a plan' does not name %s" % wanted)
+
     def test_the_release_page_names_the_plan_mode_and_says_the_commit_types_decide(self):
         text = " ".join(page("07-release").split())
         for wanted in ("`plan`", "commit types alone", "neither the plan's nor a packet's kind decides",
