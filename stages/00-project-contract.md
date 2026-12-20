@@ -372,7 +372,8 @@ Tests: `pipeline/test_factory_detect.py`, `pipeline/test_factory_init.py`.
 `pipeline/evidence_tree.py (--worktree DIR [--base SHA] | --file FACTORY_TOML) [--check]` makes a project's tree in
 the evidence store, `<evidence.root>/<evidence.tree>/`: the attempts and plans folders, each of
 `evidence.research`, `evidence.notes` and `evidence.reports` that is set, and the templates of
-`templates/evidence/` (today the tree's `README.md` and, in the research folder, `research-template.md`). The
+`templates/evidence/` (today the tree's `README.md` and `PLAN-TEMPLATE.md`, the plan template, and, in the
+research folder, `research-template.md`). The
 profile is read at a commit (`--base`, else `HEAD`), never from the working file; `--file` reads one file, with no
 repository and no home. It never makes the root, replaces a file, follows a link out of the tree or deletes.
 `--check` writes nothing: exit 1 lists each missing folder and template, then the command that makes them, runnable
