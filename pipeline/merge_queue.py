@@ -2,7 +2,7 @@
 """The reference merge queue: the pure step of specs/merge-queue/ and the five commands around it.
 
     python3 -B merge_queue.py [--worktree DIR] enqueue --attempt NAME --pr N --head SHA --base SHA
-    python3 -B merge_queue.py [--worktree DIR] step < event.json | status | hold PR | release PR
+    python3 -B merge_queue.py [--worktree DIR] step < event.json | status | prune | hold PR | release PR
 
 ``step(settings, state, event)`` is the contract's step: no clock, forge or disk. A command holds the target's
 ``flock`` (rule 15), writes ``state.json``, then the changed ``queue-entry.json`` files (rule 14), and prints one
@@ -122,10 +122,11 @@ def step(settings, state, event):
         else:
             eject(entry, 'rebase-confirm exit %d: %s' % (event['exit'], event.get('line', '')))
     elif kind == 'merged':
-        entry = acting(event['pr'])
+        entry = next((e for e in entries if e['pr'] == event['pr']), None)  # merged by any route, wherever it sits
         if entry is not None:
+            if entry is acting():
+                new['tip'] = event['commit']
             entries.remove(entry)
-            new['tip'] = event['commit']
             note(entry['pr'])
     elif kind == 'failed':
         entry = acting(event['pr'])
@@ -322,7 +323,7 @@ def run(argv, config, source=__file__, out=sys.stdout, stdin=sys.stdin, now=lamb
     enqueue.add_argument('--base', required=True)
     enqueue.add_argument('--at', type=int)
     enqueue.add_argument('--path', action='append', help='a path the change touches; none given means unknown')
-    for word in ('step', 'status', 'speculate', 'hold', 'release'):
+    for word in ('step', 'status', 'speculate', 'prune', 'hold', 'release'):
         parsed = commands.add_parser(word)
         parsed.add_argument('pr', type=int) if word in ('hold', 'release') else None
     args = parser.parse_args(argv)
@@ -355,6 +356,8 @@ def act(args, config, directory, source, stdin, now):
             return 0, ['nothing to do: %d is already %s' % (args.pr, 'held' if holding else 'released')]
         write_json(holds_path, sorted(set(holds) | {args.pr} if holding else set(holds) - {args.pr}))
         return 0, ['%s %d' % (args.command, args.pr)]
+    if args.command == 'prune':
+        return prune(args, config, directory, state)
     if args.command == 'enqueue':
         if '/' in args.attempt or not profile.safe_branch(args.attempt) or not os.path.isdir(os.path.join(config['attempts'], args.attempt)):
             return 1, ['refused attempt folder %s is not a folder of the attempts' % args.attempt]
@@ -381,10 +384,44 @@ def act(args, config, directory, source, stdin, now):
         return speculate(args, config, directory, state, settings)
     new, actions = step(settings, state, event)
     if any(a[0] == 'refused' for a in actions):
+        head = next((e for e in state['entries'] if not e.get('held')), None)
+        if head and actions[0][1].startswith('second entry'):
+            actions[0][1] += '; the head is pull request %d; run python3 -B pipeline/merge_queue.py prune' % head['pr']
         return 1, ['refused ' + a[1] for a in actions]
     write_json(state_path, new)
     write_records(config['attempts'], state, new, actions)
     return 0, [text_of(a) for a in actions]
+
+
+def gh_state(pr, slug=None):
+    """The pull request's state (OPEN, MERGED or CLOSED) from ``gh pr view``; None when it cannot be read."""
+    argv = ['gh', 'pr', 'view', str(pr), '--json', 'state', '--jq', '.state'] + (['--repo', slug] if slug else [])
+    try:
+        ran = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return ran.stdout.strip() or None if ran.returncode == 0 else None
+
+
+def prune(args, config, directory, state):
+    """Drop every entry whose pull request is merged or closed (the lock is held): records first, the state last."""
+    read = config.get('pr_state') or (lambda pr: gh_state(pr, config.get('slug')))
+    kept, lines, new = [], [], copy.deepcopy(state)
+    for entry in state['entries']:
+        found = read(entry['pr'])
+        if found not in ('MERGED', 'CLOSED'):
+            kept.append(entry)
+            if found != 'OPEN':
+                lines.append('keep %d state unreadable' % entry['pr'])
+            continue
+        lines.append('drop %d %s' % (entry['pr'], found.lower()))
+        if entry.get('attempt'):
+            made = record_of(entry, 'merged') if found == 'MERGED' else record_of(entry, 'ejected', 'pull request closed')
+            write_json(os.path.join(config['attempts'], entry['attempt'], 'queue-entry.json'), made)
+    new['entries'] = kept
+    if len(kept) != len(state['entries']):
+        write_json(os.path.join(directory, 'state.json'), new)
+    return 0, lines
 
 
 def gates_argv(tree, tip):

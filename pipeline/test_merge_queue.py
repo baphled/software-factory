@@ -21,6 +21,8 @@ def slurp(path, mode='r'):
 
 VECTORS = json.loads(slurp(os.path.join(ROOT, 'specs', 'merge-queue', 'vectors.json')))
 SOURCE = os.path.join(ROOT, 'pipeline', 'merge_queue.py')
+REFUSED = ('refused second entry: no qualification record; the head is pull request 9; '
+           'run python3 -B pipeline/merge_queue.py prune')
 
 
 def entry(row):
@@ -91,7 +93,7 @@ class CommandTest(Fixture):
     def test_a_second_entry_is_refused_without_the_record_and_accepted_with_it(self):
         self.enqueue(9, 1)
         code, lines = self.enqueue(10, 5)
-        self.assertEqual((code, lines), (1, ['refused second entry: no qualification record']))
+        self.assertEqual((code, lines), (1, [REFUSED]))
         self.assertFalse(os.path.exists(os.path.join(self.attempts, 'a-10', 'queue-entry.json')))
         self.qualify()
         self.assertEqual(self.enqueue(10, 5), (0, ['record 10']))
@@ -143,6 +145,46 @@ class CommandTest(Fixture):
         self.assertEqual(self.run_cmd(['status']), (0, ['tip t1', '9 h9 q since None']))
         self.assertEqual(self.run_cmd(['release', '9']), (0, ['release 9']))
         self.assertEqual(self.read(self.state_dir(), 'holds.json'), [])
+
+
+class PruneTest(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.states = {9: 'OPEN', 10: 'MERGED', 11: 'CLOSED', 12: None}
+        self.config['pr_state'] = self.states.get
+        self.qualify()
+        for pr in (9, 10, 11, 12):
+            os.makedirs(os.path.join(self.attempts, 'a-%d' % pr), exist_ok=True)
+            self.enqueue(pr, pr)
+
+    def prs(self):
+        return [e['pr'] for e in self.read(self.state_dir(), 'state.json')['entries']]
+
+    def test_a_merged_event_removes_a_non_head_entry_and_leaves_the_tip(self):
+        self.assertEqual(self.run_cmd(['step'], {'kind': 'merged', 'pr': 10, 'commit': 't9'})[0], 0)
+        self.assertEqual((self.prs(), self.read(self.state_dir(), 'state.json')['tip']), ([9, 11, 12], 't1'))
+        self.assertEqual(self.read(self.attempts, 'a-10', 'queue-entry.json')['state'], 'merged')
+
+    def test_prune_drops_merged_and_closed_keeps_open_and_unreadable_and_says_so(self):
+        code, lines = self.run_cmd(['prune'])
+        self.assertEqual((code, self.prs()), (0, [9, 12]))
+        self.assertEqual(lines, ['drop 10 merged', 'drop 11 closed', 'keep 12 state unreadable'])
+        self.assertEqual(self.read(self.attempts, 'a-10', 'queue-entry.json')['state'], 'merged')
+        record = self.read(self.attempts, 'a-11', 'queue-entry.json')
+        self.assertEqual((record['state'], record['reason']), ('ejected', 'pull request closed'))
+        self.assertEqual(self.read(self.attempts, 'a-9', 'queue-entry.json')['state'], 'queued')
+
+    def test_prune_refuses_while_another_writer_holds_the_lock_and_changes_nothing(self):
+        path = os.path.join(self.state_dir(), 'state.json')
+        before = slurp(path)
+        with mq.writer(self.state_dir(), 'next'):
+            self.assertEqual(self.run_cmd(['prune']), (1, ['refused another writer holds the queue of next']))
+        self.assertEqual(slurp(path), before)
+
+    def test_the_refusal_of_a_second_entry_names_the_head_and_the_command(self):
+        os.remove(self.config['qualification'])
+        os.makedirs(os.path.join(self.attempts, 'a-13'))
+        self.assertEqual(self.enqueue(13, 20), (1, [REFUSED]))
 
 
 class LockTest(Fixture):
@@ -285,7 +327,7 @@ class ModeAndRejoinTest(Fixture):
     def test_a_live_profile_is_not_in_the_mode_whatever_the_environment_says(self):
         self.enqueue(9, 1)
         with unittest.mock.patch.dict(os.environ, {'FACTORY_QUEUE_PILOT_RUN': '1'}):
-            self.assertEqual(self.enqueue(10, 5), (1, ['refused second entry: no qualification record']))
+            self.assertEqual(self.enqueue(10, 5), (1, [REFUSED]))
 
     def test_a_void_and_rejoin_ends_the_old_attempts_record(self):
         self.qualify()
