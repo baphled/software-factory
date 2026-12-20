@@ -1,5 +1,5 @@
 """run_tests.py: the local, parallel runner of the suites the README names. It never replaces the README commands
-(`make check`, ci-next.yml and release.yml run those; ci.yml runs this with --all); it picks which pipeline spec files
+(`make check` runs those; ci.yml, ci-next.yml and release.yml run this with --all); it picks which pipeline spec files
 run and runs each in its own process."""
 import io
 import os
