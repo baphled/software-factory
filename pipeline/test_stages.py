@@ -298,6 +298,17 @@ class StagesTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(path), path + " is missing")
             self.assertIn("Fixes:", read(path), page + " does not name Fixes:")
 
+    def test_the_rule_and_pages_02_and_06_name_the_merge_queue(self):
+        rule = " ".join(read(ENTRY).split("## The rules")[1].split("\n- ")[1].split())
+        for wanted in ("merge_queue.py", "specs/merge-queue/README.md", "arrival order",
+                       "nothing lands without a passing check recorded in the job folder"):
+            self.assertIn(wanted, rule)
+        for page in ("02-ship.md", "06-wait-merge.md"):
+            self.assertIn("merge_queue.py", read(os.path.join(STAGES, page)), page)
+        import merge_queue
+        self.assertEqual(merge_queue.EJECTING, (2, 5, 6, 7))
+        self.assertIn("exit 3 or 4 leaves the entry at the head", " ".join(read(os.path.join(STAGES, "06-wait-merge.md")).split()))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -135,7 +135,7 @@ class LayoutTest(unittest.TestCase):
         for rule in (b'pull request', b'never edit `changelog.md` or `version`', b'never tag by hand',
                      b'never merge `main` into `next`'):
             self.assertIn(rule, lowered, rule)
-        self.assertLess(len(entry.splitlines()), 43)  # an entry file routes; it stays short
+        self.assertLess(len(entry.splitlines()), 46)  # an entry file routes; it stays short
 
     def test_the_other_agents_entry_files_are_one_line_pointers_to_the_entry_file(self):
         """CLAUDE.md and GEMINI.md each hold one import line of AGENTS.md and no second copy of it."""
