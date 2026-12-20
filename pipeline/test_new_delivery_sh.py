@@ -4,8 +4,10 @@ profile's work folder under the names the step scripts read (`<slug>-body.md`, `
 (`paths.work`), found from the worktree or, with none given, from FACTORY_HOME."""
 import json
 import os
+import shutil
 import unittest
 
+from test_delivery_dir import store_profile
 from test_support import HERE, HarnessTest
 
 NAMES = ("body.md", "task.txt", "findings.json", "msg.txt")
@@ -51,6 +53,10 @@ class NewDeliveryTest(HarnessTest):
         self.assertEqual(lines[:4], ["made ~/.cache/example-pipeline/fresh-" + name for name in NAMES])
         self.assertIn("delivery_status.py", lines[-1])
 
+    def test_a_slug_with_a_leading_dot_is_still_made_in_the_work_folder(self):
+        run = self.h.run("new-delivery.sh", ".x", self.h.wt)
+        self.assertEqual((run.code, self.made(".x")), (0, sorted(".x-" + name for name in NAMES)))
+
     def test_with_no_worktree_the_home_is_found_from_FACTORY_HOME(self):
         run = self.h.run("new-delivery.sh", "fresh", FACTORY_HOME=self.h.factory)
         self.assertEqual((run.code, self.made("fresh")), (0, sorted("fresh-" + name for name in NAMES)))
@@ -74,6 +80,67 @@ class NewDeliveryTest(HarnessTest):
     def test_a_worktree_with_no_profile_is_refused_by_the_loader(self):
         run = self.h.run("new-delivery.sh", "fresh", self.h.home)
         self.assertEqual((run.code, self.made("fresh")), (4, []))
+
+
+class StoreNewDeliveryTest(HarnessTest):
+    """With evidence.deliveries = "store" the four files are made in the delivery's folder of the store."""
+
+    def setUp(self):
+        super().setUp()
+        store_profile(self.h)
+        self.folder = os.path.join(os.path.realpath(self.h.tree), "Metadata", "attempts", "fresh", "work")
+
+    def test_the_four_files_land_in_the_store_folder_and_nothing_in_the_work_folder(self):
+        run = self.h.run("new-delivery.sh", "fresh", self.h.wt)
+        self.assertEqual((run.code, run.stderr), (0, ""))
+        self.assertEqual(sorted(os.listdir(self.folder)), sorted(NAMES))
+        for name in NAMES:
+            self.assertEqual(read(os.path.join(self.folder, name)), read(os.path.join(TEMPLATES, name)), name)
+        self.assertEqual([n for n in os.listdir(self.h.pipeline) if n.startswith("fresh")], [])
+        umask = os.umask(0)
+        os.umask(umask)
+        self.assertEqual(os.stat(os.path.join(self.folder, "body.md")).st_mode & 0o777, 0o666 & ~umask)
+
+    def test_the_next_line_says_the_step_scripts_still_read_the_work_folder(self):
+        run = self.h.run("new-delivery.sh", "fresh", self.h.wt)
+        self.assertIn("still read paths.work", run.stdout.splitlines()[-1])
+
+    def test_a_slug_with_a_leading_dot_is_refused_in_the_store(self):
+        run = self.h.run("new-delivery.sh", ".x", self.h.wt)
+        self.assertEqual((run.code, run.stdout), (2, ""))
+        self.assertIn("hidden", run.stderr)
+
+    def test_one_of_the_four_present_means_none_is_written_in_the_store(self):
+        os.makedirs(self.folder)
+        with open(os.path.join(self.folder, "task.txt"), "w") as handle:
+            handle.write("mine\n")
+        run = self.h.run("new-delivery.sh", "fresh", self.h.wt)
+        self.assertEqual((run.code, run.stdout, os.listdir(self.folder)), (1, "", ["task.txt"]))
+        self.assertEqual(read(os.path.join(self.folder, "task.txt")), "mine\n")
+
+    def test_a_slug_that_would_leave_the_tree_or_a_missing_root_writes_nothing(self):
+        outside = os.path.join(self.h.home, "outside")
+        os.makedirs(outside)
+        os.symlink(outside, os.path.join(self.h.tree, "Metadata", "attempts", "fresh"))
+        run = self.h.run("new-delivery.sh", "fresh", self.h.wt)
+        self.assertEqual((run.code, os.listdir(outside)), (2, []))
+        os.unlink(os.path.join(self.h.tree, "Metadata", "attempts", "fresh"))
+        shutil.rmtree(os.path.dirname(self.h.tree))
+        run = self.h.run("new-delivery.sh", "fresh", self.h.wt)
+        self.assertEqual((run.code, os.path.exists(os.path.dirname(self.h.tree))), (2, False))
+
+    def test_a_term_between_two_files_leaves_whole_files_only(self):
+        # The second link of a file into place is the stub's: it sends TERM to the script and returns.
+        stub = os.path.join(self.h.home, "bin", "ln")
+        flag = os.path.join(self.h.home, "ln-seen")
+        with open(stub, "w") as handle:
+            handle.write('#!/bin/bash\nif [ -e "%s" ]; then kill -TERM $PPID; sleep 0.2; exit 0; fi\n'
+                         'touch "%s"; exec %s "$@"\n' % (flag, flag, shutil.which("ln")))
+        os.chmod(stub, 0o755)
+        run = self.h.run("new-delivery.sh", "fresh", self.h.wt)
+        self.assertNotEqual(run.code, 0)
+        self.assertEqual(sorted(os.listdir(self.folder)), ["body.md"])
+        self.assertEqual(read(os.path.join(self.folder, "body.md")), read(os.path.join(TEMPLATES, "body.md")))
 
 
 if __name__ == "__main__":

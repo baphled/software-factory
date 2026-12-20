@@ -133,6 +133,7 @@ HEADING_FORM = re.compile(r'#{1,6} [^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x0
 LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
 MAX_BUDGET = 999999
+MAX_LOG_BYTES = 1 << 30
 RELEASE_AUTO, RELEASE_AGE = 'release mode', 'release age'
 RELEASE_AUTO_FORM = re.compile(r'off|on-merge|daily|plan|batch\((?:[1-9]|[1-9][0-9])\)')  # matched whole
 SHADOW_SUFFIX = '-shadow'  # the shadow publisher's context is the live context plus this
@@ -148,6 +149,7 @@ WORD_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 WORK_CODE = re.compile(r'PLAN-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|[A-Z]+-[A-Z]+-[0-9]{3}',
                        re.IGNORECASE)
 QUEUE_DEPTH, QUEUE_TIMEOUT = 'queue depth', 'queue head timeout'
+DELIVERIES, LOG_MAX = 'deliveries mode', 'log size limit'
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
 
@@ -196,6 +198,7 @@ SCHEMA = {
                  'queue_qualification': Opt(REL, 'Knowledge/Plans/QUEUE-QUALIFICATION.json'),
                  'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),
                  'read_roots': Opt(List(SUB), ()),
+                 'deliveries': Opt(DELIVERIES, 'work'), 'log_max_bytes': Opt(LOG_MAX, 65536),
                  'repair_hint': STR, 'read_source': STR},
     'icm': Opt({'entry': Opt(REL_OR_EMPTY, ''), 'stage_globs': Opt(List(GLOB), ()), 'headings': Opt(List(HEADING), ()),
                      'indexes': Opt(List(GLOB), ()), 'skill_dir': Opt(POLICY_PATH, ''),
@@ -321,6 +324,10 @@ def _check(value, kind, key):
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= MAX_BUDGET:
             fail('an integer from %d to %d' % (low, MAX_BUDGET))
         return value
+    if kind == LOG_MAX:
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_LOG_BYTES:
+            fail('a positive integer of at most %d' % MAX_LOG_BYTES)
+        return value
     if kind == BOOL:
         if not isinstance(value, bool):
             fail('a boolean')
@@ -331,6 +338,8 @@ def _check(value, kind, key):
         fail('a string')
     if kind == PLAIN_NAMES and value not in ('on', 'off'):
         fail('on or off')
+    if kind == DELIVERIES and value not in ('work', 'store'):
+        fail('work or store')
     if kind == NOT_CODES:
         for word in value.split():
             if not WORD_TOKEN.fullmatch(word):

@@ -1167,6 +1167,33 @@ class EvidenceCheckKeyTest(unittest.TestCase):
             self.assertIn('docs.evidence_check', '\n'.join(raised.exception.lines))
 
 
+class EvidenceDeliveryKeysTest(unittest.TestCase):
+    """evidence.deliveries ("work" or "store", default work) and evidence.log_max_bytes (positive integer, default
+    65536): defaults when left out, bad values refused naming the key."""
+
+    def load(self, line=''):
+        import tomllib
+        text = fixture_text()
+        if line:
+            text = text.replace('plans = "Knowledge/Plans"', 'plans = "Knowledge/Plans"\n' + line, 1)
+            assert line in text, line
+        return profile.validate(tomllib.loads(text), profile.SCHEMA)['evidence']
+
+    def test_defaults_and_set_values(self):
+        loaded = self.load()
+        self.assertEqual((loaded['deliveries'], loaded['log_max_bytes']), ('work', 65536))
+        loaded = self.load('deliveries = "store"\nlog_max_bytes = 10')
+        self.assertEqual((loaded['deliveries'], loaded['log_max_bytes']), ('store', 10))
+
+    def test_a_bad_value_is_refused_naming_the_key(self):
+        for key, bad in (('deliveries', '"Store"'), ('deliveries', '"elsewhere"'), ('deliveries', '""'),
+                         ('deliveries', 'true'), ('log_max_bytes', '0'), ('log_max_bytes', '-1'),
+                         ('log_max_bytes', 'true'), ('log_max_bytes', '"5"'), ('log_max_bytes', '1.5')):
+            with self.subTest(key=key, value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('%s = %s' % (key, bad))
+            self.assertIn('evidence.' + key, '\n'.join(raised.exception.lines))
+
+
 class QueueKeysTest(unittest.TestCase):
     """The optional [queue] table and `evidence.queue_qualification`: defaults when left out, bad values refused."""
 
