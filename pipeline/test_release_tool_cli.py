@@ -122,7 +122,7 @@ class WaitSpec(unittest.TestCase):
 
     def test_a_failed_conclusion_raises(self):
         runs = [[{"name": "Release", "status": "completed", "conclusion": "failure"}]]
-        with self.assertRaises(rc.ReleaseError):
+        with self.assertRaises(rc.RunFailed):
             cli.wait_for_release(_Ctx(runs, _Clock()), "sha", lambda s: None, interval=5, timeout=600)
 
     def test_a_timeout_raises(self):
@@ -827,6 +827,39 @@ with cli.run_lock(sys.argv[1], sys.argv[2]):
     time.sleep(60)
 """
 LOCK_LINE = re.compile(r"release: another release is running \(pid (\d+) since (\d{4}-\d\d-\d\dT[\d:]+Z)\): nothing done\n")
+
+
+class ResumeFlagSpec(_MainBase):
+    def test_resume_runs_rc_resume_and_prints_the_live_checkout_command(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cli, "build_context", return_value=self._fake()), \
+                mock.patch.object(cli.rc, "resume", return_value=("/record", "v1.16.0")) as resume, \
+                mock.patch.object(cli, "expected_assets", return_value=["a"]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["--resume"])
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        resume.assert_called_once()
+        self.assertIn("python3 -B pipeline/live_sync.py --tag v1.16.0", out.getvalue())
+
+    def test_a_refused_resume_exits_2_with_its_reason(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cli, "build_context", return_value=self._fake()), \
+                mock.patch.object(cli.rc, "resume", side_effect=rc.ReleaseError("no failed run")), \
+                mock.patch.object(cli, "expected_assets", return_value=[]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["--resume"])
+        self.assertEqual(code, 2)
+        self.assertIn("release refused: no failed run", err.getvalue())
+
+    def test_resume_with_dry_run_boundary_or_restore_exits_2_and_runs_nothing(self):
+        for extra in (["--dry-run"], ["--boundary", "a" * 40], ["--boundary", ""], ["--restore", "/r"]):
+            with self.subTest(extra=extra), mock.patch.object(cli, "build_context", return_value=self._fake()) as build, \
+                    mock.patch.object(cli.rc, "resume") as resume, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    cli.main(["--resume"] + extra)
+                self.assertEqual(raised.exception.code, 2)
+                resume.assert_not_called()
+                build.assert_not_called()
 
 
 class RunLockSpec(_MainBase):

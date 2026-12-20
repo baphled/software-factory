@@ -111,6 +111,12 @@ class Transport:
         """The workflow runs whose head is ``head_sha`` (the release tool filters these for the Release run)."""
         return self._json(["api", "repos/%s/actions/runs?head_sha=%s" % (repo, head_sha)]).get("workflow_runs") or []
 
+    def rerun_failed(self, repo, run_id):
+        """Rerun the failed jobs of one workflow run; the id must be digits, so nothing else reaches ``gh``."""
+        if not isinstance(run_id, str) or not re.fullmatch(r"[0-9]+", run_id):
+            raise TransportError("run id is not digits: %r" % (run_id,))
+        self.run(["run", "rerun", run_id, "--failed", "--repo", repo])
+
     def tag_sha(self, repo, tag):
         """The commit SHA a tag points at."""
         return self._json(["api", "repos/%s/git/ref/tags/%s" % (repo, tag)])["object"]["sha"]

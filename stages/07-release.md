@@ -71,6 +71,20 @@ what they check), other releases' records, `.factory`.
    `git fetch origin --tags && git checkout --detach vX.Y.Z`, then those two install commands. Until then the live
    pipeline runs the old tag and can refuse a profile key the new tag added (the cause of PR #148's second review).
 
+A Release workflow that stopped after the merge to the release branch (cancelled or failed) leaves that branch with
+commits after the last tag and no release commit, and while `next` has not moved, every later release says "nothing to
+release". Then run, from the release worktree, `python3 -B pipeline/release_cli.py --resume`. It works only from a
+`main` that carries it: until the first release that includes this change, run the tool from an export of origin/next
+with `--worktree`, as the release gate does. It lifts the branch's protection as a release
+does, reruns the failed jobs of that Release run (twice at most), waits for it, puts the protection back and reads it
+back on every exit, and prints the live checkout command `python3 -B pipeline/live_sync.py --tag vX.Y.Z`. It reruns
+only after a failed or cancelled conclusion, not after a timeout or an interrupt. It cannot be combined with
+`--dry-run`, `--boundary` or `--restore` (exit 2, nothing run). A refused `--resume` changes nothing and leaves no
+record, so it never pauses automatic releases: it refuses when the branch already holds the release commit, holds
+no commit after the tag, has no failed or cancelled Release run for its tip, has an unreadable run state or has no
+attempts folder. A hand-run `make release` syncs the live checkout when `release.live_checkout` is set, and only a
+release really cut does.
+
 Install only from the live checkout (`release.live_checkout`), for the factory and the publisher, never from another
 worktree (the gate's own clean clone of the tag, made while no live checkout is named, is not a worktree). The live
 checkout carries no local edits: land them by pull request. Its commands run as written, for

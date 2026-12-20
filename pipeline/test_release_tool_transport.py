@@ -128,6 +128,21 @@ class StatusAndRunsSpec(unittest.TestCase):
         self.assertEqual(Transport(run).tag_sha("o/r", "v1.2.3"), "tagsha")
 
 
+class RerunSpec(unittest.TestCase):
+    def test_rerun_failed_reruns_only_the_failed_jobs_of_a_numeric_run(self):
+        run = FakeRun({})
+        Transport(run).rerun_failed("o/r", "77")
+        self.assertEqual(run.calls, [(["run", "rerun", "77", "--failed", "--repo", "o/r"], None)])
+
+    def test_a_run_id_that_is_not_digits_never_reaches_gh(self):
+        for bad in ("7; rm", "--web", "", "1.5", 7):
+            with self.subTest(bad=bad):
+                run = FakeRun({})
+                with self.assertRaises(TransportError):
+                    Transport(run).rerun_failed("o/r", bad)
+                self.assertEqual(run.calls, [])
+
+
 class FailureSpec(unittest.TestCase):
     def test_a_gh_failure_is_raised(self):
         run = FakeRun({}, fail={"repos/o/r"})
