@@ -1,5 +1,25 @@
 # Software Factory Changelog
 
+## [1.37.0](https://github.com/baphled/software-factory/compare/v1.36.0...v1.37.0) (2026-12-20)
+
+### Features
+
+* **approval:** sign and record a plan's packets in one batch ([#224](https://github.com/baphled/software-factory/issues/224)) ([1c3cac8](https://github.com/baphled/software-factory/commit/1c3cac8dd546538057a25c325230301fce2ed67e))
+* **checks:** a plan must cite the review rows, owner words or jobs it came from ([#217](https://github.com/baphled/software-factory/issues/217)) ([5c1b608](https://github.com/baphled/software-factory/commit/5c1b6085df358fc8380445c13ec76a66036833bb))
+* **ci:** run the pipeline suite in parallel ([#227](https://github.com/baphled/software-factory/issues/227)) ([36b57cc](https://github.com/baphled/software-factory/commit/36b57cc6cd91b6c4740c284189e4812f452ca667))
+* **pipeline:** build the pull request title from the packet's plain title ([#210](https://github.com/baphled/software-factory/issues/210)) ([63a841a](https://github.com/baphled/software-factory/commit/63a841a04f331b0bc75647eb60f57569799dc9ad))
+* **plans:** a verb prints the rows of the plan index ([#212](https://github.com/baphled/software-factory/issues/212)) ([459c19e](https://github.com/baphled/software-factory/commit/459c19e1e0032a62f324e6a5b171279830ae6d07))
+* **plans:** list every act only the owner can do in one run ([#222](https://github.com/baphled/software-factory/issues/222)) ([7b23d9f](https://github.com/baphled/software-factory/commit/7b23d9f759aed270eff8b986293f0a51fd760047))
+* **queue:** attest joins the merge queue and only the head merges ([#215](https://github.com/baphled/software-factory/issues/215)) ([4bde764](https://github.com/baphled/software-factory/commit/4bde76449d9493ec3678d75ace66143df784112a))
+* **queue:** check entries behind the head early where paths are disjoint ([#218](https://github.com/baphled/software-factory/issues/218)) ([96505c8](https://github.com/baphled/software-factory/commit/96505c8b3662d07112c981c7084324573322dab1))
+* **release:** release notes name each packet by its plain title ([#221](https://github.com/baphled/software-factory/issues/221)) ([cbaa997](https://github.com/baphled/software-factory/commit/cbaa9972d9f6389a1882d7fc4010961338c4f863))
+* **release:** the release gate installs each release into the publisher ([#219](https://github.com/baphled/software-factory/issues/219)) ([64ddb83](https://github.com/baphled/software-factory/commit/64ddb8380a47dcfae02e229c0c8ce0a3362745fc))
+
+### Bug Fixes
+
+* **adr:** the ADR folder lands with the paths it needs ([#216](https://github.com/baphled/software-factory/issues/216)) ([40c3921](https://github.com/baphled/software-factory/commit/40c39215193fa1bb0512fa0be520ac828453ed3d))
+* **ci:** run the release and push workflows' pipeline suite in parallel ([#228](https://github.com/baphled/software-factory/issues/228)) ([3aeea7e](https://github.com/baphled/software-factory/commit/3aeea7ed3fc730982f51dbfc72e41a55bf0f3053))
+
 ## [1.36.0](https://github.com/baphled/software-factory/compare/v1.35.0...v1.36.0) (2026-12-19)
 
 ### Features
