@@ -650,6 +650,33 @@ class MergeQueueTest(WaitMergeTest):
                          [(8, new, 2, 'c')])  # the entry kept its minute and its place; its head is the new one
         self.assertEqual((self.record(8)['state'], self.record(8)['head']), ('merged', new))
 
+    def refuse_merged_events(self, times):
+        """A merge_queue.py that refuses the first `times` merged events as a busy lock does, then is the real one."""
+        stub = os.path.join(self.links, 'merge_queue.py')
+        os.unlink(stub)
+        with open(stub, 'w') as handle:
+            handle.write('import os, subprocess, sys\nd = sys.stdin.read() if "step" in sys.argv else ""\n'
+                         'f = os.path.join(os.environ["STUB_DIR"], "refused")\n'
+                         'n = int(open(f).read()) if os.path.exists(f) else 0\n'
+                         'if \'"merged"\' in d and n < %d:\n    open(f, "w").write(str(n + 1))\n'
+                         '    sys.exit("refused another writer")\n'
+                         'sys.exit(subprocess.run([sys.executable, "-B", %r] + sys.argv[1:], input=d, text=True).returncode)\n'
+                         % (times, os.path.join(HERE, 'merge_queue.py')))
+
+    def test_a_refused_merged_event_is_sent_again_and_lands(self):
+        self.pull_request(7, 1)
+        self.refuse_merged_events(1)
+        code, text = self.finish(self.start(7))
+        self.assertEqual((code, self.record(7)['state']), (0, 'merged'), text)
+
+    def test_a_merged_event_refused_five_times_is_named_and_the_wait_ends(self):
+        self.pull_request(7, 1)
+        self.refuse_merged_events(5)
+        code, text = self.finish(self.start(7))
+        self.assertEqual(code, 0, text)
+        self.assertIn('refused the merged event for PR 7', text)
+        self.assertNotEqual(self.record(7)['state'], 'merged')
+
     def test_a_red_head_is_ejected_and_the_next_one_is_rebased_and_merged(self):
         self.qualify()
         self.pull_request(7, 1)
