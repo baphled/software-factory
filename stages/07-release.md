@@ -84,9 +84,10 @@ integration branch is the record.
 
 ## Outputs
 - The merge, the tag, `VERSION` and `CHANGELOG.md` (the bot's). The gate's log folder (`due.jsonl`, `dry-run.log`,
-  `release.log`, and when needed `policy.log`, `sync.log`, `notice.txt`); the tool's sealed record under
-  `<attempts>/`, `<day>-release-<outcome>-<...>`; the sync's folder `<attempts>/<day>-release-sync-<tag>/`
-  (`sync.out`, `notice.txt`).
+  `release.log`, `release-notes.md` (one line per packet by its plain title, plus any missing or loose commits, from
+  `release_notes.py`; never the changelog), and when needed `policy.log`, `sync.log`, `notice.txt`); the tool's
+  sealed record under `<attempts>/`, `<day>-release-<outcome>-<...>`; the sync's folder
+  `<attempts>/<day>-release-sync-<tag>/` (`sync.out`, `notice.txt`).
 
 ## Check
 `RELEASED: <tag>` (the gate), `release record: <path>` with exit 0 (the tool). Exit 2, refused: a pending record
