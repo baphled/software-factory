@@ -32,7 +32,7 @@ pin only with --ack-validator; --as-written NAME (repeatable, a plan of the run)
 validator's AS_WRITTEN and names it under the index table; the same bytes again need no ack. An install keeps the rows
 of the plans it is not asked to install: a plan of the index not of the run keeps its row, its `Installed by:` line and
 its `Accepted as written` name when its file still has its row's sha256 (and its digest stays in AS_WRITTEN), and a
-file missing or changed refuses the run naming it. Exit 0 installed, 1 refused, 2 usage. Standard library only.
+file missing or changed, or a row twice, refuses the run naming it. Exit 0 installed, 1 refused, 2 usage. Standard library only.
 """
 import argparse
 import hashlib
@@ -264,7 +264,7 @@ def kept_rows(folder, evidence, run):
         raise Refused("%s holds no `| name | sha256 |` table" % evidence["plan_index"])
     start = lines.index("| name | sha256 |")
     end = next((i for i in range(start, len(lines)) if not lines[i].strip()), len(lines))
-    rows = []
+    rows, seen = [], set()
     if lines[start + 1:start + 2] != ["| --- | --- |"]:
         raise Refused("%s holds no rule line under its table header" % evidence["plan_index"])
     for line in lines[start + 2:end]:
@@ -272,10 +272,13 @@ def kept_rows(folder, evidence, run):
         if not found:
             raise Refused("%s holds a table line that is no row: %r" % (evidence["plan_index"], line))
         name, sha = found.groups()
+        if name in seen:
+            raise Refused("%s holds the row %r twice" % (evidence["plan_index"], name))
+        seen.add(name)
         if name == evidence["plan_validator"] or name in run:
             continue
-        if name != os.path.basename(name) or name in [item[0] for item in rows]:
-            raise Refused("%s holds the row %r twice or off the plans folder" % (evidence["plan_index"], name))
+        if name != os.path.basename(name):
+            raise Refused("%s holds the row %r off the plans folder" % (evidence["plan_index"], name))
         there = read_or_none(os.path.join(folder, name))
         if there is None:
             raise Refused("%s is kept by the index but is missing from %s: restore it" % (name, folder))

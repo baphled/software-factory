@@ -751,6 +751,17 @@ class KeptRows(unittest.TestCase):
             handle.write(text.replace("| --- | --- |\n", "| --- | --- |\n| stray |\n", 1))
         self.refuses_naming("PLAN-INDEX.md")
 
+    def test_a_duplicate_validator_row_or_kept_plan_row_refuses_the_run_naming_the_index(self):
+        self.assertEqual(self.project.install(self.first).returncode, 0)
+        path = os.path.join(self.project.plans_dir(), "PLAN-INDEX.md")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        for start in ("| `validate_plan.py`", "| `PLAN-SF-001-r1-feature-x.md`"):
+            row = [x for x in text.splitlines(True) if x.startswith(start)][0]
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text.replace(row, row + row, 1))
+            self.refuses_naming("PLAN-INDEX.md")
+
     def test_an_index_of_the_shape_before_the_installed_by_lines_keeps_its_row_and_invents_no_line(self):
         self.assertEqual(self.project.install(self.first).returncode, 0)
         path = os.path.join(self.project.plans_dir(), "PLAN-INDEX.md")
