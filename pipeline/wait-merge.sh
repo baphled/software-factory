@@ -57,12 +57,20 @@ if [[ -f $ARGV ]]; then
 fi
 # Returns 0 when the queue no longer holds this PR after a failure of this exit code (the caller exits), 1 when the PR
 # waits behind the head (only the head is ejected) or the queue cannot answer now.
+# An event the queue refuses (it takes its lock without waiting) is sent again, five tries in all, POLL seconds apart.
+queue_send() {
+  local k out; for k in 1 2 3 4 5; do
+    out=$(queue_step "$2" 2>&1) && { printf '%s' "$out"; return 0; }
+    [[ $k == 5 ]] || sleep "${POLL:-1}"
+  done
+  echo "the queue refused the $1 event for PR $pr five times" >&2; return 1
+}
 queue_failed() {
   local out; [[ $queued == 1 ]] || return 0
-  out=$(queue_step "{\"kind\":\"failed\",\"pr\":$pr,\"exit\":$1,\"line\":\"$(json_text "$2")\"}" 2>&1) || return 1
+  out=$(queue_send failed "{\"kind\":\"failed\",\"pr\":$pr,\"exit\":$1,\"line\":\"$(json_text "$2")\"}") || return 1
   [[ $out == *"eject $pr "* ]]
 }
-queue_merged() { [[ $queued != 1 ]] || queue_step "{\"kind\":\"merged\",\"pr\":$pr,\"commit\":\"$(json_text "$1")\"}" >/dev/null 2>&1 || true; }
+queue_merged() { [[ $queued != 1 ]] || queue_send merged "{\"kind\":\"merged\",\"pr\":$pr,\"commit\":\"$(json_text "$1")\"}" >/dev/null || true; }
 # Already merged: at this head, the wait is over (exit 0, same last lines as a merge made here); at another head, it is
 # not this delivery's merge (exit 7), so no delivery note is made for it.
 exit_if_merged() {
