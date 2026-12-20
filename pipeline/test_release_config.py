@@ -84,6 +84,8 @@ def test_commands():
 
 TEST_COMMANDS = test_commands()
 RUN_TESTS = 'python3 -B pipeline/run_tests.py --jobs 4 --all'
+# Every workflow that tests the pipeline runs it parallel: a serial run passed the ten minute job limit on 20 December.
+PARALLEL_WORKFLOWS = ('ci.yml', 'ci-next.yml', 'release.yml')
 # The only README commands ci.yml leaves to run_tests.py --all (pipeline and runner/admission); a new one must be run.
 RUN_TESTS_COVERS = {"python3 -B -m unittest discover -s pipeline -p 'test_*.py'",
                     "python3 -B -m unittest discover -s runner/admission -t . -p 'test_*.py'"}
@@ -186,6 +188,13 @@ class WorkflowTest(unittest.TestCase):
         runs = [step['run'] for step in job['steps'] if 'run' in step]
         self.assertEqual(runs, [RUN_TESTS])
 
+    def test_the_push_workflows_run_the_pipeline_suite_in_parallel_under_the_same_name(self):
+        for name in ('ci-next.yml', 'release.yml'):
+            job = workflow(name)['jobs']['pipeline']
+            self.assertEqual(job['name'], 'Test (pipeline)', name)
+            runs = [step['run'] for step in job['steps'] if 'run' in step]
+            self.assertEqual(runs, [RUN_TESTS], name)
+
     def test_the_body_check_has_a_workflow_of_its_own_that_never_skips_it_and_does_not_share_the_tests_concurrency(self):
         """A required check must come from a workflow that fires on every event that can change what it judges. `PR body`
         judges the body (so `edited` runs it) and `Test (...)` judge the head (so `edited` must not run them, or must
@@ -237,7 +246,7 @@ class WorkflowTest(unittest.TestCase):
                         if 'setup-python' in step.get('uses', '')]
             self.assertTrue(versions and all(version == '3.14' for version in versions), (name, versions))
             for command in TEST_COMMANDS:
-                if name == 'ci.yml' and command in RUN_TESTS_COVERS:
+                if name in PARALLEL_WORKFLOWS and command in RUN_TESTS_COVERS:
                     self.assertIn(RUN_TESTS, runs)
                     continue
                 self.assertIn(command, runs, (name, command))
