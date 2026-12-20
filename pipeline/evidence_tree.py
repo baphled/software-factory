@@ -14,7 +14,11 @@ whose bytes differ is the project's own edit and counts as present), never follo
 --check writes nothing: it prints `missing: PATH` for each absent folder and template, then one `fix: ` line, the command
 that makes them: this file's real path and absolute paths, each word quoted, so it runs as printed from any folder.
 
-Exits: 0 made, or complete; 1 --check found something missing; 2 refused with nothing written: no evidence root, a
+With --check and `docs.evidence_check` on, `checks/evidence_docs.py` then runs on the same profile and its fault lines
+follow the tree's own (and the `fix:` line, which mends only what is missing); a check that cannot run prints one line,
+`store check cannot run: WHY`, and the exit is 2.
+
+Exits: 0 made, or complete; 1 --check found something missing or a page at fault; 2 refused with nothing written: no evidence root, a
 folder of the tree that is a link out of it or a file, a profile that cannot be read, a usage error. `make(values)` and
 `missing(values)` take a validated profile's values and raise the first two as OSError. Standard library and `git`.
 """
@@ -22,6 +26,7 @@ import argparse
 import errno
 import os
 import shlex
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -34,6 +39,7 @@ TEMPLATES = {'README.md': '', 'PLAN-TEMPLATE.md': '', 'PLAN-REVIEW-TEMPLATE.md':
              'documentation-rules.md': '',
              'research-template.md': 'research'}
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'templates', 'evidence')
+STORE_CHECK = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'checks', 'evidence_docs.py')
 FOLDERS = ('attempts', 'plans', 'research', 'notes', 'reports')
 
 
@@ -81,13 +87,33 @@ def read(args):
     if args.file:
         with open(args.file, 'rb') as handle:
             return profile.validate_profile(profile.parse(handle.read(), args.file, args.file), args.file, args.file)
+    values, args.blob = read_commit(args)
+    return values
+
+
+def read_commit(args):
+    """(values, the bytes of factory.toml) at --base or at HEAD of the worktree."""
     commit = args.base
     if not commit:
         head = profile.git('rev-parse', '--verify', '--quiet', 'HEAD^{commit}', cwd=args.worktree)
         if head.returncode:
             raise profile.Refusal('no commit at HEAD in %s: not a worktree, or nothing is committed' % args.worktree)
         commit = head.stdout.decode().strip()
-    return profile.load_at(args.worktree, commit)[0]
+    values = profile.load_at(args.worktree, commit)[0]
+    blob = profile.git('show', '%s:%s' % (commit, profile.DEFAULT_PATH), cwd=args.worktree)
+    return values, blob.stdout
+
+
+def store_check(args):
+    """(exit, lines) of the store check on the profile this run read; the commit's bytes go in on stdin."""
+    named = ['--file', args.file] if args.file else ['--file', '/dev/stdin', '--worktree', args.worktree]
+    done = subprocess.run([sys.executable, '-I', STORE_CHECK, *named], input=None if args.file else args.blob,
+                          capture_output=True, check=False)
+    lines = done.stdout.decode(errors='replace').splitlines()
+    if done.returncode not in (0, 1):
+        why = ' '.join(done.stderr.decode(errors='replace').split()) or 'exit %d' % done.returncode
+        return 2, ['store check cannot run: %s' % why]
+    return done.returncode, lines
 
 
 def main(argv=None):
@@ -110,12 +136,18 @@ def main(argv=None):
         print('%s: %s' % ('missing' if args.check else 'made', path))
     if not paths:
         print('complete: %s' % os.path.join(values['evidence']['root'], values['evidence']['tree']))
-    if not (args.check and paths):
-        return 0
-    named = (['--file', os.path.abspath(args.file)] if args.file else
-             ['--worktree', os.path.abspath(args.worktree)] + (['--base', args.base] if args.base else []))
-    print('fix: ' + shlex.join(['python3', '-I', os.path.realpath(__file__)] + named))
-    return 1
+    code = 0
+    if args.check and paths:
+        named = (['--file', os.path.abspath(args.file)] if args.file else
+                 ['--worktree', os.path.abspath(args.worktree)] + (['--base', args.base] if args.base else []))
+        print('fix: ' + shlex.join(['python3', '-I', os.path.realpath(__file__)] + named))
+        code = 1
+    if args.check and values['docs']['evidence_check']:
+        found, lines = store_check(args)
+        for line in lines:
+            print(line)
+        code = max(code, found)
+    return code
 
 
 if __name__ == '__main__':

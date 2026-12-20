@@ -13,6 +13,8 @@ git calls); gates.py runs the profile's `precheck` gates. The fixture project is
 first project's. Against the records of 7 December two things differ, both the runner's: the security header no
 longer names the report's folder, and the linter, a `bash -c` gate, logs the bash wrapper's line before its own.
 """
+import os
+import shutil
 import unittest
 from unittest import mock
 
@@ -137,6 +139,39 @@ class PrecheckTest(HarnessTest):
 
     def test_a_project_that_sets_the_folder_gets_no_note(self):
         self.assertNotIn("skill", self.precheck().stdout)
+
+    def with_store_check(self):
+        """The fixture project's own profile with `docs.evidence_check` on, and a plan page that breaks the rules."""
+        original = test_support.fixture_text
+        with mock.patch.object(test_support, "fixture_text",
+                               lambda name: original(name).replace("columns = 120", "columns = 120\nevidence_check = true")):
+            self.h.use_profile()
+
+    def put_plan(self):
+        folder = os.path.join(self.h.tree, "Knowledge", "Plans")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "PLAN-X-001-r1-a.md"), "w", encoding="utf-8") as handle:
+            handle.write("---\nscope: a: b\n---\n")
+
+    def test_key_on_a_bad_page_is_a_notice_and_the_exit_is_unchanged(self):
+        self.with_store_check()
+        self.put_plan()
+        for fail, code in (("", 0), ("make:check-test-contract", 1)):
+            run = self.precheck(STUB_FAIL=fail) if fail else self.precheck()
+            notices = [line for line in run.stdout.splitlines() if line.startswith("notice: ")]
+            self.assertEqual(run.code, code)
+            self.assertTrue([line for line in notices if "PLAN-X-001-r1-a.md:" in line], run.stdout)
+
+    def test_key_on_with_no_evidence_tree_is_a_notice_not_a_failure(self):
+        self.with_store_check()
+        shutil.rmtree(self.h.tree, ignore_errors=True)
+        run = self.precheck()
+        self.assertEqual(run.code, 0)
+        self.assertIn("notice: store check cannot run", run.stdout)
+
+    def test_key_off_prints_no_notice(self):
+        self.put_plan()
+        self.assertNotIn("notice:", self.precheck().stdout)
 
 
 if __name__ == "__main__":
