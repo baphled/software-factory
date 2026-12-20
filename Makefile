@@ -1,5 +1,5 @@
-# The software factory's own targets. `make check` runs the test commands of README.md (ci-next.yml and release.yml
-# run the same three; ci.yml runs them through pipeline/run_tests.py);
+# The software factory's own targets. `make check` runs the test commands of README.md (ci.yml, ci-next.yml and
+# release.yml run them through pipeline/run_tests.py);
 # `make release` cuts a release with the tool in pipeline/.
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
