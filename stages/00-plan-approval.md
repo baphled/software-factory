@@ -54,6 +54,20 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
   name, and more bare codes than `checks.bare_code_limit`. Plans in `pipeline/checks/plain_names_legacy.txt`
   keep the first-mention rule. Unreadable input exits 2.
 
+### Who writes a plan
+One chain turns a review into a plan.
+1. Intake: `analyst.md` (read, grep, find, ls, graphify, write; `anthropic/claude-sonnet-5-5`) writes `ledger.md`.
+2. Plan: `planner.md` (same tools, no subagent; `anthropic/claude-fable-5-2`, no failover) writes one plan file.
+3. Checks: the coordinator (bash): `python3 -I pipeline/validate_plan.py PLAN`,
+   `python3 -I pipeline/checks/plan_labels.py --kinds WORDS --plan PLAN --plain-names on --policy POLICY`,
+   `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`, and each packet's write scope.
+4. Review: `plan-reviewer.md` (read-only; `anthropic-account-2/claude-sonnet-5-5`), its own persisted session.
+5. Decision: the owner, once, in `decide.md`.
+6. Packets: the coordinator, an author turn, a plan-review turn and one `approve.sh` loop each.
+
+Name the planner by its pin, never a lane. A 429 at step 1, 2 or 4 stops the turn: run
+`pi auth check --provider anthropic`, report the reset time, never retry on another model.
+
 ### Research packets
 
 A packet of Kind `research` is answered by a note in `evidence.research`, made from `research-template.md` and judged
@@ -126,7 +140,7 @@ refused before any write. Read it by `factory software index`, never by opening 
   `plans_install.py --ack-validator`, in a signer turn.
   A plan written before the standard is judged by its exact bytes, with the earlier checks only, given
   `--as-written NAME`; every run must repeat the flag, or it needs `--ack-validator`.
-- Profile keys (`factory.toml`, by `profile.py`): `evidence.{root,tree,plans,plan_validator,plan_index,attempts,
+- Profile keys (the profile file, by `profile.py`): `evidence.{root,tree,plans,plan_validator,plan_index,attempts,
   ref_prefix,packets_heading}`, `records.{plan_approval_type,plan_approval_file}`, `review.plan_reviewers`, and the
   project's commands `source.packet_ids`, `source.load_packet` and `source.check_approval` (below), or, while a
   profile names none, `source.modules`.
