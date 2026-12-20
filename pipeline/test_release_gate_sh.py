@@ -103,7 +103,12 @@ PREPARE = TOOL_LOAD + [
 ]
 DRY_RUN = PREPARE + ["git log --oneline refs/remotes/origin/main..NEXT"]
 AFTER = ["git -C ~/Projects/example.git fetch -q --tags origin main",
-         "git -C ~/Projects/example.git describe --tags --abbrev=0 refs/remotes/origin/main"]
+         "git -C ~/Projects/example.git describe --tags --abbrev=0 refs/remotes/origin/main",
+         "git -C ~/Projects/example.git describe --tags --abbrev=0 v0.1.0^",
+         "python3 -B ~/.cache/example-scratch/release-tool.XXXXXX/pipeline/release_notes.py  v0.1.0 --repo ~/Projects/example.git "
+         "--attempts ~/evidence/example/Metadata/attempts --evidence ~/evidence/example --trailer Project-Metadata "
+         "--out ~/evidence/example/Metadata/attempts/2026-12-07-release-gate/release-notes.md",
+         "git -C ~/Projects/example.git log --no-merges --reverse --format=%h<RN-FIELD>%s<RN-FIELD>%B<RN-END> v0.1.0"]
 RELEASE = PREPARE + [
     "gh api --method PUT repos/%s/branches/main/protection --input -" % SLUG,
     "gh api repos/%s" % SLUG,
@@ -372,7 +377,7 @@ class ReleaseGateTest(HarnessTest):
         run = self.gate(self.h.wt)
         self.assertEqual((run.code, self.tags()), (0, "v0.1.0"), run.pin())
         self.assertIn("RELEASED: v0.1.0", run.stdout)
-        self.assertEqual(sorted(os.listdir(self.log_folder())), ["dry-run.log", "due.jsonl", "release.log"])
+        self.assertEqual(sorted(os.listdir(self.log_folder())), ["dry-run.log", "due.jsonl", "release-notes.log", "release-notes.md", "release.log"])
         with open(os.path.join(self.log_folder(), "due.jsonl")) as handle:
             answer = json.load(handle)
         self.assertEqual((answer["mode"], answer["go"]), ("on-merge", True))
@@ -483,7 +488,7 @@ class ReleaseGateTest(HarnessTest):
         self.assertEqual((sorted(os.listdir(log)), self.h.git(self.origin, "tag", "-l"),
                           self.h.git(self.h.main_wt, "branch", "--show-current"),
                           self.h.git(self.h.main_wt, "log", "-1", "--format=%s")), (
-            ["dry-run.log", "due.jsonl", "release.log"], "v0.1.0", "main", MESSAGE))
+            ["dry-run.log", "due.jsonl", "release-notes.log", "release-notes.md", "release.log"], "v0.1.0", "main", MESSAGE))
         # The release worktree holds the merge; the forge holds the bot commit on top of it and the tag.
         self.assertEqual(self.h.git(self.origin, "log", "--format=%s", "-3", "refs/heads/main").splitlines(), [
             "chore(release): 0.1.0 [skip ci]", MESSAGE, "base"])
@@ -573,6 +578,28 @@ class ReleaseGateTest(HarnessTest):
         self.assertIn("is released but the publisher install failed", run.stderr)
         with open(self.install_log) as handle:
             self.assertFalse(os.path.exists(json.load(handle)[3]))
+
+    def test_a_release_writes_its_notes_in_the_log_folder(self):
+        self.deliver()
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 0, run.pin())
+        with open(os.path.join(self.log_folder(), "release-notes.md")) as handle:
+            self.assertIn("# Release notes:", handle.read())
+
+    def test_a_notes_failure_is_one_warning_and_the_release_stands(self):
+        clone = os.path.join(self.h.home, "next-mover")
+        with open(os.path.join(clone, "pipeline", "release_notes.py"), "w") as handle:
+            handle.write("import sys\nsys.exit(2)\n")
+        self.h.git(clone, "add", "-A")
+        self.h.git(clone, "commit", "-q", "-m", "feat: a broken notes tool")
+        self.h.git(clone, "push", "-q", "origin", "next")
+        self.h.git(self.h.root, "fetch", "-q", "origin")
+        self.next_sha = self.h.names["PREV"] = self.h.git(self.origin, "rev-parse", "refs/heads/next")
+        self.deliver()
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertIn("RELEASED: v0.1.0", run.stdout)
+        self.assertIn("warning: release notes not written", run.stderr)
 
     def test_a_tool_without_the_installer_runs_no_publisher_install(self):
         self.deliver()

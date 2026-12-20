@@ -15,6 +15,7 @@
 # release before, the mode's rule) goes on to the same dry run, lock and release as a due set. A no is one line, exit 0
 # and no log folder; "cannot tell" (2) or a refused profile (4) leaves <log>/notice.txt and is the gate's exit. The
 # policy answer, with the reviewed commit that carried it, is the log's due.jsonl.
+# After RELEASED, release_notes.py writes <log>/release-notes.md (a failure is a warning, never the release's exit).
 # After RELEASED, a profile with release.live_checkout set starts live_sync.py detached (REQ-AUTO-08).
 # The project is the worktree's profile (profile.sh, profile.py), or the home's when no worktree is given and
 # FACTORY_HOME names one: the repository, the branches and their remote, the evidence folder with its attempts and
@@ -106,6 +107,13 @@ if [[ $rc -eq 0 ]]; then
   rm -f "$LOG/notice.txt"  # a notice of an earlier failure the same day is stale now
   TAG=$(git -C "$ROOT" describe --tags --abbrev=0 "$MAIN_REF" 2>/dev/null)
   echo "RELEASED: $TAG"
+  # A tool that ships pipeline/release_notes.py writes <log>/release-notes.md from the packets the release holds. Never
+  # the changelog's, never the release's: a failure is one warning line and the release stands.
+  if [[ -n $TAG && -f $TOOL/pipeline/release_notes.py ]]; then
+    python3 -B "$TOOL/pipeline/release_notes.py" "$(git -C "$ROOT" describe --tags --abbrev=0 "$TAG^" 2>/dev/null)" "$TAG" \
+      --repo "$ROOT" --attempts "$D/$FACTORY_EVIDENCE_ATTEMPTS" --evidence "$D" --trailer "$FACTORY_RECORDS_METADATA_TRAILER" \
+      --out "$LOG/release-notes.md" > "$LOG/release-notes.log" 2>&1 || echo "release gate: warning: release notes not written; see $LOG/release-notes.log" >&2
+  fi
   # A tool that ships pipeline/publisher_install.py installs the release it cut into the publisher: a clean checkout
   # of the tag's commit, the installer with --go. The release is already cut, so a failure here is its own exit 7.
   # Off while release.live_checkout is set: the installer takes only that checkout, so live_sync.py installs there.
