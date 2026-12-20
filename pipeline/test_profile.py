@@ -1148,6 +1148,25 @@ class EvidenceVaultTest(unittest.TestCase):
                 self.assertIn('evidence.vault', self.refusal(bad))
 
 
+class EvidenceCheckKeyTest(unittest.TestCase):
+    """docs.evidence_check: a boolean, off when the profile leaves it out."""
+
+    def load(self, line=''):
+        import tomllib
+        text = fixture_text().replace('[docs]\n', '[docs]\n' + line, 1)
+        return profile.validate(tomllib.loads(text), profile.SCHEMA)['docs']
+
+    def test_it_defaults_to_off_and_takes_a_boolean(self):
+        self.assertIs(self.load()['evidence_check'], False)
+        self.assertIs(self.load('evidence_check = true\n')['evidence_check'], True)
+
+    def test_a_value_that_is_not_a_boolean_is_refused_naming_the_key(self):
+        for bad in ('"yes"', '1', '"true"', '[]'):
+            with self.subTest(value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('evidence_check = %s\n' % bad)
+            self.assertIn('docs.evidence_check', '\n'.join(raised.exception.lines))
+
+
 class QueueKeysTest(unittest.TestCase):
     """The optional [queue] table and `evidence.queue_qualification`: defaults when left out, bad values refused."""
 
