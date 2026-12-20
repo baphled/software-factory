@@ -58,7 +58,10 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
 One chain turns a review into a plan.
 1. Intake: `analyst.md` (read, grep, find, ls, graphify, write; `anthropic/claude-sonnet-5-5`) writes `ledger.md`.
 2. Plan: `planner.md` (same tools, no subagent; `anthropic/claude-fable-5-2`, no failover) writes one plan file.
-3. Checks: the coordinator (bash): `python3 -I pipeline/validate_plan.py PLAN`,
+3. Checks: the coordinator (bash): `python3 -I pipeline/plan_lint.py [--ledger LEDGER]... PLAN [WORKTREE]` runs the
+   validator, the label check and the sources check (with each LEDGER) in one go and prints every fault (exit 1 for
+   a fault, 2 when it cannot read). Each one alone:
+   `python3 -I pipeline/validate_plan.py PLAN`,
    `python3 -I pipeline/checks/plan_labels.py --kinds WORDS --plan PLAN --plain-names on --policy POLICY`,
    `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`, and each packet's write scope.
 4. Review: `plan-reviewer.md` (read-only; `anthropic-account-2/claude-sonnet-5-5`), its own persisted session.
