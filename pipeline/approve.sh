@@ -1,4 +1,7 @@
 #!/bin/bash
+# approve.sh WORKTREE FINDINGS SLUG SLUG... : the batch form (four or more arguments): the same, once per slug in
+# order, from the one plan-review session saved as W/<first slug>-plan-review.session; it stops at the first refusal,
+# naming that slug, keeps the receipts already signed and signs nothing after. Three arguments are always the form below.
 # approve.sh WORKTREE SLUG FINDINGS : sign the plan approval of this delivery's packet (stage 00's last step,
 # after the plan-review turn, before stage 02). The project is the worktree's profile (profile.sh, profile.py):
 # it is loaded beside this script, and names the home (the signer's Python is its virtualenv), the packet
@@ -11,32 +14,48 @@
 # plain-name settings of the reviewed profile before anything is signed: a fault, or a plan or record it cannot read,
 # stops here with exit 1 and no signature.
 set -euo pipefail
-wt=$1; slug=$2; findings=$3
+(( $# >= 3 )) || { echo "usage: approve.sh WORKTREE SLUG FINDINGS | approve.sh WORKTREE FINDINGS SLUG SLUG..." >&2; exit 2; }
+wt=$1
+if (( $# == 3 )); then slugs=("$2"); findings=$3; else findings=$2; slugs=("${@:3}"); fi
+slug=${slugs[0]}  # the plan-review session is the first slug's
 tok='^[A-Za-z0-9_][A-Za-z0-9._-]*$'  # as pi-review.sh names a slug: no slash or dot-dot, so it cannot leave W or the attempts folder
-[[ $slug =~ $tok ]] || { echo "approve: slug '$slug' must start with a letter, digit or _, then letters, digits, . _ -" >&2; exit 2; }
+for one in "${slugs[@]}"; do
+  [[ $one =~ $tok ]] || { echo "approve: slug '$one' must start with a letter, digit or _, then letters, digits, . _ -" >&2; exit 2; }
+done
+(( ${#slugs[@]} == $(printf '%s\n' "${slugs[@]}" | LC_ALL=C sort -u | wc -l) )) || { echo "approve: a slug is named twice: one receipt per slug" >&2; exit 2; }
+wt=$(readlink -f "$wt")  # absolute: the plan check reads the policy files under it after the cd below
 [[ $findings == /* ]] || findings=$PWD/$findings  # resolved before the working folder changes
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
 AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py  # the signer, beside the pipeline
 PY=$FACTORY_HOME/venv/bin/python  # the home's virtualenv
-W=$FACTORY_PATHS_WORK; A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug
+W=$FACTORY_PATHS_WORK
 sidfile=$W/$slug-plan-review.session
 sid=$(cat "$sidfile" 2>/dev/null || true)
 [[ $sid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "approve: no plan-review session id in $sidfile: run the plan-review turn first (pipeline/pi-review.sh --turn --slug $slug --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE)" >&2; exit 1; }
 [[ -n ${PI_SESSION_ID:-} ]] || { echo "approve: PI_SESSION_ID is unset: approve.sh signs only in a signer turn (pipeline/pi-review.sh --turn --slug $slug --role sign factory-signer WORKTREE PROMPT_FILE)" >&2; exit 1; }
-if [[ -n ${FACTORY_CHECKS_LABEL_KINDS//[[:space:]]/} ]]; then
-  here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
-  planfile=$(python3 -I -c 'import json, os, sys; print(os.path.basename(json.load(open(sys.argv[1]))["plan_ref"]))' \
-    "$A/$FACTORY_RECORDS_PACKET_FILE" 2>/dev/null) || planfile=
-  [[ -n $planfile && $planfile != .* ]] || { echo "approve: the packet record $A/$FACTORY_RECORDS_PACKET_FILE names no plan (plan_ref): nothing is signed" >&2; exit 1; }
-  plans=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS
-  args=(--kinds "$FACTORY_CHECKS_LABEL_KINDS" --plan "$plans/$planfile" --plans "$plans" --policy "$wt/$FACTORY_ADMISSION_POLICY"
-        --plain-names "$FACTORY_CHECKS_PLAIN_NAMES" --bare-code-limit "$FACTORY_CHECKS_BARE_CODE_LIMIT"
-        --not-codes "$FACTORY_CHECKS_NOT_CODES")
-  [[ -z $FACTORY_CHECKS_COMMIT_POLICY || ! -r $wt/$FACTORY_CHECKS_COMMIT_POLICY ]] || args+=(--commit-policy "$wt/$FACTORY_CHECKS_COMMIT_POLICY")
-  python3 -I "$here/checks/plan_labels.py" "${args[@]}" >/dev/null || { echo "approve: the plan $planfile fails the plain-name check: nothing is signed" >&2; exit 1; }
-fi
+plan_check() {
+  if [[ -n ${FACTORY_CHECKS_LABEL_KINDS//[[:space:]]/} ]]; then
+    here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+    planfile=$(python3 -I -c 'import json, os, sys; print(os.path.basename(json.load(open(sys.argv[1]))["plan_ref"]))' \
+      "$A/$FACTORY_RECORDS_PACKET_FILE" 2>/dev/null) || planfile=
+    [[ -n $planfile && $planfile != .* ]] || { echo "approve: the packet record $A/$FACTORY_RECORDS_PACKET_FILE names no plan (plan_ref): nothing is signed" >&2; exit 1; }
+    plans=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS
+    args=(--kinds "$FACTORY_CHECKS_LABEL_KINDS" --plan "$plans/$planfile" --plans "$plans" --policy "$wt/$FACTORY_ADMISSION_POLICY"
+          --plain-names "$FACTORY_CHECKS_PLAIN_NAMES" --bare-code-limit "$FACTORY_CHECKS_BARE_CODE_LIMIT"
+          --not-codes "$FACTORY_CHECKS_NOT_CODES")
+    [[ -z $FACTORY_CHECKS_COMMIT_POLICY || ! -r $wt/$FACTORY_CHECKS_COMMIT_POLICY ]] || args+=(--commit-policy "$wt/$FACTORY_CHECKS_COMMIT_POLICY")
+    python3 -I "$here/checks/plan_labels.py" "${args[@]}" >/dev/null || { echo "approve: the plan $planfile fails the plain-name check: nothing is signed" >&2; exit 1; }
+  fi
+}
 unset FACTORY_SOURCE_WORKTREE  # the commands run from trusted-src, not the delivering worktree
 # The signer reads the working folder's repository to find the project (runner/common.py): run it in the worktree.
-cd "$wt" && "$PY" "$AT" plan-approval --packet "$A/$FACTORY_RECORDS_PACKET_FILE" --reviewer-session "$sid" \
-    --verdict ACCEPT --findings "$findings" --delivered-commit "" | tail -1
-echo "approve: signed in signer session $PI_SESSION_ID" >&2  # the signer session is checked, never written into the receipt
+cd "$wt"
+for slug in "${slugs[@]}"; do A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug; plan_check; done
+for slug in "${slugs[@]}"; do
+  A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug
+  "$PY" "$AT" plan-approval --packet "$A/$FACTORY_RECORDS_PACKET_FILE" --reviewer-session "$sid" \
+      --verdict ACCEPT --findings "$findings" --delivered-commit "" | tail -1 || {
+    code=$?; (( ${#slugs[@]} == 1 )) || echo "approve: $slug was refused: nothing after it is signed" >&2; exit $code; }
+  if (( ${#slugs[@]} == 1 )); then label=; else label="$slug "; fi
+  echo "approve: ${label}signed in signer session $PI_SESSION_ID" >&2  # the signer session is checked, never written into the receipt
+done

@@ -4,10 +4,13 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 import merge_queue as mq
+from test_hook_ci_phases import Stub, toml_gate
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -33,7 +36,7 @@ def state_of(raw):
 
 class VectorTest(unittest.TestCase):
     def test_every_vector(self):
-        self.assertEqual(len(VECTORS['cases']), 26)
+        self.assertEqual(len(VECTORS['cases']), 27)
         for case in VECTORS['cases']:
             with self.subTest(case['name']):
                 settings = dict(VECTORS['settings'], **case.get('settings', {}))
@@ -152,5 +155,154 @@ class LockTest(Fixture):
         self.assertEqual(slurp(os.path.join(self.state_dir(), 'state.json')), before)
 
 
+class SpeculateTest(Fixture):
+    """The speculate command on a real repository: the tip, then each entry's file; the gates are a stand-in command."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = os.path.join(self.dir.name, 'repo')
+        os.makedirs(self.repo)
+        self.git('init', '-q', '-b', 'next')
+        self.shas = {}
+        for name in ('t1', 'a1', 'b1'):
+            if name != 't1':
+                self.git('checkout', '-q', '-b', name, self.shas['t1'])
+            pathlib.Path(self.repo, name + '.txt').write_text(name)
+            self.git('add', '.')
+            self.git('commit', '-q', '-m', name)
+            self.shas[name] = self.git('rev-parse', 'HEAD')
+        self.config.update(depth=1, gates=lambda tree: ['sh', '-c', self.script])
+        self.script = 'test -f a1.txt && test -f b1.txt'
+        self.qualify()
+        self.run_cmd(['enqueue', '--attempt', 'a-9', '--pr', '9', '--head', self.shas['a1'], '--base', self.shas['t1'],
+                      '--at', '1', '--path', 'a1.txt'])
+
+    def git(self, *argv):
+        env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@x', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@x')
+        return subprocess.run(['git', *argv], cwd=self.repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def join(self, paths):
+        self.run_cmd(['enqueue', '--attempt', 'a-10', '--pr', '10', '--head', self.shas['b1'], '--base', self.shas['t1'],
+                      '--at', '5'] + [x for path in paths for x in ('--path', path)])
+        self.run_cmd(['step'], {'kind': 'observe', 'tip': self.shas['t1'], 'now': 6,
+                                'branch': {'9': self.shas['a1'], '10': self.shas['b1']}})
+
+    def speculate(self):
+        return self.run_cmd(['--worktree', self.repo, 'speculate'])
+
+    def entries(self):
+        return {e['pr']: e for e in self.read(self.state_dir(), 'state.json')['entries']}
+
+    def test_a_pass_is_stored_advisory_and_the_scratch_worktree_is_gone(self):
+        self.join(['b1.txt'])
+        self.assertEqual(self.speculate(), (0, ['record 10']))
+        self.assertEqual(self.entries()[10]['spec'], {'of': [self.shas['t1'], self.shas['a1']], 'result': 'pass'})
+        self.assertEqual((self.entries()[10]['phase'], self.entries()[10]['head']), ('q', self.shas['b1']))
+        self.assertEqual(len(self.git('worktree', 'list').splitlines()), 1)
+
+    def test_a_failed_run_ejects_the_entry_and_ends_its_record(self):
+        self.join(['b1.txt'])
+        self.script = 'test ! -f b1.txt'
+        code, lines = self.speculate()
+        self.assertEqual((code, lines[0].startswith('eject 10 speculative gates failed')), (0, True))
+        self.assertNotIn(10, self.entries())
+        self.assertEqual(self.read(self.attempts, 'a-10', 'queue-entry.json')['state'], 'ejected')
+
+    def test_the_scratch_worktree_is_on_a_throwaway_branch_while_the_gates_run_and_the_branch_is_gone_after(self):
+        self.join(['b1.txt'])
+        self.script = 'git symbolic-ref -q HEAD || exit 1'
+        self.assertEqual(self.speculate(), (0, ['record 10']))
+        self.assertEqual(self.git('branch', '--format=%(refname:short)').split(), ['a1', 'b1', 'next'])
+
+    def never_speculated(self, paths):
+        self.join(paths)
+        self.config['gates'] = lambda tree: self.fail('the gates ran')
+        self.assertEqual(self.speculate(), (0, []))
+        self.assertNotIn('spec', self.entries()[10])
+
+    def test_overlapping_paths_are_never_speculated(self):
+        self.never_speculated(['a1.txt'])
+
+    def test_unknown_paths_are_never_speculated(self):
+        self.never_speculated([])
+
+    def test_a_gates_run_that_could_not_run_is_cannot_not_an_ejection(self):
+        self.join(['b1.txt'])
+        self.script = 'exit 2'
+        with self.assertRaises(mq.Cannot):
+            self.speculate()
+        self.assertIn(10, self.entries())
+
+    def test_a_merge_that_fails_for_a_reason_other_than_a_conflict_is_cannot(self):
+        with self.assertRaises(mq.Cannot):
+            mq.check_projection(self.repo, [self.shas['t1']], '0' * 40, self.config['gates'])
+
+    def test_a_merge_conflict_is_a_failed_projection(self):
+        self.git('checkout', '-q', '-b', 'c1', self.shas['t1'])
+        pathlib.Path(self.repo, 'a1.txt').write_text('other')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'c1')
+        result, line = mq.check_projection(self.repo, [self.shas['t1'], self.shas['a1']], self.git('rev-parse', 'HEAD'), self.config['gates'])
+        self.assertEqual(result, 'fail')
+
+    def test_the_eject_reason_is_the_last_line_of_the_gates_output_alone(self):
+        self.join(['b1.txt'])
+        self.script = "printf 'a\\nb\\001\\n'; exit 1"
+        code, lines = self.speculate()
+        self.assertEqual((code, lines), (0, ['eject 10 speculative gates failed: b', 'record 10']))
+
+    def test_depth_above_0_is_refused_without_the_record(self):
+        self.join(['b1.txt'])
+        os.remove(self.config['qualification'])
+        self.config['depth'] = 1
+        self.assertEqual(self.speculate()[0], 1)
+
+    def test_a_commit_name_that_is_an_option_is_refused(self):
+        with self.assertRaises(mq.Cannot):
+            mq.check_projection(self.repo, [self.shas['t1'], '--help'], self.shas['b1'], self.config['gates'])
+        with self.assertRaises(mq.Cannot):
+            mq.check_projection(self.repo, ['nope'], self.shas['b1'], self.config['gates'])
+
+
+class ModeAndRejoinTest(Fixture):
+    def pilot(self, **change):
+        stub = os.path.join(self.dir.name, 'bin')
+        os.makedirs(stub, exist_ok=True)
+        gh = os.path.join(stub, 'gh')
+        pathlib.Path(gh).write_text('#!/bin/sh\n')
+        os.chmod(gh, 0o755)
+        env = dict({'FACTORY_QUEUE_PILOT_RUN': '1', 'PATH': stub + ':/usr/bin'}, **change)
+        return mq.pilot_mode({k: v for k, v in env.items() if v is not None}, mq.PILOT_SLUG)
+
+    def test_the_mode_needs_the_marker_the_sentinel_slug_no_token_and_the_stand_in_first(self):
+        self.assertTrue(self.pilot())
+        self.assertFalse(mq.pilot_mode({'PATH': '/usr/bin'}, mq.PILOT_SLUG))
+        self.assertFalse(self.pilot(FACTORY_QUEUE_PILOT_RUN=None))
+        self.assertFalse(self.pilot(GH_TOKEN='x'))
+        self.assertFalse(self.pilot(PATH=self.dir.name + ':' + self.dir.name + '/bin'))
+        self.assertFalse(mq.pilot_mode({'FACTORY_QUEUE_PILOT_RUN': '1', 'PATH': self.dir.name + '/bin'}, 'owner/live'))
+
+    def test_a_live_profile_is_not_in_the_mode_whatever_the_environment_says(self):
+        self.enqueue(9, 1)
+        with unittest.mock.patch.dict(os.environ, {'FACTORY_QUEUE_PILOT_RUN': '1'}):
+            self.assertEqual(self.enqueue(10, 5), (1, ['refused second entry: no qualification record']))
+
+    def test_a_void_and_rejoin_ends_the_old_attempts_record(self):
+        self.qualify()
+        self.enqueue(9, 1)
+        self.run_cmd(['enqueue', '--attempt', 'a-10', '--pr', '9', '--head', 'h9b', '--base', 't1', '--at', '7'])
+        self.assertEqual(self.read(self.attempts, 'a-9', 'queue-entry.json')['state'], 'ejected')
+        self.assertEqual(self.read(self.attempts, 'a-10', 'queue-entry.json')['head'], 'h9b')
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class DefaultGatesTest(Stub):
+    """The real gates_argv through the real gates.py on a repository whose profile has one passing pre-push gate."""
+
+    def test_the_default_gates_run_the_profile_at_the_tip_and_exit_0(self):
+        tip = self.commit('chore(config): profile', self.profile(toml_gate('ok', ['true'], 'pre-push')))
+        ran = subprocess.run(mq.gates_argv(self.wt, tip), cwd=self.wt, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)

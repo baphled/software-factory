@@ -1,8 +1,9 @@
 # The merge queue: a contract with vectors
 
 The first-in, first-out merge queue of PLAN-SF-022 r2 (section 6) as a language-neutral contract, written before any
-code: a pure step, the events that reach it and the actions it returns. `vectors.json` holds one case per rule, and
-each case carries the output of a queue that gets the rule wrong. The queue reference (FQ2) reproduces every case.
+code: a pure step, the events that reach it and the actions it returns. `vectors.json` holds at least one case for every
+rule, and each case carries the output of a queue that gets the rule wrong.
+The queue reference (FQ2) reproduces every case.
 Nothing reads this folder yet.
 
 ## The step
@@ -22,7 +23,8 @@ both, and a malformed value is refused by name. `qualified` and `mode` are settl
 Qualification).
 
 **State.** Each target branch has one state, `<attempts>/merge-queue/<target>/state.json`, with `target`, `tip` (the
-target's tip as last observed) and `entries` in arrival order. An entry has these fields:
+target's tip as last observed) and `entries` in arrival order. The hold file is `holds.json` beside it,
+a list of pull requests that `hold` and `release` write and nothing else does. An entry has these fields:
 
 | Field | Meaning |
 |---|---|
@@ -36,16 +38,18 @@ target's tip as last observed) and `entries` in arrival order. An entry has thes
 | `spec` | A speculative result: `of`, its projection, and `result` |
 
 **Events.** The caller reports:
-- `enqueue` with `pr`, `head`, `base` and `at`: an attest record was written.
-- `observe` with `tip`, `now` and `branch`, and with `ci`, `admission`, `holds` and `stale` when they are not
+- `enqueue` with `pr`, `head`, `base` and `at`, and `paths` when known: an attest record was written.
+- `observe` with `tip`, `now` and `branch`, and with `ci`, `admission`, `holds`, `stale` and `lock` when they are not
   empty. `branch` names the branch head of every entry. `ci` names the heads whose required checks are green.
   `admission` lists each `[pr, head, tip]` whose admission status is `success`. `holds` lists the pull requests in
-  the hold file. `stale` lists the entries whose record is missing or unlike the state.
+  the hold file. `stale` lists the entries whose record is missing or unlike the state. `lock` is `held` when
+  another writer holds the queue (rule 15).
 - `rebased` with `pr`, `exit`, `head` and `line`: the queue's own rebase of the head ended. It is `ship.sh` in
   `amend` mode and then `rebase-confirm.sh` (stage 04), and `head` is the head it pushed.
 - `merged` with `pr` and `commit`: the head's check (stage 06) merged it. `failed` with `pr`, `exit` and `line`: the
   check ended without a merge.
-- `speculated` with `pr`, `of` and `result`: a speculative run ended.
+- `speculated` with `pr`, `of`, `result` (`pass` or `fail`) and `line`: a speculative run ended. The `speculate`
+  command reports one for each `speculate` action it ran.
 
 **Actions.** The step returns:
 - `wait`: nothing to do until the next observation.
@@ -82,16 +86,17 @@ target's tip as last observed) and `entries` in arrival order. An entry has thes
    its next attest.
 9. `fail`: one failure ejects. `failed` with exit 2, 5, 6 or 7 ejects the head with the exit and its line
    (`stages/06-wait-merge.md`). Exit 3 or 4 leaves it at the head. The entries behind keep their order.
-10. `timeout`: a head past `head_timeout_minutes` is ejected, in any phase. The clock starts when the entry becomes
-    the head, again when it is rebased, again on its re-attest, and again when its hold is released.
+10. `timeout`: a head at or past `head_timeout_minutes` is ejected, in any phase. The clock starts when the entry
+    becomes the head, again when it is rebased, again on its re-attest, and again when its hold is released.
 11. `hold`: only the owner holds. A pull request in the hold file keeps its place and is skipped: nothing is
     rebased, attested or merged for it, and no other entry changes place. `hold` and `release` write the hold file
     alone.
 12. `speculation`: a speculative result is advisory. With `depth` d, the entries in places 2 to d+1 whose `paths`
     are disjoint from every entry ahead are speculated on their projected tree: the tip with the entries ahead
     applied, written `of`. A result is kept only while its projection is the queue's. It admits, merges, pushes and
-    reorders nothing. Overlapping or unknown paths are never speculated. PLAN-SF-022 FQ4, which may edit this
-    folder, decides whether a failed run ejects.
+    reorders nothing. Overlapping or unknown paths are never speculated. A failed run ejects its entry with the run's
+    last line, and every projection that held it is void. The `speculate` command builds `of` and the entry's head in a
+    scratch worktree, on a throwaway branch removed afterwards, and runs the profile's pre-push gates there.
 13. `qualification`: nothing new without the record. Unless the queue is qualified, `enqueue` refuses a second live
     entry, and any `depth` above 0 is refused before anything is read. In `mode` both are accepted as if the record
     existed.
@@ -110,7 +115,9 @@ with the fields of the scheduler qualification record (PLAN-SF-020 PD1 step 3), 
 `scheduler_digest` and `kind` set to `queue-qualification`. The queue is qualified only when `result` is `pass` and
 `queue_digest` is the sha256 of the running `pipeline/merge_queue.py`. A record that is missing a field, cannot be
 read or has another kind is refused by name and is never read as none. `mode` is the fixture-only qualification mode
-of PD1 step 7. It is never a profile key, and no record is written in it.
+of PD1 step 7. It is never a profile key, and no record is written in it. It is on only in a pilot run:
+`FACTORY_QUEUE_PILOT_RUN` is `1`,
+`repository.slug` is `fixture/queue-pilot`, no forge token is set and a stand-in `gh` is first on PATH.
 
 A state file that cannot be read is refused by name too (exit 2) and is never reset.
 
@@ -129,8 +136,9 @@ Run from the repository root:
 ```
 python3 -I -c '
 import json, re, sys
-v = json.load(open("specs/merge-queue/vectors.json"))
-rules = set(re.findall(r"(?m)^\d+\. `([a-z-]+)`", open("specs/merge-queue/README.md").read()))
+with open("specs/merge-queue/vectors.json") as f, open("specs/merge-queue/README.md") as g:
+    v, text = json.load(f), g.read()
+rules = set(re.findall(r"(?m)^\d+\. `([a-z-]+)`", text))
 faults = [] if v.get("schema") == "merge-queue-vectors-v1" else ["schema"]
 named = set()
 for c in v["cases"]:

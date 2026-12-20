@@ -1,9 +1,11 @@
 """Specs for pr_title.py, the PR title builder (the plain-names plan, section 5): the type from the label's kind word,
 the heading's words or else the label's, nothing cut, the case and fit as sent. The policies are the fixtures under
 specs/plain-names/fixtures/ or inline."""
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -154,6 +156,74 @@ class Policy(unittest.TestCase):
                      "missing-policy.json"):
             with self.subTest(name=name), self.assertRaises(pr_title.subject().PolicyError):
                 policy(name)
+
+
+class Command(unittest.TestCase):
+    """pr_title.py RECORD as open-pr.sh calls it: the title on stdout and exit 0, or one line on stderr and exit 1."""
+
+    def run_main(self, record, *options):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "packet.json")
+            if record is not None:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(record if isinstance(record, str) else json.dumps(record))
+            return subprocess.run([sys.executable, "-I", os.path.join(HERE, "pr_title.py"), *options, path],
+                                  capture_output=True, text=True, check=False)
+
+    def refused(self, record, words):
+        run = self.run_main(record, "--kinds", FACTORY)
+        self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+        self.assertIn(words, run.stderr)
+        self.assertEqual(run.stderr.count("\n"), 1, run.stderr)
+
+    def test_a_record_builds_its_title_from_the_plain_title_and_the_packet_id(self):
+        run = self.run_main({"packet_id": PACKET, "title": "feature-a-change: a plain change"}, "--kinds", FACTORY)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "feat: a plain change (PLAN-SF-020 PD3)\n", ""))
+
+    def test_a_record_that_cannot_be_read_is_refused(self):
+        self.refused(None, "absent, unreadable")
+        self.refused("not json", "absent, unreadable")
+        self.refused("[1]", "absent, unreadable")
+        self.refused(" " * (64 * 1024 + 1), "absent, unreadable")
+
+    def test_a_title_or_packet_id_that_is_missing_or_not_text_is_refused(self):
+        for title, packet_id, words in ((None, PACKET, "title"), (7, PACKET, "title"), ("", PACKET, "title"),
+                                        ("A title", None, "packet_id"), ("A title", ["x"], "packet_id")):
+            with self.subTest(title=title, packet_id=packet_id):
+                record = {key: value for key, value in (("title", title), ("packet_id", packet_id))
+                          if value is not None}
+                self.refused(record, words)
+
+    def test_a_packet_id_with_a_control_character_is_refused(self):
+        for character in ("\n", "\x1b", "\x7f"):
+            with self.subTest(character=repr(character)):
+                self.refused({"packet_id": "P" + character + "1", "title": "A title"}, "packet_id")
+
+    def test_a_title_with_a_control_character_is_refused(self):
+        for character in ("\n", "\x1b", "\x7f"):
+            with self.subTest(character=repr(character)):
+                self.refused({"packet_id": PACKET, "title": "feature-x: a" + character + "b"}, "title")
+
+    def test_a_built_title_with_a_control_character_is_refused(self):
+        """build() makes every control character a space, so only a changed builder can return one: the check stays."""
+        built = pr_title.build
+        try:
+            pr_title.build = lambda *args: "feat: bad\x1b title"
+            with self.assertRaises(pr_title.TitleError):
+                pr_title.title_of({"packet_id": PACKET, "title": "A title"}, FACTORY, "")
+        finally:
+            pr_title.build = built
+
+    def test_a_title_no_rule_lets_it_build_is_refused(self):
+        self.refused({"packet_id": PACKET, "title": "feature-" + "w" * 80 + ": " + "v" * 80}, "fit")
+
+    def test_a_call_with_no_record_or_an_unknown_option_is_a_usage_error(self):
+        for argv in ([], ["--kinds"], ["--bogus", "x"], ["a", "b"]):
+            with self.subTest(argv=argv):
+                run = subprocess.run([sys.executable, "-I", os.path.join(HERE, "pr_title.py"), *argv],
+                                     capture_output=True, text=True, check=False)
+                self.assertEqual((run.returncode, run.stdout), (2, ""))
+                self.assertIn("usage", run.stderr)
 
 
 if __name__ == "__main__":

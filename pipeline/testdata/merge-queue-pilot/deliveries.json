@@ -1,0 +1,10 @@
+{
+ "slug": "fixture/queue-pilot",
+ "base": {"a.txt": "one\ntwo\nthree\n", "readme.txt": "fixture\n"},
+ "deliveries": [
+  {"pr": 9, "name": "first, disjoint", "files": {"a.txt": "ONE\ntwo\nthree\n"}},
+  {"pr": 10, "name": "fails its gates", "files": {"fail.txt": "this change breaks the gates\n"}},
+  {"pr": 11, "name": "second, disjoint", "files": {"b.txt": "b\n"}},
+  {"pr": 12, "name": "overlaps the first", "files": {"a.txt": "one\ntwo\nTHREE\n"}}
+ ]
+}

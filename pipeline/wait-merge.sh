@@ -3,7 +3,15 @@
 # Any failing check stops the wait at once (exit 2), except the admission status's mirroring check and the
 # shadow context (the admission context plus `-shadow`, from profile.py), which is advisory.
 # Exits: 0 merged, 2 real check failure, 3 admission publisher down, 4 not merged in time, 5 persistent admission
-# failure, 6 unresolved review conversations, 7 the PR was merged at a head other than this worktree's.
+# failure, 6 unresolved review conversations, 7 the PR was merged at a head other than this worktree's, 8 the merge
+# queue ejected the PR (its reason is printed; the entry's queue-entry.json names it too).
+# The merge queue (merge_queue.py; attest.sh enqueued the PR and kept its arguments in paths.work/pr-PR-attest.argv):
+# a PR with that file and an entry waits for its turn. Each poll sends the queue the tip, the PR's checks and its
+# admission, and acts on what it answers for this PR: wait; rebase (rebase-confirm.sh, stage 04, then the new head is
+# re-attested by attest.sh with FACTORY_REATTEST=1, stage 05, and the entry keeps its place); merge only when it is the
+# head and the answer names this worktree's head; an eject is exit 8. A rebase confirmation that fails (any exit), or a
+# failed re-attest, ejects. A failure a non-head PR meets (exits 2, 5, 6) is waited out behind the head. A PR with no
+# such file or entry waits exactly as before. FACTORY_SHIP_SOURCE (default Pi) is the rebase's ship label.
 # A PR that is already MERGED at this worktree's head (by hand, by another process) ends the wait at once, exit 0,
 # before the publisher is asked; the caller (attest.sh) then runs its post-merge steps once, as after any merge.
 # The admission status can flap (2026-12-16: pending/success on a ~20 s cycle, success for ~4 s), so a poll can miss
@@ -37,19 +45,38 @@ context=${FACTORY_CHECKS_ADMISSION_CONTEXT//\\/\\\\}; context=${context//\"/\\\"
 FACTORY_REQUIRED_LIST=$(printf '%s\n' ${FACTORY_CHECKS_REQUIRED[@]+"${FACTORY_CHECKS_REQUIRED[@]}"}); export FACTORY_REQUIRED_LIST
 cd "$wt"; H=$(git rev-parse HEAD)
 S=unknown
+W=$FACTORY_PATHS_WORK; ARGV=$W/pr-$pr-attest.argv; queued=0; may=1; moved=0
+mq() { python3 -B "$L/merge_queue.py" --worktree "$wt" "$@"; }
+# The queue's step on one event (JSON on stdin); prints its action lines. json_text quotes free text for an event.
+queue_step() { printf '%s' "$1" | mq step; }
+json_text() { local v; v=$(printf '%s' "$1" | tr -d '\000-\037'); v=${v//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
+if [[ -f $ARGV ]]; then
+  slug=$(tr '\0' '\n' < "$ARGV" | sed -n 2p)
+  QE=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug/queue-entry.json
+  [[ -f $QE ]] && queued=1
+fi
+# Returns 0 when the queue no longer holds this PR after a failure of this exit code (the caller exits), 1 when the PR
+# waits behind the head (only the head is ejected) or the queue cannot answer now.
+queue_failed() {
+  local out; [[ $queued == 1 ]] || return 0
+  out=$(queue_step "{\"kind\":\"failed\",\"pr\":$pr,\"exit\":$1,\"line\":\"$(json_text "$2")\"}" 2>&1) || return 1
+  [[ $out == *"eject $pr "* ]]
+}
+queue_merged() { [[ $queued != 1 ]] || queue_step "{\"kind\":\"merged\",\"pr\":$pr,\"commit\":\"$(json_text "$1")\"}" >/dev/null 2>&1 || true; }
 # Already merged: at this head, the wait is over (exit 0, same last lines as a merge made here); at another head, it is
 # not this delivery's merge (exit 7), so no delivery note is made for it.
 exit_if_merged() {
   local view final; view=$(gh pr view "$pr" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"' 2>/dev/null) || return 0
   [[ $view == MERGED* ]] || return 0
   if [[ ${view#MERGED } != "$H" ]]; then
-    echo "PR $pr is MERGED at head ${view#MERGED }, not at $H: not this delivery's merge" >&2; exit 7
+    echo "PR $pr is MERGED at head ${view#MERGED }, not at $H: not this delivery's merge" >&2
+    queue_failed 7 "merged at head ${view#MERGED }" || true; exit 7
   fi
   echo "PR $pr is already MERGED at $H" >&2
   echo "admission=$S"
   final=$(gh pr view "$pr" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"') || final=
   [[ $final == MERGED\ * ]] || { echo "PR $pr is MERGED but its merge commit cannot be read" >&2; exit 4; }
-  echo "$final"; exit 0
+  queue_merged "${final#MERGED }"; echo "$final"; exit 0
 }
 exit_if_merged
 # The merge-admission status is published by a local service. If it is down
@@ -97,6 +124,65 @@ admission_failures=0; seen_success=0
 admission_state() {
   gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].state // \"unknown\"" 2>/dev/null || echo unknown
 }
+# What the queue asks of this PR, from its answer's lines: the rebase and the re-attest change the head (moved=1),
+# a merge for this worktree's head sets may, an eject ends the wait (exit 8).
+queue_acts() {
+  local line
+  while read -r line; do
+    case $line in
+      "eject $pr "*) echo "EJECTED from the merge queue: ${line#eject $pr }" >&2; exit 8;;
+      "rebase $pr") queue_rebase;;
+      "re-attest $pr "*) queue_reattest;;
+      "merge $pr $H "*) may=1;;
+    esac
+  done <<<"$1"
+}
+queue_rebase() {
+  local out rc key msg=$W/$slug-queue-msg.txt
+  # KEY is the delivery's key (stage 03): the file in paths.work that holds this PR's number; the message is the head's.
+  key=$(grep -lx -- "$pr" "$W"/*.num 2>/dev/null | head -n 1); key=$(basename -- "${key:-$W/$slug.num}" .num)
+  git log -1 --format=%B > "$msg"
+  out=$("$L/rebase-confirm.sh" "$wt" "$slug" "$msg" "${FACTORY_SHIP_SOURCE:-Pi}" "$pr" "$key" none 2>&1); rc=$?
+  queue_acts "$(queue_step "{\"kind\":\"rebased\",\"pr\":$pr,\"exit\":$rc,\"head\":\"$(git rev-parse HEAD)\",\"line\":\"$(json_text "$(tail -n 1 <<<"$out")")\"}" 2>&1)"
+}
+queue_reattest() {
+  local args=() out
+  mapfile -d '' args < "$ARGV"
+  if ! out=$(FACTORY_REATTEST=1 "$L/attest.sh" "${args[@]}" 2>&1); then
+    queue_failed 7 "re-attest failed: $(tail -n 1 <<<"$out")" || true
+    echo "EJECTED from the merge queue: the re-attest of the rebased head failed: $(tail -n 1 <<<"$out")" >&2; exit 8
+  fi
+  moved=1
+}
+# The PR that acts as the head: the first entry of the queue's status that its hold file does not hold (the queue's own
+# `acting`). Only that PR's script sends the queue an observe, as the answer's one `rebase` order is for it alone.
+queue_head() {
+  local holds p; holds=$(cat "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/merge-queue/$FACTORY_REPOSITORY_INTEGRATION_BRANCH/holds.json" 2>/dev/null)
+  mq status 2>/dev/null | sed 1d | while read -r p _; do [[ $holds =~ (^|[^0-9])$p([^0-9]|$) ]] || { echo "$p"; break; }; done
+}
+# One poll of the queue: an ejected entry ends the wait (8); otherwise, if this PR is the head, the queue is told the tip,
+# its checks and admission (read above) and answers for it; may says whether it may merge now (a PR that is not the head
+# only waits).
+queue_turn() {
+  local entry tip pushed ci=fail admission='[]' branch='{}' out reason
+  [[ $SS == success ]] && seen_success=1
+  entry=$(sed -n 's/^ "state": "\(.*\)",\{0,1\}$/\1/p' "$QE") && [[ -n $entry ]] || { echo "the queue entry $QE cannot be read" >&2; exit 8; }
+  if [[ $entry == ejected ]]; then  # the record is json.dumps(indent=1): one key a line
+    reason=$(sed -n 's/^ "reason": "\(.*\)",\{0,1\}$/\1/p' "$QE"); echo "EJECTED from the merge queue: $reason" >&2; exit 8
+  fi
+  may=0
+  [[ $(queue_head) == "$pr" ]] || return 0
+  git fetch -q "$FACTORY_REPOSITORY_REMOTE" "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" 2>/dev/null
+  tip=$(git rev-parse "$FACTORY_REPOSITORY_REMOTE/$FACTORY_REPOSITORY_INTEGRATION_BRANCH") || return 0
+  pushed=$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null || true)
+  [[ -z $pushed ]] || branch="{\"$pr\":\"$pushed\"}"
+  [[ $P == 0 && -z $F ]] && ci=pass
+  if [[ $ci == pass ]] && { [[ $SS == success ]] || [[ $seen_success == 1 && $SS == pending ]]; }; then admission="[[$pr,\"$H\",\"$tip\"]]"; fi
+  out=$(queue_step "{\"kind\":\"observe\",\"tip\":\"$tip\",\"branch\":$branch,\"ci\":{\"$pr\":\"$ci\"},\"admission\":$admission}" 2>&1) \
+    || { printf '%s\n' "$out" >&2; return 0; }  # refused (the lock is held) or cannot run: wait for the next poll
+  queue_acts "$out"
+  return 0
+}
 STUCK=${WAIT_MERGE_STUCK_MINUTES:-10}; [[ $STUCK =~ ^[0-9]+$ ]] || STUCK=10
 stuck_reruns=0; stuck_since=0
 # The names (comma-joined) of the required jobs stuck in one run of HEAD, and that run's id in stuck_run; status 1 when
@@ -122,11 +208,12 @@ try_merge() {
   [[ $(gh pr view "$pr" --json state --jq .state) == MERGED ]]
 }
 # Sleep POLL seconds. With the checks green and the status pending, sleep RETRY at a time and read the status each
-# time (only its state), merging on a success: the poll interval alone can miss a short success. Returns 0 merged.
+# time (only its state), merging on a success: the poll interval alone can miss a short success. Only a PR the queue
+# has told to merge (may) uses the window. Returns 0 merged.
 sleep_or_merge() {
   local steps=0 k state
   [[ $POLL =~ ^[0-9]+$ ]] && steps=$((POLL / RETRY))  # a fractional poll keeps the plain sleep
-  if [[ $P != 0 || $SS != pending || $steps -lt 1 ]]; then sleep "$POLL"; return 1; fi
+  if [[ $P != 0 || $may != 1 || $SS != pending || $steps -lt 1 ]]; then sleep "$POLL"; return 1; fi
   for ((k = 0; k < steps; k++)); do
     sleep "$RETRY"
     state=$(admission_state)
@@ -153,6 +240,12 @@ for i in $(seq "$ITERS"); do
   SS=$(admission_state)
   SD=$(gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].description // \"\"" 2>/dev/null || true)
   S="$SS $SD"
+  if [[ $queued == 1 ]]; then
+    queue_turn
+    if [[ $moved == 1 ]]; then  # a new head: nothing read of the old one counts
+      moved=0; H=$(git rev-parse HEAD); seen_success=0; admission_failures=0; rerun=0; stuck_reruns=0; stuck_since=0; continue
+    fi
+  fi
   # FAIL FAST (owner rule 2026-11-30): a failed check is read at once, never waited on or blindly rerun.
   # A real failure (a failing spec, a panic, a compile or lint error) stops here with the failing lines so it is fixed
   # now; only a log that shows runner or network trouble (and no failing spec) earns ONE rerun.
@@ -165,7 +258,8 @@ for i in $(seq "$ITERS"); do
     [[ -z $FACTORY_CHECKS_INFRASTRUCTURE ]] || infra=$(printf '%s\n' "$log" | LC_ALL=C grep -aP -e "$FACTORY_CHECKS_INFRASTRUCTURE" | head -n 1)
     if [[ -n $real || -z $infra || ${rerun:-0} -ge 1 ]]; then
       echo "CI FAILED FAST ($F): not rerunning. Failing lines:"; printf '%s\n' "${real:-no failing spec found in the log; see gh run view --log-failed}"
-      exit 2
+      if queue_failed 2 "CI FAILED FAST ($F)"; then exit 2; fi
+      sleep "$POLL"; continue
     fi
     rerun=1; echo "CI infrastructure failure ($F: $infra): one rerun" >&2
     for r in $runs; do gh run rerun "$r" --failed >/dev/null 2>&1 || true; done
@@ -188,7 +282,8 @@ for i in $(seq "$ITERS"); do
   # The integration branch requires resolved conversations, so an open one blocks the merge forever: name it and stop
   # (exit 6).
   if [[ $P == 0 ]] && ! threads=$("$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" 2>&1); then
-    printf '%s\n' "$threads" >&2; echo "REVIEW CONVERSATIONS OPEN: resolve them, then run the merge wait again" >&2; exit 6
+    printf '%s\n' "$threads" >&2; echo "REVIEW CONVERSATIONS OPEN: resolve them, then run the merge wait again" >&2
+    queue_failed 6 "review conversations open" || { sleep "$POLL"; continue; }; exit 6
   fi
   publisher_ok || { echo "ADMISSION PUBLISHER DIED while waiting: ${reason:-$(journalctl --user -u "$publisher" --no-pager -n 3 2>/dev/null | tail -1)}" >&2; exit 3; }
   [[ $P == 0 && $S != success* && $i -gt 20 && -z ${warned:-} ]] && { echo "checks are green but admission has said '$S' for 5 minutes" >&2; warned=1; }
@@ -198,10 +293,10 @@ for i in $(seq "$ITERS"); do
   if [[ $admission_failures -ge 20 ]]; then
     echo "ADMISSION FAILED (persistent for $admission_failures polls): $SD" >&2
     echo "admission=$S"
-    exit 5
+    queue_failed 5 "admission failed: $SD" || { sleep "$POLL"; continue; }; exit 5
   fi
   [[ $SS == success ]] && seen_success=1
-  if [[ $P == 0 ]] && { [[ $SS == success ]] || [[ $seen_success == 1 && $SS == pending ]]; }; then
+  if [[ $P == 0 && $may == 1 ]] && { [[ $SS == success ]] || [[ $seen_success == 1 && $SS == pending ]]; }; then
     try_merge && break
   fi
   sleep_or_merge && break
@@ -209,6 +304,6 @@ done
 echo "admission=$S"
 final=$(gh pr view "$pr" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"')
 echo "$final"
-[[ $final == MERGED* ]] && exit 0
+[[ $final == MERGED* ]] && { queue_merged "${final#MERGED }"; exit 0; }
 echo "NOT MERGED after $ITERS polls: PR $pr is ${final%% *}, admission=$S" >&2
 exit 4

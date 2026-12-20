@@ -5,16 +5,22 @@ and prints the job and delivery status; an unknown verb or no `software` word ex
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
-from test_factory_project import SLUG, Scratch
-from test_plan_list import plan, validator_bytes
-from test_support import HarnessTest
-
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from plans_install import BLOCK  # noqa: E402
+from test_factory_project import SLUG, Scratch  # noqa: E402
+from test_plan_list import plan, validator_bytes  # noqa: E402
+from test_support import HarnessTest  # noqa: E402
+
 ROOT = os.path.dirname(HERE)
 SCRIPT = os.path.join(HERE, "factory.sh")
+PLAN_ROWS = os.path.join(HERE, "plan_rows.py")
+STAGE = os.path.join(ROOT, "stages", "00-plan-approval.md")
 PI = os.path.join(ROOT, "templates", "pi")
 
 
@@ -241,6 +247,29 @@ class FactoryCliTest(Scratch):
         extra = self.run_cli("software", "plans", "now", FACTORY_HOME=home)
         self.assertEqual((extra.returncode, "usage: plan_list.py" in extra.stderr), (2, True))
 
+    def test_index_is_in_the_usage_and_prints_the_rows_of_the_projects_plan_index(self):
+        self.assertIn("  index [--format md]", self.run_cli("software", "bogus").stderr)
+        folder = os.path.join(self.home, "evidence", "example", "Knowledge", "Plans")
+        os.makedirs(folder)
+        pages = {"validate_plan.py": validator_bytes(), "PLAN-SF-001-r1-feature-x.md": plan().encode(),
+                 "PLAN-INDEX.md": (BLOCK % "example/Knowledge/Plans").encode()}
+        for name, raw in pages.items():
+            with open(os.path.join(folder, name), "wb") as handle:
+                handle.write(raw)
+        home = os.path.join(self.repo, ".factory")
+        os.makedirs(home)
+        for name, text in ((".gitignore", "*\n"), ("source.toml", 'ref = "%s"\n' % self.git(self.repo, "rev-parse", "HEAD"))):
+            with open(os.path.join(home, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        run = self.run_cli("software", "index", "--project", SLUG, cwd=self.nowhere(), FACTORY_HOME=home)
+        direct = subprocess.run([sys.executable, "-I", "-B", PLAN_ROWS, "--worktree", self.repo],
+                                capture_output=True, text=True, env=self.env(FACTORY_HOME=home))
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+        self.assertEqual(run.stdout, direct.stdout)
+        self.assertIn('"PLAN-SF-001-r1-feature-x"', run.stdout)
+        extra = self.run_cli("software", "index", "now", FACTORY_HOME=home)
+        self.assertEqual((extra.returncode, "usage: plan_rows.py" in extra.stderr), (2, True))
+
     def test_check_runs_make_check_in_the_repo(self):
         stub = os.path.join(self.tmp, "bin")
         os.makedirs(stub)
@@ -347,6 +376,22 @@ class TemplatesTest(unittest.TestCase):
             self.assertIn("factory software next", text)
             self.assertIn("carry on with the packet it prints", text)
         self.assertIn("after each packet and on every restart", skill + prompt)
+
+    def test_j_the_skill_tells_an_agent_to_read_a_plan_index_by_the_index_verb(self):
+        text = read(os.path.join(PI, "SKILL.md"))
+        self.assertIn("factory software index", text)
+        self.assertIn("never by opening the page", text)
+
+    def test_k_the_slash_command_names_the_index_verb_in_its_hint_and_its_body(self):
+        text = read(os.path.join(PI, "factory.md"))
+        self.assertIn("index", text.splitlines()[2])  # the argument hint lists the verbs
+        self.assertIn("factory software index", text)
+        self.assertIn("never by opening the page", text)
+
+    def test_l_the_plan_approval_stage_tells_an_agent_to_read_the_index_by_the_verb(self):
+        text = read(STAGE)
+        self.assertIn("factory software index", text)
+        self.assertIn("never by opening the page", text)
 
     def test_the_skill_is_named_for_the_folder_it_is_linked_into(self):
         text = read(os.path.join(PI, "SKILL.md"))

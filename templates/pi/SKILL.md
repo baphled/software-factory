@@ -14,6 +14,7 @@ The verb is what follows `factory software`: `/factory VERB` takes the verb alon
 | `factory software init --defaults FILE` | same, only after the owner says yes | Writes `factory.toml`, uncommitted, from reviewed defaults; never commit it yourself. |
 | `factory software status [--all]` | same | Report the stage and next command per delivery. |
 | `factory software next [PLAN_FILE]` | same | Read-only: prints the next ready packet, its command and what blocks the rest. Run it after each packet and on every restart, then carry on with the packet it prints; it never runs the command for you. |
+| `factory software index` | same | Read-only: prints the rows of the project's plan index, one JSON object per plan (`--format md` for a table). Read a plan index this way, never by opening the page. |
 | `factory software jobs` | same | Report each planned job's state. |
 | `factory software delivery SLUG [WT]` | same | Run from the delivery's worktree (the profile is read from there); it copies the four glue files, refuses to overwrite. |
 | `factory software project ...` | same | Arguments go to `new-project.sh`; read `stages/00-project-contract.md` first. |

@@ -35,7 +35,7 @@ ACTOR = re.compile(rb'\buser[.:]([A-Za-z0-9_-]+)[.:]')
 # The folders the tool's source lives in, each with the patterns of the files it holds (the .gitignore allowlist's
 # own), and the files it ships at the root. Anything tracked beyond these is stray.
 SOURCE = {'signers': ('*.py',), 'runner': ('*.py', 'requirements-admission.txt'), 'runner/admission': ('*.py',), 'runner/admission/review': ('*.py',), 'runner/admission/reconcile': ('*.py',), 'runner/admission/service': ('*.py',), 'pipeline': ('*.sh', '*.py'), 'pipeline/checks': ('*.py', 'plain_names_legacy.txt'),
-          'pipeline/testdata': ('*.toml',), 'stages': ('*.md',), 'workflow': ('*.md',), 'workflow/stages': ('*.md',), 'workflow/templates': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json', '*.yml'), 'templates/project': ('*.md', 'LICENSE', 'Makefile', 'gitignore', 'editorconfig'), 'templates/evidence': ('*.md',), 'templates/pi': ('*.md', '*.json'), 'templates/pi/agents': ('*.md',), 'templates/pi/extensions': ('*.ts', '*.mts'), 'templates/pi/commands': ('*.md',), '.github/workflows': ('*.yml',), '.github/actions/merge-admission-result': ('action.yml',), '.github': ('pull_request_template.md',), 'specs': ('*.md', '*.json')}
+          'pipeline/testdata': ('*.toml',), 'pipeline/testdata/merge-queue-pilot': ('*.json', '*.sh'), 'docs/adr': ('*.md',), 'stages': ('*.md',), 'workflow': ('*.md',), 'workflow/stages': ('*.md',), 'workflow/templates': ('*.md',), '_tools': ('*.py',), 'templates': ('*.md', '*.txt', '*.json', '*.yml'), 'templates/project': ('*.md', 'LICENSE', 'Makefile', 'gitignore', 'editorconfig'), 'templates/evidence': ('*.md',), 'templates/pi': ('*.md', '*.json'), 'templates/pi/agents': ('*.md',), 'templates/pi/extensions': ('*.ts', '*.mts'), 'templates/pi/commands': ('*.md',), '.github/workflows': ('*.yml',), '.github/actions/merge-admission-result': ('action.yml',), '.github': ('pull_request_template.md',), 'specs': ('*.md', '*.json')}
 ROOT_FILES = ('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'Makefile', 'factory.toml', 'admission-policy.json', '.releaserc.json', 'package.json',
               'package-lock.json', '.gitignore', 'VERSION', 'CHANGELOG.md', 'app_manifest_flow.py')
 # Generated and local files that stay ignored wherever they appear.
@@ -135,7 +135,7 @@ class LayoutTest(unittest.TestCase):
         for rule in (b'pull request', b'never edit `changelog.md` or `version`', b'never tag by hand',
                      b'never merge `main` into `next`'):
             self.assertIn(rule, lowered, rule)
-        self.assertLess(len(entry.splitlines()), 42)  # an entry file routes; it stays short
+        self.assertLess(len(entry.splitlines()), 46)  # an entry file routes; it stays short
 
     def test_the_other_agents_entry_files_are_one_line_pointers_to_the_entry_file(self):
         """CLAUDE.md and GEMINI.md each hold one import line of AGENTS.md and no second copy of it."""

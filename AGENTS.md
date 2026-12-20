@@ -34,8 +34,12 @@ Every change here is one job there, made and checked by the stages in [workflow/
 
 ## The rules
 
-- Nothing lands here while a delivery is running, and nothing lands without a passing check recorded in the job folder.
+- Several deliveries may run at once. They land only through the merge queue (`pipeline/merge_queue.py`,
+  `specs/merge-queue/README.md`), in arrival order, and nothing lands without a passing check recorded in the job
+  folder. The queue orders merges only once its qualification record exists: without it the queue refuses a second
+  entry, and deliveries wait unqueued, as before.
 - Changes reach `next` by pull request only; a release is `make release` alone, which merges `next` into `main`.
 - A stage's check is its exit code and the line it prints, not a `check.md`: a script has no one to write the file, and
   an exit code cannot be edited afterwards. This breaks ICM invariant 6 on purpose.
+- An accepted ADR (`docs/adr/`) changes only by a new, superseding ADR.
 - Never edit `CHANGELOG.md` or `VERSION` (the release bot writes them), never tag by hand, never merge `main` into `next`.

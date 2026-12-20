@@ -30,7 +30,7 @@ A plan's structure is the factory's, the same in every project (below); who writ
 Every plan, packet, requirement, job and branch is named with a kind word and a plain description; a bare code
 (`E1`, `REQ-X-01`) is never the only name.
 - **Kind words:** the project's `checks.label_kinds`, never written into a script. This repository's are fix,
-  feature, feat, research, docs, refactor, chore and test (`feat` is a commit type, kept for the `feat/*` size budget).
+  feature, feat, research, docs, refactor, chore and test (`feat` is the commit type of `feat/*`).
 - **Branch prefix:** a branch's prefix is its commit type: `feat/` means kind feature, `fix/` fix, `docs/` docs.
 - **Grammar:** a label is `<kind>-<word>-<word>...`: the kind, then two or more lower-case words of letters and
   digits joined by `-`, at least two of them letters only. A title or packet heading is `<label>` or
@@ -44,7 +44,7 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
   ends the item, holds one ` (` after a name that is not blank, and neither the name nor the bracket text holds a
   bracket; any other shape, such as `(PD2)`, is one unknown id. A plain name holds no comma:
   the field splits on `, `, so `the reader, writer (PD2)` is two items and `the reader` is refused as unknown.
-- **Good:** `### E1 — fix-factory-polish-findings: the open findings`; `2026-12-15-feature-plain-labels-check`.
+- **Good:** `### E1 — fix-factory-polish-findings: the open findings`.
   **Refused:** `### E1 — Close the open findings` (no kind); `fix-polish` (one word); `F1`.
 - **Check:** `pipeline/checks/plan_labels.py --kinds WORDS` with `--plan FILE`, `--name NAME`, `--branch NAME` or
   `--current`: exit 0, 1 with one `line N: ...` per fault, or 2. `new_packet.py` runs the plan and slug checks when
@@ -53,6 +53,20 @@ Every plan, packet, requirement, job and branch is named with a kind word and a 
   It refuses a bare own or foreign code, a code as a label part, a packet id another plan uses, a comma in a plain
   name, and more bare codes than `checks.bare_code_limit`. Plans in `pipeline/checks/plain_names_legacy.txt`
   keep the first-mention rule. Unreadable input exits 2.
+
+### Who writes a plan
+One chain turns a review into a plan.
+1. Intake: `analyst.md` (read, grep, find, ls, graphify, write; `anthropic/claude-sonnet-5-5`) writes `ledger.md`.
+2. Plan: `planner.md` (same tools, no subagent; `anthropic/claude-fable-5-2`, no failover) writes one plan file.
+3. Checks: the coordinator (bash): `python3 -I pipeline/validate_plan.py PLAN`,
+   `python3 -I pipeline/checks/plan_labels.py --kinds WORDS --plan PLAN --plain-names on --policy POLICY`,
+   `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`, and each packet's write scope.
+4. Review: `plan-reviewer.md` (read-only; `anthropic-account-2/claude-sonnet-5-5`), its own persisted session.
+5. Decision: the owner, once, in `decide.md`.
+6. Packets: the coordinator, an author turn, a plan-review turn and one `approve.sh` loop each.
+
+Name the planner by its pin, never a lane. A 429 at step 1, 2 or 4 stops the turn: run
+`pi auth check --provider anthropic`, report the reset time, never retry on another model.
 
 ### Research packets
 
@@ -86,6 +100,13 @@ A packet's `author_session` must be a persisted Pi session: run `new_packet.py` 
 --turn` whose prompt runs only that command, never in a subagent, whose session is not persisted. It is never the
 reviewer's.
 
+A plan's ready packets go in one batch: one author turn runs `new_packet.py WORKTREE PLAN_FILE SLUG=PACKET_ID...`
+(one plan; a repeated slug or a second plan is refused, nothing written) and prints every digest; one plan-review
+turn with `--slug` the first slug holds every digest; one signer turn runs `approve.sh WORKTREE FINDINGS SLUG SLUG...`
+(four or more arguments; three are always the one-packet form). It signs each receipt with the signer, unchanged,
+stops at the first refusal naming its slug, keeps the receipts already signed and signs nothing after it; a packet
+whose digest the reviewer's transcript lacks is refused by the signer.
+
 ### Installing a plan
 
 An agent installs a plan with `plans_install.py`, in a signer turn (REQ-AS-01, REQ-AS-02).
@@ -109,10 +130,10 @@ sessions differ per plan.
 `--as-written NAME` needs a line `AS-WRITTEN: NAME` in that plan's review. The index gains an `Installed by:` line
 per plan; the signer's pin read is unchanged.
 
-The index is also a Dataview page: below those lines and above the generated table, the installer writes one
-`dataview` block listing the plans folder's pages from their front matter. The folder is named as seen from the
-vault, `evidence.vault` or, unset, `evidence.root`. The page is written whole, so a block is replaced, never
-duplicated, and every refusal of a vault or a folder comes before the first write.
+The index is a Dataview page: between those lines and the generated table the installer writes a `dataview` block
+of the plans folder's pages and their front matter, the folder as the vault (`evidence.vault`, else
+`evidence.root`) names it. It is written whole: a block is replaced, never doubled, and a vault or folder is
+refused before any write. Read it by `factory software index`, never by opening the page.
 
 ## Inputs
 - Arguments: the packet record's path (directly in an attempt folder under the evidence tree); the reviewer's
@@ -126,7 +147,7 @@ duplicated, and every refusal of a vault or a folder comes before the first writ
   `plans_install.py --ack-validator`, in a signer turn.
   A plan written before the standard is judged by its exact bytes, with the earlier checks only, given
   `--as-written NAME`; every run must repeat the flag, or it needs `--ack-validator`.
-- Profile keys (`factory.toml`, by `profile.py`): `evidence.{root,tree,plans,plan_validator,plan_index,attempts,
+- Profile keys (the profile file, by `profile.py`): `evidence.{root,tree,plans,plan_validator,plan_index,attempts,
   ref_prefix,packets_heading}`, `records.{plan_approval_type,plan_approval_file}`, `review.plan_reviewers`, and the
   project's commands `source.packet_ids`, `source.load_packet` and `source.check_approval` (below), or, while a
   profile names none, `source.modules`.

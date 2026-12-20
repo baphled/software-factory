@@ -169,6 +169,79 @@ class ApproveTest(HarnessTest):
                 self.assertEqual(sorted(os.listdir(os.path.join(self.h.attempt))),
                                  ["body.md", "findings.json", "packet.json"], run.pin())
 
+    def second_attempt(self):
+        """A second packet beside the fixture's, slug `<slug>-two`; returns the slugs of the batch."""
+        two = test_support.SLUG + "-two"
+        shutil.copytree(self.h.attempt, os.path.join(os.path.dirname(self.h.attempt), two))
+        return test_support.SLUG, two
+
+    def batch_stub(self, refuse):
+        """A signer stub that logs each packet it signs and exits 3 for one whose path holds REFUSE."""
+        write_executable(os.path.join(self.h.factory, "venv", "bin", "python"),
+                         '#!/bin/bash\nif [[ $4 == *%s* ]]; then echo "no digest" >&2; exit 3; fi\n'
+                         'echo "$4" >> "$STUB_STATE/signed.log"; echo signed\n' % refuse)
+
+    def signed(self):
+        path = os.path.join(self.h.state, "signed.log")
+        if not os.path.exists(path):
+            return []
+        with open(path) as handle:
+            return handle.read().split()
+
+    def test_a_batch_signs_each_slug_in_order_from_the_first_slugs_session(self):
+        one, two = self.second_attempt()
+        self.batch_stub("nothing-matches")
+        self.save_session()
+        findings = os.path.join(self.h.attempt, "findings.json")
+        run = self.h.run("approve.sh", self.h.wt, findings, one, two)
+        self.assertEqual((run.code, run.stdout), (0, "signed\nsigned\n"), run.pin())
+        self.assertEqual([os.path.basename(os.path.dirname(path)) for path in self.signed()], [one, two])
+        self.assertIn("approve: %s signed" % two, run.stderr)
+
+    def test_a_refusal_at_packet_two_keeps_packet_one_and_signs_nothing_after(self):
+        """The signer refuses a packet whose digest the transcript lacks (here: the second, as with a transcript
+        holding one digest): the first receipt stays, the third is never tried, and the refusal names the slug."""
+        one, two = self.second_attempt()
+        self.batch_stub("-two/")
+        self.save_session()
+        shutil.copytree(self.h.attempt, os.path.join(os.path.dirname(self.h.attempt), "three"))
+        run = self.h.run("approve.sh", self.h.wt, os.path.join(self.h.attempt, "findings.json"), one, two, "three")
+        self.assertEqual((run.code, run.stdout), (3, "signed\n"), run.pin())
+        self.assertEqual([os.path.basename(os.path.dirname(path)) for path in self.signed()], [one])
+        self.assertIn("%s was refused" % two, run.stderr)
+
+    def test_a_batch_names_a_slug_once_and_three_arguments_are_the_old_form(self):
+        one, _ = self.second_attempt()
+        self.batch_stub("nothing-matches")
+        self.save_session()
+        findings = os.path.join(self.h.attempt, "findings.json")
+        run = self.h.run("approve.sh", self.h.wt, findings, one, one)
+        self.assertEqual((run.code, self.signed()), (2, []), run.pin())
+        run = self.h.run("approve.sh", self.h.wt, one, findings)  # SLUG FINDINGS: one receipt, never a batch
+        self.assertEqual((run.code, len(self.signed())), (0, 1), run.pin())
+
+    def test_a_relative_worktree_still_finds_the_policy_files_after_the_signer_folder_change(self):
+        """The plan check builds --policy from WORKTREE after approve.sh enters it: a relative one must be made
+        absolute first, or the three-argument form breaks with label_kinds set."""
+        self.install_stub_signer()
+        self.save_session()
+        done = subprocess.run([os.path.join(self.h.pipeline, "approve.sh"), os.path.basename(self.h.wt),
+                               test_support.SLUG, os.path.join(self.h.attempt, "findings.json")],
+                              cwd=os.path.dirname(self.h.wt), env=self.h.env(), capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (0, "signed\n"), done.stderr)
+
+    def test_every_plan_is_checked_before_the_first_signature(self):
+        one, two = self.second_attempt()
+        self.batch_stub("nothing-matches")
+        self.save_session()
+        shutil.copy(os.path.join(FIXTURES, "later-bare-mention.md"),
+                    os.path.join(self.h.tree, "Knowledge", "Plans", "later-bare-mention.md"))
+        with open(os.path.join(os.path.dirname(self.h.attempt), two, "packet.json"), "w") as handle:
+            json.dump({"packet_id": test_support.PACKET,
+                       "plan_ref": "local:/evidence/Knowledge/Plans/later-bare-mention.md"}, handle)
+        run = self.h.run("approve.sh", self.h.wt, os.path.join(self.h.attempt, "findings.json"), one, two)
+        self.assertEqual((run.code, run.stdout, self.signed()), (1, "", []), run.pin())
+
     def approve(self):
         return self.h.run("approve.sh", self.h.wt, test_support.SLUG, os.path.join(self.h.attempt, "findings.json"))
 

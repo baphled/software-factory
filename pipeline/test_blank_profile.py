@@ -57,7 +57,9 @@ ROOT = os.path.dirname(test_support.HERE)  # the tool's own tree, which no run m
 FIRST_PROJECT = 'flow' + 'state'  # the first project's name, built in two parts so this file never holds it
 USER = os.environ.get('USER', '')
 SLUG = test_support.SLUG  # the delivery's key: the folder of its records under attempts
-TITLE = 'fixture: a change to review'
+TITLE = 'fixture: a change to review'  # the title of a PR that is already open (the stub answers it)
+HEADING = 'feature-a-change-to-review: a change to review'  # a packet's plain title: no change kinds, so `feature` is feat
+BUILT = 'feat: a change to review (%s)' % test_support.PACKET.replace('/', ' ')  # what open-pr.sh builds from it
 TASK = 'Task: review the fixture change.\n'
 SCRIPTS = ('ship.sh', 'precheck.sh', 'open-pr.sh', 'rebase-confirm.sh', 'attest.sh', 'wait-merge.sh')
 SHIP_PHASES = ('pre-commit', 'pre-push')  # the phases ship.sh runs (rebase-confirm.sh through it)
@@ -148,6 +150,14 @@ class Project(Harness):
         write_executable(path, '#!/bin/bash\nexec %s -I -c %s %s "$@"\n' % (
             shlex.quote(sys.executable), shlex.quote(SEAL), shlex.quote(self.home)))
         return path
+
+
+def write_packet(harness, key):
+    """The packet record of the delivery KEY, where the profile's evidence tables put it: open-pr.sh builds a new PR's
+    title from it."""
+    return harness._write(os.path.relpath(os.path.join(os.path.dirname(harness.attempt), key, 'packet.json'),
+                                          harness.home),
+                          json.dumps({'packet_id': test_support.PACKET, 'title': HEADING}) + '\n')
 
 
 def drop_line(text, prefix):
@@ -279,6 +289,7 @@ class Calls:
         self.loader = self.short(os.path.join(harness.tool, 'pipeline', 'profile.py'))  # as the scripts call it
         self.pr_body = self.short(os.path.join(harness.tool, 'pipeline', 'checks', 'pr_body.py'))  # open-pr.sh's own check
         self.plain_names = self.short(os.path.join(harness.tool, 'pipeline', 'checks', 'plan_labels.py'))  # and ship.sh's
+        self.pr_title = self.short(os.path.join(harness.tool, 'pipeline', 'pr_title.py'))  # open-pr.sh's title builder
         self.entries = [(('gate', index), gate['phase'], gate['argv'], gate['timeout'])
                          for index, gate in enumerate(profile['gates'])]
         self.entries += [(('command', name), None, command['argv'], 0)
@@ -344,7 +355,7 @@ class Calls:
             return  # uuid7, the JSON parses of next_red.sh, the agent file parse of pi-review.sh
         script = next((word for word in args if word.endswith('.py')), '')
         folder, name = os.path.split(script)
-        if (folder == self.links and name in self.helpers) or script in (self.loader, self.pr_body, self.plain_names):
+        if (folder == self.links and name in self.helpers) or script in (self.loader, self.pr_body, self.plain_names, self.pr_title):
             return
         if script == self.signer_path:
             return self.signer_call(args)
@@ -550,7 +561,8 @@ class DeliveryTest(Case):
         cls.step('ship', 'ship.sh', 0, SHIP_PHASES, h.wt, SLUG, h.message, 'Pi')
         for name, text in (('fx-body.md', '## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n'), ('fx-task.txt', TASK)):
             h._write(os.path.relpath(os.path.join(h.pipeline, name), h.home), text)
-        cls.step('open-pr', 'open-pr.sh', 0, (), 'fx', h.wt, TITLE, '20', GH_COPILOT_REVIEWS='1', GH_PR_CREATE='1')
+        write_packet(h, 'fx')
+        cls.step('open-pr', 'open-pr.sh', 0, (), 'fx', h.wt, '20', GH_COPILOT_REVIEWS='1', GH_PR_CREATE='1')
         cls.step('wait-merge', 'wait-merge.sh', 4, (), h.wt, '7', WAIT_MERGE_ITERS='1',
                  GH_ADMISSION_STATE='pending', GH_ADMISSION_DESCRIPTION='rescanning')
         mover = os.path.join(h.home, 'Projects', 'next-mover')  # another clone of the project: next moves
@@ -612,7 +624,7 @@ class DeliveryTest(Case):
         self.assertIn('select(.context=="%s")' % checks['admission_context'], status[0])
         created = [line for line in self.runs['open-pr'][0].trace if line.startswith('gh pr create')]
         self.assertEqual(len(created), 1)
-        self.assertIn('--base %s --head feature/x' % repository['integration_branch'], created[0])
+        self.assertIn('--base %s --head feature/x --title %s' % (repository['integration_branch'], BUILT), created[0])
         self.assertIn('systemctl --user is-active %s' % publisher, self.runs['attest'][0].trace)
         self.assertEqual([line for line in self.runs['ship'][0].trace if line.startswith('git push')],
                          ['git push -f -u %s feature/x' % repository['remote']])
@@ -670,7 +682,7 @@ class DeliveryTest(Case):
         self.assertEqual(body.splitlines()[-1], '%s: %s/%s' % (records['review_trailer'], prefix, review))
         self.assertEqual(sorted(os.listdir(attempt)), sorted([
             'body.md', 'findings.json', records['packet_file'], records['admission_file'], review, execution,
-            records['delivery_file']]))
+            records['delivery_file'], 'queue-entry.json']))  # the queue's record of the attested head
         logs = [gate['log'].replace('$FACTORY_SLUG', SLUG) for gate in profile['gates'] if gate['log']]
         self.assertEqual(sorted(name for name in os.listdir(paths['work']) if name.startswith(SLUG)),
                          sorted([SLUG + '-records.json', SLUG + '-release.log'] + logs))  # the gate's log, by its name
@@ -681,7 +693,7 @@ class DeliveryTest(Case):
         sentence = never_read(h)
         self.assertIn('.factory', sentence)
         prompt = self.read('fx-review.txt')
-        self.assertEqual(prompt.splitlines()[0], filled(review['intro'], name=profile['name'], pr='7', title=TITLE,
+        self.assertEqual(prompt.splitlines()[0], filled(review['intro'], name=profile['name'], pr='7', title=BUILT,
                                                         budget='20'))
         for text in (review['rules'], review['bar'], review['hunt'], review['bot_intro'], review['report']):
             self.assertIn(text, prompt)
@@ -717,7 +729,7 @@ class RefusalTest(HarnessCase):
     # Every script's arguments after its name, in its own order (the worktree is not always first); the loader
     # refuses before any of them is used. WORKTREE stands for the fixture's.
     ARGUMENTS = {'ship.sh': ('WORKTREE', SLUG, 'msg', 'Pi'), 'precheck.sh': ('WORKTREE', 'NEXT'),
-                 'open-pr.sh': ('fx', 'WORKTREE', 'TITLE', '20'),
+                 'open-pr.sh': ('fx', 'WORKTREE', '20'),
                  'rebase-confirm.sh': ('WORKTREE', SLUG, 'msg', 'Pi', '7', 'fx', 'true'),
                  'attest.sh': ('WORKTREE', SLUG, '7', 's', 'i', 'findings', 'summary', 'oracle', 'body'),
                  'wait-merge.sh': ('WORKTREE', '7')}
@@ -786,7 +798,8 @@ class RefusalTest(HarnessCase):
         for key in ('intro', 'bot_intro', 'rules', 'bar', 'hunt', 'report'):
             text = replace_line(text, key + ' = ', '%s = ""\n' % key)
         h.use_profile(text=text)
-        run, written = self.sealed('open-pr.sh', 'fy', h.wt, TITLE, '20', GH_COPILOT_REVIEWS='1')
+        write_packet(h, 'fy')
+        run, written = self.sealed('open-pr.sh', 'fy', h.wt, '20', GH_COPILOT_REVIEWS='1')
         self.assertEqual(run.code, 0, run.pin())
         self.assertEqual(audit(self.profile, h, run, written).problems, [])
         with open(os.path.join(h.pipeline, 'fy-review.txt')) as handle:
@@ -823,7 +836,8 @@ class RefusalTest(HarnessCase):
         self.assertEqual((calls.problems, calls.repositories), ([], {repository['slug']}))
         self.work('fx-body.md', '# Fixture PR\n')
         self.work('fx-task.txt', TASK)
-        run, written = self.sealed('open-pr.sh', 'fx', h.wt, TITLE, '20', GH_COPILOT_REVIEWS='1')
+        write_packet(h, 'fx')
+        run, written = self.sealed('open-pr.sh', 'fx', h.wt, '20', GH_COPILOT_REVIEWS='1')
         self.assertEqual(run.code, 0, run.pin())
         self.assertEqual(audit(self.profile, h, run, written).problems, [])
         run, written = self.sealed('wait-merge.sh', h.wt, '7', WAIT_MERGE_ITERS='1', GH_ADMISSION_STATE='pending')

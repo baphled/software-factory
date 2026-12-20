@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the README's three test suites for local use: each pipeline spec file in its own process, in parallel.
 
-CI runs the README commands as written and does not use this. Here test_check_differential.py (about two of the
+Pull request CI (ci.yml) runs this with `--jobs 4 --all`; `make check`, ci-next.yml and release.yml run the README
+commands as written. Here test_check_differential.py (about two of the
 eight minutes) is left out unless `--all`, FACTORY_TESTS_ALL=1, an unknown change set, or a change to what it
 depends on (see DEPENDENCIES) against --base (default origin/next, working tree included). Standard library only.
     python3 -B pipeline/run_tests.py [--jobs N] [--timeout S] [--all] [--base REF] [--only signers|pipeline|admission]

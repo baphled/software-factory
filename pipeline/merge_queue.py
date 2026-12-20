@@ -6,7 +6,9 @@
 
 ``step(settings, state, event)`` is the contract's step: no clock, forge or disk. A command holds the target's
 ``flock`` (rule 15), writes ``state.json``, then the changed ``queue-entry.json`` files (rule 14), and prints one
-action per line. ``holds.json`` beside the state file is the hold file. Qualification ``mode`` is false here.
+action per line. ``holds.json`` beside the state file is the hold file. ``speculate`` runs the profile's pre-push gates on each projection
+the step names (the tip with the entries ahead merged, in a scratch worktree) and reports each result as an event: a
+failed run ejects its entry, a pass is advisory. Qualification ``mode`` is on only in a pilot run (``pilot_mode``).
 Exit codes: 0 acted or nothing to do, 1 refused, 2 cannot run (no profile, or a corrupt file, named).
 """
 import argparse
@@ -17,11 +19,16 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 
 import profile
 
+PILOT_SLUG = 'fixture/queue-pilot'  # the sentinel slug a live project never names
+PILOT_TOKENS = ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN')
 PHASES = {'q': 'queued', 'r': 'rebasing', 'a': 're-attesting', 'c': 'checking'}
 ENTRY = ('pr', 'head', 'base', 'arrived', 'phase', 'since')
 EJECTING = (2, 5, 6, 7)  # stage 06 exits that end the entry; 3 and 4 leave it at the head
@@ -40,6 +47,24 @@ class Held(Exception):
 def projection(tip, live, index):
     """What the entry at ``index`` of the live entries is speculated on: the tip, then each head ahead."""
     return [tip] + [e['head'] for e in live[:index]]
+
+
+def pilot_mode(env, slug):
+    """Qualification mode: the pilot marker, the sentinel slug, no forge token and a stand-in ``gh`` first on PATH."""
+    found = shutil.which('gh', path=env.get('PATH', ''))
+    return (env.get('FACTORY_QUEUE_PILOT_RUN') == '1' and slug == PILOT_SLUG and not any(env.get(t) for t in PILOT_TOKENS)
+            and found is not None and os.path.dirname(found) == env.get('PATH', '').split(':')[0])
+
+
+def due(live, tip, depth):
+    """The ``speculate`` actions: places 1 to ``depth`` with no result and known paths disjoint from every entry ahead."""
+    out = []
+    for index, entry in enumerate(live):
+        ahead = [p for e in live[:index] for p in (e.get('paths') or [None])]
+        if (1 <= index <= depth and 'spec' not in entry and entry.get('paths') is not None and None not in ahead
+                and not set(entry['paths']) & set(ahead)):
+            out.append(['speculate', entry['pr'], projection(tip, live, index)])
+    return out
 
 
 def step(settings, state, event):
@@ -82,7 +107,7 @@ def step(settings, state, event):
             if live:
                 entries.remove(live)
             entries.append({'pr': pr, 'head': head, 'base': event['base'], 'arrived': at, 'phase': 'q', 'since': None,
-                            **({'attempt': event['attempt']} if event.get('attempt') else {})})
+                            **{k: event[k] for k in ('attempt', 'paths') if event.get(k)}})
             entries.sort(key=lambda e: (e['arrived'], e['pr']))
             new['tip'] = new['tip'] or event['base']
             note(pr)
@@ -112,8 +137,12 @@ def step(settings, state, event):
         live = [e for e in entries if not e.get('held')]
         for index, entry in enumerate(live):
             if entry['pr'] == event['pr'] and event['of'] == projection(new['tip'], live, index):
-                entry['spec'] = {'of': event['of'], 'result': event['result']}
-                note(entry['pr'])
+                if event['result'] == 'fail' and index:
+                    eject(entry, 'speculative gates failed: %s' % event.get('line', ''))
+                else:
+                    entry['spec'] = {'of': event['of'], 'result': event['result']}
+                    note(entry['pr'])
+                break
     elif kind == 'observe':
         now, branch = event['now'], event.get('branch', {})
         new['tip'] = event['tip']
@@ -152,16 +181,12 @@ def step(settings, state, event):
             note(entry['pr'])
     else:
         return state, [['refused', 'unknown event %r' % kind]]
-    live, speculate = [e for e in entries if not e.get('held')], []
+    live = [e for e in entries if not e.get('held')]
     for index, entry in enumerate(live):
-        of = projection(new['tip'], live, index)
-        if entry.get('spec') and entry['spec']['of'] != of:
+        if entry.get('spec') and entry['spec']['of'] != projection(new['tip'], live, index):
             entry.pop('spec')
             note(entry['pr'])
-        ahead = [p for e in live[:index] for p in (e.get('paths') or [None])]
-        if (kind in ('observe', 'speculated') and 1 <= index <= depth and 'spec' not in entry
-                and entry.get('paths') is not None and None not in ahead and not set(entry['paths']) & set(ahead)):
-            speculate.append(['speculate', entry['pr'], of])
+    speculate = due(live, new['tip'], depth) if kind in ('observe', 'speculated') else []
     return new, head_actions + [['record', pr] for pr in records] + speculate
 
 
@@ -220,7 +245,7 @@ def config_from(loaded):
     tree = os.path.join(evidence['root'], evidence['tree'])
     return {'attempts': os.path.join(tree, evidence['attempts']), 'target': loaded['repository']['integration_branch'],
             'qualification': os.path.join(tree, evidence['queue_qualification']),
-            'depth': loaded['queue']['speculative_depth'], 'timeout': loaded['queue']['head_timeout_minutes']}
+            'slug': loaded['repository']['slug'], 'depth': loaded['queue']['speculative_depth'], 'timeout': loaded['queue']['head_timeout_minutes']}
 
 
 def record_of(entry, status, reason=None):
@@ -231,7 +256,11 @@ def write_records(attempts, old, new, actions):
     ejected = {a[1]: a[2] for a in actions if a[0] == 'eject'}
     live, was = {e['pr']: e for e in new['entries']}, {e['pr']: e for e in old['entries']}
     for pr in [a[1] for a in actions if a[0] == 'record']:
-        entry = live.get(pr) or was.get(pr)
+        entry, old = live.get(pr) or was.get(pr), was.get(pr)
+        if old and pr in live and old.get('attempt') not in (None, live[pr].get('attempt')) and os.path.isdir(
+                os.path.join(attempts, old['attempt'])):  # a void-and-rejoin: the old attempt's record ends too
+            write_json(os.path.join(attempts, old['attempt'], 'queue-entry.json'),
+                       record_of(old, 'ejected', 'voided by a newer attest'))
         if entry and entry.get('attempt'):
             made = (record_of(entry, PHASES[entry['phase']]) if pr in live else record_of(entry, 'ejected', ejected[pr])
                     if pr in ejected else record_of(entry, 'merged'))
@@ -242,6 +271,42 @@ def stale_entries(attempts, state):
     """The entries whose ``queue-entry.json`` is missing or unlike what the state says it should hold."""
     return [e['pr'] for e in state['entries'] if e.get('attempt') and read_json(
         os.path.join(attempts, e['attempt'], 'queue-entry.json'), 'record', None) != record_of(e, PHASES[e['phase']])]
+
+
+def last_line(text):
+    """The last line of ``text``, without control characters: one action stays one line."""
+    lines = text.strip().splitlines()
+    return ''.join(c for c in (lines[-1] if lines else '') if c.isprintable() or c == ' ')[-200:]
+
+
+def check_projection(repo, of, head, gates_argv):
+    """Merge ``of[1:]`` then ``head`` onto ``of[0]`` in a scratch worktree and run the gates there: (result, line)."""
+    if any(str(sha).startswith('-') for sha in [*of, head]):
+        raise Cannot('a commit name %r starts with a dash' % [*of, head])
+    with tempfile.TemporaryDirectory(prefix='queue-speculate-') as scratch:
+        tree = os.path.join(scratch, 'tree')
+        git = lambda *a, cwd=tree: subprocess.run(['git', '-c', 'user.name=queue', '-c', 'user.email=queue@localhost', *a],  # noqa: E731
+                                                  cwd=cwd, capture_output=True, text=True)
+        branch = 'queue-speculate-%d-%s' % (os.getpid(), os.path.basename(scratch)[len('queue-speculate-'):])  # gates that read the branch need one
+        added = git('worktree', 'add', '-b', branch, tree, of[0], cwd=repo)
+        if added.returncode:
+            raise Cannot('the scratch worktree of %s cannot be made: %s' % (of[0], added.stderr.strip()))
+        try:
+            for sha in [*of[1:], head]:
+                merged = git('-c', 'commit.gpgsign=false', 'merge', '--no-verify', '--no-edit', '-q', sha)
+                if merged.returncode:
+                    if not git('diff', '--name-only', '--diff-filter=U').stdout.strip():  # no conflict: it could not run
+                        raise Cannot('merging %s failed without a conflict: %s' % (sha, last_line(merged.stdout + merged.stderr)))
+                    return 'fail', 'merging %s: %s' % (sha, last_line(merged.stdout + merged.stderr))
+            ran = subprocess.run(gates_argv(tree), cwd=tree, capture_output=True, text=True, timeout=3600)
+            if ran.returncode not in (0, 1):  # gates.py: 1 is the only "a blocking gate failed"; 2 and 4 could not run
+                raise Cannot('the gates could not run (exit %d): %s' % (ran.returncode, last_line(ran.stdout + ran.stderr)))
+            return ('pass', '') if ran.returncode == 0 else ('fail', last_line(ran.stdout + ran.stderr))
+        except subprocess.TimeoutExpired:
+            return 'fail', 'the gates ran out of time'
+        finally:
+            git('worktree', 'remove', '--force', tree, cwd=repo)
+            git('branch', '-D', branch, cwd=repo)
 
 
 def run(argv, config, source=__file__, out=sys.stdout, stdin=sys.stdin, now=lambda: int(time.time() // 60)):
@@ -256,7 +321,8 @@ def run(argv, config, source=__file__, out=sys.stdout, stdin=sys.stdin, now=lamb
     enqueue.add_argument('--head', required=True)
     enqueue.add_argument('--base', required=True)
     enqueue.add_argument('--at', type=int)
-    for word in ('step', 'status', 'hold', 'release'):
+    enqueue.add_argument('--path', action='append', help='a path the change touches; none given means unknown')
+    for word in ('step', 'status', 'speculate', 'hold', 'release'):
         parsed = commands.add_parser(word)
         parsed.add_argument('pr', type=int) if word in ('hold', 'release') else None
     args = parser.parse_args(argv)
@@ -293,7 +359,9 @@ def act(args, config, directory, source, stdin, now):
         if '/' in args.attempt or not profile.safe_branch(args.attempt) or not os.path.isdir(os.path.join(config['attempts'], args.attempt)):
             return 1, ['refused attempt folder %s is not a folder of the attempts' % args.attempt]
         event = dict(kind='enqueue', pr=args.pr, head=args.head, base=args.base, attempt=args.attempt,
-                     at=now() if args.at is None else args.at)
+                     at=now() if args.at is None else args.at, **({'paths': sorted(args.path)} if args.path else {}))
+    elif args.command == 'speculate':
+        event = {'kind': 'speculated', 'pr': 0, 'of': [], 'result': 'pass'}  # no entry: the step names what is due
     else:
         try:
             event = json.load(stdin)
@@ -307,13 +375,41 @@ def act(args, config, directory, source, stdin, now):
             event.setdefault('now', now())
             event.update(holds=holds, stale=stale_entries(config['attempts'], state))
     settings = {'qualified': qualified(config['qualification'], source), 'depth': config['depth'],
-                'head_timeout_minutes': config['timeout'], 'mode': False, 'target': args.target}
+                'head_timeout_minutes': config['timeout'], 'mode': pilot_mode(os.environ, config.get('slug')),
+                'target': args.target}
+    if args.command == 'speculate':
+        return speculate(args, config, directory, state, settings)
     new, actions = step(settings, state, event)
     if any(a[0] == 'refused' for a in actions):
         return 1, ['refused ' + a[1] for a in actions]
     write_json(state_path, new)
     write_records(config['attempts'], state, new, actions)
     return 0, [text_of(a) for a in actions]
+
+
+def gates_argv(tree, tip):
+    """The default gates run: the profile is read from the ``tip`` commit (--base), so no factory_load is needed."""
+    return [sys.executable, '-I', os.path.join(os.path.dirname(__file__), 'gates.py'), 'run', '--phase', 'pre-push',
+            '--worktree', tree, '--base', tip]
+
+
+def speculate(args, config, directory, state, settings):
+    """Run the gates on each projection the step names; a failed run ejects its entry. Holds the lock throughout."""
+    actions = step(settings, state, {'kind': 'speculated', 'pr': 0, 'of': [], 'result': 'pass'})[1]
+    if any(a[0] == 'refused' for a in actions):
+        return 1, ['refused ' + a[1] for a in actions]
+    here, new, done = state, state, []
+    gates = config.get('gates') or (lambda tree: gates_argv(tree, state['tip']))
+    for _, pr, of in (a for a in actions if a[0] == 'speculate'):
+        head = next((e['head'] for e in new['entries'] if e['pr'] == pr), None)
+        if head is None:  # ejected by an earlier result in this run
+            continue
+        result, line = check_projection(args.worktree or os.getcwd(), of, head, gates)
+        new, more = step(settings, new, {'kind': 'speculated', 'pr': pr, 'of': of, 'result': result, 'line': line})
+        done += [a for a in more if a[0] != 'speculate']
+    write_json(os.path.join(directory, 'state.json'), new)
+    write_records(config['attempts'], here, new, done)
+    return 0, [text_of(a) for a in done]
 
 
 def main(argv=None):

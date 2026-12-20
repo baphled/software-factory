@@ -19,6 +19,7 @@ scripts-run-profile).
 """
 import json
 import os
+import subprocess
 import unittest
 
 import test_support
@@ -35,33 +36,36 @@ GRAPHQL = ('gh api graphql -f query=query($o:String!,$n:String!,$p:Int!){reposit
            '"\\(.comments.nodes[0].author.login) \\(.path):\\(.line // .originalLine) '
            '\\(.comments.nodes[0].body|gsub("\\\\s+";" ")|.[0:120])"')
 SIGN_REVIEW = ('python ~/Projects/software-factory/signers/attest.py review '
-               '--metadata-ref local:/example/Metadata/attempts/fixture-packet/agent-review-NEXT.json '
-               '--head-sha NEXT --base-sha MAIN --pr-number 7 --reviewer-session reviewer-session-0002 '
+               '--metadata-ref local:/example/Metadata/attempts/fixture-packet/agent-review-HEAD.json '
+               '--head-sha HEAD --base-sha NEXT --pr-number 7 --reviewer-session reviewer-session-0002 '
                '--implementer-session implementer-session-0001 '
                '--findings ~/evidence/example/Metadata/attempts/fixture-packet/findings.json '
                '--summary No findings --oracle-evidence nothing was run '
-               '--execution-ref local:/example/Metadata/attempts/fixture-packet/review-execution-NEXT.json '
-               '--out ~/evidence/example/Metadata/attempts/fixture-packet/agent-review-NEXT.json')
+               '--execution-ref local:/example/Metadata/attempts/fixture-packet/review-execution-HEAD.json '
+               '--out ~/evidence/example/Metadata/attempts/fixture-packet/agent-review-HEAD.json')
 SIGN_EXECUTION = ('python ~/Projects/software-factory/signers/attest.py execution --review-file '
-                  '~/evidence/example/Metadata/attempts/fixture-packet/agent-review-NEXT.json --out '
-                  '~/evidence/example/Metadata/attempts/fixture-packet/review-execution-NEXT.json')
-ADMISSION_STATE = ('gh api repos/example/project/commits/NEXT/status '
+                  '~/evidence/example/Metadata/attempts/fixture-packet/agent-review-HEAD.json --out '
+                  '~/evidence/example/Metadata/attempts/fixture-packet/review-execution-HEAD.json')
+ADMISSION_STATE = ('gh api repos/example/project/commits/HEAD/status '
                    '--jq [.statuses[]|select(.context=="example/merge-admission")][0].state // "unknown"')
-ADMISSION_DESCRIPTION = ('gh api repos/example/project/commits/NEXT/status '
+ADMISSION_DESCRIPTION = ('gh api repos/example/project/commits/HEAD/status '
                          '--jq [.statuses[]|select(.context=="example/merge-admission")][0].description // ""')
 PR_STATE = 'gh pr view 7 --json state,headRefOid --jq "\\(.state) \\(.headRefOid)"'  # asked first, then at each poll
-# A pending status with the checks green is read every second in place of the 15 s sleep (wait-merge.sh).
-RETRY_READS = "\n".join(["sleep 1", ADMISSION_STATE] * 15)
+QUEUE = "python3 -B ~/.cache/example-pipeline/merge_queue.py --worktree ~/Projects/example.git/wt-ship"
+ENQUEUE = QUEUE + " enqueue --attempt fixture-packet --pr 7 --head HEAD --base NEXT"
+TURN = "\n".join([QUEUE + " status"] + LOADER + ["git fetch -q origin next", "git rev-parse origin/next",
+                  "gh pr view 7 --json headRefOid --jq .headRefOid", QUEUE + " step"] + LOADER)  # one poll of the queue (the head asks status first); the loader's calls follow each queue command
 PUBLISHER_DOWN = "ADMISSION PUBLISHER DOWN: "  # journalctl says nothing: the script's line ends in a space
 LINES = dict(ATTEST_ARGV=ATTEST_ARGV, GRAPHQL=GRAPHQL, SIGN_REVIEW=SIGN_REVIEW, SIGN_EXECUTION=SIGN_EXECUTION,
              ADMISSION_STATE=ADMISSION_STATE, ADMISSION_DESCRIPTION=ADMISSION_DESCRIPTION,
-             PUBLISHER_DOWN=PUBLISHER_DOWN, PR_STATE=PR_STATE, RETRY_READS=RETRY_READS, LOOKUP="\n".join(LOOKUP), LOADER="\n".join(LOADER))
+             PUBLISHER_DOWN=PUBLISHER_DOWN, PR_STATE=PR_STATE, LOOKUP="\n".join(LOOKUP), ENQUEUE="\n".join([ENQUEUE] + LOADER), TURN=TURN,
+             MERGED=QUEUE + " step\n" + "\n".join(LOADER), LOADER="\n".join(LOADER))
 
 NORMAL = record("""\
 exit 0
 --- stdout
-wrote ~/evidence/example/Metadata/attempts/fixture-packet/agent-review-NEXT.json (3 bytes)
-wrote ~/evidence/example/Metadata/attempts/fixture-packet/review-execution-NEXT.json (3 bytes)
+wrote ~/evidence/example/Metadata/attempts/fixture-packet/agent-review-HEAD.json (3 bytes)
+wrote ~/evidence/example/Metadata/attempts/fixture-packet/review-execution-HEAD.json (3 bytes)
 merged
 admission=success admitted
 MERGED NEXT
@@ -77,6 +81,7 @@ review_threads.sh 7 example/project
 @SIGN_REVIEW@
 @SIGN_EXECUTION@
 gh pr edit 7 --body-file ~/evidence/example/Metadata/attempts/fixture-packet/body.md
+@ENQUEUE@
 wait-merge.sh ~/Projects/example.git/wt-ship 7
 @LOOKUP@
 git rev-parse HEAD
@@ -86,12 +91,14 @@ systemctl --user is-active example-admission.service
 gh pr checks 7
 @ADMISSION_STATE@
 @ADMISSION_DESCRIPTION@
+@TURN@
 review_threads.sh 7 example/project
 @GRAPHQL@
 systemctl --user is-active example-admission.service
 bash scripts/merge_pr.sh --pr 7 --base next
 gh pr view 7 --json state --jq .state
 gh pr view 7 --json state,mergeCommit --jq "\\(.state) \\(.mergeCommit.oid)"
+@MERGED@
 gh pr view 7 --json mergeCommit --jq .mergeCommit.oid
 python3 -B ~/.cache/example-pipeline/record_delivery.py ~/Projects/example.git/wt-ship ~/evidence/example/Metadata/attempts/fixture-packet NEXT
 @LOADER@
@@ -101,8 +108,8 @@ nohup bash ~/.cache/example-pipeline/release_gate.sh ~/Projects/example.git/wt-s
 NEVER_MERGED = record("""\
 exit 4
 --- stdout
-wrote ~/evidence/example/Metadata/attempts/fixture-packet/agent-review-NEXT.json (3 bytes)
-wrote ~/evidence/example/Metadata/attempts/fixture-packet/review-execution-NEXT.json (3 bytes)
+wrote ~/evidence/example/Metadata/attempts/fixture-packet/agent-review-HEAD.json (3 bytes)
+wrote ~/evidence/example/Metadata/attempts/fixture-packet/review-execution-HEAD.json (3 bytes)
 admission=pending rescanning
 OPEN null
 --- stderr
@@ -117,6 +124,7 @@ review_threads.sh 7 example/project
 @SIGN_REVIEW@
 @SIGN_EXECUTION@
 gh pr edit 7 --body-file ~/evidence/example/Metadata/attempts/fixture-packet/body.md
+@ENQUEUE@
 wait-merge.sh ~/Projects/example.git/wt-ship 7
 @LOOKUP@
 git rev-parse HEAD
@@ -126,10 +134,11 @@ systemctl --user is-active example-admission.service
 gh pr checks 7
 @ADMISSION_STATE@
 @ADMISSION_DESCRIPTION@
+@TURN@
 review_threads.sh 7 example/project
 @GRAPHQL@
 systemctl --user is-active example-admission.service
-@RETRY_READS@
+sleep 15
 gh pr view 7 --json state,mergeCommit --jq "\\(.state) \\(.mergeCommit.oid)"
 """, **LINES)
 
@@ -153,8 +162,8 @@ review_threads.sh 7 example/project
 PUBLISHER_IS_DOWN = record("""\
 exit 3
 --- stdout
-wrote ~/evidence/example/Metadata/attempts/fixture-packet/agent-review-NEXT.json (3 bytes)
-wrote ~/evidence/example/Metadata/attempts/fixture-packet/review-execution-NEXT.json (3 bytes)
+wrote ~/evidence/example/Metadata/attempts/fixture-packet/agent-review-HEAD.json (3 bytes)
+wrote ~/evidence/example/Metadata/attempts/fixture-packet/review-execution-HEAD.json (3 bytes)
 --- stderr
 admission publisher is not running; attempting one restart
 @PUBLISHER_DOWN@
@@ -168,6 +177,7 @@ review_threads.sh 7 example/project
 @SIGN_REVIEW@
 @SIGN_EXECUTION@
 gh pr edit 7 --body-file ~/evidence/example/Metadata/attempts/fixture-packet/body.md
+@ENQUEUE@
 wait-merge.sh ~/Projects/example.git/wt-ship 7
 @LOOKUP@
 git rev-parse HEAD
@@ -181,8 +191,16 @@ journalctl --user -u example-admission.service --no-pager -n 3
 """, **LINES)
 
 
+def base_is_current(h):
+    """The fixture's HEAD is `next` itself, so the queue would see a moved base and rebase it: add a commit on top, as
+    a real pull request is, so that `next` is its parent and the base has not moved. HEAD is then a name of its own."""
+    h.git(h.wt, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "change")
+    h.names = {}
+
+
 class AttestTest(HarnessTest):
     def attest(self, **extra):
+        base_is_current(self.h)
         a = self.h.attempt
         return self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002",
                           "implementer-session-0001", a + "/findings.json", "No findings", "nothing was run", a + "/body.md", **extra)
@@ -196,9 +214,23 @@ class AttestTest(HarnessTest):
         with open(os.path.join(self.h.attempt, "body.md")) as handle:
             body = handle.read()
         trailer = "Agent-Review: local:/example/Metadata/attempts/fixture-packet/agent-review-%s.json" % (
-            self.h.next_sha)
+            self.h.git(self.h.wt, "rev-parse", "HEAD"))
         self.assertEqual((note["commit"], note["packet_id"], body.splitlines()[-1]),
                          (self.h.next_sha, "P/fixture", trailer))
+
+    def test_a_second_pr_with_no_qualification_record_is_signed_and_waits_unqueued(self):
+        """The queue refuses a second live entry without its record: attest has signed by then, so it goes on to the
+        plain wait (no queue-entry.json, no saved arguments) and does not exit 1 after signing."""
+        os.makedirs(os.path.join(self.h.attempt, "..", "other"))
+        other = subprocess.run(["python3", "-B", os.path.join(self.h.pipeline, "merge_queue.py"), "--worktree", self.h.wt,
+                                "enqueue", "--attempt", "other", "--pr", "9", "--head", self.h.next_sha, "--base", self.h.next_sha],
+                               env=self.h.env(), capture_output=True, text=True)
+        self.assertEqual(other.returncode, 0, other.stdout + other.stderr)
+        run = self.attest()
+        self.assertEqual((run.code, run.stdout.splitlines()[-1]), (0, "delivery P/fixture NEXT"), run.pin())
+        self.assertIn("waits unqueued", run.stderr)
+        self.assertEqual([os.path.exists(os.path.join(self.h.attempt, "queue-entry.json")),
+                          os.path.exists(os.path.join(self.h.pipeline, "pr-7-attest.argv"))], [False, False])
 
     def test_a_pr_that_never_merges_exits_with_the_wait_and_leaves_no_delivery_note(self):
         run = self.attest(WAIT_MERGE_ITERS="1", GH_ADMISSION_STATE="pending", GH_ADMISSION_DESCRIPTION="rescanning")
@@ -220,7 +252,7 @@ class AttestTest(HarnessTest):
         self.assertEqual((run.code, run.stdout.splitlines()[-1]), (0, "delivery P/fixture NEXT"), run.pin())
         with open(os.path.join(self.h.attempt, "body.md")) as handle:
             self.assertEqual(handle.read(), "\nAgent-Review: local:/example/Metadata/attempts/fixture-packet/"
-                             "agent-review-%s.json\n" % self.h.next_sha)
+                             "agent-review-%s.json\n" % self.h.git(self.h.wt, "rev-parse", "HEAD"))
 
 
 class UsageTest(HarnessTest):
@@ -239,6 +271,7 @@ class SpacedHomeTest(HarnessTest):
 
     def test_the_signer_runs_as_one_word_from_a_home_whose_path_holds_a_space(self):
         home = test_support.spaced_home(self.h)
+        base_is_current(self.h)
         a = self.h.attempt
         run = self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002",
                          "implementer-session-0001", a + "/findings.json", "No findings", "nothing was run", a + "/body.md", SPACED_HOME=home)
