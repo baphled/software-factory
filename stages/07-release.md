@@ -42,8 +42,10 @@ what they check), other releases' records, `.factory`.
 3. The gate refuses an integration branch without `pipeline/release_cli.py`; waits up to 45 minutes for the tip's
    checks (once: step 2 already did on the policy path); fast-forwards the release worktree; runs the tool from an
    export of the integration branch: `--dry-run` first (refused: its exit), then the release, unless the dry run
-   answers nothing to release (`release gate: nothing to release`, exit 0). Logs under
-   `<attempts>/<day>-release-gate/`.
+   answers nothing to release (`release gate: nothing to release`, exit 0). When the tool holds
+   `pipeline/publisher_install.py` and the profile names no live checkout, the gate then installs the new release
+   into the publisher: a clean checkout of the tag's commit, the installer with `--go` (with a live checkout named,
+   step 6's sync installs it). Logs under `<attempts>/<day>-release-gate/` (`publisher-install.log` too).
 4. The tool (`release_cli.py`; its docstring says each refusal and step) first takes the run lock,
    `<paths.work>/<slug>-release.lock`, shared by `make release`, its dry run, its restore and the gate; a second run
    prints `release: another release is running`, exits 2 and changes nothing (the gate says `release gate: another
@@ -70,7 +72,8 @@ what they check), other releases' records, `.factory`.
    pipeline runs the old tag and can refuse a profile key the new tag added (the cause of PR #148's second review).
 
 Install only from the live checkout (`release.live_checkout`), for the factory and the publisher, never from another
-worktree. The live checkout carries no local edits: land them by pull request. Its commands run as written, for
+worktree (the gate's own clean clone of the tag, made while no live checkout is named, is not a worktree). The live
+checkout carries no local edits: land them by pull request. Its commands run as written, for
 example `pipeline/publisher_install.py --release vX.Y.Z --commit SHA --go` from that checkout.
 
 Owner only: setting `release.auto` (to any mode, `plan` included) and `release.live_checkout`, the content of
@@ -92,6 +95,7 @@ The gate's own exit 2: the fetch failed, the integration branch holds no `pipeli
 checks still run after 45 minutes, the release worktree is dirty or cannot fast-forward. Nothing to release (no
 releasable commit, or the candidate is already on the release branch) is no refusal: `make release` prints
 `release: nothing to release: <why>`, the gate `release gate: nothing to release`; exit 0, no record.
+Exit 7: released, but the publisher install failed (read `publisher-install.log`, run the installer by hand).
 Exit 4: no profile. Exit 6: the protection did not read back equal: `make release-restore RECORD=<dir>`.
 `factory software release-due [--json] [--offline]`: exit 10 due, 0 not due, 2 cannot tell, 4 no profile; the first
 line is `release due: yes|no (<bump>, <n> commits): <reasons>`. Online and without `--json`, it then prints

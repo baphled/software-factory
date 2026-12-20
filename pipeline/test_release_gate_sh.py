@@ -521,6 +521,65 @@ class ReleaseGateTest(HarnessTest):
         self.assertEqual(self.pin(run), DRY_ONLY)
         self.assertEqual(self.h.git(self.origin, "tag", "-l"), "")
 
+    def with_installer(self, exit_code):
+        """next gains a stub pipeline/publisher_install.py that records its arguments and exits `exit_code`."""
+        h = self.h
+        clone = os.path.join(h.home, "next-mover")
+        stub = os.path.join(clone, "pipeline", "publisher_install.py")
+        with open(stub, "w") as handle:
+            handle.write("import json, os, subprocess, sys\nc = sys.argv[sys.argv.index('--checkout') + 1]\n"
+                         "g = lambda *a: subprocess.check_output(('git', '-C', c) + a, text=True).strip()\n"
+                         "json.dump([sys.argv[1:], g('rev-parse', 'HEAD'), g('status', '--porcelain'), c], "
+                         "open(os.environ['INSTALL_LOG'], 'w'))\nprint('installed stub')\nsys.exit(%d)\n" % exit_code)
+        h.git(clone, "add", "-A")
+        h.git(clone, "commit", "-q", "-m", "feat: the publisher installer")
+        h.git(clone, "push", "-q", "origin", "next")
+        h.git(h.root, "fetch", "-q", "origin")
+        self.next_sha = h.names["PREV"] = h.git(self.origin, "rev-parse", "refs/heads/next")
+        self.install_log = os.path.join(h.home, "install-args")
+        self.forge_env["INSTALL_LOG"] = self.install_log
+
+    def test_a_release_is_installed_into_the_publisher_when_the_tool_ships_the_installer(self):
+        self.with_installer(0)
+        self.deliver()
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 0)
+        with open(self.install_log) as handle:
+            argv, head, dirty, checkout = json.load(handle)
+        sha = self.h.git(self.origin, "rev-parse", "refs/tags/v0.1.0^{commit}")
+        self.assertEqual(argv[:4], ["--release", "v0.1.0", "--commit", sha])
+        self.assertEqual(argv[-1], "--go")
+        self.assertEqual(argv[argv.index("--source") + 1], self.h.git(self.h.root, "remote", "get-url", "origin"))
+        self.assertEqual((head, dirty), (sha, ""))
+        self.assertTrue(checkout.startswith(self.h.scratch) and not os.path.exists(checkout))
+        self.assertIn("installed stub", run.stdout)
+
+    def test_a_named_live_checkout_leaves_the_publisher_install_to_the_live_sync(self):
+        self.with_installer(1)
+        self.h.use_profile(extra='\n[release]\nlive_checkout = "%s"\n' % os.path.join(self.h.home, "live"))
+        self.deliver()
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertFalse(os.path.exists(self.install_log))
+
+    def test_a_failed_publisher_install_is_exit_7_after_the_released_line(self):
+        self.with_installer(1)
+        self.deliver()
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 7)
+        with open(os.path.join(self.log_folder(), "notice.txt")) as handle:
+            self.assertIn("publisher install", handle.read())
+        self.assertIn("RELEASED: v0.1.0", run.stdout)
+        self.assertIn("is released but the publisher install failed", run.stderr)
+        with open(self.install_log) as handle:
+            self.assertFalse(os.path.exists(json.load(handle)[3]))
+
+    def test_a_tool_without_the_installer_runs_no_publisher_install(self):
+        self.deliver()
+        run = self.gate(self.h.wt)
+        self.assertEqual(run.code, 0)
+        self.assertNotIn("publisher-install", " ".join(os.listdir(self.log_folder())))
+
     def test_a_failed_release_workflow_says_so_and_never_prints_the_released_line(self):
         """The merge is pushed and the Release hook commits, but the workflow run fails: the tool restores main,
         records the failure and exits 2; the gate fetches no tags and describes none."""
