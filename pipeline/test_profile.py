@@ -1193,6 +1193,14 @@ class EvidenceDeliveryKeysTest(unittest.TestCase):
                 self.load('%s = %s' % (key, bad))
             self.assertIn('evidence.' + key, '\n'.join(raised.exception.lines))
 
+    def test_jobs_defaults_to_empty_and_refuses_an_absolute_or_escaping_path(self):
+        self.assertEqual(self.load()['jobs'], '')
+        self.assertEqual(self.load('jobs = "Jobs/all"')['jobs'], 'Jobs/all')
+        for bad in ('"/abs"', '"../out"', '"in/../out"', 'true'):
+            with self.subTest(value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('jobs = %s' % bad)
+            self.assertIn('evidence.jobs', '\n'.join(raised.exception.lines))
+
 
 class QueueKeysTest(unittest.TestCase):
     """The optional [queue] table and `evidence.queue_qualification`: defaults when left out, bad values refused."""

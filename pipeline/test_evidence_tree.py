@@ -310,5 +310,141 @@ class StoreCheck(Tree):
         self.assertIn('store check cannot run: no tree', out.splitlines())
 
 
+class JobsPage(Tree):
+    """The jobs page: `evidence.jobs` names a folder under the root; the tool writes CONTEXT.md there between markers."""
+
+    def setUp(self):
+        super().setUp()
+        self.jobs = os.path.join(self.root, 'jobs')
+        self.page = os.path.join(self.jobs, 'CONTEXT.md')
+
+    def keyed(self, jobs='jobs'):
+        body = text(self.root).replace('plans = ', 'jobs = %s\nplans = ' % json.dumps(jobs), 1)
+        with open(self.root + '.toml', 'w', encoding='utf-8') as handle:
+            handle.write(body)
+        return self.root + '.toml', profile.validate(tomllib.loads(body), profile.SCHEMA)
+
+    def job(self, name, decide='A line.\n', *files):
+        folder = os.path.join(self.jobs, name)
+        os.makedirs(folder, exist_ok=True)
+        for file, body in ((('decide.md', decide),) if decide is not None else ()) + tuple((f, 'x') for f in files):
+            mode = 'wb' if isinstance(body, bytes) else 'w'
+            with open(os.path.join(folder, file), mode) as handle:
+                handle.write(body)
+
+    def read(self):
+        return pathlib.Path(self.page).read_text(encoding='utf-8')
+
+    def test_three_job_folders_give_three_sorted_rows_and_a_second_run_changes_nothing(self):
+        path, values = self.keyed()
+        self.job('b-two', 'Second | choice\n', 'notes.md')
+        self.job('c-three', 'Third\n', 'a.md', 'z.md')
+        self.job('a-one', 'First\n')
+        code, out = self.main('--file', path)
+        self.assertEqual((code, out.count('made: ' + self.page)), (0, 1), out)
+        rows = [line for line in self.read().splitlines() if line.startswith('| ') and 'decide' not in line[:9]]
+        self.assertEqual([row.split(' | ')[0] for row in rows[2:]], ['| a-one', '| b-two', '| c-three'])
+        self.assertIn('| b-two | Second \\| choice | notes.md |', rows)
+        self.assertIn('| c-three | Third | z.md |', rows)
+        before = tree(self.root), self.read()
+        self.assertEqual((evidence_tree.make(values), (tree(self.root), self.read())), ([], before))
+
+    def test_a_new_folder_makes_check_report_the_page_stale_and_a_missing_page_is_missing(self):
+        path, _ = self.keyed()
+        self.job('a-one')
+        self.assertIn('missing: ' + self.page, self.main('--file', path, '--check')[1])
+        self.assertFalse(os.path.exists(self.page))
+        self.main('--file', path)
+        code, out = self.main('--file', path, '--check')
+        self.assertNotIn(self.page, out)
+        self.job('b-two')
+        code, out = self.main('--file', path, '--check')
+        self.assertEqual(code, 1)
+        self.assertIn('stale: ' + self.page, out)
+        self.assertIn('fix: ', out)
+
+    def test_an_empty_key_makes_no_page(self):
+        path, _ = self.keyed('')
+        self.job('a-one')
+        self.main('--file', path)
+        self.assertFalse(os.path.exists(self.page))
+
+    def test_text_outside_the_markers_is_kept(self):
+        path, _ = self.keyed()
+        self.job('a-one')
+        self.main('--file', path)
+        mine = 'My heading\n\n' + self.read() + '\nMy footer\n'
+        pathlib.Path(self.page).write_text(mine, encoding='utf-8')
+        self.job('b-two')
+        self.main('--file', path)
+        now = self.read()
+        self.assertTrue(now.startswith('My heading\n') and now.endswith('\nMy footer\n') and '| b-two |' in now, now)
+
+    def test_bytes_outside_the_markers_are_kept_exactly(self):
+        path, _ = self.keyed()
+        self.job('a-one')
+        self.main('--file', path)
+        mine = b'Head \xe9\n' + pathlib.Path(self.page).read_bytes() + b'Foot \xff\n'
+        pathlib.Path(self.page).write_bytes(mine)
+        self.job('b-two')
+        self.main('--file', path)
+        now = pathlib.Path(self.page).read_bytes()
+        self.assertTrue(now.startswith(b'Head \xe9\n') and now.endswith(b'Foot \xff\n') and b'| b-two |' in now, now)
+
+    def test_a_decide_file_that_is_a_link_is_not_followed(self):
+        path, _ = self.keyed()
+        outside = os.path.join(self.tmp, 'secret.md')
+        pathlib.Path(outside).write_text('SECRET FIRST LINE\n', encoding='utf-8')
+        self.job('a-one', None)
+        os.symlink(outside, os.path.join(self.jobs, 'a-one', 'decide.md'))
+        self.main('--file', path)
+        self.assertNotIn('SECRET', self.read())
+
+    def test_a_jobs_folder_that_links_out_of_the_root_is_refused_and_nothing_is_written(self):
+        path, _ = self.keyed()
+        outside = os.path.join(self.tmp, 'outside')
+        os.makedirs(os.path.join(outside, 'a-one'))
+        os.symlink(outside, self.jobs)
+        code, out = self.main('--file', path)
+        self.assertEqual(code, 2, out)
+        self.assertEqual((os.listdir(outside), os.path.exists(self.top)), (['a-one'], False))
+
+    def test_a_page_without_markers_is_not_replaced_and_a_notice_says_so(self):
+        path, _ = self.keyed()
+        self.job('a-one')
+        pathlib.Path(self.page).write_text('my own page\n', encoding='utf-8')
+        for args in ((), ('--check',)):
+            code, out = self.main('--file', path, *args)
+            self.assertEqual(code, 0, out)
+            self.assertIn('notice: ' + self.page, out)
+            self.assertEqual(self.read(), 'my own page\n')
+
+    def test_a_folder_with_no_decide_or_an_undecodable_one_gets_a_row_and_the_later_rows_follow(self):
+        path, _ = self.keyed()
+        self.job('a-none', None, 'f.md')
+        self.job('b-bad', b'\xff\xfe\n')
+        self.job('c-fine', 'Fine\n')
+        self.assertEqual(self.main('--file', path)[0], 0)
+        now = self.read()
+        self.assertIn('| a-none | no decide.md | f.md |', now)
+        self.assertRegex(now, r'\| b-bad \| decide.md cannot be decoded \|')
+        self.assertIn('| c-fine | Fine | decide.md |', now)
+
+    def test_the_page_is_written_through_a_temporary_file_and_a_rename(self):
+        path, values = self.keyed()
+        self.job('a-one')
+        evidence_tree.make(values)
+        old = self.read()
+        self.job('b-two')
+        with mock.patch.object(evidence_tree.os, 'replace', side_effect=OSError('killed')), \
+                self.assertRaises(OSError):
+            evidence_tree.make(values)
+        self.assertEqual((self.read(), sorted(os.listdir(self.jobs))), (old, sorted(['CONTEXT.md', 'a-one', 'b-two'])))
+        with mock.patch.object(evidence_tree.os, 'replace', wraps=os.replace) as renamed:
+            evidence_tree.make(values)
+        self.assertEqual(renamed.call_args[0][1], self.page)
+        self.assertIn('| b-two |', self.read())
+
+
 if __name__ == '__main__':
     unittest.main()

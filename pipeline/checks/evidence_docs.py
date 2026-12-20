@@ -11,7 +11,8 @@ rule per kind of the rules page (`templates/evidence/documentation-rules.md`):
 - research note (`*.md` in `evidence.research`): the lines `checks/research.py` gives, none restated here.
 - note and report (`*.md` in the folder `evidence.notes` or `evidence.reports` names, only when that key is set): the keys
   `status` (draft or final) and `created`, the width `docs.columns`, ISO dates, the file name and relative links.
-- job file (`*/*.md` in --jobs DIR, only when it is given): the same, with no front matter required.
+- job file (`*/*.md` in --jobs DIR, else in `<evidence.root>/<evidence.jobs>` when that key is set; the option wins):
+  the same, with no front matter required. The jobs folder's own `CONTEXT.md` is not a job file and is not read.
 Skipped: templates, README.md, files that are not Markdown (`*.json` too), `PLAN-INDEX.md`, the delivery work folder
 (`<evidence.attempts>/SLUG/work`), links of any kind (a link is never followed). A relative link must resolve inside the
 store: the tree, the --jobs folder or the `jobs` folder beside `evidence.root`.
@@ -232,11 +233,17 @@ def main(argv=None):
     if not os.path.isdir(top):
         print('evidence_docs: unavailable: no evidence tree at %s' % top, file=sys.stderr)
         return 2
-    check = Check(values, args.worktree, args.jobs)
+    jobs = args.jobs
+    if not jobs and evidence['jobs']:
+        jobs = os.path.realpath(os.path.join(evidence['root'], evidence['jobs']))
+        if not profile.under(jobs, os.path.realpath(evidence['root'])):
+            print('evidence_docs: unavailable: evidence.jobs leaves the evidence root', file=sys.stderr)
+            return 2
+    check = Check(values, args.worktree, jobs)
     check.run()
     for path, number, fault in check.found:
         print('%s:%d: %s' % (path, number, fault))
-    if not args.jobs:
+    if not jobs:
         print('evidence_docs: no --jobs folder named: job files were not read')
     return 1 if check.found else 0
 
