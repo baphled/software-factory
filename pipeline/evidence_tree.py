@@ -31,6 +31,7 @@ import profile  # noqa: E402  (the factory's loader, beside this file's real pat
 # not made, and gets no template.
 TEMPLATES = {'README.md': '', 'PLAN-TEMPLATE.md': '', 'PLAN-REVIEW-TEMPLATE.md': '',
              'DEVILS-ADVOCATE-TEMPLATE.md': '', 'NOTE-TEMPLATE.md': '', 'RECORDS.md': '',
+             'documentation-rules.md': '',
              'research-template.md': 'research'}
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'templates', 'evidence')
 FOLDERS = ('attempts', 'plans', 'research', 'notes', 'reports')
