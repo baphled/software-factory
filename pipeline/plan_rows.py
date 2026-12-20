@@ -3,7 +3,8 @@
 
 The index is a Dataview page: an install run writes one fenced `dataview` block into it, and this verb evaluates
 that block outside Obsidian, so an agent reads the index by a command and never by opening the page. The page and
-the pages the query selects are read from disk under the vault (`evidence.vault`, or, unset, `evidence.root`), by
+the pages the query selects are read from disk under the vault (`evidence.vault`, or, unset, the nearest ancestor
+of `evidence.root` holding `.obsidian`), by
 the one evaluator, `checks/dataview.py` in folder mode. Nothing is written.
 
 `--format json`, the default, prints one line: a list of objects, one per row, keyed by the block's column labels.
@@ -24,6 +25,7 @@ import argparse
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import sys
 
@@ -90,13 +92,50 @@ def listable(folder):
     return True
 
 
+def vault(evidence):
+    """The project's vault, links resolved: `evidence.vault` when set; else the nearest ancestor of `evidence.root`
+    (the root itself first) that holds an `.obsidian` folder, the search ending at the file system root; else the
+    root. A link or a file named `.obsidian`, and an ancestor that cannot be read, are skipped."""
+    root = os.path.realpath(os.path.expanduser(evidence["root"]))
+    if evidence["vault"]:
+        return os.path.realpath(os.path.expanduser(evidence["vault"]))
+    here = root
+    while True:
+        marker = os.path.join(here, ".obsidian")
+        if os.path.isdir(marker) and not os.path.islink(marker):
+            return here
+        parent = os.path.dirname(here)
+        if parent == here:
+            return root
+        here = parent
+
+
+def matching(root, block, held):
+    """How many pages the first Dataview BLOCK selects under ROOT, the pages on disk plus HELD ({name relative to ROOT
+    with `/`: bytes}, which win over a file of the same name): the evaluator's own reading, nothing is written."""
+    dataview = evaluator()
+    try:
+        links = dataview.icm.load_links()
+        query = dataview.parse(dataview.icm.dataview_blocks(block)[0])
+        folder = posixpath.normpath(query["folder"] or ".")
+        names = sorted(name for name in set(dataview.disk_names(root, folder, links)) | set(held)
+                       if name.endswith(".md") and (folder == "." or name.startswith(folder + "/"))
+                       and not any(part.startswith(".") or part in links.SKIP for part in name.split("/")[:-1]))
+        texts = [(name, held[name] if name in held else dataview.read_file(root, name, dataview.MAX_BYTES))
+                 for name in names]
+        pages = [(name, dataview.front(raw.decode("utf-8-sig", "replace"), links)) for name, raw in texts]
+        return len(dataview.rows_of(query, pages, links)["rows"])
+    except (dataview.icm.Cannot, dataview.icm.Start, dataview.Unsupported) as error:
+        raise Failed(str(error)) from None
+
+
 def places(values):
     """(vault, plans folder, index page) of a project, from its profile alone: no folder is read for this."""
     evidence = values["evidence"]
     root = os.path.expanduser(evidence["root"])
-    vault = os.path.realpath(os.path.expanduser(evidence["vault"]) if evidence["vault"] else root)
+    vault_dir = vault(evidence)
     folder = os.path.join(root, evidence["tree"], evidence["plans"])
-    return vault, folder, os.path.join(folder, evidence["plan_index"])
+    return vault_dir, folder, os.path.join(folder, evidence["plan_index"])
 
 
 def result(values):

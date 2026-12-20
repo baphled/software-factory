@@ -9,9 +9,12 @@ from the repository (never signers/ or runner/; the installer loads session_obse
 pipeline job, and write nothing of this
 repository and nothing outside their temporary folder.
 """
+import argparse
+import contextlib
 import fnmatch
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -20,9 +23,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import plan_rows  # noqa: E402
 import profile  # noqa: E402
 import validate_plan  # noqa: E402
 
@@ -405,6 +410,7 @@ FENCE = "```dataview"
 QUERY = ['TABLE WITHOUT ID file.name AS "file", id, revision, status, supersedes, created, scope',
          'FROM "%s"', "WHERE schema", "SORT file.name ASC"]
 EVALUATOR = os.path.join(ROOT, "pipeline", "checks", "dataview.py")
+BLOCK_NONE = ("```dataview\nTABLE WITHOUT ID file.name AS \"file\"\nFROM \"%s\"\nWHERE id = \"no-such-plan\"\n```\n")
 
 
 class IndexBlock(unittest.TestCase):
@@ -475,6 +481,12 @@ class IndexBlock(unittest.TestCase):
         self.assertEqual(self.project.install(self.plan).returncode, 0)
         inside = os.path.relpath(os.path.realpath(self.project.plans_dir()), vault)
         self.assertEqual(self.block(self.index())[1], QUERY[1] % inside)
+        self.assertEqual([row[0] for row in self.result()["rows"]], ["PLAN-SF-001-r1-feature-x"])
+
+    def test_b_a_vault_equal_to_the_plans_folder_installs_and_lists_the_plan(self):
+        os.makedirs(self.project.plans_dir())
+        self.project.set_vault(os.path.realpath(self.project.plans_dir()))
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
         self.assertEqual([row[0] for row in self.result()["rows"]], ["PLAN-SF-001-r1-feature-x"])
 
     def test_c_a_second_install_leaves_one_block(self):
@@ -555,6 +567,131 @@ class IndexBlock(unittest.TestCase):
             source = handle.read()
         for word in (self.from_path(), self.evidence()["tree"], self.evidence()["plans"].split("/")[0]):
             self.assertNotIn(word, source)
+
+
+class VaultFound(unittest.TestCase):
+    """The vault above the evidence root, and the refusal of an index block that matches no page."""
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.plan = self.project.source("PLAN-SF-001-r1-feature-x.md", standard_plan("PLAN-SF-001", "r1", [PACKET]))
+        self.base = os.path.realpath(self.project.tmp)
+
+    def store(self, *parts, marker=None):
+        """Point the evidence root at BASE/parts (made later by the install); MARKER is the `.obsidian` place."""
+        if marker is not None:
+            os.makedirs(os.path.join(self.base, marker, ".obsidian"))
+        self.project.reprofile(set_key(self.project.profile_text(), "evidence", "root",
+                                       os.path.join(self.base, *parts)))
+
+    def from_line(self):
+        with open(os.path.join(self.project.plans_dir(), "PLAN-INDEX.md"), encoding="utf-8") as handle:
+            return re.search(r'^FROM "(.*)"$', handle.read(), re.M)[1]
+
+    def inside(self, *parts):
+        evidence = profile.load(self.project.worktree, self.project.home)["evidence"]
+        return "/".join(parts + (evidence["tree"], evidence["plans"]))
+
+    def listing(self):
+        folder = self.project.plans_dir()
+        return {name: open(os.path.join(folder, name), "rb").read() for name in sorted(os.listdir(folder))} \
+            if os.path.isdir(folder) else {}
+
+    def attempt(self, *flags, block=None, plans=None):
+        """The installer's `install` run in this process, its sessions stubbed, BLOCK (a query) replacing the real
+        one: the Refused it raised or None."""
+        paths = plans or [self.plan]
+        args = argparse.Namespace(worktree=self.project.worktree, plans=paths, as_written=[os.path.basename(paths[0])]
+                                  if "as-written" in flags else [], ack_validator="ack" in flags, review=[], author=[])
+        pairs = {os.path.basename(path): ("a", "r", ["AS-WRITTEN: " + os.path.basename(path)]) for path in paths}
+        module = importlib.util.spec_from_file_location("plans_install_inproc", INSTALLER)
+        installer = importlib.util.module_from_spec(module)
+        module.loader.exec_module(installer)
+        with mock.patch.dict(os.environ, {"FACTORY_HOME": self.project.home, "HOME": self.project.user_home}), \
+                mock.patch.object(installer, "check_sessions", return_value=("s", pairs)), \
+                mock.patch.object(installer, "BLOCK", block or installer.BLOCK), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                installer.install(profile.load(self.project.worktree, self.project.home), args)
+            except installer.Refused as error:
+                return error
+        return None
+
+    def test_a_vault_two_levels_above_the_root_gives_the_vault_relative_from(self):
+        self.store("a", "b", "store", marker="a")
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertEqual(self.from_line(), self.inside("b", "store"))
+
+    def test_a_marker_in_the_root_gives_the_root(self):
+        os.makedirs(os.path.join(self.base, "r", ".obsidian"))
+        self.store("r")
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertEqual(self.from_line(), self.inside())
+
+    def test_no_marker_gives_the_root_whatever_the_host_holds_above_the_folder(self):
+        real = os.path.isdir
+        evidence = {"root": os.path.join(self.base, "r"), "vault": ""}
+        with mock.patch.object(os.path, "isdir", lambda path: real(path) and not path.endswith(".obsidian")):
+            self.assertEqual(plan_rows.vault(evidence), evidence["root"])
+
+    def test_a_root_under_a_hidden_folder_matches_no_page_and_writes_nothing(self):
+        os.makedirs(os.path.join(self.base, ".obsidian"))
+        self.store(".hidden", "store")
+        run = self.project.install(self.plan)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("matches no page", run.stderr)
+        self.assertFalse(os.path.isdir(self.project.plans_dir()))
+
+    def test_a_set_key_wins_over_a_nearer_marker(self):
+        self.store("a", "store", marker="a")
+        self.project.set_vault(self.base)
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertEqual(self.from_line(), self.inside("a", "store"))
+
+    def test_a_marker_that_is_a_file_is_ignored_and_a_link_root_resolves_first(self):
+        os.makedirs(os.path.join(self.base, ".obsidian"))  # the one real marker
+        os.makedirs(os.path.join(self.base, "a", "store"))
+        with open(os.path.join(self.base, "a", ".obsidian"), "w", encoding="utf-8") as handle:
+            handle.write("not a folder")
+        self.store("a", "store")
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertEqual(self.from_line(), self.inside("a", "store"))
+        os.makedirs(os.path.join(self.base, "real", ".obsidian"))
+        os.makedirs(os.path.join(self.base, "real", "x"))
+        os.symlink(os.path.join(self.base, "real", "x"), os.path.join(self.base, "link"))
+        self.store("link")
+        shutil.rmtree(os.path.join(self.base, "Knowledge"), True)
+        self.assertEqual(self.project.install(self.plan).returncode, 0)
+        self.assertEqual(self.from_line(), self.inside("x"))
+
+    def test_the_first_install_of_a_plan_the_block_matches_writes_the_plan_and_the_index(self):
+        self.assertIsNone(self.attempt())
+        self.assertEqual(sorted(self.listing()), ["PLAN-INDEX.md", "PLAN-SF-001-r1-feature-x.md", "validate_plan.py"])
+
+    def test_the_first_install_of_a_plan_the_block_does_not_match_is_refused_and_the_folder_stays_empty(self):
+        for flags in ((), ("as-written",), ("ack",)):
+            with self.subTest(flags=flags):
+                error = self.attempt(*flags, block=BLOCK_NONE)
+                self.assertIn("matches no page", str(error))
+                self.assertEqual(self.listing(), {})
+
+    def test_a_block_that_matches_no_page_is_refused_and_every_file_keeps_its_bytes(self):
+        self.assertIsNone(self.attempt())
+        before = self.listing()
+        other = self.project.source("PLAN-SF-002-r1-feature-y.md", standard_plan("PLAN-SF-002", "r1", [PACKET]))
+        self.assertIn("matches no page", str(self.attempt(block=BLOCK_NONE, plans=[other])))
+        self.assertEqual(self.listing(), before)
+
+    def test_an_unreadable_ancestor_is_skipped_not_a_crash(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads every folder")
+        os.makedirs(os.path.join(self.base, "a", "b", "c"))
+        os.makedirs(os.path.join(self.base, "a", ".obsidian"))
+        os.chmod(os.path.join(self.base, "a", "b"), 0)
+        self.addCleanup(os.chmod, os.path.join(self.base, "a", "b"), 0o700)
+        evidence = {"root": os.path.join(self.base, "a", "b", "c"), "vault": ""}
+        self.assertEqual(plan_rows.vault(evidence), os.path.join(self.base, "a"))
 
 
 class Sessions(unittest.TestCase):

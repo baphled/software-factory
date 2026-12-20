@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 
 import plan_rows  # noqa: E402
 import profile  # noqa: E402
-from test_plans_install import PACKET, Project, git_env, standard_plan  # noqa: E402
+from test_plans_install import PACKET, Project, git_env, set_key, standard_plan  # noqa: E402
 
 TOOL = os.path.join(HERE, "plan_rows.py")
 COLUMNS = ["file", "id", "revision", "status", "supersedes", "created", "scope"]
@@ -73,6 +73,25 @@ class PinTable(unittest.TestCase):
         for text in ("# A page\n\nNo table here.\n", PINNED.replace("| --- | --- |\n", "")):
             with self.assertRaises(ValueError, msg=text[:40]):
                 plan_rows.pins(text)
+
+
+class Vault(unittest.TestCase):
+    """`vault` is the one reader of where the vault is: the installer's block and this verb's read agree."""
+
+    def test_the_verb_and_the_installer_find_the_same_vault_above_the_root(self):
+        project = Project()
+        self.addCleanup(project.remove)
+        base = os.path.realpath(project.tmp)
+        os.makedirs(os.path.join(base, "a", ".obsidian"))
+        project.reprofile(set_key(project.profile_text(), "evidence", "root", os.path.join(base, "a", "b", "store")))
+        plan = project.source("PLAN-SF-001-r1-feature-x.md", standard_plan("PLAN-SF-001", "r1", [PACKET]))
+        self.assertEqual(project.install(plan).returncode, 0)
+        values = profile.load(project.worktree, project.home).values
+        self.assertEqual(plan_rows.places(values)[0], os.path.join(base, "a"))
+        with mock.patch.dict(os.environ, {"FACTORY_HOME": project.home, "HOME": project.user_home}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(plan_rows.main(["--worktree", project.worktree]), 0)
+        self.assertEqual([row["id"] for row in json.loads(out.getvalue())], ["PLAN-SF-001"])
 
 
 class Installed(unittest.TestCase):
