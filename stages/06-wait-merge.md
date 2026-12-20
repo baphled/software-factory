@@ -67,6 +67,8 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    gaps, open: a `rebased` or `merged` event lost to a held lock is not retried; a rebase that leaves the head
    unchanged ("already on") makes the queue re-attest on every poll until the timeout; a failed `git fetch` is not
    reported; `$W/pr-PR-attest.argv` and `$W/SLUG-queue-msg.txt` are never removed.
+6a. The delivery leaves the queue (`merge_queue.py`) when its PR merges or when the queue ejects it (step 6; exit 8). A
+   wait that ends in exit 3 or 4 leaves the entry at the head: see stage 05, step 4.
 7. Prints `admission=<state> <description>`, then `<state> <merge commit>`.
 
 ## Outputs

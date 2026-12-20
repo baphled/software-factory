@@ -49,6 +49,8 @@ Do NOT load: the last delivery's files in `paths.work` (copy no glue file from t
 6. The `pre-push` gates in the profile's order (a blocking failure stops: not pushing; a gate with `blocking =
    false` is reported), then `commands.push`, the records map exported for the pre-push hook under
    `FACTORY_COMMANDS_RECORDS_ENV`.
+7. Ship does not merge and does not queue. The delivery joins the merge queue (`merge_queue.py`) at stage 05, which
+   enqueues the approved head.
 
 ## Outputs
 - The commit, pushed; `<attempts>/SLUG/admission.json` (`records.admission_file`); the records map
