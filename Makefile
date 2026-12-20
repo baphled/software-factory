@@ -1,5 +1,6 @@
-# The software factory's own targets. `make check` runs the test commands of README.md (ci.yml, ci-next.yml and
-# release.yml run the same three); `make release` cuts a release with the tool in pipeline/.
+# The software factory's own targets. `make check` runs the test commands of README.md (ci-next.yml and release.yml
+# run the same three; ci.yml runs them through pipeline/run_tests.py);
+# `make release` cuts a release with the tool in pipeline/.
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 .ONESHELL:
@@ -16,7 +17,7 @@ check:
 
 # `make fast` is the same three suites for local use: spec files in parallel (JOBS, default 4), and the slow
 # differential spec only when it or what it depends on changed (pipeline/checks/, profile.py, its helper
-# specs) or ALL=1. CI runs `check`'s commands, never this.
+# specs) or ALL=1. PR CI runs run_tests.py with --jobs 4 --all, never this target.
 fast:
 	python3 -B pipeline/run_tests.py --jobs $${JOBS:-4} $$([ "$${ALL:-0}" = 1 ] && echo --all)
 
