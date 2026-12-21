@@ -110,6 +110,63 @@ class NextPacket(unittest.TestCase):
         self.assertEqual(self.run_next().stdout, with_block.stdout)
         self.assertIn("next: PLAN-SF-001/WM1", with_block.stdout)
 
+    def next_for(self, *plans):
+        """The output of next on a scratch project holding each (file name, plan text)."""
+        other = Project()
+        self.addCleanup(other.remove)
+        for name, text in plans:
+            path = os.path.join(other.tmp, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            run = other.install(path)
+            self.assertEqual((run.returncode, run.stderr), (0, ""))
+        env = git_env(other.user_home)
+        env["FACTORY_HOME"] = other.home
+        run = subprocess.run([sys.executable, "-I", "-B", NEXT, "--worktree", other.worktree,
+                              "--jobs", os.path.join(other.tmp, "jobs")], env=env, capture_output=True, text=True,
+                             check=False)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        return run.stdout.splitlines()
+
+    def test_every_further_ready_packet_is_listed_not_hidden(self):
+        lines = self.next_for(("plan.md", standard_plan("PLAN-SF-001", "r1", [
+            ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
+            ("WM2", "second-thing: The second packet", "none", BLOCK % "[]")])))
+        self.assertTrue(lines[0].startswith("next: PLAN-SF-001/WM1"), lines)
+        self.assertIn("ready: PLAN-SF-001/WM2 -- second-thing: The second packet", lines)
+
+    def test_a_bare_packet_id_in_the_dependencies_line_blocks_even_when_depends_on_is_empty(self):
+        lines = self.next_for(("plan.md", standard_plan("PLAN-SF-001", "r1", [
+            ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
+            ("WM2", "second-thing: The second packet", "WM1", BLOCK % "[]")])))
+        self.assertIn("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1", lines)
+
+    def test_a_superseded_revision_adds_no_packets(self):
+        lines = self.next_for(
+            ("plan.md", standard_plan("PLAN-SF-001", "r1", [
+                ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
+                ("WM2", "second-thing: The old second packet", "WM1", BLOCK % '["WM1"]')])),
+            ("plan2.md", standard_plan("PLAN-SF-001", "r2", [
+                ("WM1", "first-thing: The first packet", "none", BLOCK % "[]")])))
+        self.assertEqual([l.split(" -- ")[0] for l in lines if not l.startswith("run:")], ["next: PLAN-SF-001/WM1"])
+
+    def test_a_ready_line_comes_before_the_blocked_lines(self):
+        lines = self.next_for(("plan.md", standard_plan("PLAN-SF-001", "r1", [
+            ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
+            ("WM2", "second-thing: The second packet", "none", BLOCK % "[]"),
+            ("WM3", "third-thing: The third packet", "WM1", BLOCK % "[]")])))
+        kinds = [l.split(":")[0] for l in lines]
+        self.assertEqual(kinds, ["next", "run", "ready", "blocked"])
+
+    def test_a_packet_id_followed_by_a_dot_suffix_is_not_the_bare_id(self):
+        """WM1.1 is a valid packet id: a Dependencies line naming it waits for WM1.1 and not for WM1 as well."""
+        lines = self.next_for(("plan.md", standard_plan("PLAN-SF-001", "r1", [
+            ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
+            ("WM1.1", "second-thing: The second packet", "none", BLOCK % "[]"),
+            ("WM2", "third-thing: The third packet", "WM1.1", BLOCK % "[]")])))
+        self.assertEqual([l for l in lines if l.startswith("blocked:")],
+                         ["blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1.1"])
+
     def test_a_dependency_with_a_receipt_but_no_delivery_is_not_delivered(self):
         self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json")
         lines = self.run_next().stdout.splitlines()
@@ -135,7 +192,7 @@ class NextPacket(unittest.TestCase):
         self.attempt("a3", "PLAN-SF-009/XX1", "delivery.json")
         out = self.run_next().stdout.splitlines()
         self.assertTrue(out[0].startswith("next: PLAN-SF-001/WM2"), out)
-        self.assertEqual(len(out), 2, out)  # WM3's dependency is met, so nothing is blocked
+        self.assertEqual(out[2:], ["ready: PLAN-SF-001/WM3 -- third-thing: The third packet"])  # met, so listed ready
 
     def test_everything_delivered_prints_done(self):
         for number, name in enumerate(("WM1", "WM2", "WM3")):
