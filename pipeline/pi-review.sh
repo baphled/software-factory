@@ -11,7 +11,9 @@
 # It runs the turn (the legacy form above) in CWD, checks that the signer's observation (signers/
 # session_observation.py) finds exactly that session under CWD (else exit 5, naming the stray file), and with a SLUG
 # saves the reply as W/SLUG-ROLE.out and the session id as W/SLUG-ROLE.session (ROLE: review by default; rebase for
-# the rebase confirmation; W is the profile's work folder). It ends with the next command. A stopped turn keeps its
+# the rebase confirmation; W is the profile's work folder, or with `evidence.deliveries = "store"` the folder
+# delivery_dir.sh names, where a stopped turn also leaves SLUG-ROLE.exit; an unwritable folder stops the turn before pi
+# runs). It ends with the next command. A stopped turn keeps its
 # exit code (124) and saves no session. Without a SLUG (a planner's turn) nothing is saved.
 # A prompt that holds the token @CI_RUN@ (review.rules does) is a review that trusts CI's full run: the token becomes the
 # finished, green run of every required test job (checks.required, named with checks.red_job_prefix) on the head SHA the
@@ -51,10 +53,15 @@ turn() {
     turn_refuse "$cwd is on branch $here_branch, not the branch of delivery $slug (pass --branch if it is)"
   fi
   [[ -n $sid ]] || sid=$(python3 -c "import uuid;print(uuid.uuid7())")
-  local out rc=0 W=$FACTORY_PATHS_WORK
-  out=$(mktemp); TURN_OUT=$out; trap 'rm -f -- "$TURN_OUT"' EXIT
+  local out rc=0 W=$FACTORY_PATHS_WORK store=0
+  if [[ -n $slug && ${FACTORY_EVIDENCE_DELIVERIES:-work} == store ]]; then
+    store=1; W=$("$HERE/delivery_dir.sh" "$slug") || exit 1
+    [[ -w $W ]] || turn_refuse "$W is not writable: no turn run" 1
+  fi
+  if (( store )); then out=$(mktemp "$FACTORY_PATHS_SCRATCH/turn.XXXXXX"); else out=$(mktemp); fi
+  TURN_OUT=$out; trap 'rm -f -- "$TURN_OUT"' EXIT
   "$HERE/pi-review.sh" "$agent" "$cwd" "$prompt" "$sid" 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
-  [[ $rc -eq 0 ]] || { [[ -z $slug ]] || { mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; }; exit "$rc"; }
+  [[ $rc -eq 0 ]] || { [[ -z $slug ]] || { mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; (( ! store )) || printf '%s\n' "$rc" > "$W/$slug-$role.exit"; }; exit "$rc"; }
   python3 -I - "$HERE/../signers/session_observation.py" "$sid" "$cwd" << 'PY' \
     || { echo "pi-review --turn: session $sid is not the one observed under $cwd" >&2; exit 5; }
 import glob, json, os, re, sys

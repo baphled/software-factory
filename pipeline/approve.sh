@@ -7,7 +7,8 @@
 # it is loaded beside this script, and names the home (the signer's Python is its virtualenv), the packet
 # record's file name, and where the evidence and this delivery's state live. The session file
 # W/<slug>-plan-review.session holds the plan reviewer's session id (pi-review.sh --turn saved it); without it
-# nothing is signed. It runs in a signer turn (pi-review.sh --turn --role sign): PI_SESSION_ID is the third session.
+# nothing is signed; with `evidence.deliveries = "store"` W is the folder delivery_dir.sh names.
+# It runs in a signer turn (pi-review.sh --turn --role sign): PI_SESSION_ID is the third session.
 # FACTORY_SOURCE_WORKTREE is unset: the project's commands run from the home's trusted-src at
 # the integration tip, never from this worktree. The exit is the signer's.
 # With checks.label_kinds set, the plan the record names is read in full by pipeline/checks/plan_labels.py under the
@@ -29,6 +30,7 @@ wt=$(readlink -f "$wt")  # absolute: the plan check reads the policy files under
 AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py  # the signer, beside the pipeline
 PY=$FACTORY_HOME/venv/bin/python  # the home's virtualenv
 W=$FACTORY_PATHS_WORK
+[[ ${FACTORY_EVIDENCE_DELIVERIES:-work} != store ]] || W=$("$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/delivery_dir.sh" "$slug") || exit 1  # the store's folder
 sidfile=$W/$slug-plan-review.session
 sid=$(cat "$sidfile" 2>/dev/null || true)
 [[ $sid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "approve: no plan-review session id in $sidfile: run the plan-review turn first (pipeline/pi-review.sh --turn --slug $slug --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE)" >&2; exit 1; }

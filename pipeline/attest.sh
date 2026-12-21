@@ -8,7 +8,9 @@
 # keeping the entry's place, then stop with exit 0 before any wait.
 # The project is the worktree's profile (profile.sh, profile.py): its home (the signer's Python is its virtualenv),
 # its evidence folder and references, the review records' file names and the PR body's trailer, its repository, and
-# where the scripts and the delivery's state live.
+# where the scripts and the delivery's state live. With `evidence.deliveries = "store"` the release gate's log is kept in
+# the folder delivery_dir.sh names, by the digest rule (the verdict, exit, size and sha256 always; the log whole when it is
+# at most evidence.log_max_bytes, else its first and last 50 lines); pr-N-attest.argv, a command line, stays in paths.work.
 set -euo pipefail
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "${1:-}"
 [[ $# -eq 9 ]] || { echo "usage: attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION FINDINGS SUMMARY ORACLE BODYFILE" >&2; exit 2; }
@@ -16,6 +18,11 @@ wt=$1; slug=$2; pr=$3; rs=$4; is=$5; findings=$6; summary=$7; oracle=$8; body=$9
 AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py  # the signer, beside the pipeline
 PY=$FACTORY_HOME/venv/bin/python  # the home's virtualenv
 L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this delivery's state
+store=0; SD=$W; [[ ${FACTORY_EVIDENCE_DELIVERIES:-work} != store ]] || store=1
+if (( store )); then
+  SD=$("$L/delivery_dir.sh" "$slug") || exit 1
+  [[ -w $SD ]] || { echo "attest: $SD is not writable: nothing signed" >&2; exit 1; }
+fi
 A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug  # this delivery's folder
 D=$FACTORY_EVIDENCE_REF_PREFIX/$FACTORY_EVIDENCE_ATTEMPTS/$slug                     # its references
 cd "$wt"; H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
@@ -52,4 +59,19 @@ merged=$(gh pr view "$pr" --json mergeCommit --jq .mergeCommit.oid)
 python3 -B "$L/record_delivery.py" "$wt" "$A" "$merged" || exit 1
 # Releases run in parallel with delivery (owner direction 2 December 2026): the gate is fire-and-forget so
 # merges never wait on a release, and its log lands beside the attempt.
-nohup bash "$L/release_gate.sh" "$wt" > "$W/$slug-release.log" 2>&1 &
+if (( ! store )); then nohup bash "$L/release_gate.sh" "$wt" > "$W/$slug-release.log" 2>&1 &
+else
+  # keep_log NAME FILE EXIT: the digest rule, as ship.sh has it: NAME.digest always, NAME.log whole, or .head and .tail.
+  keep_log() {
+    local n=$SD/$slug-$1 f=$2 rc=$3 size sum
+    rm -f -- "$n.log" "$n.head" "$n.tail" "$n.digest"
+    size=$(stat -c %s -- "$f"); sum=$(sha256sum < "$f" | cut -d' ' -f1)
+    printf 'verdict: %s\nexit: %s\nsize: %s\nsha256: %s\n' "$( ((rc)) && echo fail || echo pass)" "$rc" "$size" "$sum" > "$n.digest"
+    if (( size == 0 )); then return 0
+    elif (( size <= FACTORY_EVIDENCE_LOG_MAX_BYTES )); then cp -- "$f" "$n.log"
+    else head -n 50 -- "$f" > "$n.head"; tail -n 50 -- "$f" > "$n.tail"; fi
+  }
+  # The gate runs on after this script ends: its log is built in the scratch and kept whole or digested when it ends.
+  log=$(mktemp "$FACTORY_PATHS_SCRATCH/release.XXXXXX")
+  ( trap '' HUP; rc=0; nohup bash "$L/release_gate.sh" "$wt" > "$log" 2>&1 || rc=$?; keep_log release "$log" "$rc"; rm -f -- "$log" ) >/dev/null 2>&1 &
+fi
