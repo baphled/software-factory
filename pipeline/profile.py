@@ -133,6 +133,7 @@ HEADING_FORM = re.compile(r'#{1,6} [^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x0
 LOGIN_FORM = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?')
 TRAILER_FORM = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
 MAX_BUDGET = 999999
+MAX_LOG_BYTES = 1 << 30
 RELEASE_AUTO, RELEASE_AGE = 'release mode', 'release age'
 RELEASE_AUTO_FORM = re.compile(r'off|on-merge|daily|plan|batch\((?:[1-9]|[1-9][0-9])\)')  # matched whole
 SHADOW_SUFFIX = '-shadow'  # the shadow publisher's context is the live context plus this
@@ -142,12 +143,15 @@ ARGV = 'source command'  # an argv list: a relative .py file of the source check
 KIND_SIZES = 'size table'  # a table whose keys are branch prefixes (slugs) and whose values are positive SIZEs
 KIND_KEY = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 PLAIN_NAMES, BARE_LIMIT, NOT_CODES = 'plain-names switch', 'bare-code limit', 'not-codes list'
+LABEL_KINDS = 'kind words'  # text with at least one word: an empty value is refused, never read as no check
+DEFAULT_LABEL_KINDS = 'feature feat fix docs refactor chore test research'
 MAX_BARE_CODE_LIMIT = 1000
 WORD_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 # What no not_codes entry may be: a work code (specs/plain-names/settings.md, rule 6), in either letter case.
 WORK_CODE = re.compile(r'PLAN-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|[A-Z]+-[A-Z]+-[0-9]{3}',
                        re.IGNORECASE)
 QUEUE_DEPTH, QUEUE_TIMEOUT = 'queue depth', 'queue head timeout'
+DELIVERIES, LOG_MAX = 'deliveries mode', 'log size limit'
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
 
@@ -191,11 +195,12 @@ SCHEMA = {
     # does not set it is read as one whose vault is `evidence.root`, so every project keeps one code path.
     'evidence': {'root': ABS, 'vault': Opt('abspath-or-empty', ''), 'tree': REL, 'attempts': REL, 'ref_prefix': STR,
                  'ref_pattern': REGEX, 'plans': REL, 'research': Opt(REL_OR_EMPTY, ''), 'notes': Opt(REL_OR_EMPTY, ''),
-                 'reports': Opt(REL_OR_EMPTY, ''), 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
+                 'reports': Opt(REL_OR_EMPTY, ''), 'jobs': Opt(REL_OR_EMPTY, ''), 'plan_validator': REL, 'plan_index': REL, 'packets_heading': STR,
                  'release_sets': REL, 'pack': REL, 'pack_manifest': REL,
                  'queue_qualification': Opt(REL, 'Knowledge/Plans/QUEUE-QUALIFICATION.json'),
                  'pack_exempt': Opt(List(STR), ()), 'active': REL, 'required_reads': List(SUB),
                  'read_roots': Opt(List(SUB), ()),
+                 'deliveries': Opt(DELIVERIES, 'work'), 'log_max_bytes': Opt(LOG_MAX, 65536),
                  'repair_hint': STR, 'read_source': STR},
     'icm': Opt({'entry': Opt(REL_OR_EMPTY, ''), 'stage_globs': Opt(List(GLOB), ()), 'headings': Opt(List(HEADING), ()),
                      'indexes': Opt(List(GLOB), ()), 'skill_dir': Opt(POLICY_PATH, ''),
@@ -224,7 +229,7 @@ SCHEMA = {
                'repair_env': VARIABLE_NAME, 'repair_note': REL,
                'commit_policy': Opt(REL_OR_EMPTY, ''), 'branch_pattern': Opt(REGEX, ''),
                'budgets': Opt(REL_OR_EMPTY, ''), 'budget_prefix': Opt(STR, ''), 'change_kinds': Opt(STR, ''),
-               'label_kinds': Opt(STR, ''), 'plain_names': Opt(PLAIN_NAMES, 'on'),
+               'label_kinds': Opt(LABEL_KINDS, DEFAULT_LABEL_KINDS), 'plain_names': Opt(PLAIN_NAMES, 'on'),
                'bare_code_limit': Opt(BARE_LIMIT, 0), 'not_codes': Opt(NOT_CODES, ''),
                'admission_bot_logins': Opt(List(LOGIN), ()), 'size_budget': Opt(SIZE, 0),
                'size_budget_kinds': Opt(KIND_SIZES, {}),
@@ -242,7 +247,8 @@ SCHEMA = {
                'report': STR, 'rebase': STR},
     'source': {'modules': List(REL), 'worktree': ABS, 'packet_ids': Opt(ARGV, ()), 'load_packet': Opt(ARGV, ()),
                'check_approval': Opt(ARGV, ())},
-    'docs': {'columns': INT, 'citation': REGEX, 'pr_number': REGEX, 'base_name': STR},
+    'docs': {'columns': INT, 'citation': REGEX, 'pr_number': REGEX, 'base_name': STR,
+             'evidence_check': Opt(BOOL, False)},
     'app': {'name': STR, 'url': STR, 'record_type': STR, 'install_text': STR},
 }
 
@@ -320,6 +326,10 @@ def _check(value, kind, key):
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= MAX_BUDGET:
             fail('an integer from %d to %d' % (low, MAX_BUDGET))
         return value
+    if kind == LOG_MAX:
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_LOG_BYTES:
+            fail('a positive integer of at most %d' % MAX_LOG_BYTES)
+        return value
     if kind == BOOL:
         if not isinstance(value, bool):
             fail('a boolean')
@@ -330,6 +340,11 @@ def _check(value, kind, key):
         fail('a string')
     if kind == PLAIN_NAMES and value not in ('on', 'off'):
         fail('on or off')
+    if kind == DELIVERIES and value not in ('work', 'store'):
+        fail('work or store')
+    if kind == LABEL_KINDS and not value.strip():
+        fail('kind words, or no line at all (an empty value is refused: delete the line to take the default, '
+             'or set plain_names = "off" in [checks] to turn the plain-name checks off)')
     if kind == NOT_CODES:
         for word in value.split():
             if not WORD_TOKEN.fullmatch(word):

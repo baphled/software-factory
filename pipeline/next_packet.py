@@ -4,7 +4,9 @@
 Reads the profile of DIR, the installed plans (PLAN_FILE, or every plan with a row in the plan index or named by a
 packet.json), the installed validator's `packets`, the attempts folder and the jobs folder (`--jobs`, else
 FACTORY_PLAN_HOME, else the evidence root, plus `/jobs`). A packet's state is its furthest attempt: no attempt,
-packet.json, the plan approval, delivery.json (delivered). It is ready when every `depends_on` id and every
+packet.json, the plan approval, delivery.json (delivered). A packet is also delivered when a job folder holds
+`landed.md` and the first line of its decide.md holds `<plan id> packet <ID>`; the rest of that file delivers
+nothing. It is ready when every `depends_on` id and every
 `PLAN/ID` of its Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
 decision (owner_decision.py's parser). Output: `next: <plan id>/<ID> -- <label>`, `run: <command>`, then one
 `blocked: <ID> -- <reason>` per packet neither ready nor delivered; or `done: every packet delivered`. Read-only: it
@@ -105,6 +107,25 @@ def owner_only(jobs, plan_id, name, checker):
     return held
 
 
+def landed_by_jobs(jobs, validator):
+    """{PLAN/ID} named, as `<plan id> packet <ID>`, by the first line of decide.md of a job folder holding landed.md."""
+    try:
+        folders = sorted(os.listdir(jobs))
+    except OSError:
+        return set()
+    phrase, found = re.compile(r"\b(%s) packet (%s)\b" % (validator.PLAN, validator.PACKET)), set()
+    for folder in folders:
+        if not os.path.isfile(os.path.join(jobs, folder, "landed.md")):
+            continue
+        try:
+            with open(os.path.join(jobs, folder, "decide.md"), encoding="utf-8") as handle:
+                title = handle.readline()
+        except (OSError, UnicodeDecodeError):
+            continue
+        found.update("%s/%s" % pair for pair in phrase.findall(title))
+    return found
+
+
 def command_for(state, slug, ident, plan_name, worktree):
     """The command a packet in STATE runs next."""
     if state == 0:
@@ -139,7 +160,7 @@ def answer(worktree, jobs, only):
                        and (n in indexed or os.path.isfile(os.path.join(plans, n))))
     heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
     todo, waiting = [], []
-    delivered = {packet for packet, (state, _) in states.items() if state == 3}
+    delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
     for name in names:
         text = read(os.path.join(plans, name))
         match = re.search(r"(?m)^id: (%s)$" % validator.PLAN, text)

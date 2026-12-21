@@ -21,10 +21,12 @@ and compiles bare; anything off that shape is refused and nothing is written. SE
 Then, under `<evidence.root>/<evidence.tree>/<evidence.plans>`, it writes validate_plan.py (the checkout's copy
 with the three `None` constants replaced), one copy of every PLAN named, and PLAN-INDEX.md: the signer's table
 (signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan,
-then a Dataview block that lists each plan page of the plans folder from its front matter, then plan_list.py's table
-of every plan in the folder and in the run (computed before the first write). The block's folder is the plans folder
-relative to the vault, which is `evidence.vault` or, unset, `evidence.root`; a vault that cannot be resolved, a
-plans folder outside it and a path inside it that the query cannot carry are refused before the first write.
+then a Dataview block that lists each plan page of the plans folder from its front matter (and the install is
+refused, before the first write, when that block would match no page, the plans of the run counted), then
+plan_list.py's table of every plan in the folder and in the run (computed before the first write). The block's
+folder is the plans folder relative to the vault, which is `evidence.vault` or, unset, the nearest ancestor of
+`evidence.root` holding `.obsidian`, else the root; a vault that cannot be resolved, a plans folder outside it
+and a path inside it that the query cannot carry are refused before the first write.
 The page is written whole, so an index that holds a block has it replaced and never gains a second.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
@@ -47,6 +49,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import plan_list  # noqa: E402
+import plan_rows  # noqa: E402
 import profile  # noqa: E402
 
 
@@ -232,8 +235,9 @@ UNQUOTABLE = re.compile(r'["`\\]|[\x00-\x1f\x7f]')  # what no FROM folder of the
 def queried_folder(evidence, folder):
     """FOLDER, the plans folder, relative to the vault, its parts joined by `/`: the block's FROM.
 
-    The vault is `evidence.vault`, resolved and required to be there, or, unset, `evidence.root`, which an install
-    may still have to make. A plans folder outside the vault, or a relative path the query cannot carry, is refused.
+    The vault is `evidence.vault`, resolved and required to be there, or, unset, the nearest ancestor of
+    `evidence.root` holding an `.obsidian` folder, else the root, which an install may still have to make. A plans
+    folder outside the vault, or a relative path the query cannot carry, is refused.
     """
     named = evidence["vault"]
     if named:
@@ -242,7 +246,7 @@ def queried_folder(evidence, folder):
         except OSError as error:
             raise Refused("the vault %s cannot be resolved: %s" % (named, error.strerror)) from None
     else:
-        vault = os.path.realpath(os.path.expanduser(evidence["root"]))
+        vault = plan_rows.vault(evidence)
     here = os.path.realpath(folder)
     if here != vault and not here.startswith(vault + os.sep):
         raise Refused("the plans folder %s is not inside the vault %s" % (here, vault))
@@ -329,7 +333,8 @@ def install(loaded, args, out=sys.stdout):
     signer, pairs = check_sessions(values, args, raws)
     evidence = values["evidence"]
     folder = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
-    block = BLOCK % queried_folder(evidence, folder)  # before any write
+    queried = queried_folder(evidence, folder)
+    block = BLOCK % queried  # before any write
     kept, kept_notes, kept_accepted = kept_rows(folder, evidence, bases)
     shas = dict(kept)
     listed |= {shas[name] for name in kept_accepted}
@@ -367,6 +372,13 @@ def install(loaded, args, out=sys.stdout):
     attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
     listing = plan_list.table(folder, attempts, installed_raw, {base: raw for base, raw, _ in plans},
                               evidence["plan_validator"], values["records"]["plan_approval_file"])  # before any write
+    held = {os.path.normpath("%s/%s" % (queried, base)): raw for base, raw, _ in plans}  # the plans as pages of the plans folder
+    try:
+        pages = plan_rows.matching(plan_rows.vault(evidence), block, held)  # before any write
+    except plan_rows.Failed as error:
+        raise Refused("the index block cannot be evaluated: %s" % error) from None
+    if not pages:
+        raise Refused("the index block matches no page of %s: nothing is written" % folder)
     os.makedirs(folder, exist_ok=True)
     for path, raw in ([(validator, installed_raw)] if there != installed_raw else []) + \
             [(os.path.join(folder, base), raw) for base, raw, exists in plans if not exists]:

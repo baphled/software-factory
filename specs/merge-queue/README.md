@@ -46,7 +46,8 @@ a list of pull requests that `hold` and `release` write and nothing else does. A
   another writer holds the queue (rule 15).
 - `rebased` with `pr`, `exit`, `head` and `line`: the queue's own rebase of the head ended. It is `ship.sh` in
   `amend` mode and then `rebase-confirm.sh` (stage 04), and `head` is the head it pushed.
-- `merged` with `pr` and `commit`: the head's check (stage 06) merged it. `failed` with `pr`, `exit` and `line`: the
+- `merged` with `pr` and `commit`: the pull request merged. Its entry leaves wherever it sits; the tip becomes
+  `commit` only when the entry was the head. `failed` with `pr`, `exit` and `line`: the
   check ended without a merge.
 - `speculated` with `pr`, `of`, `result` (`pass` or `fail`) and `line`: a speculative run ended. The `speculate`
   command reports one for each `speculate` action it ran.
@@ -66,7 +67,8 @@ a list of pull requests that `hold` and `release` write and nothing else does. A
 1. `arrival`: an attest written joins the back. `enqueue` for a pull request with no live entry appends one at the
    back, keyed on `pr`, `head`, `base` and `arrived`. An attest that repeats the entry's `head` changes nothing.
 2. `order`: only the head acts. The head is the first entry that is not held. The entries behind it wait, and an
-   entry that becomes the head moves to phase `c`. A merged entry leaves and the tip becomes its merge commit.
+   entry that becomes the head moves to phase `c`. A merged head leaves and the tip becomes its merge commit; a
+   merged entry behind it leaves and the tip stays.
 3. `tip`: the head stands on the live tip or is rebased onto it. A head whose `base` is not the observed tip is
    rebased by the queue and never merged. `rebase` sets its `base` to that tip.
 4. `admit`: `merge` needs the evidence. The step returns it only for a head whose `base` is the live tip, whose
@@ -102,11 +104,19 @@ a list of pull requests that `hold` and `release` write and nothing else does. A
     existed.
 14. `record`: one record per entry. Each entry has a `queue-entry.json` in its delivery's attempt folder. It holds
     the entry's fields and its last state: `queued`, `rebasing`, `re-attesting`, `checking`, `merged` or `ejected`
-    with its reason. Every step writes the state first. It then writes the records of the entries that joined,
-    changed or left, and of those that `stale` names.
+    with its reason. Every step writes the state first (`prune` writes its records first and the state
+    last). It then writes the records of the entries that joined, changed or left, and of those that `stale` names.
 15. `writer`: one writer per target branch. Every command holds an exclusive `flock` on
     `<attempts>/merge-queue/<target>/lock` from before it reads the state until the records are written, as
     `pipeline/release_cli.py` does for a release. A command that finds the lock held changes nothing and is refused.
+
+    The `prune` command (`python3 -B pipeline/merge_queue.py prune`) reads each entry's pull request state with
+    `gh pr view N --json state` and drops every entry that is merged or closed. It takes the lock and refuses, without
+    waiting, when another writer holds it. It writes one record per dropped entry that has an
+    attempt folder on disk (`merged`, or `ejected` for a closed pull request) and the state last.
+    An entry whose state cannot be read stays, and the command says so. With nothing to drop it prints
+    `nothing to prune`.
+    The refusal of a second entry without the qualification record names the head pull request and this command.
 
 ## Qualification
 

@@ -62,10 +62,9 @@ Do NOT load: the runtime home `.factory` (keys, config, state: never read or lis
    `$W/pr-PR-attest.argv`. Without the qualification record the queue refuses a second live entry ("no qualification
    record"): the script says on stderr that the PR waits unqueued, as before, removes any saved arguments and goes on
    to stage 06 (exit 0 is still possible); any other refusal is exit 1. An entry whose wait ended without a merge or
-   an eject (a killed wait, a closed PR) stays live and so makes every later PR wait unqueued. `merge_queue.py` has
-   `hold PR` and `release PR` only; no command removes an entry: a known gap for the queue file's owner (today the
-   operator edits the queue's `state.json`). With `FACTORY_REATTEST=1` (the queue re-attesting a rebased head, from
-   stage 06) the script ends here, exit 0.
+   an eject (a killed wait, a closed PR) stays live and so makes every later PR wait unqueued until
+   `python3 -B pipeline/merge_queue.py prune` drops it (stage 06). With `FACTORY_REATTEST=1`
+   (the queue re-attesting a rebased head, from stage 06) the script ends here, exit 0.
 5. `wait-merge.sh WORKTREE PR` (stage 06); its exit is this script's when not 0 (8: ejected from the queue).
 6. `record_delivery.py`: the delivery note of the merge commit (an existing note naming another commit: exit 1).
 7. `release_gate.sh WORKTREE` in the background (stage 07), its log in `$W/$slug-release.log`.

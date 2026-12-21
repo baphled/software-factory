@@ -52,6 +52,8 @@ fast:
 # file and pipeline/release_cli.py reach main only with the release they cut. pipeline/release_gate.sh, which
 # fires the release after a merge, runs the tool from an export of origin/next against the main worktree, so it
 # never depends on what main holds; by hand, run this target from a main that has the tool.
+# A hand-run `make release` now syncs the live checkout to the new tag when release.live_checkout is set (not for a
+# dry run, nor for `nothing to release`); a failed sync leaves the release standing and exits with the sync's code.
 release:
 	@if [[ $$DRY_RUN != '' && $$DRY_RUN != 0 && $$DRY_RUN != 1 ]]; then
 		echo "release: DRY_RUN must be empty, 0 or 1, not '$$DRY_RUN': nothing is released" >&2; exit 2
@@ -59,7 +61,16 @@ release:
 	set -- --worktree .
 	[[ $$DRY_RUN == 1 ]] && set -- "$$@" --dry-run
 	[[ -n $${BOUNDARY:-} ]] && set -- "$$@" --boundary "$$BOUNDARY"
+	tag() { git fetch -q --tags origin main 2>/dev/null && git describe --tags --abbrev=0 origin/main 2>/dev/null || true; }
+	before=$$(tag)
 	python3 -B pipeline/release_cli.py "$$@"
+	# Only a release really cut moves the live checkout: not a dry run, not the "nothing to release" answer (exit 0).
+	[[ $$DRY_RUN == 1 ]] && exit 0
+	after=$$(tag)
+	[[ -n $$after ]] || { echo "release: tag lookup failed; run factory software release-sync" >&2; exit 0; }
+	[[ $$after != "$$before" ]] || exit 0
+	python3 -B pipeline/live_sync.py --worktree . --tag "$$after" || { rc=$$?
+		echo "release stands; live sync failed (exit $$rc): run factory software release-sync" >&2; exit $$rc; }
 
 release-restore:
 	@python3 -B pipeline/release_cli.py --restore "$${RECORD:-}"

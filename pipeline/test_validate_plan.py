@@ -262,6 +262,30 @@ class ValidatePlanTest(unittest.TestCase):
             body = "".join("Line %d.\n\n" % n for n in range(count))
             self.assertIsNone(validate_plan.check(edit(text, "A summary of one line.\n", body)))
 
+    def test_front_matter_values_are_one_line_yaml(self):
+        text = plan()
+        bad = lambda value: edit(text, "scope: a fixture", "scope: " + value)  # noqa: E731
+        refused = ["a: b", "ends:", "has a #hash", '"never closed', "'never closed", '"closed" after', "'a' b",
+                   "- x", "? x", ": x"] + list(",[]{}#&*!|>%@`")
+        for value in refused:
+            with self.subTest(value=value):
+                self.refused(bad(value), "front-matter scope is not valid one-line YAML")
+        for value in ['"a: b"', "'a: b'", '"say \\"hi\\""', "'it''s'", "-x", "?x", ":x", "a#b", "a:b"]:
+            with self.subTest(value=value):
+                self.assertIsNone(validate_plan.check(bad(value)))
+        for char in "'\"":  # a quote opens a quoted value: judged by its closing, not as reserved
+            self.assertIsNone(validate_plan.check(bad(char + "x" + char)))
+
+    def test_a_listed_plan_with_a_bad_value_passes(self):
+        text = edit(plan(), "scope: a fixture", "scope: a: b")
+        self.refused(text, "scope")
+        self.listed(text)
+        self.assertIsNone(validate_plan.check(text))
+
+    def test_the_kept_checks_run_before_the_value_rule(self):
+        text = edit(edit(plan(), "scope: a fixture", "scope: a: b"), '"depends_on": ["X1"]', '"depends_on": ["X9"]')
+        self.refused(text, "not an earlier packet")
+
     def test_l2_a_listed_plan_passes_check_called_directly(self):
         old = edit(plan(), "## 3. Discovery and evidence", "## 3. Findings")
         self.assertEqual(validate_plan.AS_WRITTEN, ())

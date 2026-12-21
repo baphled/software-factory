@@ -35,6 +35,8 @@ AS_WRITTEN = ()
 KEYS = ("allowed_paths", "protected_paths", "deliverables_new", "watched", "depends_on")
 LIST_MAX = 32
 SCHEMA = "software-factory-plan-v2"
+# The first characters a plain YAML scalar may not start with; "-", "?" and ":" only before a space.
+RESERVED = ",[]{}#&*!|>%@`"
 META = ["schema", "id", "revision", "status", "created", "author", "scope", "base", "supersedes", "adrs"]
 SECTIONS = ["Objective", "Scope and exclusions", "Discovery and evidence", "Requirements", "Decisions and assumptions",
             "Architecture and contracts", "Quality and acceptance targets", "Dependencies and sequencing",
@@ -178,6 +180,18 @@ def _same(found, expected, where, noun):
             raise ValueError("{0}: {1}s are out of order: {2} is where {3} belongs".format(where, noun, have, want))
 
 
+def _yaml(key, value):
+    """Refuse VALUE unless it is a one-line YAML scalar: matched against patterns, never evaluated."""
+    if value[0] in "\"'":
+        quoted = r'"(?:[^"\\]|\\.)*"' if value[0] == '"' else r"'(?:[^']|'')*'"
+        ok = re.fullmatch(quoted, value)
+    else:
+        ok = not (value[0] in RESERVED or re.match(r"[-?:] ", value) or ": " in value or " #" in value
+                  or value.endswith(":"))
+    if not ok:
+        raise ValueError("front-matter {0} is not valid one-line YAML".format(key))
+
+
 def _front(front):
     """Refuse front-matter LINES that are not the ten keys of META, in order, with the values the standard asks."""
     parsed = [re.fullmatch(r"([a-z]+): (\S.*)", line) for line in front]
@@ -200,6 +214,8 @@ def _front(front):
     for key in ("author", "scope", "base", "supersedes"):
         if meta[key].lower() in ("tbd", "todo", "unknown"):
             raise ValueError("front-matter {0} is a placeholder".format(key))
+    for key in META:
+        _yaml(key, meta[key])
     return meta["id"]
 
 

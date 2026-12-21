@@ -31,7 +31,7 @@ from release_cut import (Context, ReleaseError, RestoreMismatch, ci_green, cut, 
                          restore)
 from release_git import NothingToMerge, Result
 from release_record import (AFTER, BACKUP, LOG, RESTORE, SEAL, UNAVAILABLE, log, read_json, seal, start)
-from release_transport import ProtectionUnavailable
+from release_transport import ProtectionUnavailable, TransportError
 from test_release_tool_forge import LIGHT, PR_REQUIRED
 
 CLOCK = datetime(2026, 11, 30, 18, 0, 0, tzinfo=timezone.utc)
@@ -704,6 +704,125 @@ class CutAfterLiftSpec(_Staged):
         with open(os.path.join(self._released(), SEAL), encoding="utf-8") as handle:  # the release itself succeeded
             self.assertEqual(json.load(handle)["observed"], {"candidate": CANDIDATE, "outcome": "released",
                                                              "protection": "mismatch"})
+
+
+TIP = "c" * 40
+FAILED = {"id": 77, "name": "Release", "status": "completed", "conclusion": "cancelled"}
+
+
+class ResumeGit(FakeGit):
+    """A release worktree on main at TIP, two commits after the tag v1.15.0; `after` is their subjects."""
+
+    def __init__(self, after="feat: a thing\nfix: another"):
+        super().__init__()
+        self.after = after
+
+    def __call__(self, args):
+        self.calls.append(args)
+        if args[:2] == ["branch", "--show-current"]:
+            return Result(0, "main", "")
+        if args[0] == "describe":
+            return Result(0, "v1.15.0", "")
+        if args[0] == "log" and "-1" in args:
+            return Result(0, "chore(release): 1.16.0", "")
+        if args[0] == "log":
+            return Result(0, self.after, "")
+        if args[0] == "rev-parse":
+            return Result(0, TIP, "")
+        return Result(0, "", "")
+
+
+class ResumeTransport(FakeTransport):
+    def __init__(self, runs=(FAILED,), **kwargs):
+        super().__init__(**kwargs)
+        self.runs, self.reruns = (None if runs is None else list(runs)), []
+
+    def release_runs(self, repo, head_sha):
+        if self.runs is None:
+            raise TransportError("gh: no runs")
+        return self.runs
+
+    def rerun_failed(self, repo, run_id):
+        self.reruns.append(run_id)
+
+    def tag_sha(self, repo, tag):
+        return TIP
+
+
+class CutResumeSpec(_Staged):
+    def _resume(self, transport=None, git=None, wait=lambda sha: None):
+        self.transport, self.git = transport or ResumeTransport(), git or ResumeGit()
+        return rc.resume(self._ctx(self.transport, self.git), ASSETS, wait)
+
+    def test_a_cancelled_release_is_lifted_rerun_waited_for_and_restored(self):
+        waited = []
+        final, tag = self._resume(wait=waited.append)
+        self.assertEqual((tag, waited, self.transport.reruns), ("v1.16.0", [TIP], ["77"]))
+        self.assertEqual([branch for branch, _ in self.transport.puts], ["main", "main"])
+        self.assertIs(self.transport.puts[1][1]["enforce_admins"], True)
+        self.assertEqual(os.path.basename(final), "2026-11-30-release-v1.16.0")
+
+    def test_a_second_failed_wait_is_followed_by_one_more_rerun_and_no_more(self):
+        def wait(sha):
+            raise rc.RunFailed("Release workflow concluded failure")
+        with self.assertRaises(ReleaseError):
+            self._resume(wait=wait)
+        self.assertEqual(self.transport.reruns, ["77", "77"])
+        self.assertEqual(len(self.transport.puts), 2)  # restored on the failure too
+        self.assertTrue(os.path.isdir(self._failed().replace(CANDIDATE[:12], TIP[:12])))
+
+    def test_a_transport_error_from_the_rerun_still_restores(self):
+        transport = ResumeTransport()
+
+        def broken(repo, run_id):
+            raise TransportError("gh: rerun refused")
+        transport.rerun_failed = broken
+        with self.assertRaises(TransportError):
+            self._resume(transport=transport)
+        self.assertEqual([branch for branch, _ in transport.puts], ["main", "main"])
+        self.assertIs(transport.puts[1][1]["enforce_admins"], True)
+
+    def test_an_interrupt_during_the_wait_still_restores(self):
+        def wait(sha):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self._resume(wait=wait)
+        self.assertEqual([branch for branch, _ in self.transport.puts], ["main", "main"])
+
+    def _refused(self, match, **kwargs):
+        before = os.listdir(self.attempts)
+        with self.assertRaisesRegex(ReleaseError, match):
+            self._resume(**kwargs)
+        self.assertEqual((self.transport.puts, self.transport.reruns), ([], []))
+        self.assertEqual(os.listdir(self.attempts), before)  # no record: it never pauses automatic releases
+
+    def test_a_missing_attempts_folder_is_a_refusal_not_a_traceback(self):
+        shutil.rmtree(self.attempts)
+        with self.assertRaisesRegex(ReleaseError, "attempts folder"):
+            self._resume()
+        self.assertEqual((self.transport.puts, self.transport.reruns, os.path.exists(self.attempts)), ([], [], False))
+
+    def test_a_timed_out_wait_does_not_rerun_and_restores(self):
+        def wait(sha):
+            raise ReleaseError("timed out waiting for the Release workflow on " + sha)
+        with self.assertRaisesRegex(ReleaseError, "timed out"):
+            self._resume(wait=wait)
+        self.assertEqual(self.transport.reruns, ["77"])
+        self.assertEqual([branch for branch, _ in self.transport.puts], ["main", "main"])
+
+    def test_a_main_that_holds_the_release_commit_is_refused(self):
+        self._refused("already holds a release commit", git=ResumeGit("fix: x\nchore(release): 1.16.0 [skip ci]"))
+
+    def test_nothing_after_the_tag_is_refused(self):
+        self._refused("no commit after", git=ResumeGit(""))
+
+    def test_no_failed_or_cancelled_run_is_refused(self):
+        run = {"id": 1, "name": "Release", "status": "completed", "conclusion": "success"}
+        self._refused("no failed or cancelled Release run", transport=ResumeTransport(runs=[run]))
+
+    def test_unreadable_run_state_is_refused(self):
+        self._refused("run state", transport=ResumeTransport(runs=None))
+        self._refused("run state", transport=ResumeTransport(runs=[dict(FAILED, id="7; rm")]))
 
 
 class FromProfileSpec(unittest.TestCase):

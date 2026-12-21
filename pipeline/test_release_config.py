@@ -49,6 +49,15 @@ PINNED = re.compile(r'\s*(?:- )?uses:\s*[\w.-]+/[\w.-]+@(?P<sha>[0-9a-f]{40})\s+
 MERGE_MESSAGE = "Merge branch 'next' into main for release"
 TOOL = ('release_cli.py', 'release_cut.py', 'release_git.py', 'release_protection.py', 'release_record.py',
         'release_transport.py', 'release_verify.py', 'profile.py')  # what `make release` needs in the checkout
+SYNC_STUB = ('import os, sys\nopen(os.environ["SYNC_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+             'sys.exit(int(os.environ.get("SYNC_EXIT", "0")))\n')  # stands in for live_sync.py: logs its arguments
+STUB_TOOL = ('import os, subprocess, sys\n'  # stands in for release_cli.py: cut a tag, or break the remote, then exit
+             'o = os.environ["STUB_ORIGIN"]\n'
+             'if os.environ["STUB_MODE"] == "cut":\n'
+             '    subprocess.run(["git", "-C", o, "tag", "v0.0.10", "refs/heads/main"], check=True)\n'
+             'else:\n'
+             '    subprocess.run(["git", "remote", "set-url", "origin", "/nonexistent"], check=True)\n'
+             'sys.exit(int(os.environ.get("STUB_EXIT", "0")))\n')
 UPGRADE = 'the forge answers 403: upgrade to GitHub Pro or make the repository public'
 GREEN = json.dumps({'total_count': 1, 'check_runs': [  # the candidate's Build check run, green
     {'name': 'Build', 'status': 'completed', 'conclusion': 'success'}]})
@@ -425,6 +434,7 @@ class ReleaseTest(unittest.TestCase):
         for name in TOOL:  # the checkout holds the tool, as main does after a release that carries it
             shutil.copy2(os.path.join(HERE, name), os.path.join(seed, 'pipeline', name))
         self.write(seed, 'factory.toml', self.profile())
+        self.write(seed, 'pipeline/live_sync.py', SYNC_STUB)
         self.git(seed, 'add', '-A')
         self.git(seed, 'commit', '-q', '-m', 'chore: base')
         self.git(seed, 'push', '-q', self.origin, 'main')
@@ -440,6 +450,7 @@ class ReleaseTest(unittest.TestCase):
         self.git(seed, 'push', '-q', self.origin, 'HEAD:refs/heads/next')
         shutil.rmtree(seed)
         self.next = self.git(self.origin, 'rev-parse', 'refs/heads/next')
+        self.git(self.origin, 'tag', 'v0.0.9', self.base)  # a tag before any release: "nothing to release" has one
         forge.install_hook(self.origin)  # from here on a push of main gets the release bot's commit and tag
         self.home()  # the project's home, beside nothing: FACTORY_HOME names it
         self.fresh_clone()
@@ -463,7 +474,8 @@ class ReleaseTest(unittest.TestCase):
         self.write(home, 'source.toml', 'ref = "%s"\n' % self.base)
         self.env.update(FACTORY_HOME=home, PATH=self.bin + os.pathsep + self.env['PATH'],
                         STUB_LOG=os.path.join(self.tmp, 'trace'), STUB_STATE=self.forge, GH_FORGE_ORIGIN=self.origin,
-                        GH_FORGE_GIT='git', GH_RUNS=forge.RUN_DONE, GH_CHECK_RUNS=GREEN)
+                        GH_FORGE_GIT='git', GH_RUNS=forge.RUN_DONE, GH_CHECK_RUNS=GREEN,
+                        SYNC_LOG=os.path.join(self.tmp, 'sync.log'))
 
     def git(self, cwd, *args):
         command = ['git'] + (['-C', cwd] if cwd else []) + list(args)
@@ -550,6 +562,53 @@ class ReleaseTest(unittest.TestCase):
                                                          'protection': 'unavailable'})
         self.assertTrue(os.path.exists(os.path.join(self.attempts(), record, 'protection-unavailable.json')))
 
+    def synced(self):
+        path = os.path.join(self.tmp, 'sync.log')
+        return open(path).read().splitlines() if os.path.exists(path) else []
+
+    def test_a_real_release_then_syncs_the_live_checkout_to_the_new_tag_and_exits_with_the_sync_code(self):
+        self.env['SYNC_EXIT'] = '3'
+        run = self.release()
+        self.assertIn('Error 3', run.stderr)
+        self.assertEqual(self.synced(), ['--worktree . --tag v0.1.0'])
+
+    def test_a_real_release_that_syncs_cleanly_exits_0(self):
+        run = self.release()
+        self.assertEqual((run.returncode, run.stderr, self.synced()), (0, '', ['--worktree . --tag v0.1.0']))
+
+    def stub_tool(self, mode):
+        """A release tool in the clone that cuts a newer tag on origin (or breaks the clone's remote), then exits STUB_EXIT."""
+        self.write(self.clone, 'pipeline/release_cli.py', STUB_TOOL)
+        self.env.update(STUB_ORIGIN=self.origin, STUB_MODE=mode)
+
+    def test_a_dry_run_that_cuts_a_newer_tag_never_syncs(self):
+        self.stub_tool('cut')
+        self.assertEqual((self.release('DRY_RUN=1').returncode, self.synced()), (0, []))
+
+    def test_a_tool_that_cuts_a_tag_and_exits_5_never_syncs(self):
+        self.stub_tool('cut')
+        self.env['STUB_EXIT'] = '5'
+        self.assertEqual((self.release().returncode, self.synced()), (2, []))
+
+    def test_a_refusal_never_syncs(self):
+        for variables in (('DRY_RUN=yes',), ('BOUNDARY=not a sha',)):
+            self.assertEqual((self.release(*variables).returncode, self.synced()), (2, []))
+
+    def test_nothing_to_release_never_syncs(self):
+        self.git(self.origin, 'update-ref', 'refs/heads/next', self.main)
+        self.assertEqual((self.release().returncode, self.synced()), (0, []))
+
+    def test_a_tag_lookup_that_fails_after_a_release_prints_one_line_naming_the_sync_command_and_exits_0(self):
+        self.stub_tool('break')
+        run = self.release()
+        self.assertEqual((run.returncode, run.stderr, self.synced()),
+                         (0, 'release: tag lookup failed; run factory software release-sync\n', []))
+
+    def test_a_sync_that_fails_after_a_cut_release_says_the_release_stands(self):
+        self.env['SYNC_EXIT'] = '3'
+        run = self.release()
+        self.assertIn('release stands; live sync failed (exit 3): run factory software release-sync', run.stderr)
+
     def test_a_boundary_that_is_not_a_sha_is_refused_as_one_word(self):
         run = self.release('BOUNDARY=not a sha')
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
@@ -628,7 +687,7 @@ class ReleaseTest(unittest.TestCase):
                         run = self.release(*variables)
                         self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
                         self.assertEqual(run.stdout, 'release: nothing to release: %s\n' % reason)
-                        self.assertEqual((self.records(), self.git(self.origin, 'tag', '-l')), ([], ''))
+                        self.assertEqual((self.records(), self.git(self.origin, 'tag', '-l')), ([], 'v0.0.9'))
                         self.assertEqual((self.git(self.origin, 'rev-parse', 'refs/heads/main'),
                                           self.git(self.clone, 'rev-parse', 'HEAD'),
                                           self.git(self.clone, 'status', '--porcelain')), (self.main, self.main, ''))
@@ -670,7 +729,7 @@ class ReleaseTest(unittest.TestCase):
                     self.assertRegex(run.stderr, r'\(([0-9a-f]{7,}) here, ([0-9a-f]{7,}) on origin\)')
                 self.assertNotIn('\\', run.stderr)
                 self.assertEqual((self.git(self.clone, 'rev-parse', 'HEAD'), self.git(self.origin, 'rev-parse',
-                                 'refs/heads/main'), self.git(self.origin, 'tag', '-l')), (head, remote, ''))  # nothing moved
+                                 'refs/heads/main'), self.git(self.origin, 'tag', '-l')), (head, remote, 'v0.0.9'))  # nothing moved
 
     def protect(self):
         """A forge that protects both branches: main as a protected branch, next requiring Build (the candidate's

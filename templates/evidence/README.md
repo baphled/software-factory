@@ -11,11 +11,15 @@ page and each template in the tree are the project's own to edit.
 | Folder | Profile key | Holds |
 |---|---|---|
 | `docs/adr`, in the repository | `adr.dir` | `NNNN-title.md`, `template.md`, `README.md` (the decision log) |
-| `Knowledge/Plans` | `evidence.plans` | one file per plan revision; the plan and the two review templates |
+| `Knowledge/Plans` | `evidence.plans` | one file per plan revision |
 | `Knowledge/Research` | `evidence.research` | research notes; `research-template.md` (front matter, findings with evidence, questions, ran and inferred) |
-| `Knowledge/Notes` | `evidence.notes` | curated notes; the note template |
+| `Knowledge/Notes` | `evidence.notes` | curated notes |
 | `Reports` | `evidence.reports` | audits and swarm reviews a person reads |
 | `Metadata/attempts` | `evidence.attempts` | one folder per delivery; a plan's two reviews (below) |
+
+At the top of the tree, beside this page, sit the templates and two pages: `PLAN-TEMPLATE.md`,
+`PLAN-REVIEW-TEMPLATE.md`, `DEVILS-ADVOCATE-TEMPLATE.md` and `NOTE-TEMPLATE.md`; `RECORDS.md`, the keys of each
+machine-made record; and the [documentation rules](documentation-rules.md), the rules for pages written here.
 
 ## Who writes it and who checks it
 

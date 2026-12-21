@@ -39,6 +39,8 @@ what they check), other releases' records, `.factory`.
    No go is one line, `release gate: no automatic release (<why>)`, exit 0, no log folder. Exit 2 or 4 from the
    policy leaves `notice.txt` and `policy.log` in the gate's log folder, and the gate exits the same. The log's
    `due.jsonl` holds the policy's answer and the commit of `factory.toml` that set it.
+   The policy and step 1's due check are asked about the repository, not the delivery's worktree: that one is
+   removed while the checks are waited for.
 3. The gate refuses an integration branch without `pipeline/release_cli.py`; waits up to 45 minutes for the tip's
    checks (once: step 2 already did on the policy path); fast-forwards the release worktree; runs the tool from an
    export of the integration branch: `--dry-run` first (refused: its exit), then the release, unless the dry run
@@ -46,6 +48,8 @@ what they check), other releases' records, `.factory`.
    `pipeline/publisher_install.py` and the profile names no live checkout, the gate then installs the new release
    into the publisher: a clean checkout of the tag's commit, the installer with `--go` (with a live checkout named,
    step 6's sync installs it). Logs under `<attempts>/<day>-release-gate/` (`publisher-install.log` too).
+   The tool and the live sync are run without the delivery repository's default home, so each finds the release
+   worktree's own home; a home `FACTORY_HOME` names anywhere else is passed on unchanged.
 4. The tool (`release_cli.py`; its docstring says each refusal and step) first takes the run lock,
    `<paths.work>/<slug>-release.lock`, shared by `make release`, its dry run, its restore and the gate; a second run
    prints `release: another release is running`, exits 2 and changes nothing (the gate says `release gate: another
@@ -70,6 +74,20 @@ what they check), other releases' records, `.factory`.
    checkout's owner does it by hand (an agent never edits the live checkout):
    `git fetch origin --tags && git checkout --detach vX.Y.Z`, then those two install commands. Until then the live
    pipeline runs the old tag and can refuse a profile key the new tag added (the cause of PR #148's second review).
+
+A Release workflow that stopped after the merge to the release branch (cancelled or failed) leaves that branch with
+commits after the last tag and no release commit, and while `next` has not moved, every later release says "nothing to
+release". Then run, from the release worktree, `python3 -B pipeline/release_cli.py --resume`. It works only from a
+`main` that carries it: until the first release that includes this change, run the tool from an export of origin/next
+with `--worktree`, as the release gate does. It lifts the branch's protection as a release
+does, reruns the failed jobs of that Release run (twice at most), waits for it, puts the protection back and reads it
+back on every exit, and prints the live checkout command `python3 -B pipeline/live_sync.py --tag vX.Y.Z`. It reruns
+only after a failed or cancelled conclusion, not after a timeout or an interrupt. It cannot be combined with
+`--dry-run`, `--boundary` or `--restore` (exit 2, nothing run). A refused `--resume` changes nothing and leaves no
+record, so it never pauses automatic releases: it refuses when the branch already holds the release commit, holds
+no commit after the tag, has no failed or cancelled Release run for its tip, has an unreadable run state or has no
+attempts folder. A hand-run `make release` syncs the live checkout when `release.live_checkout` is set, and only a
+release really cut does.
 
 Install only from the live checkout (`release.live_checkout`), for the factory and the publisher, never from another
 worktree (the gate's own clean clone of the tag, made while no live checkout is named, is not a worktree). The live

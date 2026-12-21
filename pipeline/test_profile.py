@@ -1148,6 +1148,60 @@ class EvidenceVaultTest(unittest.TestCase):
                 self.assertIn('evidence.vault', self.refusal(bad))
 
 
+class EvidenceCheckKeyTest(unittest.TestCase):
+    """docs.evidence_check: a boolean, off when the profile leaves it out."""
+
+    def load(self, line=''):
+        import tomllib
+        text = fixture_text().replace('[docs]\n', '[docs]\n' + line, 1)
+        return profile.validate(tomllib.loads(text), profile.SCHEMA)['docs']
+
+    def test_it_defaults_to_off_and_takes_a_boolean(self):
+        self.assertIs(self.load()['evidence_check'], False)
+        self.assertIs(self.load('evidence_check = true\n')['evidence_check'], True)
+
+    def test_a_value_that_is_not_a_boolean_is_refused_naming_the_key(self):
+        for bad in ('"yes"', '1', '"true"', '[]'):
+            with self.subTest(value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('evidence_check = %s\n' % bad)
+            self.assertIn('docs.evidence_check', '\n'.join(raised.exception.lines))
+
+
+class EvidenceDeliveryKeysTest(unittest.TestCase):
+    """evidence.deliveries ("work" or "store", default work) and evidence.log_max_bytes (positive integer, default
+    65536): defaults when left out, bad values refused naming the key."""
+
+    def load(self, line=''):
+        import tomllib
+        text = fixture_text()
+        if line:
+            text = text.replace('plans = "Knowledge/Plans"', 'plans = "Knowledge/Plans"\n' + line, 1)
+            assert line in text, line
+        return profile.validate(tomllib.loads(text), profile.SCHEMA)['evidence']
+
+    def test_defaults_and_set_values(self):
+        loaded = self.load()
+        self.assertEqual((loaded['deliveries'], loaded['log_max_bytes']), ('work', 65536))
+        loaded = self.load('deliveries = "store"\nlog_max_bytes = 10')
+        self.assertEqual((loaded['deliveries'], loaded['log_max_bytes']), ('store', 10))
+
+    def test_a_bad_value_is_refused_naming_the_key(self):
+        for key, bad in (('deliveries', '"Store"'), ('deliveries', '"elsewhere"'), ('deliveries', '""'),
+                         ('deliveries', 'true'), ('log_max_bytes', '0'), ('log_max_bytes', '-1'),
+                         ('log_max_bytes', 'true'), ('log_max_bytes', '"5"'), ('log_max_bytes', '1.5')):
+            with self.subTest(key=key, value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('%s = %s' % (key, bad))
+            self.assertIn('evidence.' + key, '\n'.join(raised.exception.lines))
+
+    def test_jobs_defaults_to_empty_and_refuses_an_absolute_or_escaping_path(self):
+        self.assertEqual(self.load()['jobs'], '')
+        self.assertEqual(self.load('jobs = "Jobs/all"')['jobs'], 'Jobs/all')
+        for bad in ('"/abs"', '"../out"', '"in/../out"', 'true'):
+            with self.subTest(value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('jobs = %s' % bad)
+            self.assertIn('evidence.jobs', '\n'.join(raised.exception.lines))
+
+
 class QueueKeysTest(unittest.TestCase):
     """The optional [queue] table and `evidence.queue_qualification`: defaults when left out, bad values refused."""
 
@@ -1243,7 +1297,29 @@ class PlainNameSettingsTest(unittest.TestCase):
         values = self.read({})['checks']
         for key, want in self.vectors()['defaults'].items():
             self.assertEqual((values[key], type(values[key])), (want, type(want)))
-        self.assertEqual(values['label_kinds'], '')  # unchanged here
+        self.assertEqual(values['label_kinds'], profile.DEFAULT_LABEL_KINDS)  # not a vector key: the schema default
+        self.assertEqual(values['label_kinds'], 'feature feat fix docs refactor chore test research')
+
+    def test_an_empty_kinds_value_is_refused_naming_the_fix(self):
+        for value in ('', '   ', ' \t '):
+            with self.subTest(value=value):
+                with self.assertRaises(profile.Refusal) as caught:
+                    self.read({'label_kinds': value})
+                message = str(caught.exception)
+                self.assertIn('checks.label_kinds', message)
+                self.assertIn('delete the line to take the default', message)
+                self.assertIn('plain_names = "off"', message)
+
+    def test_a_kinds_value_that_is_not_text_is_refused(self):
+        for value in (7, True, ['fix']):
+            with self.subTest(value=value):
+                with self.assertRaises(profile.Refusal) as caught:
+                    self.read({'label_kinds': value})
+                self.assertIn('checks.label_kinds', str(caught.exception))
+
+    def test_kinds_set_by_the_project_and_the_off_switch_are_kept(self):
+        values = self.read({'label_kinds': 'fix feature', 'plain_names': 'off'})['checks']
+        self.assertEqual((values['label_kinds'], values['plain_names']), ('fix feature', 'off'))
 
     def test_no_vector_names_a_language(self):
         with open(self.VECTORS, encoding='utf-8') as handle:

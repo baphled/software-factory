@@ -19,7 +19,8 @@ branch. It takes the worktree of the delivery (attest.sh passes it) and reads th
 its own: `profile.py env`, then the loader's git calls) for the repository, both branches and their remote, the
 evidence folder with its plans and attempts, the release sets file, the release worktree and the scratch folder;
 FACTORY_HOME names the home when no worktree is given. release_gate.py reads the profile itself and compares
-against its branches. A due set on an integration branch that holds no pipeline/release_cli.py is refused at the
+against its branches; it and release_policy.py are asked about the repository, never the delivery's worktree, and
+the tool and the live sync are not handed this repository's default home (job fix-automatic-release-finds-its-homes). A due set on an integration branch that holds no pipeline/release_cli.py is refused at the
 gate's own check of the ref, before any check run is waited for and before the release worktree is touched.
 The tool then does what the first project's release did: reads the same profile from the
 release worktree, fetches, checks the worktree, resolves the candidate, the required checks and the protection
@@ -41,10 +42,10 @@ import test_support
 from test_support import HarnessTest, record
 from test_ship_sh import LOADER, LOOKUP
 
-RELEASE_GATE_PY = ('python3 -B ~/.cache/example-pipeline/release_gate.py --worktree ~/Projects/example.git/wt-ship '
+RELEASE_GATE_PY = ('python3 -B ~/.cache/example-pipeline/release_gate.py --worktree ~/Projects/example.git '
                    '--sets ~/evidence/example/Knowledge/Plans/RELEASE-SETS.json '
                    '--attempts ~/evidence/example/Metadata/attempts --repo ~/Projects/example.git\n'
-                   + "\n".join(LOADER))
+                   + "\n".join(line.replace("example.git/wt-ship rev-parse", "example.git rev-parse") for line in LOADER))
 DUE = '{"packets": ["P/fixture"], "set": "S1", "unreleased": ["P/fixture"]}'
 LOG = "~/evidence/example/Metadata/attempts/2026-12-07-release-gate"
 TOOL_DRY = ("python3 -B ~/.cache/example-scratch/release-tool.XXXXXX/pipeline/release_cli.py "
@@ -771,6 +772,105 @@ class ReleaseGateTest(HarnessTest):
         self.assertEqual((self.h.git(self.h.main_wt, "branch", "--show-current"), self.h.git(self.h.main_wt, "rev-parse",
                          "HEAD")), ("main", self.h.main_sha))
         self.assertEqual(os.listdir(os.path.join(self.h.scratch)), [])  # no export was made
+
+    def second_repository(self):
+        """The release worktree moved to a second repository, as on the workstation: a plain clone of the origin
+        with a complete home of its own, naming the same profile commit, whose linked worktree on the release
+        branch stands where both profiles name the release worktree. The clone's root is parked on a branch that
+        is neither the release nor the integration branch, so the linked worktree can hold the release branch."""
+        h = self.h
+        clone = os.path.join(h.home, "Projects", "example")
+        h.git(h.root, "worktree", "remove", "--force", h.main_wt)
+        h.git(h.home, "clone", "-q", self.origin, clone)
+        h.git(clone, "switch", "-q", "-c", "parked")
+        h.git(clone, "worktree", "add", "-q", h.main_wt, "main")
+        blob = h.git(clone, "hash-object", "-w", "--stdin",
+                     text=h.git(h.root, "show", h.profile_commit + ":factory.toml") + "\n")
+        tree = h.git(clone, "mktree", text="100644 blob %s\tfactory.toml\n" % blob)
+        self.assertEqual(h.git(clone, "commit-tree", tree, "-m", "factory.toml"), h.profile_commit)
+        shutil.copytree(h.factory, os.path.join(clone, ".factory"))
+        os.chmod(os.path.join(clone, ".factory"), 0o700)
+        return clone
+
+    def read_log(self, name, wanted, wait=30):
+        """A file of the gate's log folder, read until it holds `wanted` or `wait` seconds have passed."""
+        path, deadline, seen = os.path.join(self.log_folder(), name), time.time() + wait, ""
+        while time.time() < deadline and wanted not in seen:
+            time.sleep(0.1)
+            if os.path.exists(path):
+                with open(path) as handle:
+                    seen = handle.read()
+        return seen
+
+    def test_a_release_worktree_of_another_repository_is_released_from_its_own_home(self):
+        """(a) The delivery repository's home is not handed to the tool, which finds the release worktree's own:
+        handed on, the tool refuses it as another repository's (exit 4), as it did on 20 December 2026."""
+        self.second_repository()
+        self.deliver()
+        run = self.gate(self.h.wt)
+        with open(os.path.join(self.log_folder(), "dry-run.log")) as handle:
+            self.assertNotIn("belongs to the repository", handle.read())
+        self.assertEqual((run.code, self.tags()), (0, "v0.1.0"), run.process.stderr)
+        self.assertIn("RELEASED: v0.1.0", run.process.stdout)
+
+    def test_the_live_sync_of_such_a_release_finds_the_release_worktree_s_own_home_too(self):
+        """(b) The sync is refused for its live checkout, never for the home."""
+        plain = os.path.join(self.h.home, "not-a-checkout")
+        os.makedirs(plain)
+        self.h.use_profile(extra='\n[release]\nlive_checkout = "%s"\n' % plain)
+        self.second_repository()
+        self.deliver()
+        self.assertEqual(self.gate(self.h.wt).code, 0)
+        seen = self.read_log("sync.log", "not a git checkout")
+        self.assertIn("not a git checkout", seen)
+        self.assertNotIn("belongs to the repository", seen)
+
+    def test_a_home_set_elsewhere_reaches_the_tool_and_the_live_sync_unchanged(self):
+        """(c) Only the delivery repository's default home is withheld: a home FACTORY_HOME names beside no
+        repository was set on purpose, and the tool and the sync are both run with it."""
+        h = self.h
+        self.h.use_profile(extra='\n[release]\nlive_checkout = "%s"\n' % h.home)
+        home = os.path.join(h.home, "alone", ".factory")
+        shutil.copytree(h.factory, home)
+        os.chmod(home, 0o700)
+        seen = os.path.join(h.home, "tool-home")
+        self.deliver()
+        self.replace_tool("import os, sys\nwith open(%r, 'w') as handle:\n"
+                          "    handle.write(os.environ.get('FACTORY_HOME', 'absent'))\n"
+                          "print('release: the stub')\n" % seen)
+        with open(os.path.join(h.tool, "pipeline", "live_sync.py"), "w") as handle:
+            handle.write("import os\nprint('sync home: ' + os.environ.get('FACTORY_HOME', 'absent'))\n")
+        h.git(self.origin, "tag", "v0.0.1", "refs/heads/main")  # the sync starts only for a tag
+        run = self.gate(h.wt, FACTORY_HOME=home)
+        self.assertEqual(run.code, 0, run.process.stderr)
+        with open(seen) as handle:
+            self.assertEqual(handle.read(), home)
+        self.assertIn("sync home: %s\n" % home, self.read_log("sync.log", "sync home"))
+
+    def test_the_policy_is_asked_about_the_repository_when_the_delivery_s_worktree_is_gone(self):
+        """(d) A merged delivery's worktree is removed while the gate waits for the tip's checks; the policy is
+        asked about the repository, which stays. Only the exit, the tag and raw files are read afterwards: the
+        harness's table of names runs git in the worktree that is gone."""
+        h = self.h
+        self.auto("on-merge")
+        with open(os.path.join(h.home, "bin", "gh"), "w") as handle:
+            handle.write('#!/bin/bash\n[[ "$*" == "api repos/"*"/pulls?"* ]] && { echo "[]"; exit 0; }\n'
+                         '[[ "$*" == *check-runs* && -d %s ]] && %s -C %s worktree remove --force %s\n'
+                         'exec "$0.forge" "$@"\n' % (h.wt, h.real["git"], h.root, h.wt))
+        run = self.gate(h.wt)
+        self.assertFalse(os.path.exists(h.wt))
+        self.assertFalse(os.path.exists(os.path.join(self.log_folder(), "policy.log")), run.process.stderr)
+        self.assertEqual((run.code, self.tags()), (0, "v0.1.0"), run.process.stderr)
+
+    def test_with_no_worktree_and_a_home_named_no_worktree_is_passed_on(self):
+        """(f) Under on-merge, so that the policy is reached: neither release_gate.py nor release_policy.py is
+        given a --worktree the gate was not given."""
+        self.auto("on-merge")
+        run = self.h.run("release_gate.sh", FACTORY_HOME=self.h.factory, **self.forge_env)
+        asked = [line for line in run.raw_trace.splitlines()
+                 if "/release_gate.py" in line or "/release_policy.py" in line]
+        self.assertEqual([os.path.basename(line.split()[2]) for line in asked], ["release_gate.py", "release_policy.py"])
+        self.assertEqual([line for line in asked if "--worktree" in line], [])
 
     def test_with_no_worktree_and_no_home_named_nothing_is_run(self):
         run = self.h.run("release_gate.sh")
