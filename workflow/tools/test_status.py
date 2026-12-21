@@ -94,6 +94,47 @@ class StageTest(unittest.TestCase):
                           landed_md="x")
         self.assertEqual(status.stage(folder)[0], "4 of 4 landed")
 
+    def landed(self, text):
+        self.count = getattr(self, "count", 0) + 1
+        return status.stage(make_job(self.root, f"l{self.count}", landed_md=text))
+
+    def test_a_landed_file_with_the_pipeline_words_is_not_finished(self):
+        words = "not recorded by the pipeline"
+        for text in (f"# j: landed\nPull request: 1\nRelease (if one was cut): {words}\nInstaller result: {words}\n",
+                     f"Release (if one was cut): {words}\nInstaller result: done\n",
+                     f"Release: x\nInstaller result: {words.upper()}\nAlso merged: pull request 2 at abc\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.landed(text), ("merged, landing not finished", status.PAGES[3]))
+                self.assertFalse(self.landed(text)[0].startswith(status.FINISHED))
+
+    def test_a_landed_file_without_the_words_is_landed(self):
+        for text in ("Release: v1\nInstaller result: ok\n", "Date: today\nPull request: 3\n", "x"):
+            self.assertEqual(self.landed(text), ("4 of 4 landed", "nothing"))
+
+    def test_the_words_outside_the_release_and_installer_lines_do_not_count(self):
+        self.assertEqual(self.landed("Date: not recorded by the pipeline\n")[0], "4 of 4 landed")
+
+    def test_a_landed_folder_or_unreadable_file_is_as_before(self):
+        folder = make_job(self.root, "k")
+        (folder / "landed.md").mkdir()
+        before = status.stage(folder)[0]
+        self.assertNotIn("landing", before)
+        bad = make_job(self.root, "m")
+        (bad / "landed.md").write_bytes(b"Release: not recorded by the pipeline\xff\n")
+        self.assertEqual(status.stage(bad)[0], "4 of 4 landed")
+
+    def test_the_listing_shows_an_unfinished_landing_without_all(self):
+        words = "Release: not recorded by the pipeline\n"
+        make_job(self.root, "a", landed_md=words)
+        make_job(self.root, "b", landed_md="Release: v1\n")
+        (Path(self.root) / "jobs" / "c" / "landed.md").mkdir(parents=True)
+        done = run("status.py", self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = done.stdout.splitlines()
+        self.assertEqual(lines[0], f"a\tmerged, landing not finished\t{status.PAGES[3]}")
+        self.assertNotIn("b\t", done.stdout)
+        self.assertIn("(1 finished jobs not listed", done.stdout)
+
     def test_a_landed_job_is_finished_whatever_other_files_it_lacks(self):
         folder = make_job(self.root, "j", decide_md="Owner decision: none\n", check_md="pass\n", landed_md="x")
         self.assertEqual(status.stage(folder)[0], "4 of 4 landed")
