@@ -21,6 +21,10 @@
 # FACTORY_HOME names one: the repository, the branches and their remote, the evidence folder with its attempts and
 # plans, the release sets file, the release worktree and the scratch folder. attest.sh passes the worktree of the
 # delivery. The tool reads the same profile itself, from the release worktree's home.
+# Two rules for what is handed on. The place: release_gate.py and release_policy.py are asked about the repository,
+# never the delivery's worktree, which is removed while the checks are waited for; given no worktree, none is passed.
+# The home: the release worktree may be another repository's, so this repository's default home is not handed to
+# the tool or the live sync (each finds the release worktree's own); a home set anywhere else is handed on unchanged.
 # The tool must run from a checkout whose release branch predates it: a release is cut from what the release
 # branch holds, and the Makefile and the tool reach that branch only with the release they cut. So the tool is run
 # from an export of the integration branch (git archive of its remote ref, under the scratch folder) against the
@@ -36,7 +40,8 @@ D=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE     # the evidence folder
 SETS=$D/$FACTORY_EVIDENCE_PLANS/$FACTORY_EVIDENCE_RELEASE_SETS; MAIN_WT=$FACTORY_REPOSITORY_RELEASE_WORKTREE
 REMOTE=$FACTORY_REPOSITORY_REMOTE; NEXT_REF=refs/remotes/$REMOTE/$FACTORY_REPOSITORY_INTEGRATION_BRANCH
 MAIN=$FACTORY_REPOSITORY_RELEASE_BRANCH; MAIN_REF=refs/remotes/$REMOTE/$MAIN
-args=(); [[ -n ${1:-} ]] && args=(--worktree "$1")
+args=(); [[ -n ${1:-} ]] && args=(--worktree "$ROOT")
+OWN=(); [[ ${FACTORY_HOME:-} == "$ROOT/.factory" ]] && OWN=(env -u FACTORY_HOME)
 # wait_checks: up to 45 minutes until every check run on the integration tip has finished (0), else 1.
 wait_checks() {
   local pending _ R=${GH_REPO:-$FACTORY_REPOSITORY_SLUG}
@@ -90,7 +95,7 @@ notice() {
   { printf 'release gate: the %s failed (exit %s)\nrecord: %s\nnext: %s\n' "$step" "$code" "${record:-none}" "$next" > "$tmp" \
       && mv -f "$tmp" "$LOG/notice.txt"; } 2>/dev/null || rm -f "$tmp"
 }
-release() { python3 -B "$TOOL/pipeline/release_cli.py" --worktree "$MAIN_WT" "$@"; }
+release() { "${OWN[@]}" python3 -B "$TOOL/pipeline/release_cli.py" --worktree "$MAIN_WT" "$@"; }
 release --dry-run > "$LOG/dry-run.log" 2>&1; rc=$?
 [[ $rc -eq 2 ]] && grep -q "$LOCKED" "$LOG/dry-run.log" && { echo "release gate: another release is running; skipped"; exit 0; }
 tail -5 "$LOG/dry-run.log"
@@ -132,7 +137,7 @@ if [[ $rc -eq 0 ]]; then
   # Off while release.live_checkout is empty; otherwise live_sync.py moves that checkout to the tag and reinstalls,
   # detached (it waits for a running delivery, so the gate never does), logging to <log>/sync.log.
   if [[ -n ${FACTORY_RELEASE_LIVE_CHECKOUT:-} && -n $TAG ]]; then
-    setsid python3 -B "$SELF/live_sync.py" --worktree "$MAIN_WT" --tag "$TAG" \
+    setsid "${OWN[@]}" python3 -B "$SELF/live_sync.py" --worktree "$MAIN_WT" --tag "$TAG" \
       > "$LOG/sync.log" 2>&1 < /dev/null &
   fi
 else

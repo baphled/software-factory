@@ -39,6 +39,8 @@ what they check), other releases' records, `.factory`.
    No go is one line, `release gate: no automatic release (<why>)`, exit 0, no log folder. Exit 2 or 4 from the
    policy leaves `notice.txt` and `policy.log` in the gate's log folder, and the gate exits the same. The log's
    `due.jsonl` holds the policy's answer and the commit of `factory.toml` that set it.
+   The policy and step 1's due check are asked about the repository, not the delivery's worktree: that one is
+   removed while the checks are waited for.
 3. The gate refuses an integration branch without `pipeline/release_cli.py`; waits up to 45 minutes for the tip's
    checks (once: step 2 already did on the policy path); fast-forwards the release worktree; runs the tool from an
    export of the integration branch: `--dry-run` first (refused: its exit), then the release, unless the dry run
@@ -46,6 +48,8 @@ what they check), other releases' records, `.factory`.
    `pipeline/publisher_install.py` and the profile names no live checkout, the gate then installs the new release
    into the publisher: a clean checkout of the tag's commit, the installer with `--go` (with a live checkout named,
    step 6's sync installs it). Logs under `<attempts>/<day>-release-gate/` (`publisher-install.log` too).
+   The tool and the live sync are run without the delivery repository's default home, so each finds the release
+   worktree's own home; a home `FACTORY_HOME` names anywhere else is passed on unchanged.
 4. The tool (`release_cli.py`; its docstring says each refusal and step) first takes the run lock,
    `<paths.work>/<slug>-release.lock`, shared by `make release`, its dry run, its restore and the gate; a second run
    prints `release: another release is running`, exits 2 and changes nothing (the gate says `release gate: another
