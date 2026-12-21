@@ -6,7 +6,8 @@
 ROOT is the workspace (default: $FACTORY_PLAN_HOME, else the folder above this if it has jobs/). Default output is the
 short catalog: the jobs that are not finished, then one line counting the finished ones. `--all` lists every job.
 
-A job is a folder under jobs/. A job with landed.md is landed whatever else it lacks. Its stage is read from its
+A job is a folder under jobs/. A job with landed.md is landed whatever else it lacks, unless a Release or Installer line says `not recorded by the pipeline`:
+then it shows `merged, landing not finished` and stays listed until the land stage completes the line. Its stage is read from its
 files, in order: decide.md, change.md, check.md (first line `pass` or `fail: <why>`), landed.md. A decide.md
 that names an owner decision with no `Owner's answer` line after it
 shows `waiting for the owner`. A job with a stopped.md (first line `stopped: <what carries it>`) is finished. A job with per-packet files
@@ -32,6 +33,8 @@ PAGES = [str(WORKFLOW / "stages" / n) for n in ("01-decide.md", "02-change.md", 
 FILES = ["decide.md", "change.md", "check.md", "landed.md"]
 DONE = ["decided", "changed", "checked", "landed"]
 FINISHED = ("4 of 4 landed", "delivered inside", "stopped")
+UNFINISHED = "merged, landing not finished"
+NOT_RECORDED = "not recorded by the pipeline"
 STALE_MINUTES = 120
 
 
@@ -79,6 +82,12 @@ def packets_landed(job):
     return len([i for i in ids if (job / f"landed-{i}.md").is_file()]), len(ids)
 
 
+def landing_unfinished(landed):
+    """True when a Release or Installer line of landed.md still says the pipeline did not record it."""
+    return any(line.lower().startswith(("release", "installer")) and NOT_RECORDED in line.lower()
+               for line in lines_of(landed))
+
+
 def stage(job):
     """(stage, next step) for one job folder, from its files alone."""
     note = job / "superseded.md"
@@ -86,6 +95,8 @@ def stage(job):
         first = next((line.strip() for line in lines_of(note) if line.strip()), "")
         return "delivered inside another job" + (": " + first if first else ""), "nothing"  # always counts as finished
     if (job / "landed.md").is_file():
+        if landing_unfinished(job / "landed.md"):  # decided before the finished state, so it is never hidden
+            return UNFINISHED, PAGES[3]
         return "4 of 4 landed", "nothing"
     stopped = job / "stopped.md"
     if stopped.is_file():
