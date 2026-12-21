@@ -135,7 +135,17 @@ class Run(unittest.TestCase):
         self.assertEqual(run_tests.main(['--all']), 0)
         labels = {label for label, _, _ in seen}
         specs = {'pipeline/' + name for name in os.listdir(HERE) if name.startswith('test_') and name.endswith('.py')}
-        self.assertEqual(labels, specs | {'signers', 'runner/admission'})
+        tools = {'workflow/tools/' + name for name in os.listdir(os.path.join(HERE, '..', 'workflow', 'tools'))
+                 if name.startswith('test_') and name.endswith('.py')}
+        self.assertEqual(labels, specs | tools | {'signers', 'runner/admission'})
+
+    def test_all_runs_each_workflow_tools_spec(self):
+        seen = []
+        real = run_tests.run_tasks
+        run_tests.run_tasks = lambda tasks, *rest: seen.extend(tasks) or 0
+        self.addCleanup(setattr, run_tests, 'run_tasks', real)
+        self.assertEqual(run_tests.main(['--all', '--only', 'pipeline']), 0)
+        self.assertIn('workflow/tools/test_status.py', {label for label, _, _ in seen})
 
 
 if __name__ == '__main__':

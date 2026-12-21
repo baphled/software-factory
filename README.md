@@ -111,6 +111,7 @@ file in its own process, four at a time, and leaves out `test_check_differential
 `pipeline/checks/`, `pipeline/profile.py` or the specs it uses changed against `origin/next`. PR CI (`ci.yml`) and
 the push and release workflows (`ci-next.yml`, `release.yml`) run them through
 `python3 -B pipeline/run_tests.py --jobs 4 --all`; `make check` runs the three commands above.
+`pipeline/run_tests.py` lists the specs in `workflow/tools` on every pipeline run.
 Run them as written: `python3 -m unittest pipeline.<module>` from the repository root resolves `profile` to the standard
 library's module rather than `pipeline/profile.py` and finds no `test_support`, so the specs that import the tool's
 modules by name error; `discover -s pipeline` puts the directory first on the path, where both are found.

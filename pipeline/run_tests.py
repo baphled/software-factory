@@ -93,6 +93,9 @@ def main(argv=None):
         # longest first, so the pool is not left waiting on it at the end
         chosen.sort(key=lambda name: name != DIFFERENTIAL)
         tasks += [('pipeline/' + name, py + ['-s', 'pipeline', '-p', name], ROOT) for name in chosen]
+        for path in sorted(glob.glob(os.path.join(ROOT, 'workflow', 'tools', 'test_*.py'))):
+            name = os.path.basename(path)
+            tasks.append(('workflow/tools/' + name, py + ['-s', 'workflow/tools', '-p', name], ROOT))
     if args.only in (None, 'signers'):
         tasks.append(('signers', py + ['-s', 'signers', '-p', 'test_*.py'], ROOT))
     if args.only in (None, 'admission'):
