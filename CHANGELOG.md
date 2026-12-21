@@ -1,5 +1,34 @@
 # Software Factory Changelog
 
+## [1.38.0](https://github.com/baphled/software-factory/compare/v1.37.0...v1.38.0) (2026-12-21)
+
+### Features
+
+* a check of the evidence store's pages against the documentation rules ([#243](https://github.com/baphled/software-factory/issues/243)) ([3fa057a](https://github.com/baphled/software-factory/commit/3fa057a415cc4b5f8fa4aa57d0499d664cd56dab))
+* a delivery's files can start in the evidence store ([#245](https://github.com/baphled/software-factory/issues/245)) ([c9446aa](https://github.com/baphled/software-factory/commit/c9446aae5e6a587dc74282410e92adb527a61712))
+* a plan template that is valid by construction ([#240](https://github.com/baphled/software-factory/issues/240)) ([9193b02](https://github.com/baphled/software-factory/commit/9193b02b7bd23031b18577ffc854e98b16e27542))
+* merge queue prune command, with stage 05 corrected ([#234](https://github.com/baphled/software-factory/issues/234)) ([3a340d1](https://github.com/baphled/software-factory/commit/3a340d19f06ee132f69e15de5c11e44e6dff2cdc))
+* one command lints a plan before its review ([#239](https://github.com/baphled/software-factory/issues/239)) ([137b7fb](https://github.com/baphled/software-factory/commit/137b7fb90b42ddf1cfc8d5db13c662a90389e3d8))
+* one page of documentation rules in every project's evidence tree ([#242](https://github.com/baphled/software-factory/issues/242)) ([56418f4](https://github.com/baphled/software-factory/commit/56418f4beb7cb6fc9156953a3b4fb98f7d4f4bb8))
+* **pipeline:** list the findings signed reviews left open ([#248](https://github.com/baphled/software-factory/issues/248)) ([176104c](https://github.com/baphled/software-factory/commit/176104c51ea12a543c0b6851d14cb1f0e2fd77a6))
+* **pipeline:** one command copies a slug's scratch files into the evidence store ([#250](https://github.com/baphled/software-factory/issues/250)) ([af127fe](https://github.com/baphled/software-factory/commit/af127fe5d4b96a7e4768c70019b35ed2565d2be3))
+* **pipeline:** ship and open-pr keep a delivery's files in the evidence store ([#246](https://github.com/baphled/software-factory/issues/246)) ([5591c7e](https://github.com/baphled/software-factory/commit/5591c7ea3efeae3b7c383fa93d108741a42213eb))
+* **pipeline:** the evidence tree command writes an entry page for the job folders ([#247](https://github.com/baphled/software-factory/issues/247)) ([8d5e8a2](https://github.com/baphled/software-factory/commit/8d5e8a259114c56ebc49d2a437715d1ee9c086f7))
+* **pipeline:** the review and signing scripts keep their files in the evidence store ([#249](https://github.com/baphled/software-factory/issues/249)) ([c85379a](https://github.com/baphled/software-factory/commit/c85379aec71a05f4b4752b034ec74c1dda766c3b))
+* **pipeline:** turn the plain-name rule on for every project ([#214](https://github.com/baphled/software-factory/issues/214)) ([e5d24c1](https://github.com/baphled/software-factory/commit/e5d24c1a266db157519b67f70ed33ad86ea2b9ce))
+* release resume command that refuses without a trace ([#235](https://github.com/baphled/software-factory/issues/235)) ([2b3c29f](https://github.com/baphled/software-factory/commit/2b3c29f355d6da36ae1cabb3dd86213bde7f2078))
+* templates for reviews and notes, and one page of the records code writes ([#241](https://github.com/baphled/software-factory/issues/241)) ([ef1c545](https://github.com/baphled/software-factory/commit/ef1c5457ba8bde2146e1f21bf6ad8395e4b9ba64))
+* the plan index finds its vault and is never written empty ([#238](https://github.com/baphled/software-factory/issues/238)) ([208920c](https://github.com/baphled/software-factory/commit/208920cc7b5d04addb69290bba80d0e9b0440669))
+* the store's page check runs from the tree check and the precheck ([#244](https://github.com/baphled/software-factory/issues/244)) ([57ddd87](https://github.com/baphled/software-factory/commit/57ddd87ca642eae9267f54c9532221159970d0fe))
+
+### Bug Fixes
+
+* make release installs the release into the live checkout ([#236](https://github.com/baphled/software-factory/issues/236)) ([cb6e0ec](https://github.com/baphled/software-factory/commit/cb6e0ec37d3096e7b68275e75b8af1b0fa7b4cdc))
+* **pipeline:** count a packet a landed job delivered in the next answer ([#233](https://github.com/baphled/software-factory/issues/233)) ([b4ac236](https://github.com/baphled/software-factory/commit/b4ac2364f26997c3b237e0b4b2fbfcab6e3e2991))
+* **pipeline:** wait-merge sends a refused queue event again ([#232](https://github.com/baphled/software-factory/issues/232)) ([a367d5a](https://github.com/baphled/software-factory/commit/a367d5a89285f3c06356052e71a800e254d6264e))
+* refuse plan front matter that is not valid one-line YAML ([#237](https://github.com/baphled/software-factory/issues/237)) ([261fc2e](https://github.com/baphled/software-factory/commit/261fc2e5321fd0fdcc5c35b388aeb595415477d5))
+* **release:** hand the release tool its own worktree's home ([#251](https://github.com/baphled/software-factory/issues/251)) ([f98117f](https://github.com/baphled/software-factory/commit/f98117f1a884c214ae1d2049faf9e2964fff29ec))
+
 ## [1.37.0](https://github.com/baphled/software-factory/compare/v1.36.0...v1.37.0) (2026-12-20)
 
 ### Features
