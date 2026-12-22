@@ -20,6 +20,16 @@ JOB_FILES = ('decide.md', 'change.md', 'check.md', 'landed.md')
 LINK = re.compile(r'\[[^\]]*\]\(([^)\s#]+)(?:#[^)]*)?\)')
 TICK = re.compile(r'`([^`\s]+)`')
 PLACEHOLDER = re.compile(r'[{}<>*?|$]')
+_SPEC = importlib.util.spec_from_file_location('pages_front_matter', os.path.join(HERE, 'front_matter.py'))
+front_matter = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(front_matter)
+# The first body line of each template before it had a front-matter block; a block is only ever added above it.
+FIRST_LINES = {'decide.md': '# <YYYY-MM-DD>-<kind>-<description>: what changes and why',
+               'change.md': '# <job name>: what was changed', 'check.md': 'pass', 'landed.md': '# <job name>: landed'}
+CHECK_SENTENCE = ('The first line of the body, after the front matter block, is `pass` or `fail: <why>`; '
+                  'nothing else may come first in the body.')
+NAMED_FILE_LINE = ('How it is checked: a backticked command, an exit code, or a backticked file with its first line '
+                   'or a literal it must hold')
 
 
 def pages():
@@ -132,6 +142,42 @@ class WorkflowPagesTest(unittest.TestCase):
     def test_the_decide_pages_stop_only_for_owner_only_decisions(self):
         self.assertIn('Owner-only:', read(os.path.join('templates', 'decide.md')) + read('CONTEXT.md'))
         self.assertNotIn('ask, and stop', read(os.path.join('stages', '01-decide.md')))
+
+class JobTemplateFrontMatterTest(unittest.TestCase):
+    def blocks(self):
+        return {n: front_matter.split(read(os.path.join('templates', n))) for n in TEMPLATES}
+
+    def test_the_four_templates_are_the_whole_folder(self):
+        self.assertEqual(sorted(os.listdir(os.path.join(FLOW, 'templates'))), sorted(TEMPLATES))
+
+    def test_each_template_block_holds_its_keys_in_order_and_no_key_that_depends_on_the_job(self):
+        for name, (keys, _) in self.blocks().items():
+            with self.subTest(name):
+                decide = name == 'decide.md'
+                wanted = ['tags', 'job', 'kind'] + (['title'] if decide else []) + ['created']
+                self.assertEqual(list(keys), wanted)
+                self.assertEqual(keys['tags'], ['job' if decide else 'job-record'])
+                self.assertEqual(keys['kind'], name[:-3])
+                for key in keys:
+                    self.assertTrue(keys[key], key)
+
+    def test_the_first_body_line_of_each_template_is_unchanged(self):
+        self.assertEqual({n: body.split('\n', 1)[0] for n, (_, body) in self.blocks().items()}, FIRST_LINES)
+
+    def test_the_check_template_says_the_first_line_of_the_body_is_the_pass_word(self):
+        self.assertIn(CHECK_SENTENCE, ' '.join(read(os.path.join('templates', 'check.md')).split()))
+        for name in TEMPLATES:
+            self.assertNotIn('The first line is `pass`', ' '.join(read(os.path.join('templates', name)).split()))
+
+    def test_the_decide_templates_line_on_a_named_file_is_kept(self):
+        self.assertIn(NAMED_FILE_LINE, read(os.path.join('templates', 'decide.md')).splitlines())
+
+    def test_neither_pull_request_body_template_has_a_block(self):
+        for path in (('templates', 'body.md'), ('.github', 'pull_request_template.md')):
+            with open(os.path.join(ROOT, *path), encoding='utf-8') as handle:
+                text = handle.read()
+            self.assertEqual(front_matter.split(text), ({}, text), path)
+
 
 if __name__ == '__main__':
     unittest.main()

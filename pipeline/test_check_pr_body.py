@@ -1,4 +1,5 @@
 """pr_body.py: a pull request body must carry every heading of the template, each with text of its own."""
+import importlib.util
 import os
 import re
 import subprocess
@@ -9,6 +10,10 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, 'checks', 'pr_body.py')
 GOOD = '## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nnothing\n'
+BLOCK = 'front matter: the body starts with a front-matter block'
+_SPEC = importlib.util.spec_from_file_location('pr_body_front_matter', os.path.join(HERE, 'front_matter.py'))
+front_matter = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(front_matter)
 
 
 def run(body, *args):
@@ -72,6 +77,40 @@ class PrBody(unittest.TestCase):
             path = os.path.join(tmp, 't.md')
             open(path, 'w').close()
             self.assertEqual(run(GOOD, '--template', path)[0], 2)
+
+    def test_a_body_starting_with_a_block_is_refused_with_one_line_naming_it(self):
+        for block in ('---\ntags: [job]\n---\n', '---\ntags: [job]\n\n---\n', '---\n---\n',
+                      '---\r\nk: v\r\n---\r\n'):
+            with self.subTest(block):
+                self.assertEqual(run(block + GOOD), (1, BLOCK + '\n'))
+
+    def test_a_horizontal_rule_with_no_second_one_is_not_a_block(self):
+        self.assertEqual(run('---\n' + GOOD), (0, ''))
+
+    def test_it_refuses_exactly_the_bodies_split_finds_a_block_in(self):
+        for body in (GOOD, '---\n' + GOOD, '---\n' + GOOD + '---\n', '---\nk: v\n---\n' + GOOD, '\n---\n---\n' + GOOD,
+                     ' ---\n---\n' + GOOD, '--- \n---\n' + GOOD, '<!-- c -->\n---\n---\n' + GOOD, '---\r---\r' + GOOD,
+                     '---', 'one line'):
+            with self.subTest(body[:20]):
+                text = body.replace('\r\n', '\n').replace('\r', '\n')  # as text mode reads it
+                self.assertEqual(BLOCK in run(body)[1], front_matter.split(text)[1] != text)
+
+    def test_the_block_line_comes_first_with_the_other_faults_and_nothing_is_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'body.md')
+            with open(path, 'w') as handle:
+                handle.write('---\nk: v\n---\n## Why\ny\n')
+            done = subprocess.run([sys.executable, '-I', CHECK, '--file', path], capture_output=True, text=True)
+            self.assertEqual(os.listdir(tmp), ['body.md'])
+        self.assertEqual((done.returncode, done.stdout, done.stderr.splitlines()), (1, '', [
+            BLOCK, 'missing: ## What', 'missing: ## How it is checked', 'missing: ## Not in this change']))
+
+    def test_control_characters_and_long_lines_are_left_to_the_other_rules(self):
+        odd = '\x00\x1b\x7f ' + 'x' * 100000 + '\n'
+        self.assertEqual(run(odd + GOOD), (0, ''))
+        self.assertEqual(run(odd), run('plain\n'))
+        for block in ('---\nk: \x00\x1b\n---\n', '---\nk: ' + '1' * 5000 + '\n---\n'):
+            self.assertEqual(run(block + GOOD), (1, BLOCK + '\n'))
 
 
 if __name__ == '__main__':
