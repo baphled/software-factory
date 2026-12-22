@@ -45,6 +45,8 @@ required_reads = []                     # paths under root (leading slash) read 
 repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
 read_source = "local-folder"            # the record's label for where the reads came from
 read_roots = ["/evidence/Metadata", "/evidence/Knowledge/Plans"]  # under root: what the publisher may read (delivery records, ACTIVE) and the gate reads (the plan reference)
+deliveries = "store"                  # a delivery's files live in the evidence store, not the work folder
+jobs = "jobs"                           # under root, beside the tree: one folder per job
 
 [records]
 project_metadata_type = "software-factory-project-metadata-v1"
@@ -156,6 +158,7 @@ columns = 120                           # the longest documentation line
 citation = '([\w./-]+\.(?:py|sh|md|toml)):(\d+)(?:-(\d+))?'  # a file:line(-end) citation: file, line, end line
 pr_number = '(?:Merged in|in) #([0-9]+)'  # how pull requests are numbered in prose
 base_name = "origin/next"               # how the base is named in messages
+evidence_check = true                  # the store check runs for this repository
 
 [app]
 name = "Software Factory Merge Admission"  # the GitHub App that signs statuses
