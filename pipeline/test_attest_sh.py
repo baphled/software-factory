@@ -56,7 +56,8 @@ ENQUEUE = QUEUE + " enqueue --attempt fixture-packet --pr 7 --head HEAD --base N
 TURN = "\n".join([QUEUE + " status"] + LOADER + ["git fetch -q origin next", "git rev-parse origin/next",
                   "gh pr view 7 --json headRefOid --jq .headRefOid", QUEUE + " step"] + LOADER)  # one poll of the queue (the head asks status first); the loader's calls follow each queue command
 PUBLISHER_DOWN = "ADMISSION PUBLISHER DOWN: "  # journalctl says nothing: the script's line ends in a space
-LINES = dict(ATTEST_ARGV=ATTEST_ARGV, GRAPHQL=GRAPHQL, SIGN_REVIEW=SIGN_REVIEW, SIGN_EXECUTION=SIGN_EXECUTION,
+CHECK = "python3 -I ~/.cache/example-pipeline/check_record.py ~/evidence/example/Metadata/attempts/fixture-packet HEAD NEXT"
+LINES = dict(CHECK=CHECK, ATTEST_ARGV=ATTEST_ARGV, GRAPHQL=GRAPHQL, SIGN_REVIEW=SIGN_REVIEW, SIGN_EXECUTION=SIGN_EXECUTION,
              ADMISSION_STATE=ADMISSION_STATE, ADMISSION_DESCRIPTION=ADMISSION_DESCRIPTION,
              PUBLISHER_DOWN=PUBLISHER_DOWN, PR_STATE=PR_STATE, LOOKUP="\n".join(LOOKUP), ENQUEUE="\n".join([ENQUEUE] + LOADER), TURN=TURN,
              MERGED=QUEUE + " step\n" + "\n".join(LOADER), LOADER="\n".join(LOADER),
@@ -78,6 +79,7 @@ delivery P/fixture NEXT
 @LOOKUP@
 git rev-parse HEAD
 git log -1 --format=%P HEAD
+@CHECK@
 review_threads.sh 7 example/project
 @GRAPHQL@
 @SIGN_REVIEW@
@@ -123,6 +125,7 @@ NOT MERGED after 1 polls: PR 7 is OPEN, admission=pending rescanning
 @LOOKUP@
 git rev-parse HEAD
 git log -1 --format=%P HEAD
+@CHECK@
 review_threads.sh 7 example/project
 @GRAPHQL@
 @SIGN_REVIEW@
@@ -159,6 +162,7 @@ attest: not signing PR 7 while review conversations are open (see above)
 @LOOKUP@
 git rev-parse HEAD
 git log -1 --format=%P HEAD
+@CHECK@
 review_threads.sh 7 example/project
 @GRAPHQL@
 """, **LINES)
@@ -176,6 +180,7 @@ admission publisher is not running; attempting one restart
 @LOOKUP@
 git rev-parse HEAD
 git log -1 --format=%P HEAD
+@CHECK@
 review_threads.sh 7 example/project
 @GRAPHQL@
 @SIGN_REVIEW@
@@ -203,9 +208,16 @@ def base_is_current(h):
 
 
 class AttestTest(HarnessTest):
-    def attest(self, **extra):
+    def check(self, first="pass", head=True):
+        """The independent check's record in the attempts folder: FIRST line, then the head it was run for."""
+        with open(os.path.join(self.h.attempt, "check.md"), "w") as handle:
+            handle.write(first + "\n" + ("Head: %s\n" % self.h.git(self.h.wt, "rev-parse", "HEAD") if head else ""))
+
+    def attest(self, check=True, **extra):
         base_is_current(self.h)
         a = self.h.attempt
+        if check:
+            self.check()
         return self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002",
                           "implementer-session-0001", a + "/findings.json", "No findings", "nothing was run", a + "/body.md", **extra)
 
@@ -243,6 +255,25 @@ class AttestTest(HarnessTest):
         self.assertEqual(run.pin(), NEVER_MERGED)
         self.assertEqual(os.path.exists(os.path.join(self.h.attempt, "delivery.json")), False)
 
+    def test_a_check_record_that_does_not_pass_this_head_signs_nothing_and_never_reaches_the_queue(self):
+        """The gate is called by the script, before the signer and the queue, and nothing in the environment skips it."""
+        for name in ("fail", "missing", "no head", "stale"):
+            base_is_current(self.h)
+            self.check("fail: the spec guards nothing" if name == "fail" else "pass", head=name != "no head")
+            if name == "missing":
+                os.remove(os.path.join(self.h.attempt, "check.md"))
+            if name == "stale":
+                self.h.git(self.h.wt, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "later")
+            self.h.forget_trace()
+            a = self.h.attempt
+            run = self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002", "implementer-session-0001",
+                             a + "/findings.json", "No findings", "nothing was run", a + "/body.md",
+                             FACTORY_REATTEST="1", FACTORY_SKIP_CHECK="1")
+            self.assertEqual(run.code, 1, name + run.pin())
+            self.assertIn("attest: not signing PR 7: the check record does not pass this head", run.stderr, name)
+            for later in ("attest.py", "review_threads.sh", "merge_queue.py", "gh pr edit"):
+                self.assertNotIn(later, run.pin(), name)
+
     def test_an_open_review_conversation_stops_before_anything_is_signed(self):
         self.assertEqual(self.attest(GH_THREADS="Copilot a.md:3 a finding\n").pin(), OPEN_CONVERSATIONS)
 
@@ -279,6 +310,8 @@ class SpacedHomeTest(HarnessTest):
         home = test_support.spaced_home(self.h)
         base_is_current(self.h)
         a = self.h.attempt
+        with open(os.path.join(a, "check.md"), "w") as handle:
+            handle.write("pass\nHead: %s\n" % self.h.git(self.h.wt, "rev-parse", "HEAD"))
         run = self.h.run("attest.sh", self.h.wt, test_support.SLUG, "7", "reviewer-session-0002",
                          "implementer-session-0001", a + "/findings.json", "No findings", "nothing was run", a + "/body.md", SPACED_HOME=home)
         self.assertEqual(run.pin(), NORMAL)

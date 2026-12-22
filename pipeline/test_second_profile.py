@@ -241,6 +241,8 @@ class OpenPrTest(SecondTest):
         self.h.git(self.h.wt, "add", "-A")
         self.h.git(self.h.wt, "commit", "-q", "-m", "fixture(pipeline): open the PR")
         self.h.git(self.h.wt, "push", "-q", "-u", "upstream", "feature/x")
+        with open(os.path.join(os.path.dirname(record), "check.md"), "w") as handle:  # the independent check's pass for this head
+            handle.write("pass\nHead: %s\n" % self.h.git(self.h.wt, "rev-parse", "HEAD"))
 
     def test_the_pull_request_is_made_against_the_profile_s_branch_and_the_push_checked_on_its_remote(self):
         self.pushed()
