@@ -4,15 +4,21 @@ dependency with a receipt but no delivery.json is not delivered (WM2 stays block
 decision of a job is the named block; a delivered packet is never printed as next; a cross-plan dependency counts;
 a packet with two attempts takes the furthest; the command never runs; an unreadable attempts folder exits 2; a
 packet the title line of a landed job names is delivered, and nothing else of a job delivers one."""
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import front_matter  # noqa: E402
+import next_packet  # noqa: E402
 from test_new_packet import Project, TOOL, git_env  # noqa: E402
 from test_plans_install import standard_plan  # noqa: E402
 
@@ -242,6 +248,95 @@ class NextPacket(unittest.TestCase):
         os.remove(os.path.join(self.jobs, "j8", "decide.md"))
         run = self.run_next()
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, plain.stdout, ""))
+
+    def counted(self, text, landed=True):
+        """Whether WM1 is delivered when the one job holds this decide note: then the next packet is WM2."""
+        self.job(text, "j9", landed=landed)
+        run = self.run_next()
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        return run.stdout.startswith("next: PLAN-SF-001/WM2")
+
+    def test_a_note_with_front_matter_is_read_from_its_first_body_line(self):
+        """Red on the base, which reads the literal first line of the file: `---`."""
+        title = "# first-thing: PLAN-SF-001 packet WM1, the first packet\n"
+        for name, text in (("block", "---\ntitle: x\n---\n" + title), ("crlf", "---\r\ntitle: x\r\n---\r\n" + title),
+                           ("none", title)):
+            with self.subTest(name):
+                self.assertTrue(self.counted(text), name)
+
+    def test_a_blank_or_missing_first_body_line_delivers_nothing_and_a_note_is_read_as_today(self):
+        phrase = "# first-thing: PLAN-SF-001 packet WM1\n"
+        for name, text in (("blank first line", "\n" + phrase), ("only a block", "---\nk: v\n---\n"),
+                           ("block then blank line", "---\nk: v\n---\n\n" + phrase),
+                           ("phrase in the block only", "---\nt: PLAN-SF-001 packet WM1 | x\n---\nplain\n"),
+                           ("dashes mid-body", "# x\n---\n" + phrase + "---\n"),
+                           ("dashes first, no closing line", "---\n" + phrase),
+                           ("a later byte that does not decode", b"---\na: 1\n---\n" + phrase.encode() + b"\xff")):
+            with self.subTest(name):
+                self.assertFalse(self.counted(text), name)
+
+    def test_the_phrase_is_matched_wherever_it_stands_on_the_line_and_a_lone_return_ends_it(self):
+        self.assertTrue(self.counted("---\nk: v\n---\n[a](../b.md) done: PLAN-SF-001 packet WM1 (x)\n"))
+        self.assertFalse(self.counted("# first: x\rPLAN-SF-001 packet WM1\n"))
+        self.assertTrue(self.counted("# first: PLAN-SF-001 packet WM1\rmore\n"))
+
+    def test_an_unanswered_owner_only_decision_in_a_note_with_front_matter_is_still_found(self):
+        self.job("---\nk: v\n---\nPLAN-SF-001 WM1\nOwner decision: spend money?\nOwner-only: outward\n")
+        self.assertEqual(self.run_next().stdout.splitlines()[0],
+                         "blocked: PLAN-SF-001/WM1 -- owner-only decision in jobs/j1")
+
+    def test_a_reader_that_cannot_load_exits_2_with_one_line_only_for_a_note_with_a_block(self):
+        env = git_env(self.project.user_home)
+        env["FACTORY_HOME"] = self.project.home
+        argv = ["--worktree", self.project.worktree, "--jobs", self.jobs]
+
+        real = importlib.util.spec_from_file_location
+
+        def refuse_reader(name, *args, **kwargs):
+            if name == "front_matter_dataview":
+                raise OSError("gone")
+            return real(name, *args, **kwargs)
+
+        def run():
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, env), mock.patch.object(front_matter, "_READER", []), \
+                    mock.patch.object(front_matter.importlib.util, "spec_from_file_location", side_effect=refuse_reader), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+                return next_packet.main(argv), out.getvalue(), err.getvalue()
+        self.job("# first-thing: PLAN-SF-001 packet WM1\n", landed=True)
+        code, out, err = run()  # no block: the reader is never loaded
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.startswith("next: PLAN-SF-001/WM2"), out)
+        self.job("---\nk: v\n---\n# first-thing: PLAN-SF-001 packet WM1\n", "j2", landed=True)
+        code, out, err = run()
+        self.assertEqual((code, out, len(err.splitlines())), (2, "", 1))
+        self.assertIn("Dataview reader cannot be loaded", err)
+
+    def test_a_reader_that_fails_on_its_own_import_still_exits_2_with_one_line_of_stderr(self):
+        """The reader prints its own line and exits 2: the script folds that text into its one line."""
+        env = git_env(self.project.user_home)
+        env["FACTORY_HOME"] = self.project.home
+        self.job("---\nk: v\n---\n# first-thing: PLAN-SF-001 packet WM1\n", landed=True)
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(front_matter, "_READER", []), \
+                mock.patch.dict(sys.modules, {"icm": None}), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+            code = next_packet.main(["--worktree", self.project.worktree, "--jobs", self.jobs])
+        err = err.getvalue()
+        self.assertEqual((code, out.getvalue(), len(err.splitlines())), (2, "", 1), err)
+        self.assertTrue(err.startswith("next_packet: "), err)
+        self.assertIn("Dataview reader cannot be loaded", err)
+        self.assertIn("dataview cannot start", err)
+
+    def test_a_note_with_no_block_and_crlf_line_ends_is_read_as_before(self):
+        self.assertTrue(self.counted("# first-thing: PLAN-SF-001 packet WM1\r\nmore\r\n"))
+
+    def test_the_answer_creates_no_file(self):
+        self.job("---\nk: v\n---\n# first-thing: PLAN-SF-001 packet WM1\n", landed=True)
+        listing = lambda: sorted(os.path.join(base, n) for base, ds, fs in os.walk(self.project.tmp) for n in ds + fs)  # noqa: E731
+        before = listing()
+        self.run_next()
+        self.assertEqual(listing(), before)
 
     def test_a_named_plan_alone_and_it_writes_nothing(self):
         before = sorted(os.listdir(self.project.evidence_dir("plans")))

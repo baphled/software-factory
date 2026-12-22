@@ -20,6 +20,7 @@ import unittest
 from unittest import mock
 
 import evidence_tree
+import front_matter
 import profile
 from test_hook_ci_phases import Stub, toml_gate
 
@@ -429,6 +430,133 @@ class JobsPage(Tree):
         self.assertIn('| a-none | no decide.md | f.md |', now)
         self.assertRegex(now, r'\| b-bad \| decide.md cannot be decoded \|')
         self.assertIn('| c-fine | Fine | decide.md |', now)
+
+    def cell(self, decide):
+        """The decision cell of the page's row for a job whose decide note is DECIDE, and the whole row."""
+        path, _ = self.keyed()
+        self.job('a-one', decide)
+        self.assertEqual(self.main('--file', path)[0], 0)
+        rows = [line for line in self.read().splitlines() if line.startswith('| a-one ')]
+        self.assertEqual(len(rows), 1, rows)
+        cells = rows[0].split(' | ')
+        return cells[1], rows[0]
+
+    def test_a_note_with_front_matter_gives_the_first_non_blank_line_of_its_body_stripped(self):
+        """Red on the base, whose row for a block is `---`."""
+        for name, decide, want in (
+                ('block', '---\nk: v\n---\nTitle\n', 'Title'),
+                ('crlf', '---\r\nk: v\r\n---\r\n  Title  \r\n', 'Title'),
+                ('block then blank lines', '---\nk: v\n---\n\n\n  Body line  \nmore\n', 'Body line'),
+                ('only a block', '---\nk: v\n---\n', ''),
+                ('a block whose value holds a bar', '---\nt: PLAN-SF-001 packet WM1 | x\n---\nPlain\n', 'Plain'),
+                ('a bar in the body', '---\nk: v\n---\nA | B\n', 'A \\| B')):
+            with self.subTest(name):
+                self.fresh()
+                self.jobs = os.path.join(self.root, 'jobs')
+                self.page = os.path.join(self.jobs, 'CONTEXT.md')
+                cell, row = self.cell(decide)
+                self.assertEqual(cell, want, row)
+                self.assertEqual(row.count(' | '), 2, row)
+                self.assertNotIn('packet WM1', row)
+
+    def test_a_note_with_no_block_is_read_as_before(self):
+        for name, decide, want in (
+                ('blank first line', '\n\n  Second  \nthird\n', 'Second'),
+                ('padded first line', '   Padded   \nnext\n', 'Padded'),
+                ('dashes mid-body', 'Title\n---\nbody\n---\n', 'Title'),
+                ('dashes first, no closing line', '---\nTitle\n', '---'),
+                ('empty', '', '')):
+            with self.subTest(name):
+                self.fresh()
+                self.jobs = os.path.join(self.root, 'jobs')
+                self.page = os.path.join(self.jobs, 'CONTEXT.md')
+                self.assertEqual(self.cell(decide)[0], want, name)
+
+    def test_a_note_whose_later_byte_does_not_decode_gets_the_undecodable_row(self):
+        path, _ = self.keyed()
+        self.job('a-one', b'---\nk: v\n---\nTitle\n\xff')
+        self.main('--file', path)
+        self.assertIn('| a-one | decide.md cannot be decoded |', self.read())
+
+    def test_a_reader_that_cannot_load_exits_2_writes_no_page_and_a_note_with_no_block_never_needs_it(self):
+        path, _ = self.keyed()
+        real = front_matter.importlib.util.spec_from_file_location
+
+        def refuse_reader(name, *args, **kwargs):
+            if name == 'front_matter_dataview':
+                raise OSError('gone')
+            return real(name, *args, **kwargs)
+
+        def run(*args):
+            err = io.StringIO()
+            with mock.patch.object(front_matter, '_READER', []), \
+                    mock.patch.object(front_matter.importlib.util, 'spec_from_file_location', side_effect=refuse_reader), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+                return evidence_tree.main(list(args)), out.getvalue(), err.getvalue()
+        self.job('a-one', 'Plain\n')
+        for args in ((), ('--check',)):
+            code, out, err = run('--file', path, *args)
+            self.assertEqual((code, err), (0, ''), out)
+        self.job('b-two', '---\nk: v\n---\nTitle\n')
+        pathlib.Path(self.page).unlink(missing_ok=True)
+        for args in ((), ('--check',)):
+            code, out, err = run('--file', path, *args)
+            self.assertEqual((code, len(err.splitlines())), (2, 1), (out, err))
+            self.assertIn('Dataview reader cannot be loaded', err)
+            self.assertFalse(os.path.exists(self.page))
+
+    def stderr_of(self, *args):
+        """(exit code, stdout, stderr) of evidence_tree.main(ARGS)."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return evidence_tree.main(list(args)), out.getvalue(), err.getvalue()
+
+    def test_a_reader_that_fails_on_its_own_import_still_exits_2_with_one_line_of_stderr(self):
+        """The reader prints its own line and exits 2: both scripts fold that text into their one line."""
+        path, _ = self.keyed()
+        self.job('a-one', '---\nk: v\n---\nTitle\n')
+        with mock.patch.object(front_matter, '_READER', []), mock.patch.dict(sys.modules, {'icm': None}):
+            for args in ((), ('--check',)):
+                code, out, err = self.stderr_of('--file', path, *args)
+                self.assertEqual((code, len(err.splitlines())), (2, 1), (out, err))
+                self.assertTrue(err.startswith('evidence-tree: '), err)
+                self.assertIn('Dataview reader cannot be loaded', err)
+                self.assertIn('dataview cannot start', err)
+        self.assertFalse(os.path.exists(self.page))
+
+    def test_a_refusal_with_several_faults_prints_one_per_line_as_it_did_before(self):
+        path = self.root + '.toml'
+        body = text(self.root, research='/absolute', notes='../out')
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(body)
+        with self.assertRaises(profile.Refusal) as refusal:
+            profile.validate_profile(profile.parse(body.encode(), path, path), path, path)
+        self.assertGreater(len(str(refusal.exception).splitlines()), 2)
+        for args in ((), ('--check',)):
+            code, out, err = self.stderr_of('--file', path, *args)
+            self.assertEqual((code, out, err), (2, '', 'evidence-tree: %s\n' % refusal.exception))
+
+    def test_a_dotted_name_or_control_character_in_the_first_line_is_kept_with_or_without_a_block(self):
+        for name, decide, want in (
+                ('dots', '[a](../b.md) ..\n', '[a](../b.md) ..'),
+                ('control', 'A\x07B \x01\n', 'A\x07B \x01'),
+                ('dots behind a block', '---\nk: v\n---\n../x..\n', '../x..'),
+                ('control behind a block', '---\nk: v\n---\nA\x7fB\n', 'A\x7fB')):
+            with self.subTest(name):
+                self.fresh()
+                self.jobs = os.path.join(self.root, 'jobs')
+                self.page = os.path.join(self.jobs, 'CONTEXT.md')
+                self.assertEqual(self.cell(decide)[0], want, name)
+        self.fresh()
+        self.jobs = os.path.join(self.root, 'jobs')
+        self.page = os.path.join(self.jobs, 'CONTEXT.md')
+        path, _ = self.keyed()
+        self.job('a..b', 'Plain\n')
+        self.assertEqual(self.main('--file', path)[0], 0)
+        self.assertIn('| a..b | Plain | decide.md |', self.read())
+
+    def test_a_note_with_no_block_and_crlf_line_ends_is_read_as_before(self):
+        self.assertEqual(self.cell('  Title  \r\nnext\r\n')[0], 'Title')
 
     def test_the_page_is_written_through_a_temporary_file_and_a_rename(self):
         path, values = self.keyed()

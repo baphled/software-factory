@@ -19,8 +19,10 @@ follow the tree's own (and the `fix:` line, which mends only what is missing); a
 `store check cannot run: WHY`, and the exit is 2.
 
 With `evidence.jobs` set (a folder under the root) `CONTEXT.md` there lists the job folders, one table row each (name,
-first line of `decide.md`, last file), between the two MARKS lines; only that part is rewritten, through a temporary file
-and a rename. --check names the page `missing:` or `stale:`. A page with no markers is the project's own: left alone, with
+first line of the body of `decide.md`, last file), between the two MARKS lines; only that part is rewritten, through a temporary file
+and a rename. The body is the text after any front-matter block (`front_matter.py`); its first line is the first non-blank
+one, stripped. A block makes the Dataview reader load: when it cannot, the run exits 2 with one line and writes no page.
+--check names the page `missing:` or `stale:`. A page with no markers is the project's own: left alone, with
 a `notice:` line. A folder that is a link out of the root is refused like the tree's.
 
 Exits: 0 made, or complete; 1 --check found something missing or a page at fault; 2 refused with nothing written: no evidence root, a
@@ -28,7 +30,9 @@ folder of the tree that is a link out of it or a file, a profile that cannot be 
 `missing(values)` take a validated profile's values and raise the first two as OSError. Standard library and `git`.
 """
 import argparse
+import contextlib
 import errno
+import io
 import os
 import shlex
 import subprocess
@@ -36,6 +40,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import front_matter  # noqa: E402  (the one reading of front matter, beside this file's real path)
 import profile  # noqa: E402  (the factory's loader, beside this file's real path; not the standard library's)
 
 # Template file -> the evidence key of the folder it lands in ('' is the tree's top). A folder whose key is empty is
@@ -68,14 +73,26 @@ def absent(values):
             {path: name for path, name in files.items() if not os.path.lexists(path)})
 
 
+def body(text):
+    """The body of TEXT after any front-matter block. When the reader cannot load, the RuntimeError holds one line: its
+    own message and what the reader printed to stderr before it left (no second line of stderr)."""
+    seen = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(seen):
+            return front_matter.split(text)[1]
+    except RuntimeError as error:
+        raise RuntimeError(' '.join(' '.join([str(error), seen.getvalue()]).split())) from None
+
+
 def row(folder, name):
-    """One table row for the job folder `name`: its first line of decide.md and its last file, never raising."""
+    """One table row for the job folder `name`: the first non-blank body line of decide.md, stripped, and its last file.
+    Never raises, except RuntimeError when a note holds a front-matter block and the Dataview reader cannot be loaded."""
     cell = lambda value: value.replace('|', '\\|')  # noqa: E731
     try:
         if os.path.islink(os.path.join(folder, name, 'decide.md')):
             raise IsADirectoryError  # a link is never followed: it could lead out of the store
         with open(os.path.join(folder, name, 'decide.md'), 'rb') as handle:
-            first = handle.read().decode('utf-8').strip().split('\n')[0].strip()
+            first = body(handle.read().decode('utf-8')).strip().split('\n')[0].strip()
     except FileNotFoundError:
         first = 'no decide.md'
     except UnicodeDecodeError:
@@ -221,6 +238,9 @@ def main(argv=None):
         values = read(args)
         paths = missing(values) if args.check else make(values)
     except (OSError, profile.Refusal) as error:
+        print('evidence-tree: %s' % error, file=sys.stderr)
+        return 2
+    except RuntimeError as error:  # the reader of a block cannot load: its message is one line already
         print('evidence-tree: %s' % error, file=sys.stderr)
         return 2
     notice = jobs_page(values)[2]
