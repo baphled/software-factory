@@ -24,8 +24,9 @@ plain only beside its own label on the line, or alone in one bracket after two p
 a table row and a `Readiness`, `Test oracle`, `Requirements` or `Dependencies` field are lines like any other. More
 bare codes than --bare-code-limit (default 0) are faults. A word of --not-codes is plain text (matched whole and in
 its exact case, or in either case when --commit-policy holds a lower-case `subject-case`). A label with a part that
-is a code, a packet id another plan of --plans already uses, a --not-codes word that is a packet id of the plan or
-of any plan of --plans, and a comma inside a plain name of `Requirements` or `Dependencies` are faults. A plan whose
+is a code, a packet id the newest revision of another plan of --plans already uses (a superseded revision
+claims none), a --not-codes word that is a packet id of the plan or of a newest revision of any plan of --plans, and
+a comma inside a plain name of `Requirements` or `Dependencies` are faults. A plan whose
 sha256 is a line of the pinned list (--pinned, default plain_names_legacy.txt beside this file) keeps the
 first-mention rule. --plain-names off prints one line saying a reviewed profile turned the checks off, and exits 0.
 The PR text check (--title, --subject, --body) reads one pull request title, one commit subject or one pull request
@@ -65,6 +66,7 @@ BRACKET = re.compile(r'\(([^()]*)\)')
 PLAIN_WORD = re.compile(r'(?<![A-Za-z0-9_-])[A-Za-z]{2,}\s*$')
 TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 DIGEST = re.compile(r'[0-9a-f]{64}')
+REVISION = re.compile(r'(?m)^revision: r([0-9]+)$')
 REQUIREMENT_ID = r'REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+'
 LEDGER_ROW = r'[A-Z]+-[A-Z]+-[0-9]{3}'
 SHORT = r'[A-Za-z]{1,2}[0-9]+[A-Za-z]?|(?-i:[A-Z]{3,5}[0-9]+[a-z]?)'
@@ -208,18 +210,35 @@ def lower_case_subjects(path):
     return isinstance(rule, list) and len(rule) == 3 and rule[0] == 2 and rule[2] == 'lower-case'
 
 
+def revision(text):
+    """The number of the first `revision: rN` line of TEXT; None when there is none or it is over 18 digits (a file
+    whose revision cannot be read is never taken for a superseded one)."""
+    found = REVISION.search(text)
+    return int(found[1]) if found and len(found[1]) <= 18 else None
+
+
 def read_plans(folder, shapes, own):
-    """The packet ids of every plan of FOLDER but the plans of id OWN: a dict packet id -> its plan id."""
+    """The packet ids of the plans of FOLDER but the plans of id OWN: a dict packet id -> its plan id. Of each plan id
+    only the files that may be in force are read: the highest revision (every file that shares it) and any file with
+    no readable revision."""
     try:
         names = sorted(name for name in os.listdir(folder) if name.endswith('.md'))
-        found = {}
+        plans = []  # (plan id, revision, packet ids)
         for name in names:
             with open(os.path.join(folder, name), 'rb') as handle:
                 text = handle.read().decode('utf-8')
             plan = shapes.id.search(text)
             if plan and plan[1] != own:
-                for packet in shapes.packets(text):
-                    found.setdefault(packet, plan[1])
+                plans.append((plan[1], revision(text), shapes.packets(text)))
+        newest = {}
+        for plan, number, _ in plans:
+            if number is not None:
+                newest[plan] = max(number, newest.get(plan, number))
+        found = {}
+        for plan, number, packets in plans:
+            if number is None or number == newest[plan]:
+                for packet in packets:
+                    found.setdefault(packet, plan)
         return found
     except (OSError, UnicodeDecodeError) as error:
         raise ValueError('the plans folder %s cannot be read: %s' % (folder, error)) from None

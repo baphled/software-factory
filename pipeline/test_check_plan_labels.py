@@ -252,6 +252,81 @@ class FullRule(Folder):
                            extra=('--plans', self.plans('other-plan.md')))
         self.assertEqual(err.count('WM1'), 1, err)
 
+    def revisions(self, *files):
+        """A plans folder of other plans written here: each file is (name, revision line or None, packet id or None),
+        all of the plan id PLAN-SF-902."""
+        folder = os.path.join(self.tmp.name, 'plans')
+        os.makedirs(folder, exist_ok=True)
+        for name, revision, packet in files:
+            head = 'id: PLAN-SF-902\n' + ('revision: %s\n' % revision if revision else '')
+            heading = '### %s \u2014 fix-other-scheduler-pilot: its packet\n' % packet if packet else ''
+            self.write(os.path.join('plans', name), '---\n%s---\n\n# PLAN-SF-902 \u2014 feature-other-demo-plan: '
+                       'other\n\n## 9. Delivery packets\n\n%s\n## 10. Closing\n' % (head, heading))
+        return folder
+
+    def taken(self, *files):
+        """The result of the packet id WM1 of a checked plan beside the plans FILES."""
+        return self.check('packet-another-plan-uses.md', '--plans', self.revisions(*files))
+
+    def test_a_packet_id_only_a_superseded_revision_holds_is_free_in_either_listing_order(self):
+        for old, new in (('a-old.md', 'b-new.md'), ('b-old.md', 'a-new.md')):
+            for superseded, newest in (('r1', 'r2'), ('r9', 'r10')):
+                with self.subTest(old=old, superseded=superseded):
+                    shutil.rmtree(os.path.join(self.tmp.name, 'plans'), ignore_errors=True)
+                    code, out, err = self.taken((old, superseded, 'WM1'), (new, newest, None))
+                    self.assertEqual((code, err, len(out.splitlines())), (0, '', 1))
+                    self.assertEqual(sorted(os.listdir(os.path.join(self.tmp.name, 'plans'))), sorted((old, new)))
+
+    def test_a_packet_id_the_newest_revision_holds_is_refused_with_its_plan_in_either_listing_order(self):
+        for old, new in (('a-old.md', 'b-new.md'), ('b-old.md', 'a-new.md')):
+            for superseded, newest in (('r1', 'r2'), ('r9', 'r10')):
+                with self.subTest(old=old, newest=newest):
+                    shutil.rmtree(os.path.join(self.tmp.name, 'plans'), ignore_errors=True)
+                    code, out, err = self.taken((old, superseded, None), (new, newest, 'WM1'))
+                    self.assertEqual((code, out), (1, ''), err)
+                    self.assertIn('line 11: the packet WM1 is already a packet of PLAN-SF-902', err)
+
+    def test_a_plans_folder_with_one_revision_is_read_as_before(self):
+        self.assertEqual(self.taken(('only.md', 'r1', 'WM1'))[0], 1)
+        self.assertEqual(self.taken(('only.md', 'r1', None))[0], 0)
+
+    def test_a_file_with_no_revision_line_or_a_shared_highest_revision_still_claims_its_ids(self):
+        for files in ((('a.md', None, 'WM1'), ('b.md', 'r2', None)), (('a.md', 'r2', None), ('b.md', None, 'WM1')),
+                      (('a.md', 'r2', 'WM1'), ('b.md', 'r2', None)), (('a.md', 'r2', None), ('b.md', 'r2', 'WM1'))):
+            with self.subTest(files=files):
+                shutil.rmtree(os.path.join(self.tmp.name, 'plans'), ignore_errors=True)
+                self.assertEqual(self.taken(*files)[0], 1)
+
+    def test_a_revision_of_thousands_of_digits_ends_with_a_verdict_and_its_file_still_claims_its_ids(self):
+        for files in ((('a.md', 'r1', None), ('b.md', 'r' + '9' * 4301, 'WM1')),
+                      (('a.md', 'r' + '9' * 4301, 'WM1'), ('b.md', 'r2', None)),
+                      (('a.md', 'r1', 'WM1'), ('b.md', 'r' + '9' * 4301, None))):
+            with self.subTest(files=[(name, revision and revision[:3]) for name, revision, _ in files]):
+                shutil.rmtree(os.path.join(self.tmp.name, 'plans'), ignore_errors=True)
+                code, out, err = self.taken(*files)
+                self.assertNotIn('Traceback', err)
+                self.assertEqual((code, out), (1, ''), err)
+                self.assertTrue(all(line.startswith('line ') for line in err.splitlines()), err)
+
+    def test_a_superseded_file_that_is_not_utf8_is_exit_2_with_one_line(self):
+        folder = self.revisions(('b-new.md', 'r2', None))
+        with open(os.path.join(folder, 'a-old.md'), 'wb') as handle:
+            handle.write(b'id: PLAN-SF-902\nrevision: r1\n\xff\xfe')
+        code, out, err = self.check('packet-another-plan-uses.md', '--plans', folder)
+        self.assertEqual((code, out, len(err.splitlines())), (2, '', 1), err)
+
+    def test_a_not_codes_word_is_a_packet_id_of_the_newest_revision_only(self):
+        for word in ('WM1', 'wm1'):
+            code, out, err = self.check('good-plan.md', '--not-codes', word, '--plans', self.revisions(
+                ('a.md', 'r1', None), ('b.md', 'r2', 'WM1')))
+            self.assertEqual((code, out, len(err.splitlines())), (2, '', 1), err)
+            self.assertIn('not-codes', err)
+        shutil.rmtree(os.path.join(self.tmp.name, 'plans'))
+        for word in ('WM1', 'wm1'):
+            code, out, err = self.check('good-plan.md', '--not-codes', word, '--plans', self.revisions(
+                ('a.md', 'r1', 'WM1'), ('b.md', 'r2', None)))
+            self.assertEqual((code, err, len(out.splitlines())), (0, '', 1))
+
     def test_the_limit_of_bare_mentions_is_the_most_that_passes(self):
         self.refused('one-bare-mention.md', 'PD2')
         self.assertEqual(self.check('one-bare-mention.md', '--bare-code-limit', '1')[0], 0)
