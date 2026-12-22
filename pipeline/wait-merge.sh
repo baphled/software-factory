@@ -59,11 +59,15 @@ fi
 # waits behind the head (only the head is ejected) or the queue cannot answer now.
 # An event the queue refuses (it takes its lock without waiting) is sent again, five tries in all, POLL seconds apart.
 queue_send() {
-  local k out; for k in 1 2 3 4 5; do
+  local k out why; for k in 1 2 3 4 5; do
     out=$(queue_step "$2" 2>&1) && { printf '%s' "$out"; return 0; }
+    # One line per refusal: event, pr, attempt, reason (the last line of the refusal, squeezed to safe characters).
+    why=$(printf '%s' "${out##*$'\n'}" | tr -c 'A-Za-z0-9._-' _ | cut -c1-60)
+    printf '%s %s %s %s\n' "$1" "$pr" "$k" "${why:-refused}" >> "$(dirname "$QE")/retries.log" 2>/dev/null ||
+      echo "retries.log cannot be written for PR $pr" >&2
     [[ $k == 5 ]] || sleep "${POLL:-1}"
   done
-  echo "the queue refused the $1 event for PR $pr five times" >&2; return 1
+  echo "the queue refused the $1 event for PR $pr five times (see retries.log)" >&2; return 1
 }
 queue_failed() {
   local out; [[ $queued == 1 ]] || return 0

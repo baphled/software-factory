@@ -676,6 +676,34 @@ class MergeQueueTest(WaitMergeTest):
         code, text = self.finish(self.start(7))
         self.assertEqual((code, self.record(7)['state']), (0, 'merged'), text)
 
+    def retries(self, pr=7):
+        try:
+            with open(os.path.join(self.attempts, 'attempt-%d' % pr, 'retries.log')) as handle:
+                return [line.split() for line in handle.read().splitlines()]
+        except FileNotFoundError:
+            return []
+
+    def test_each_refusal_leaves_one_four_field_line_and_the_successful_try_none(self):
+        self.pull_request(7, 1)
+        self.refuse_events(2)
+        code, text = self.finish(self.start(7))
+        self.assertEqual((code, self.record(7)['state']), (0, 'merged'), text)
+        self.assertEqual([line[:3] for line in self.retries()], [['merged', '7', '1'], ['merged', '7', '2']])
+        self.assertEqual({len(line) for line in self.retries()}, {4})
+
+    def test_a_refused_event_with_no_refusal_leaves_no_line(self):
+        self.pull_request(7, 1)
+        self.finish(self.start(7))
+        self.assertEqual(self.retries(), [])
+
+    def test_a_retries_log_that_cannot_be_written_does_not_stop_the_retry(self):
+        self.pull_request(7, 1)
+        self.refuse_events(1)
+        os.mkdir(os.path.join(self.attempts, 'attempt-7', 'retries.log'))
+        code, text = self.finish(self.start(7))
+        self.assertEqual((code, self.record(7)['state']), (0, 'merged'), text)
+        self.assertIn('retries.log cannot be written', text)
+
     def test_a_merged_event_refused_five_times_is_named_and_the_wait_ends(self):
         self.pull_request(7, 1)
         self.refuse_events(99)
