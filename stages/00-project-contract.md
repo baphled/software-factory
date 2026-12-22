@@ -286,16 +286,24 @@ that does not use it stays valid for every loader.
 
 ### Making a new project
 
-`pipeline/new-project.sh NAME [--root DIR] [--owner OWNER] [--stack a,b] [--origin URL] [--public|--private] [--dry-run]`
-builds a project that meets this contract from the start, offline unless `--origin` names a remote (never `gh`). It makes
-the bare repository `<root>/NAME.git` with `main` (released) and `next` (integration), one initial commit each, and
-a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core set of `templates/project/` is committed on
-`next`: `AGENTS.md` (every agent makes a worktree first and never works in the bare directory or on `main` or
-`next`), `CLAUDE.md` and `GEMINI.md` (pointers to it), `.gitignore`, `.editorconfig`, `README.md`, `CONTRIBUTING.md`,
-`LICENSE` (MIT, `{owner}`), `Makefile`, and `factory.toml` made from `profile.py template` for the project.
-`{name}`, `{owner}` and `{slug}` are filled in. It refuses a NAME that is not `[a-z0-9-]+`, an existing target (exit 1,
-nothing written) and a stack with no `templates/stacks/<id>/pack.toml` (exit 2); it never overwrites, and a failure
-part way removes only what the run made. Stack packs, CI, the forge repository and branch protection are later steps.
+`pipeline/new-project.sh NAME --evidence-root DIR [--evidence-tree NAME] [--root DIR] [--owner OWNER] [--stack a,b]
+[--origin URL] [--public|--private] [--dry-run]` builds a project that meets this contract from the start, offline
+unless `--origin` names a remote (never `gh`). It makes the bare repository `<root>/NAME.git` with `main` (released)
+and `next` (integration), one initial commit each, and a worktree of each inside it (`NAME.git/main`,
+`NAME.git/next`). The core set of `templates/project/` is committed on `next`: `AGENTS.md` (every agent makes a
+worktree first and never works in the bare directory or on `main` or `next`), `CLAUDE.md` and `GEMINI.md` (pointers to
+it), `.gitignore`, `.editorconfig`, `README.md`, `CONTRIBUTING.md`, `LICENSE` (MIT, `{owner}`), `Makefile`, and
+`factory.toml` made from `profile.py template` for the project. `{name}`, `{owner}` and `{slug}` are filled in. It
+refuses a NAME that is not `[a-z0-9-]+`, an existing target (exit 1, nothing written) and a stack with no
+`templates/stacks/<id>/pack.toml` (exit 2); it never overwrites, and a failure part way removes only what the run
+made. Stack packs, CI, the forge repository and branch protection are later steps.
+
+`--evidence-root DIR` names the existing folder outside the repository that holds the project's records (any shared or
+synced folder); it has no default, and a run without it is exit 2 with one line and nothing made. The tree
+`DIR/<tree>/` (`--evidence-tree`, default NAME: letters, digits and hyphens) is made there by `evidence_tree.py` after
+the scaffold commit and before any push; the folders already made stay if it is refused, and a rerun completes them.
+`next` also holds `docs/adr/template.md` and a decision log, and `factory.toml` names the tree, `adr.dir`, the two
+`read_roots` and two `pre-push` gates: `adr` (blocking) and `evidence-tree` (reported, not blocking).
 
 `--origin URL` (an empty repository, or one without `main` and `next`) makes the project complete. After the scaffold
 commit it adds remote `origin`, runs `install.sh --project <bare> --profile-ref refs/remotes/origin/next` (the runtime
@@ -435,6 +443,8 @@ effort, by text), or a cited file:line does not exist or no longer holds the lit
 list the keys to set and the commands to supply from this page and `AGENTS.md` alone.
 
 ## Known gaps
+- A new project has no `ci` gate until bootstrap slice 3 gives it one, so its ADR freeze is a pre-push gate only: a
+  push that skips the hook, or an edit made on the forge, lands unjudged.
 - The `icm` gates reach what a static check can of the ten invariants of RinDig/icm-architect, and every key is
   opt-in. Not enforced: 5 (factory apart from product) and 10 (instantiate by copying), which are judgement; that
   every working folder has a contract file, and exactly one check (1, 4); that the entry routes and holds no
