@@ -7,10 +7,15 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import status
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent / "pipeline"))  # the spec only: the script itself imports nothing from there
+import front_matter  # noqa: E402
+
+BLOCK = "---\nstatus: open\nowner: [a, b]\n---\n"
 
 
 def run(name, *args, home=None, cwd=None):
@@ -62,6 +67,177 @@ class TitleTest(unittest.TestCase):
         self.assertEqual(rows[0][0:2], ["j", "1 of 4 decided"])
         self.assertEqual(rows[0][4], "hello")
         self.assertEqual(len(rows[1]), 3)
+
+
+class BodyRuleTest(unittest.TestCase):
+    """The script's own body rule equals `split` of pipeline/front_matter.py, which breaks lines on newlines only."""
+
+    TABLE = ("", "\n", "plain\n", "---", "---\n", "---\nx\n", "---\n---\n", BLOCK, BLOCK.rstrip("\n"),
+             BLOCK + "\n\n# t: x\n", BLOCK + "a\n---\nb\n", "---\na: 1\n---\n---\nb\n", "--- \na: 1\n---\nb\n",
+             "---\r\na: 1\r\n---\r\nb\r\nc\r\n", "---\ra: 1\r---\rb\r", "x\n---\na: 1\n---\ny\n",
+             "---\na: 1\x0c---\nb\n", "---\na: 1\u2028---\nb\n", "---\na: 1\x85---\nb\n", "---\na: 1\x1c---\nb\n",
+             "---\u2028a: 1\n---\nb\n", "---\na: 1\n---\x0cb\n", "---\na: 1\n---\nb\x0c---\nc\n")
+
+    def test_the_body_is_the_body_split_gives(self):
+        for text in self.TABLE:
+            with self.subTest(text=text):
+                self.assertEqual(status.body_of(text), front_matter.split(text)[1])
+
+
+class FirstLineTest(unittest.TestCase):
+    """The four first-line reads take the first line of the body, so a block changes nothing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.count = 0
+
+    def job(self, **files):
+        self.count += 1
+        return make_job(self.root, "j%d" % self.count, **files)
+
+    def test_a_decide_note_with_a_block_gives_the_title_it_gives_without(self):
+        text = "# j: show the title\nOwner decision: none\n"
+        self.assertEqual(status.title_of(self.job(decide_md=BLOCK + text)), "show the title")
+        self.assertEqual(status.title_of(self.job(decide_md=text)), "show the title")
+
+    def test_a_title_is_taken_from_the_first_body_line_only(self):
+        for text in ("---\ntitle: x\n---\n", BLOCK + "no heading\n", BLOCK + "\n# j: late\n", "---\n# j: in\n---\n"):
+            with self.subTest(text=text):
+                self.assertEqual(status.title_of(self.job(decide_md=text)), "")
+        self.assertEqual(status.title_of(self.job(decide_md="---\n# j: no end\n")), "")
+
+    def test_a_check_note_with_a_block_gives_the_stage_it_gives_without(self):
+        for note in ("pass\n", "pass: all green\n", "fail: a test\n", "\n\npass\n", "\n\nfail: x\n", "pass\n---\n"):
+            with self.subTest(note=note):
+                plain = status.stage(self.job(decide_md="Owner decision: none\n", change_md="x", check_md=note))
+                held = status.stage(self.job(decide_md="Owner decision: none\n", change_md="x", check_md=BLOCK + note))
+                self.assertEqual(held, plain)
+        failed = status.stage(self.job(decide_md="Owner decision: none\n", change_md="x", check_md=BLOCK + "fail: why\n"))
+        self.assertEqual(failed, ("2 of 4 check failed: fail: why", status.PAGES[1]))
+
+    def test_a_check_note_that_is_only_a_block_or_starts_with_dashes_is_read_as_before(self):
+        for note, first in (("---\npass\n---\n", ""), ("---\npass\n", "---"), ("---\n", "---"), ("---\n---\n", "")):
+            with self.subTest(note=note):
+                got = status.stage(self.job(decide_md="Owner decision: none\n", change_md="x", check_md=note))[0]
+                self.assertEqual(got, "2 of 4 check failed: " + first)
+
+    def test_a_stopped_or_superseded_note_with_a_block_shows_its_first_body_line(self):
+        for name, text, shown in (("stopped_md", "stopped: carried by X\n", "stopped: carried by X"),
+                                  ("stopped_md", "carried by X\n", "stopped: carried by X"),
+                                  ("superseded_md", "delivered inside other\n", "delivered inside another job: delivered inside other")):
+            for note in (text, BLOCK + text, BLOCK + "\n\n  " + text):
+                with self.subTest(name=name, note=note):
+                    self.assertEqual(status.stage(self.job(**{name: note}))[0], shown)
+        self.assertEqual(status.stage(self.job(stopped_md=BLOCK))[0], "stopped: ")
+        self.assertEqual(status.stage(self.job(superseded_md=BLOCK))[0], "delivered inside another job")
+        self.assertEqual(status.stage(self.job(stopped_md="---\nstopped: x\n"))[0], "stopped: ---")
+
+    def test_the_lines_of_a_block_never_reach_the_board(self):
+        block = "---\nheading: # j: leaked\nword: pass\nnote: stopped: leaked\n---\n"
+        self.assertEqual(status.title_of(self.job(decide_md=block + "# j: real\n")), "real")
+        self.assertEqual(status.stage(self.job(decide_md="Owner decision: none\n", change_md="x",
+                                               check_md=block + "fail: real\n"))[0], "2 of 4 check failed: fail: real")
+        self.assertEqual(status.stage(self.job(stopped_md=block + "stopped: real\n"))[0], "stopped: real")
+        self.assertEqual(status.stage(self.job(superseded_md=block + "real\n"))[0], "delivered inside another job: real")
+
+    def test_a_default_in_a_block_still_reaches_the_board(self):
+        text = "---\nOwner decision: which\nDefault: take it\n---\n# j: t\n"
+        self.assertEqual(status.stage(self.job(decide_md=text))[0], "1 of 4 decided, on default: take it")
+
+    def test_a_note_that_cannot_be_decoded_gives_what_it_gave_and_the_other_rows_print(self):
+        bad = self.job(decide_md="x")
+        (bad / "decide.md").write_bytes(BLOCK.encode() + b"# j: \xff\n")
+        (bad / "stopped.md").write_bytes(BLOCK.encode() + b"stopped: \xff\n")
+        self.assertEqual(status.title_of(bad), "")
+        self.assertEqual(status.stage(bad)[0], "stopped: ")
+        self.job(decide_md="# j: other\nOwner decision: none\n")
+        done = run("status.py", "--all", self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line.split("\t")[0] for line in done.stdout.splitlines()], ["j1", "j2"])
+
+    def test_a_control_character_or_escape_is_printed_as_before(self):
+        text = "# j: a\x1b[31m\x07b\n"
+        self.assertEqual(status.title_of(self.job(decide_md=BLOCK + text)), status.title_of(self.job(decide_md=text)))
+        note = "stopped: \x1b[31mred\n"
+        self.assertEqual(status.stage(self.job(stopped_md=BLOCK + note)), status.stage(self.job(stopped_md=note)))
+
+    def test_a_symbolic_link_is_read_as_before(self):
+        target = self.root / "target.md"
+        target.write_text(BLOCK + "# j: linked\n", encoding="utf-8")
+        folder = self.job()
+        (folder / "decide.md").symlink_to(target)
+        self.assertEqual(status.title_of(folder), "linked")
+        (folder / "stopped.md").symlink_to(self.root / "missing.md")  # a dangling link is no note
+        self.assertEqual(status.stage(folder)[0], "1 of 4 decided")
+
+    def test_the_four_reads_start_no_process(self):
+        folder = self.job(decide_md=BLOCK + "# j: t\nOwner decision: none\n", check_md=BLOCK + "pass\n", change_md="x")
+        other = self.job(stopped_md=BLOCK + "stopped: x\n")
+        third = self.job(superseded_md=BLOCK + "y\n")
+        with mock.patch.object(status.subprocess, "run", side_effect=AssertionError("process")):
+            status.title_of(folder), status.stage(folder), status.stage(other), status.stage(third)
+
+
+class BoardTest(unittest.TestCase):
+    """The board for a store is the same when every document gains a block; the script needs no pipeline folder."""
+
+    DOCS = {"a": {"decide_md": "# a: first\nOwner decision: none\n"},
+            "b": {"decide_md": "# b: second\nOwner decision: none\n", "change_md": "x", "check_md": "fail: no\n"},
+            "c": {"decide_md": "# c: third\nOwner decision: x\nDefault: go\n"},
+            "d": {"decide_md": "# d: fourth\nOwner decision: q\n"},
+            "e": {"stopped_md": "stopped: carried\n"},
+            "f": {"superseded_md": "inside g\n"},
+            "g": {"decide_md": "no heading\n", "change_md": "x", "check_md": "pass\n"},
+            "h": {"decide_md": "# h: five\n", "landed_md": "Release: not recorded by the pipeline\n"},
+            "i": {"decide_md": "# i: six\n", "change_md": "x", "check_md": "\n\nfail: blank first\n"}}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.t = Path(self.tmp.name)
+
+    def store(self, name, prefix):
+        root = self.t / name
+        for job, files in self.DOCS.items():
+            make_job(root, job, **{f: (prefix if f != "landed_md" else "") + text for f, text in files.items()})
+        return root
+
+    def test_the_board_is_byte_identical_when_every_document_gains_a_block(self):
+        plain, held = self.store("plain", ""), self.store("held", BLOCK)
+        for args in ((), ("--all",)):
+            with self.subTest(args=args):
+                a, b = run("status.py", *args, plain), run("status.py", *args, held)
+                self.assertEqual((a.returncode, b.returncode), (0, 0))
+                self.assertEqual(a.stdout, b.stdout)
+                self.assertIn("first", a.stdout)
+
+    def test_a_copy_with_no_pipeline_folder_prints_the_same_board_and_changes_nothing(self):
+        held = self.store("held", BLOCK)
+        make_job(held, "k").joinpath("claim.md").write_text("claimed-by: alice\n", encoding="utf-8")
+        bare = self.t / "bare" / "tools"
+        shutil.copytree(HERE, bare, ignore=shutil.ignore_patterns("__pycache__", "test_*"))
+        self.assertFalse((bare.parent / "pipeline").exists())
+
+        def listing():
+            return sorted((str(p), p.stat().st_mtime_ns) for base in (held, bare) for p in [base, *base.rglob("*")])
+
+        before = listing()
+        done = run("status.py", "--all", held, cwd=bare)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines()[0], "a\t1 of 4 decided\t" + str(bare.parent / "stages" / "02-change.md") + "\t\tfirst")
+        self.assertEqual(listing(), before)
+        imports = [l for l in (HERE / "status.py").read_text(encoding="utf-8").splitlines() if l.startswith(("import ", "from "))]
+        self.assertEqual(imports, ["import os", "import subprocess", "import sys", "import time", "from pathlib import Path"])
+
+    def test_an_unreadable_jobs_folder_fails_as_before(self):
+        root = self.store("held", BLOCK)
+        (root / "jobs").chmod(0)
+        self.addCleanup((root / "jobs").chmod, 0o755)
+        done = run("status.py", root)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("PermissionError", done.stderr)
 
 
 class StageTest(unittest.TestCase):
