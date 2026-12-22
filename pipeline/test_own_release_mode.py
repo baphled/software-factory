@@ -20,7 +20,7 @@ class OwnReleaseModeTest(unittest.TestCase):
             release = profile.validate(tomllib.load(handle), profile.SCHEMA)['release']
         self.assertEqual(release['auto'], 'plan')
         self.assertEqual(release['max_age_days'], 14)
-        self.assertEqual(release['live_checkout'], os.path.expanduser('~/Projects/software-factory'))
+        self.assertEqual(release['live_checkout'], os.path.expanduser('~/Projects/software-factory.git/live'))
 
     def test_profile_check_accepts_the_file(self):
         done = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'pipeline', 'profile.py'), 'check', '--file', FILE],
