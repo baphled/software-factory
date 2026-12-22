@@ -103,7 +103,7 @@ publisher = "software-factory-publisher.service"  # the admission publisher's us
 
 [release]
 auto = "plan"
-live_checkout = "~/Projects/software-factory"
+live_checkout = "~/Projects/software-factory.git/live"
 
 [paths]
 links = "~/.cache/software-factory"     # where the scripts are linked (the README's default when none is named)
@@ -150,7 +150,7 @@ rebase = "Confirm the rebased head {head} on base {base}. Run no test suite (CI 
 
 [source]
 modules = []                            # the project modules the signer imports: none (the tool's own signer)
-worktree = "~/Projects/software-factory"  # read by nothing: the signer imports from the home's trusted-src
+worktree = "~/Projects/software-factory.git/live"  # read by nothing (the signer uses trusted-src)
 packet_ids = ["runner/admission/reconcile/workmodel.py", "ids"]        # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
 load_packet = ["runner/admission/reconcile/workmodel.py", "load"]      # optional argv: loads and checks one packet record
 check_approval = ["runner/admission/reconcile/workmodel.py", "check"]  # optional argv: loads one signed approval and verifies its signature

@@ -310,7 +310,8 @@ anything is made: a URL that is empty, starts with `-` or holds a quote, backsla
 home `profile.py` refuses (whitespace or `:`); an origin that cannot be reached or already has `main` or `next`. A later
 failure removes the local project (exit 1) and, if the push had happened, names the command that removes the two branches
 from the origin; the script never deletes there. `install.sh` must run from the live checkout (it refuses a linked
-worktree). Without `--origin` the project keeps `next` in its entry files and the closing output lists the commands
+worktree, the bare repository's `live` one excepted).
+Without `--origin` the project keeps `next` in its entry files and the closing output lists the commands
 to run once a remote exists.
 `new-project.sh --check DIR` is the conformance report of an existing project: it lists each gap, one line each, exit 1 when
 there is one, and edits nothing (the venv rules are the only ones so far, above).
@@ -450,7 +451,7 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   are read by `open-pr.sh`, `pi-review.sh`, `rebase-confirm.sh` and `bot_comments.sh`; the security gate's log
   name is the gate's own `log`, read by `delivery_status.py`; a dependency step is a gate of its phase
   (`precheck.sh` links nothing in). What is left, each cite followed by the literal it holds:
-  - `install.sh:173` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
+  - `install.sh:183` (`-pipeline`) holds the first project's old pipeline path: the one-time move from its folder
     name, which `test_layout` allows and nothing else names.
 - F2, closed for the imports (job 9): the plan approval's embedded fallback and the signer import the factory's own
   `runner.admission` modules, not the project's `scripts.*`, with `records.signature_domain` and `records.packet_type`

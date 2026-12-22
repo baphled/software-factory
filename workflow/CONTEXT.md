@@ -26,7 +26,8 @@ Do NOT load: other jobs' folders, the delivering project's governance pack, its 
 
 ## Outputs
 - `jobs/<date>-<name>/`: `decide.md`, then `change.md`, then `check.md`, then `landed.md`
-- a pull request merged into the tool's `next` (`~/Projects/software-factory`), and a release on `main` when one is cut
+- a pull request merged into the tool's `next` (the live checkout, the `live` worktree of the bare repository),
+  and a release on `main` when one is cut
   (`make release`); nothing kept aside as a backup
 
 ## Check

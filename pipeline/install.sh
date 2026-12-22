@@ -23,6 +23,8 @@
 # overwritten. The home, its .gitignore and its source.toml must be regular paths, never symbolic links; an existing
 # home must be mode 0700 and owned by the current user; an existing .gitignore must hold exactly *.
 # Run it from the live checkout: from a linked worktree the script refuses unless PIPELINE_DIR names another folder.
+# In a bare repository's layout (PROJECT.git/ holding its worktrees) the live checkout is the linked worktree named
+# `live`; any other linked worktree is refused (pipeline/bundle.py applies the same rule).
 set -euo pipefail
 SRC=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 . "$SRC/profile.sh"  # FACTORY_DEFAULT: the folder the scripts are linked into
@@ -41,7 +43,15 @@ if [[ -z $named || $named == "$default" ]]; then
     --git-common-dir --git-dir 2>&1) || \
     badarg "cannot tell whether $SRC is a linked worktree: ${git_dirs%%$'\n'*}; run install.sh from the live checkout"
   if [[ ${git_dirs%%$'\n'*} != "${git_dirs#*$'\n'}" ]]; then
-    badarg "$SRC is a linked worktree: install.sh runs from the live checkout and never from a feature worktree"
+    # Only a folder named live holds the extra question (the repository's own answer to "is it bare").
+    bare=
+    if [[ ${SRC%/*} == */live ]]; then
+      # every GIT_ variable is dropped (a caller's GIT_CONFIG_* could say core.bare), as pipeline/bundle.py does
+      bare=$(for v in $(compgen -e | grep '^GIT_'); do unset "$v"; done
+             git --git-dir="${git_dirs%%$'\n'*}" rev-parse --is-bare-repository 2>/dev/null) || bare=
+    fi
+    [[ $bare == true ]] || \
+      badarg "$SRC is a linked worktree: install.sh runs from the live checkout and never from a feature worktree"
   fi
 fi
 force=0

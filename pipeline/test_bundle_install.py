@@ -180,6 +180,28 @@ class InstallTest(unittest.TestCase):
         self.assertIn("linked worktree", run.stderr)
         self.assertEqual(os.listdir(self.home), [])
 
+    def test_the_live_worktree_of_a_bare_repository_may_install_but_one_of_a_plain_repository_may_not(self):
+        bare = os.path.join(self.tmp, "proj.git")
+        seed = os.path.join(self.tmp, "seed")
+        os.makedirs(seed)
+        self.git(seed, "init", "-q", "-b", "main")
+        self.git(seed, "commit", "-q", "--allow-empty", "-m", "first")
+        self.git(self.tmp, "clone", "-q", "--bare", seed, bare)
+        live = os.path.join(bare, "live")
+        self.git(bare, "worktree", "add", "-q", "--detach", live)
+        env = self.env()
+        del env["FACTORY_INSTALL_ALLOW_WORKTREE"]
+        self.assertNotIn("linked worktree", self.run_install(env=env, root=live).stderr)
+        other = os.path.join(bare, "wt-other")
+        self.git(bare, "worktree", "add", "-q", "--detach", other)
+        self.assertIn("linked worktree", self.run_install(env=env, root=other).stderr)
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        self.git(plain, "init", "-q", "-b", "main")
+        self.git(plain, "commit", "-q", "--allow-empty", "-m", "first")
+        self.git(plain, "worktree", "add", "-q", "--detach", os.path.join(plain, "live"))
+        self.assertIn("linked worktree", self.run_install(env=env, root=os.path.join(plain, "live")).stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
