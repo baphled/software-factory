@@ -22,7 +22,7 @@ Do NOT load: other jobs.
    release-sync` when the owner has set `[release] live_checkout`, else the owner moves it (Process step 6 there) and
    runs `pipeline/install.sh`: every line must say `ok`. An agent sets neither key. Then run stage 05.
 4. Create `landed.md` in the job folder: the pull request, the merge commit, the release if any, the installer's result,
-   the date. Release the claim: `_tools/claim.sh --release <job>`.
+   the date. Release the claim: `workflow/tools/claim.sh --release <job>`.
 
 ## Outputs
 - the merge on `next` (and the release on `main` when one was cut)
