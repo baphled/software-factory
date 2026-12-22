@@ -1,5 +1,24 @@
 # Software Factory Changelog
 
+## [1.39.0](https://github.com/baphled/software-factory/compare/v1.38.0...v1.39.0) (2026-12-22)
+
+### Features
+
+* **pipeline:** list merged packets from titles (PLAN-SF-032 MPR11) ([#259](https://github.com/baphled/software-factory/issues/259)) ([77c0a3a](https://github.com/baphled/software-factory/commit/77c0a3a499b5ddcf3635363b9a739299568fbb7b))
+* **pipeline:** one command adds front matter to existing job documents (PLAN-SF-033 FMD15) ([#258](https://github.com/baphled/software-factory/issues/258)) ([3027bce](https://github.com/baphled/software-factory/commit/3027bce2720ca5402fad3398e023df9576ba811e))
+* **pipeline:** one command writes a job's landed file, once (PLAN-SF-032 MPR6) ([#255](https://github.com/baphled/software-factory/issues/255)) ([04012ee](https://github.com/baphled/software-factory/commit/04012eefea20a8535a4123e7c8170960049688a8))
+* **pipeline:** one reading of a document's front matter (PLAN-SF-033 FMD1) ([#256](https://github.com/baphled/software-factory/issues/256)) ([2c9ad87](https://github.com/baphled/software-factory/commit/2c9ad873c97beb1d51ef5d40821c1006d902e502))
+* **pipeline:** the next-packet answer and job pages read the body first line ([#261](https://github.com/baphled/software-factory/issues/261)) ([9c6e7b5](https://github.com/baphled/software-factory/commit/9c6e7b5cd20db132c777518aedbd7025705a08d0))
+* **workflow:** move the job status, claim and start scripts into the repository ([#253](https://github.com/baphled/software-factory/issues/253)) ([20c8086](https://github.com/baphled/software-factory/commit/20c80867143e4ee01df2069616beb2b6db678aa1))
+* **workflow:** show a landing the pipeline started as not finished ([#254](https://github.com/baphled/software-factory/issues/254)) ([d3a91e7](https://github.com/baphled/software-factory/commit/d3a91e75970a7b52d9d4ca9e195e0391b48c377c))
+
+### Bug Fixes
+
+* **next:** read only the newest plan revision and list every ready packet ([#252](https://github.com/baphled/software-factory/issues/252)) ([bbc3058](https://github.com/baphled/software-factory/commit/bbc305838950bfca3a0e868a4746f70cbcdd1ca6))
+* **pipeline:** the newest revision of a plan alone owns its packet ids (PLAN-SF-036 PLF1) ([#262](https://github.com/baphled/software-factory/issues/262)) ([3d1a45d](https://github.com/baphled/software-factory/commit/3d1a45dc331dc7fca56ef85232c7b4dac0cc5da2))
+* **pipeline:** the status script reads the first line of a document's body (PLAN-SF-033 FMD17) ([#263](https://github.com/baphled/software-factory/issues/263)) ([f421613](https://github.com/baphled/software-factory/commit/f4216134bdd1be1afe1c5b55cbee3b4a4a5ee42f))
+* **pipeline:** write the delivery note by rename so a crash cannot cut it ([#260](https://github.com/baphled/software-factory/issues/260)) ([b1ebcbf](https://github.com/baphled/software-factory/commit/b1ebcbf23c3f55187e203ea09ed11b181cd9c1ca))
+
 ## [1.38.0](https://github.com/baphled/software-factory/compare/v1.37.0...v1.38.0) (2026-12-21)
 
 ### Features
