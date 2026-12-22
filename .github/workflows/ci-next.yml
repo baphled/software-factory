@@ -1,6 +1,6 @@
 # A push to next runs the test commands of README.md on Python 3.14, as ci.yml does for a pull request.
 # A "Test (...)" job that fails here is a red next: next_red.sh stops new deliveries until it is repaired.
-# A "PR body" job answers the context `next` requires of a pushed tip; it never makes a red next.
+# "PR body" and "PR policy" jobs answer the contexts `next` requires of a pushed tip; they never make a red next.
 # A test job keeps no token in its checkout.
 name: ci-next
 on:
@@ -45,3 +45,12 @@ jobs:
         with:
           persist-credentials: false
       - run: echo 'PR body - a pushed tip has no pull request body; it was checked on the pull request.'
+  policy:
+    name: PR policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo 'PR policy - a pushed tip has no pull request title; its commits were checked on the pull request.'

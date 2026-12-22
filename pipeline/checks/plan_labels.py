@@ -72,6 +72,7 @@ LEDGER_ROW = r'[A-Z]+-[A-Z]+-[0-9]{3}'
 SHORT = r'[A-Za-z]{1,2}[0-9]+[A-Za-z]?|(?-i:[A-Z]{3,5}[0-9]+[a-z]?)'
 TEXT_CODE = re.compile(r'(?<![A-Za-z0-9_-])(?:%s|%s|%s)(?![A-Za-z0-9_-])' % (REQUIREMENT_ID, LEDGER_ROW, SHORT),
                        re.IGNORECASE)
+TITLE_SCOPE = re.compile(r'^[A-Za-z]+\([^()\s]+\)!?: ')
 HEADER = re.compile(r'^[A-Za-z]+(?:\([^()]*\))?!?: ')
 TRAILING = re.compile(r'\(([^()]*)\)\s*\Z')
 PLAIN_WORDS = re.compile(r'(?<![A-Za-z0-9_])[A-Za-z]{2,}(?![A-Za-z0-9_])')
@@ -491,7 +492,12 @@ def check_text(args, texts):
         return None
     lower = lower_case_subjects(args.commit_policy) if args.commit_policy else False
     rules = Rules(TextShapes, 0, parse_words(args.not_codes or ''), lower)
-    return check_body(read_body(texts[0]), rules) if args.body is not None else check_header(texts[0], rules)
+    if args.body is not None:
+        return check_body(read_body(texts[0]), rules)
+    faults = check_header(texts[0], rules)
+    if args.title is not None and texts[0] != RELEASE_SUBJECT and not TITLE_SCOPE.match(texts[0]):
+        faults.append((1, 'the title needs a scope: write `type(scope): words`'))
+    return faults
 
 
 def main(argv=None):

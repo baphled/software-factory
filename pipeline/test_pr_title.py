@@ -158,6 +158,31 @@ class Policy(unittest.TestCase):
                 policy(name)
 
 
+class Scope(unittest.TestCase):
+    RECORD = {"packet_id": PACKET, "title": "feature-parallel-delivery-scheduler: parallel delivery scheduler"}
+
+    def test_the_scope_is_the_one_every_commit_shares(self):
+        self.assertEqual(pr_title.scope_of(["feat(next): a", "fix(next): b", "Merge branch 'x'"]), "next")
+        self.assertEqual(pr_title.scope_of(["feat(next): a", "fix(release): b"]), "")
+        self.assertEqual(pr_title.scope_of(["feat(next): a", "fix: b"]), "next")  # a subject with no scope is skipped
+        self.assertEqual(pr_title.scope_of(["feat: a"]), "")
+        self.assertEqual(pr_title.scope_of([]), "")
+
+    def test_a_given_scope_goes_in_the_title_and_an_empty_one_is_refused(self):
+        title = pr_title.title_of(self.RECORD, FACTORY, "", "next")
+        self.assertTrue(title.startswith("feat(next): parallel delivery scheduler"), title)
+        self.assertTrue(pr_title.title_of(self.RECORD, FACTORY, "").startswith("feat: "))
+        with self.assertRaises(pr_title.TitleError):
+            pr_title.title_of(self.RECORD, FACTORY, "", "")
+
+    def test_the_scope_counts_toward_the_header_limit(self):
+        rules = pr_title.Rules(("feat",), True, 20, None, False)
+        label, words = "feature-x", "ab"
+        self.assertIsNotNone(pr_title.build(label + ": " + words, "P/1", {}, rules))
+        with self.assertRaises(pr_title.TitleError):
+            pr_title.build(label + ": " + words, "P/1", {}, rules, "a-long-scope")
+
+
 class Command(unittest.TestCase):
     """pr_title.py RECORD as open-pr.sh calls it: the title on stdout and exit 0, or one line on stderr and exit 1."""
 

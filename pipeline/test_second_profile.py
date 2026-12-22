@@ -200,7 +200,7 @@ class WaitMergeTest(SecondTest):
         self.assertEqual((run.code, [line for line in run.trace if "land.sh" in line]), (4, []), run.pin())
 
 
-BUILT = "feat: a title for the second project (P fixture)"  # built from the packet record written by pushed()
+BUILT = "feat(pipeline): a title for the second project (P fixture)"  # built from the packet record written by pushed()
 
 
 class OpenPrTest(SecondTest):
@@ -239,7 +239,7 @@ class OpenPrTest(SecondTest):
         self.h._write(".cache/example-pipeline/fx-body.md", "## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n")
         self.h._write(".cache/example-pipeline/fx-task.txt", "Task: review the fixture change.\n")
         self.h.git(self.h.wt, "add", "-A")
-        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture: open the PR")
+        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture(pipeline): open the PR")
         self.h.git(self.h.wt, "push", "-q", "-u", "upstream", "feature/x")
 
     def test_the_pull_request_is_made_against_the_profile_s_branch_and_the_push_checked_on_its_remote(self):
