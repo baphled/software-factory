@@ -3,6 +3,8 @@
 With --slug, a packet record in the attempt folder gets its delivery note first (record_delivery.write). The job is
 --job, else the one whose decide.md first line names that packet, else the folder named as the slug; several packets
 in that line: no landed file. Two such jobs or a refused note: exit 3. Attempt lock first, then job lock.
+--worktree D --job NAME [--jobs D] --check-title TEXT writes nothing: exit 0 when the job's first line names no packet or
+TEXT ends with `(<plan id> <packet id>)` of one it names, else 3 with the bracket wanted.
 The file is JOBS/NAME/landed.md (lines of workflow/templates/landed.md); JOBS is --jobs, else FACTORY_PLAN_HOME, else
 the profile's evidence root, plus /jobs. A new file is linked into place from a temporary one under a lock on the job
 folder; one that holds the commit is `unchanged`; another merge adds one `Also merged:` line. Exits: 0 written or
@@ -38,7 +40,10 @@ class Refused(Exception):
 
 
 def _bad(args):
-    if not re.fullmatch(r"[0-9]+", args.pr) or not re.fullmatch(r"[0-9a-fA-F]{40}", args.commit):
+    title = args.check_title
+    if title is not None and (re.search(CONTROL, title) or title.startswith("-") or args.job is None):
+        return "--check-title is not plain text or --job is missing"
+    if title is None and (not re.fullmatch(r"[0-9]+", args.pr or "") or not re.fullmatch(r"[0-9a-fA-F]{40}", args.commit or "")):
         return "--pr is not a number or --commit is not a full SHA"
     if re.search(CONTROL, args.date or ""):
         return "--date is not plain text"
@@ -146,14 +151,35 @@ def _note(folder, commit, records):
     return record_delivery.write(folder, commit, records)
 
 
+def _named(jobs, values):
+    """{job folder: [PLAN/ID, ...]} for the jobs whose first line names a packet."""
+    evidence = values["evidence"]
+    plans = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
+    return next_packet.named_by_jobs(jobs, next_packet.load(
+        os.path.join(plans, evidence["plan_validator"]), "installed_validate_plan"))
+
+
+def _title_ok(jobs, job, title, values):
+    """None when TITLE may be the title of JOB's pull request, else the bracket that is wanted."""
+    wanted = ["(%s %s)" % tuple(ident.split("/", 1)) for ident in _named(jobs, values).get(job, [])]
+    if not wanted or any(re.search(re.escape(bracket) + r"\Z", title, re.IGNORECASE | re.ASCII) for bracket in wanted):
+        return None  # the reader's form and fold: the bracket closes the title
+    return "the title of %s must end with %s" % (job, " or ".join(wanted))
+
+
+def _packets(jobs, job, values):
+    """The packets JOB's first line names; none when the plans cannot be read (the note is still written)."""
+    try:
+        return _named(jobs, values).get(job, [])
+    except next_packet.Unreadable:
+        return []
+
+
 def _job(jobs, slug, ident, values):
     """(the job folder to write or None, the packets its first line names): the one naming IDENT, else the slug's."""
-    evidence = values["evidence"]
     named = {}
     try:
-        plans = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
-        named = next_packet.named_by_jobs(jobs, next_packet.load(
-            os.path.join(plans, evidence["plan_validator"]), "installed_validate_plan"))
+        named = _named(jobs, values)
     except next_packet.Unreadable:
         if ident:
             raise
@@ -172,9 +198,10 @@ def _job(jobs, slug, ident, values):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="record_merge.py", allow_abbrev=False)
     for flag in ("--worktree", "--pr", "--commit", "--job", "--slug", "--jobs", "--date"):
-        parser.add_argument(flag, required=flag in ("--worktree", "--pr", "--commit"))
+        parser.add_argument(flag, required=flag == "--worktree")
+    parser.add_argument("--check-title")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    fault = _bad(args)
+    fault = _bad(args)  # a missing --pr or --commit is a bad call
     if fault:
         return _stop(2, fault)
     try:
@@ -187,6 +214,12 @@ def main(argv=None):
     if args.jobs and not os.path.isdir(args.jobs) or args.job is not None and not os.path.isdir(
             os.path.join(jobs, args.job)) and not os.path.islink(os.path.join(jobs, args.job)):
         return _stop(2, "no job folder %s" % os.path.join(jobs, args.job or ""))
+    if args.check_title is not None:
+        try:
+            wanted = _title_ok(jobs, args.job, args.check_title, loaded.values)
+        except next_packet.Unreadable as error:
+            return _stop(2, error)
+        return _stop(3, wanted) if wanted else 0
     commit = args.commit.lower()
     try:
         with contextlib.ExitStack() as held:
@@ -195,7 +228,8 @@ def main(argv=None):
             if attempt and (os.path.isdir(attempt) or os.path.islink(attempt)):
                 held.callback(os.close, _locked(attempt))
                 ident = _packet(attempt, loaded["records"])
-            job, ids = (args.job, []) if args.job is not None else _job(jobs, args.slug, ident, loaded.values)
+            job, ids = (args.job, _packets(jobs, args.job, loaded.values)) if args.job is not None else _job(
+                jobs, args.slug, ident, loaded.values)
             if ident:
                 code = _note(attempt, commit, loaded["records"])
                 if code:
