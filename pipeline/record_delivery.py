@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -42,8 +43,18 @@ def write(attempt, commit, records):
             print("record_delivery: %s already names %s" % (path, named or "no merge commit"), file=sys.stderr)
             return 3
     written = note(attempt, commit, records)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(written, handle, indent=2, sort_keys=True)
+    # The temporary file is made by tempfile in the attempt folder (never named from the commit), so the rename stays
+    # on one filesystem. The note's mode comes from tempfile (0600), not from the umask-based mode of a plain open.
+    fd, temporary = tempfile.mkstemp(dir=attempt, prefix=".delivery-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(written, handle, indent=2, sort_keys=True)
+            handle.flush()
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
     print("delivery %s %s" % (written["packet_id"], commit))
     return 0
 
