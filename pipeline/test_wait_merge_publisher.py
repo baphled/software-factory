@@ -75,7 +75,7 @@ class NewUnitTest(PublisherUnitTest):
     def test_a_healthy_health_that_prints_many_lines_is_still_up_not_sigpipe(self):
         base.write_executable(os.path.join(self.bindir, 'python3'), CHATTY_PYTHON)
         result = self.run_script()
-        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertEqual((result.returncode, result.stderr.splitlines()), (0, ['wait-merge: PR 7 merged, no slug known, no record written']))
 
     def test_a_down_project_is_exit_three_with_the_reason(self):
         self.health({'status': 'down', 'reason': 'scan failed 20 times'})

@@ -59,7 +59,9 @@ PUBLISHER_DOWN = "ADMISSION PUBLISHER DOWN: "  # journalctl says nothing: the sc
 LINES = dict(ATTEST_ARGV=ATTEST_ARGV, GRAPHQL=GRAPHQL, SIGN_REVIEW=SIGN_REVIEW, SIGN_EXECUTION=SIGN_EXECUTION,
              ADMISSION_STATE=ADMISSION_STATE, ADMISSION_DESCRIPTION=ADMISSION_DESCRIPTION,
              PUBLISHER_DOWN=PUBLISHER_DOWN, PR_STATE=PR_STATE, LOOKUP="\n".join(LOOKUP), ENQUEUE="\n".join([ENQUEUE] + LOADER), TURN=TURN,
-             MERGED=QUEUE + " step\n" + "\n".join(LOADER), LOADER="\n".join(LOADER))
+             MERGED=QUEUE + " step\n" + "\n".join(LOADER), LOADER="\n".join(LOADER),
+             RECORD="python3 -B ~/.cache/example-pipeline/record_merge.py --worktree ~/Projects/example.git/wt-ship --pr 7 "
+                    "--commit NEXT --slug fixture-packet")  # the wait's writer call, slug from the saved arguments
 
 NORMAL = record("""\
 exit 0
@@ -99,6 +101,8 @@ bash scripts/merge_pr.sh --pr 7 --base next
 gh pr view 7 --json state --jq .state
 gh pr view 7 --json state,mergeCommit --jq "\\(.state) \\(.mergeCommit.oid)"
 @MERGED@
+@RECORD@
+@LOADER@
 gh pr view 7 --json mergeCommit --jq .mergeCommit.oid
 python3 -B ~/.cache/example-pipeline/record_delivery.py ~/Projects/example.git/wt-ship ~/evidence/example/Metadata/attempts/fixture-packet NEXT
 @LOADER@
@@ -229,6 +233,8 @@ class AttestTest(HarnessTest):
         run = self.attest()
         self.assertEqual((run.code, run.stdout.splitlines()[-1]), (0, "delivery P/fixture NEXT"), run.pin())
         self.assertIn("waits unqueued", run.stderr)
+        self.assertEqual(("wait-merge: PR 7 merged, no slug known, no record written" in run.stderr, "record_merge.py" in run.pin()),
+                         (True, False))
         self.assertEqual([os.path.exists(os.path.join(self.h.attempt, "queue-entry.json")),
                           os.path.exists(os.path.join(self.h.pipeline, "pr-7-attest.argv"))], [False, False])
 

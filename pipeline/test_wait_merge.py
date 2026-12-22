@@ -11,6 +11,7 @@ import gc
 import hashlib
 import json
 import os
+import pathlib
 import shutil
 import stat
 import subprocess
@@ -18,6 +19,8 @@ import tempfile
 import time
 import unittest
 import warnings
+
+import test_support
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, 'wait-merge.sh')
@@ -142,8 +145,8 @@ class WaitMergeTest(unittest.TestCase):
         env.update(extra)
         return env
 
-    def run_script(self, state='success', description='admitted', iters=40, threads='', **extra):
-        return subprocess.run(['bash', SCRIPT, self.wt, '7'], capture_output=True, text=True, timeout=60,
+    def run_script(self, state='success', description='admitted', iters=40, threads='', slug='', **extra):
+        return subprocess.run(['bash', SCRIPT, self.wt, '7', slug], capture_output=True, text=True, timeout=60,
                               env=self.env(ADMISSION_STATE=state, ADMISSION_DESCRIPTION=description,
                                            WAIT_MERGE_ITERS=str(iters), THREADS=threads, **extra))
 
@@ -474,6 +477,120 @@ class StuckCheckTest(WaitMergeTest):
         self.stuck(self.jobs(('lint', 'completed'), ('unit', 'queued')))
         self.assertEqual(self.merge_calls(), [])
 
+WRITER = '''import json, os, sys
+# The stub writer (record_merge.py): its arguments, as JSON, one line in writer.log; writer-exit is its exit (0 unless it says otherwise).
+with open(os.path.join(os.environ['STUB_DIR'], 'writer.log'), 'a') as log:
+    log.write('writer %s\\n' % json.dumps(sys.argv[1:]))
+code = os.path.join(os.environ['STUB_DIR'], 'writer-exit')
+sys.exit(int(open(code).read()) if os.path.exists(code) else 0)
+'''
+
+
+def stub_writer(links):
+    """The stub writer where the scripts are, in place of the real writer's link."""
+    path = os.path.join(links, 'record_merge.py')
+    if os.path.lexists(path): os.unlink(path)
+    with open(path, 'w') as handle:
+        handle.write(WRITER)
+
+
+def writer_call(worktree, pr, commit, slug):  # the stub writer's line for one call of the wait
+    return 'writer %s' % json.dumps(['--worktree', worktree, '--pr', str(pr), '--commit', commit, '--slug', slug])
+
+
+class MergeRecordTest(WaitMergeTest):
+    """Every merge the wait sees is recorded (stage 06): both merged paths end in one call of record_merge.py, after
+    the queue is told, under the slug (the argument, else the second field of the saved attest arguments); with no slug
+    no writer runs; a writer that fails is exit 9 with the repair. The writer is the stub (WRITER), its calls in
+    writer.log, unless a case links the real one; `attest` leaves attest.sh's saved arguments and no queue entry."""
+
+    merged_by_hand = AlreadyMergedTest.merged_by_hand  # PR 7 merged by hand before its wait: the already-merged path
+
+    def setUp(self):
+        super().setUp()
+        for name in os.listdir(HERE):  # the writer and the helpers it imports, where the scripts are
+            if name.endswith('.py') and not name.startswith('test_'): os.symlink(os.path.join(HERE, name), os.path.join(self.links, name))
+        stub_writer(self.links)
+        open(os.path.join(self.tmp, 'writer.log'), 'w').close()  # the stub's log: empty until the writer is called
+
+    def attest(self, *fields):
+        """pr-7-attest.argv: the arguments attest.sh saves, NUL-separated (the slug is the second); the file's bytes."""
+        data = b'\0'.join(field.encode() for field in fields) + b'\0'
+        with open(os.path.join(self.links, 'pr-7-attest.argv'), 'wb') as handle:
+            handle.write(data)
+        return data
+
+    def written(self):
+        """The stub writer's calls, one line each."""
+        with open(os.path.join(self.tmp, 'writer.log')) as handle:
+            return handle.read().splitlines()
+
+    def real_writer(self):
+        """The real writer where the stub was, and a store it records into: the attempt's packet record, a plan
+        validator that loads and the job folder named as the slug (the blank profile's evidence root)."""
+        path = os.path.join(self.links, 'record_merge.py'); os.unlink(path); os.symlink(os.path.join(HERE, 'record_merge.py'), path)
+        root = os.path.join(self.home, 'factory', 'evidence')
+        attempt, plans = os.path.join(root, 'blank', 'Metadata', 'attempts', 'attempt-7'), os.path.join(root, 'blank', 'Knowledge', 'Plans')
+        job = os.path.join(root, 'jobs', '2026-12-22-attempt-7')
+        for folder in (attempt, plans, job): os.makedirs(folder)
+        for path, text in ((os.path.join(attempt, 'packet.json'), '{"packet_id": "P/7"}'), (os.path.join(plans, 'validate_plan.py'), test_support.VALIDATOR)):
+            with open(path, 'w') as handle:
+                handle.write(text)
+        self.note, self.landed = os.path.join(attempt, 'delivery.json'), os.path.join(job, 'landed.md')
+
+    def test_each_merged_path_calls_the_writer_once_with_the_pr_the_commit_and_the_saved_slug(self):
+        self.attest(self.wt, 'attempt-7', '7'); first, second = self.run_script(), self.run_script()  # merges; then already MERGED
+        self.assertEqual([(r.returncode, r.stdout.splitlines()[-1]) for r in (first, second)], [(0, 'MERGED ' + self.head)] * 2)
+        self.assertEqual(self.written(), [writer_call(self.wt, 7, self.head, 'attempt-7')] * 2)
+
+    def test_the_slug_argument_wins_over_the_saved_slug_and_needs_no_saved_arguments(self):
+        self.attest(self.wt, 'saved', '7'); self.merged_by_hand(); self.run_script(slug='by-argument')
+        os.remove(os.path.join(self.links, 'pr-7-attest.argv')); self.merged_by_hand()
+        self.assertEqual(self.run_script(slug='by-argument').returncode, 0)
+        self.assertEqual(self.written(), [writer_call(self.wt, 7, self.head, 'by-argument')] * 2)
+
+    def test_with_no_slug_known_no_writer_runs_the_wait_says_so_and_exits_zero(self):
+        """No slug argument, and saved arguments absent, of one field, or with an empty second field: read, never changed."""
+        path, variants = os.path.join(self.links, 'pr-7-attest.argv'), (None, (self.wt,), (self.wt, '', '7'))
+        for fields in variants:
+            saved = self.attest(*fields) if fields else None
+            self.merged_by_hand(); result = self.run_script()
+            self.assertEqual((result.returncode, result.stdout.splitlines()[-1], self.written()), (0, 'MERGED ' + self.head, []), fields)
+            self.assertIn('wait-merge: PR 7 merged, no slug known, no record written', result.stderr.splitlines())
+            self.assertEqual(pathlib.Path(path).read_bytes() if os.path.exists(path) else None, saved)
+
+    def test_a_writer_that_fails_is_exit_nine_naming_the_repair_and_the_wait_again_completes_the_record(self):
+        self.attest(self.wt, 'attempt-7', '7'); pathlib.Path(self.tmp, 'writer-exit').write_text('3\n')
+        self.merged_by_hand(); result = self.run_script()
+        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (9, 'MERGED ' + self.head))
+        self.assertIn('PR 7 merged as %s but record_merge.py exited 3' % self.head, result.stderr)
+        self.assertIn('run wait-merge.sh %s 7 attempt-7 again' % self.wt, result.stderr)
+        self.assertNotIn('backfill', result.stderr)
+        self.real_writer(); os.remove(os.path.join(self.tmp, 'writer-exit')); self.merged_by_hand()
+        self.assertEqual((self.run_script().returncode, os.path.exists(self.landed), os.path.exists(self.note)), (0, True, True))
+        before = [pathlib.Path(path).read_bytes() for path in (self.note, self.landed)]
+        self.merged_by_hand(); self.run_script()  # a third run: the writer answers unchanged, and no byte of either record moves
+        self.assertEqual([pathlib.Path(path).read_bytes() for path in (self.note, self.landed)], before)
+        os.unlink(os.path.join(self.links, 'record_merge.py')); self.merged_by_hand()
+        self.assertEqual(self.run_script().returncode, 9)  # the writer absent: exit 9 too, never 0
+
+    def test_two_waits_started_together_on_one_pr_both_exit_zero_and_leave_one_landed_file(self):
+        self.real_writer()
+        env, argv = self.env(WAIT_MERGE_ITERS='40'), ['bash', SCRIPT, self.wt, '7', 'attempt-7']
+        waits = [subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in (0, 1)]
+        self.assertEqual([(wait.communicate(timeout=60)[0].splitlines()[-1], wait.returncode) for wait in waits], [('MERGED ' + self.head, 0)] * 2)
+        landed = pathlib.Path(self.landed).read_text()
+        self.assertEqual((landed.count('Merge commit:'), 'Also merged' in landed, os.path.exists(self.note)), (1, False, True))
+
+    def test_a_slug_the_writer_refuses_is_one_argument_after_slug_and_gives_exit_nine(self):
+        """A saved slug holding `/`, `..` or a leading `-`: one argument after --slug, which the real writer refuses (exit 2)."""
+        self.real_writer()
+        for slug, refusal in (('a/b', 'missing or not plain text'), ('../attempt-7', 'missing or not plain text'), ('-x', 'expected one argument')):
+            self.attest(self.wt, slug, '7'); self.merged_by_hand(); result = self.run_script()
+            self.assertEqual((result.returncode, 'record_merge.py exited 2' in result.stderr, refusal in result.stderr), (9, True, True), result.stderr)
+        self.assertEqual((os.path.exists(self.landed), os.path.exists(self.note)), (False, False))
+
+
 QUEUE_GH = r"""#!/bin/bash
 # The forge for pull requests 7 and 8 at once: each one's head is $STUB_DIR/head-PR, merged-PR marks it merged, ci-PR
 # (default pass) holds its `unit` check; a merge lands the head on origin's trunk, as the forge does.
@@ -631,8 +748,22 @@ class MergeQueueTest(WaitMergeTest):
         self.assertEqual((code, self.merged_prs(), self.record(7)['state'], self.log('stages.log')), (0, ['7'], 'merged', []), text)
         self.assertIn('merge 7 %s ' % head, self.log('merges.log')[0])
 
+    def test_the_queue_is_told_before_the_writer_on_both_merged_paths(self):
+        """A merge_queue.py that logs each merged event before it runs the real one: its line comes first, for a PR
+        merged by hand before its wait (the already-merged path) and for one the wait merges."""
+        self.qualify(); stub_writer(self.links)
+        self.pull_request(7, 1); self.pull_request(8, 2)
+        queue = os.path.join(self.links, 'merge_queue.py'); os.unlink(queue)
+        with open(queue, 'w') as handle:
+            handle.write('import os, subprocess, sys\nd = sys.stdin.read() if "step" in sys.argv else ""\n'
+                         'if \'"merged"\' in d:\n    open(os.path.join(os.environ["STUB_DIR"], "writer.log"), "a").write("queue\\n")\n'
+                         'sys.exit(subprocess.run([sys.executable, "-B", %r] + sys.argv[1:], input=d, text=True).returncode)\n'
+                         % os.path.join(HERE, 'merge_queue.py'))
+        open(os.path.join(self.tmp, 'merged-7'), 'w').close(); self.assertEqual((self.finish(self.start(7))[0], self.finish(self.start(8))[0]), (0, 0))
+        self.assertEqual([line.split()[0] for line in self.log('writer.log')], ['queue', 'writer', 'queue', 'writer'])
+
     def test_two_entries_merge_in_order_and_the_second_is_rebased_and_re_attested_in_its_place(self):
-        self.qualify()
+        self.qualify(); stub_writer(self.links)
         _, first = self.pull_request(7, 1)
         wt, second = self.pull_request(8, 2)
         late = self.start(8)  # the second entry waits first: it must not merge before the head
@@ -643,6 +774,8 @@ class MergeQueueTest(WaitMergeTest):
         new = self.git('-C', wt, 'rev-parse', 'HEAD')
         self.assertNotEqual(new, second)
         self.assertEqual(self.log('stages.log'), ['rebase-confirm 8 fx8', 'attest 8 %s 1' % new])
+        # The rebase route records too: one call of the writer for each entry, under its slug and at the head it merged.
+        self.assertEqual(sorted(self.log('writer.log')), sorted([writer_call(self.wt, 7, first, 'attempt-7'), writer_call(wt, 8, new, 'attempt-8')]))
         self.assertIn('merge 8 %s ' % new, self.log('merges.log')[1])
         with open(os.path.join(self.tmp, 'after-attest-8.json')) as handle:
             after = json.load(handle)
@@ -820,6 +953,16 @@ class MergeQueueTest(WaitMergeTest):
 
 for _name in [name for name in dir(WaitMergeTest) if name.startswith('test_')]:
     setattr(MergeQueueTest, _name, None)  # the queue's cases only: not the plain wait's again
+
+class WriterInHarnessTest(test_support.HarnessTest):
+    """The real writer and the harness's plan validator (test_support.py): the wait's call writes the delivery note."""
+
+    def test_with_the_slug_known_the_wait_exits_zero_and_the_attempt_holds_its_delivery_note(self):
+        run = self.h.run('wait-merge.sh', self.h.wt, '7', test_support.SLUG)
+        self.assertEqual((run.code, run.stdout.splitlines()[-1]), (0, 'MERGED NEXT'), run.pin())
+        self.assertIn('python3 -B ~/.cache/example-pipeline/record_merge.py --worktree ~/Projects/example.git/wt-ship --pr 7 --commit NEXT --slug fixture-packet', run.trace)
+        self.assertEqual(json.loads(pathlib.Path(self.h.attempt, 'delivery.json').read_text())['commit'], self.h.next_sha)
+
 
 if __name__ == '__main__':
     unittest.main()

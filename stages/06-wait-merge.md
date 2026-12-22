@@ -1,11 +1,12 @@
 # 06_wait-merge - wait for the required checks and the merge admission, then merge
 
 One job: the pull request is merged once its checks are green, its review conversations are resolved and the
-admission status is `success`. Command: `pipeline/wait-merge.sh WORKTREE PR`. Stage 05 runs it; run it alone
-after a stop.
+admission status is `success`, then its merge is recorded. Command: `pipeline/wait-merge.sh WORKTREE PR [SLUG]`.
+Stage 05 runs it; run it alone after a stop, with the slug.
 
 ## Inputs
-- Arguments: the worktree, its HEAD the head the checks and the status are read for; the pull request number.
+- Arguments: the worktree, its HEAD the head the checks and the status are read for; the pull request number; SLUG,
+  the delivery's slug for the writer (step 7): without it the slug is the second field of `$W/pr-PR-attest.argv`.
   With the queue it also reads `$W/KEY.num` (the key stage 04 needs for this PR) and `$W/pr-PR-attest.argv`.
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_LINKS`,
   `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about; `software-factory-publisher.service`: the factory's
@@ -70,11 +71,18 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    reported; `$W/pr-PR-attest.argv` and `$W/SLUG-queue-msg.txt` are never removed.
 6a. The delivery leaves the queue (`merge_queue.py`) when its PR merges or when the queue ejects it (step 6; exit 8). A
    wait that ends in exit 3 or 4 leaves the entry at the head: see stage 05, step 4.
-7. Prints `admission=<state> <description>`, then `<state> <merge commit>`.
+7. Prints `admission=<state> <description>`, then `<state> <merge commit>`. Either merged path (step 0 and here)
+   ends alike: the queue is told first, then the writer records the merge, by
+   `record_merge.py --worktree WORKTREE --pr PR --commit <merge commit> --slug SLUG`: the delivery note and the job's
+   `landed.md`. No slug known (no SLUG argument, and the saved arguments absent, of one field, or with an empty second
+   field): no writer, the stderr line `wait-merge: PR N merged, no slug known, no record written`, exit 0; stage 05
+   writes its note itself. A writer that fails is exit 9 (the Check).
 
 ## Outputs
 - The merge, by the profile's merge command. With the queue: `$W/SLUG-queue-msg.txt` (the head's message, for stage 04)
   and the entry's `queue-entry.json`.
+- The records of a merge at this head, by `record_merge.py`: the attempt's delivery note and the job's `landed.md`,
+  each once; none when no slug is known.
 
 ## Check
 Exit 0 and the last line `MERGED <merge commit>`: stage 05 goes on to the delivery note. Exit 2: a real check
@@ -87,3 +95,5 @@ Exit 8: the queue ejected this entry; the reason is printed and in its `queue-en
 again. Exit 7: the PR is merged at a head other than this worktree's: do not record a delivery for it; read the PR.
 Exit 5: the admission failed for good; its description says why (a record, the pack). Exit 6: review
 conversations open: fix or reply, resolve them, run again.
+Exit 9: merged, but not recorded (`record_merge.py` failed): its lines are printed, then the repair,
+`wait-merge.sh WORKTREE PR SLUG` again with the values it names: the already-merged path completes the records.
