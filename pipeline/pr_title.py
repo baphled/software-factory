@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pr_title.py: build a pull request title from a packet record's plain title (the plain-names plan, section 5).
 
-    <type>: <words> (<plan id> <packet id>)
+    <type>(<scope>): <words> (<plan id> <packet id>)
 
 Pure functions of the record's `title` and `packet_id`, the change kinds (`checks.change_kinds`) and the commit policy
 (`checks.commit_policy`, read through checks/subject.py, the policy the subject check enforces).
@@ -17,7 +17,13 @@ Nothing is cut: when neither fits, building is refused and the caller needs `--t
 the whole title. A level 2 `subject-case` of `lower-case` lower-cases the whole text after `: `, bracket included;
 the fit is measured on the text as sent. Standard library only; the checks are imported by path.
 
-    pr_title.py [--kinds TEXT] [--policy PATH] RECORD
+    pr_title.py [--kinds TEXT] [--policy PATH] [--scope TEXT] RECORD
+    pr_title.py --scope-of-stdin
+
+The second form prints the scope the commit subjects on stdin share. The scope is the one scope every commit of
+the branch carries (scope_of; a subject with no scope is skipped); `--scope ""` means they give none, which is
+refused.
+Without `--scope` the title has no scope.
 
 prints the title built from the packet record RECORD (read with evidence_store.read_json) and exits 0. It exits 1,
 printing one line to stderr, for a record that is absent or unreadable, a `title` or `packet_id` that is missing or
@@ -138,18 +144,29 @@ def fit(title, packet_id, rules, type_name):
     return None
 
 
-def build(title, packet_id, kinds, rules):
+def scope_of(subjects):
+    """The one scope every commit subject in SUBJECTS carries, or '' when none carries one or they differ. A merge or
+    other subject without a `type(scope): ` header is skipped."""
+    scopes = set()
+    for line in subjects:
+        found = subject().HEADER_PARSE.match(line)
+        if found and found.group("scope"):
+            scopes.add(found.group("scope"))
+    return scopes.pop() if len(scopes) == 1 else ""
+
+
+def build(title, packet_id, kinds, rules, scope=None):
     """The whole PR title; TitleError when the title has no label (so no kind), the kind has no type, or no words fit."""
     label = split(title)[0]
     if not label:
         raise TitleError("the packet title %r has no label, so no commit type: give the title with --title TEXT"
                          % title)
     type_name = type_for(label.split("-")[0], kinds, rules)
-    text = fit(title, packet_id, rules, type_name)
+    text = fit(title, packet_id, rules, type_name + ("(%s)" % scope if scope else ""))
     if text is None:
         raise TitleError("neither the heading words nor the label words fit the title limit: give the title with "
                          "--title TEXT")
-    return "%s: %s" % (type_name, text)
+    return "%s%s: %s" % (type_name, "(%s)" % scope if scope else "", text)
 
 
 def advice(policy_path, title, packet_id):
@@ -167,7 +184,7 @@ def advice(policy_path, title, packet_id):
     return "the PR needs open-pr.sh --title TEXT: " + reason
 
 
-def title_of(record, kinds_text, policy):
+def title_of(record, kinds_text, policy, scope=None):
     """The title built from the packet record's fields; TitleError (or a policy or kinds error) when none can be."""
     title, packet_id = record.get("title"), record.get("packet_id")
     if not isinstance(title, str) or not title.strip():
@@ -176,7 +193,9 @@ def title_of(record, kinds_text, policy):
         raise TitleError("the packet record has no packet_id that is text")
     if CONTROL.search(packet_id) or CONTROL.search(title):
         raise TitleError("the title or packet_id holds a control character")
-    built = build(title, packet_id, change_kinds(kinds_text), load_rules(policy))
+    if scope is not None and (not scope.strip() or CONTROL.search(scope)):
+        raise TitleError("the branch's commits share no one scope: give the title with --title TEXT")
+    built = build(title, packet_id, change_kinds(kinds_text), load_rules(policy), scope)
     if CONTROL.search(built):
         raise TitleError("the built title holds a control character")
     return built
@@ -184,15 +203,20 @@ def title_of(record, kinds_text, policy):
 
 def main(argv):
     """Print the title built from the record named last; the options are --kinds TEXT and --policy PATH."""
-    kinds, policy, rest = "", "", list(argv)
-    while len(rest) > 1 and rest[0] in ("--kinds", "--policy"):
+    kinds, policy, scope, rest = "", "", None, list(argv)
+    if rest[:1] == ["--scope-of-stdin"]:  # the scope the commit subjects on stdin share ('' when none)
+        print(scope_of(sys.stdin.read().splitlines()))
+        return 0
+    while len(rest) > 1 and rest[0] in ("--kinds", "--policy", "--scope"):
         if rest[0] == "--kinds":
             kinds = rest[1]
+        elif rest[0] == "--scope":
+            scope = rest[1]
         else:
             policy = rest[1]
         rest = rest[2:]
     if len(rest) != 1 or rest[0].startswith("--"):
-        print("usage: pr_title.py [--kinds TEXT] [--policy PATH] RECORD", file=sys.stderr)
+        print("usage: pr_title.py [--kinds TEXT] [--policy PATH] [--scope TEXT] RECORD", file=sys.stderr)
         return 2
     sys.path.insert(0, HERE)  # evidence_store: the record reader every script shares
     import evidence_store
@@ -202,7 +226,7 @@ def main(argv):
               file=sys.stderr)
         return 1
     try:
-        print(title_of(record, kinds, policy))
+        print(title_of(record, kinds, policy, scope))
     except (TitleError, subject().PolicyError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
         print(" ".join(plain(str(error)).split()), file=sys.stderr)
         return 1

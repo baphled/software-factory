@@ -35,7 +35,7 @@ TASK = "Task: review the fixture change.\n"
 ARGV = "open-pr.sh fx ~/Projects/example.git/wt-ship 20"
 # The packet record of key fx and the title built from it: the heading's words and the plan and packet ids.
 RECORD = {"packet_id": "PLAN-SF-020/PD3", "title": "feature-parallel-delivery-scheduler: parallel delivery scheduler"}
-BUILT_TITLE = "feat: parallel delivery scheduler (PLAN-SF-020 PD3)"
+BUILT_TITLE = "feat(pipeline): parallel delivery scheduler (PLAN-SF-020 PD3)"
 UNFIT = {"packet_id": "PLAN-SF-020/PD3", "title": "A heading with no label"}  # no kind, so no type: --title is needed
 # gh stub: `gh pr view --json title --jq .title` answers the open PR's title ($GH_PR_TITLE); the shared stub does not.
 GH_WITH_TITLE = GH.replace('      *"json number") [[', '      *"json title --jq .title") echo "${GH_PR_TITLE-}";;\n      *"json number") [[', 1)
@@ -164,8 +164,10 @@ PLAIN_NAMES = ("python3 -I ~/Projects/software-factory/pipeline/checks/plan_labe
                "research docs refactor chore test --plain-names on --not-codes  ")
 BODY_FILE = "~/.cache/example-pipeline/fx-body.md"
 # The title is built by the tool's own pr_title.py, called by the script's real path (the links folder has no checks/).
-BUILD = ("python3 -I ~/Projects/software-factory/pipeline/pr_title.py --kinds feat=feature fix=fix chore=chore docs=docs "
-         "~/evidence/example/Metadata/attempts/fx/packet.json")
+BUILD = ("git log --format=%s origin/next..HEAD\n"
+         "python3 -I ~/Projects/software-factory/pipeline/pr_title.py --scope-of-stdin\n"
+         "python3 -I ~/Projects/software-factory/pipeline/pr_title.py --kinds feat=feature fix=fix chore=chore docs=docs "
+         "--scope pipeline ~/evidence/example/Metadata/attempts/fx/packet.json")
 CREATED = NORMAL.replace(
     "--- stdout\n", "--- stdout\nPlain labels OK: " + BUILT_TITLE + "\nPlain labels OK: " + BODY_FILE
     + "\nhttps://github.com/example/project/pull/7\n").replace("gh pr view --json title --jq .title\n", "").replace(
@@ -199,7 +201,7 @@ class OpenPrTest(HarnessTest):
         """The fixture's change committed on feature/x and pushed: the branch is at the worktree's HEAD, the tree
         clean."""
         self.h.git(self.h.wt, "add", "-A")
-        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture: open the PR")
+        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture(pipeline): open the PR")
         self.h.git(self.h.wt, "push", "-q", "-u", "origin", "feature/x")
 
     def packet(self, fields, key="fx"):
@@ -301,7 +303,7 @@ class OpenPrTest(HarnessTest):
         """The worktree's commit policy file as given, committed and pushed (the script wants a clean, pushed tree)."""
         self.h._write("Projects/example.git/wt-ship/.commitlintrc.json", policy)
         self.h.git(self.h.wt, "add", "-A")
-        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture: the commit policy")
+        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture(pipeline): the commit policy")
         self.h.git(self.h.wt, "push", "-q")
 
     def stopped(self, run, fault, code=1):
@@ -313,7 +315,7 @@ class OpenPrTest(HarnessTest):
 
     def test_a_bare_code_in_the_title_is_refused_before_the_pr_is_created(self):
         self.pushed()
-        run = self.typed("feat: ship the scheduler pilot PD3")
+        run = self.typed("feat(pipeline): ship the scheduler pilot PD3")
         self.stopped(run, "the --title fails the plain-name check: no PR opened")
         self.assertIn("line 1: the code ", run.stderr)
 
@@ -325,7 +327,7 @@ class OpenPrTest(HarnessTest):
     def test_the_title_is_checked_before_the_body_and_the_first_refusal_stops(self):
         self.pushed()
         self.h._write(".cache/example-pipeline/fx-body.md", BODY % "see PD3 here")
-        run = self.typed("feat: ship the scheduler pilot PD3")
+        run = self.typed("feat(pipeline): ship the scheduler pilot PD3")
         self.stopped(run, "the --title fails")
         self.assertNotIn("--body", run.stderr)
 
@@ -342,7 +344,7 @@ class OpenPrTest(HarnessTest):
     def test_an_empty_label_kinds_is_refused_naming_the_fix_and_no_text_check_runs(self):
         checks_profile(self.h, label_kinds="")
         self.pushed()
-        run = self.typed("feat: ship the scheduler pilot PD3")
+        run = self.typed("feat(pipeline): ship the scheduler pilot PD3")
         self.assertNotEqual(run.code, 0, run.pin())
         self.assertIn("delete the line to take the default", run.stderr)
         self.assertFalse([line for line in run.trace if "plan_labels.py" in line])
@@ -350,19 +352,19 @@ class OpenPrTest(HarnessTest):
     def test_a_reviewed_profile_that_turns_the_check_off_prints_the_line_and_goes_on(self):
         checks_profile(self.h, plain_names="off")
         self.pushed()
-        run = self.typed("feat: ship the scheduler pilot PD3")
+        run = self.typed("feat(pipeline): ship the scheduler pilot PD3")
         self.assertEqual(run.code, 0, run.pin())
         self.assertEqual(run.stdout.count('Plain names: a reviewed profile turned the checks off'), 2)
 
     def test_the_worktree_s_own_profile_cannot_turn_the_check_off(self):
         self.h._write("Projects/example.git/wt-ship/factory.toml", '[checks]\nplain_names = "off"\nlabel_kinds = ""\n')
         self.pushed()
-        self.stopped(self.typed("feat: ship the scheduler pilot PD3"), "the --title fails")
+        self.stopped(self.typed("feat(pipeline): ship the scheduler pilot PD3"), "the --title fails")
 
     def test_the_commit_policy_widens_not_codes_and_one_that_is_not_json_refuses(self):
         checks_profile(self.h, not_codes="H264")
         self.pushed()
-        title = "fix: decode h264 streams again"
+        title = "fix(pipeline): decode h264 streams again"
         self.stopped(self.typed(title), "the --title fails")  # no policy file: exact case, so h264 is a code
         self.publish("not json\n")
         self.stopped(self.typed(title), "the --title fails")
@@ -375,16 +377,16 @@ class OpenPrTest(HarnessTest):
         self.pushed()
         self.publish(LOWER_CASE_POLICY)
         self.packet({"packet_id": "PLAN-SF-021", "title": "feature-decode-streams: decode h264 streams again"})
-        self.stopped(self.create("--title", "feat: another title"), "drop --title")
+        self.stopped(self.create("--title", "feat(pipeline): another title"), "drop --title")
 
     def test_a_packet_that_builds_no_title_is_refused_without_one_and_opened_with_one(self):
         self.pushed()
         self.packet(UNFIT)
         self.stopped(self.create(), "no PR opened: give the title with open-pr.sh --title TEXT")
         self.h.forget_trace()
-        run = self.create("--title", "feat: the typed title")
+        run = self.create("--title", "feat(pipeline): the typed title")
         self.assertEqual(run.code, 0, run.pin())
-        self.assertIn("gh pr create --base next --head feature/x --title feat: the typed title --body-file " + BODY_FILE,
+        self.assertIn("gh pr create --base next --head feature/x --title feat(pipeline): the typed title --body-file " + BODY_FILE,
                       run.trace)
 
     def test_a_link_to_the_script_builds_the_title_from_the_tool_folder_not_the_links_folder(self):
@@ -399,7 +401,7 @@ class OpenPrTest(HarnessTest):
 
     def test_a_typed_title_is_refused_when_the_packet_builds_one_that_fits(self):
         self.pushed()
-        self.stopped(self.create("--title", "feat: a typed one"), "drop --title")
+        self.stopped(self.create("--title", "feat(pipeline): a typed one"), "drop --title")
 
     def test_a_title_the_check_refuses_when_built_is_replaced_by_a_typed_one(self):
         self.pushed()
@@ -407,7 +409,7 @@ class OpenPrTest(HarnessTest):
         self.packet({"packet_id": "PLAN-SF-021/PNC1", "title": "feature-let-git-track-the-spec-files: Let git track"})
         self.stopped(self.create(), "the --title fails the plain-name check: no PR opened")
         self.h.forget_trace()
-        self.assertEqual(self.create("--title", "feat: let git track the spec files (plan-sf-021)").code, 0)
+        self.assertEqual(self.create("--title", "feat(pipeline): let git track the spec files (plan-sf-021)").code, 0)
 
     def test_a_typed_title_is_ignored_for_a_pr_that_exists_and_its_own_title_leads_the_prompt(self):
         self.pushed()
@@ -476,10 +478,10 @@ class OpenPrTest(HarnessTest):
                 {"absent": lambda: None, "folder": lambda: os.mkdir(path), "FIFO": lambda: os.mkfifo(path),
                  "not JSON": lambda: open(path, "w").write("not json\n")}[mode]()
                 self.h.forget_trace()
-                run = self.create("--title", "feat: a typed title")
+                run = self.create("--title", "feat(pipeline): a typed title")
                 self.assertEqual(run.code, 0, run.pin())
                 self.assertEqual([line for line in run.trace if line.startswith("gh pr create")],
-                                 ["gh pr create --base next --head feature/x --title feat: a typed title --body-file " + BODY_FILE])
+                                 ["gh pr create --base next --head feature/x --title feat(pipeline): a typed title --body-file " + BODY_FILE])
 
     def test_a_key_that_is_not_a_plain_name_reads_no_record_and_opens_no_pr(self):
         self.pushed()

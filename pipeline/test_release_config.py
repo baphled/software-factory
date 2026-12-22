@@ -36,8 +36,9 @@ WORKFLOW_FILES = ('ci.yml', 'ci-next.yml', 'release.yml')
 # The pull request workflow that reports `PR body` alone: it runs on `edited` too (attest.sh edits the body), which
 # ci.yml does not, so an edit never re-runs or cancels the tests of a head that has not changed.
 BODY_FILE = 'pr-body.yml'
-NEW_FILES = ('.releaserc.json', 'Makefile', 'factory.toml', 'package.json', 'package-lock.json') + tuple(
-    '.github/workflows/' + name for name in WORKFLOW_FILES + (BODY_FILE,))
+POLICY_FILE = 'pr-policy.yml'
+NEW_FILES = ('.releaserc.json', '.commitlintrc.json', 'Makefile', 'factory.toml', 'package.json', 'package-lock.json') + tuple(
+    '.github/workflows/' + name for name in WORKFLOW_FILES + (BODY_FILE, POLICY_FILE))
 BOT_FILES = ('VERSION', 'CHANGELOG.md')  # the release bot commits them: they must not be ignored
 # semantic-release and its plugins, at the exact versions package.json pins and package-lock.json locks.
 RELEASE_PACKAGES = {'semantic-release': '26.0.2', '@semantic-release/changelog': '7.0.0',
@@ -102,7 +103,7 @@ RUN_TESTS_COVERS = {"python3 -B -m unittest discover -s pipeline -p 'test_*.py'"
 
 def workflow_texts():
     """Every workflow file's text, by name."""
-    return {name: read(os.path.join(WORKFLOWS, name)) for name in WORKFLOW_FILES + (BODY_FILE,)}
+    return {name: read(os.path.join(WORKFLOWS, name)) for name in WORKFLOW_FILES + (BODY_FILE, POLICY_FILE)}
 
 
 def workflow(name):
@@ -1016,11 +1017,12 @@ class ProfileTest(unittest.TestCase):
         # The checks that gate a merge are the pull request workflow's jobs bar the admission result (not required yet:
         # branch protection is the owner's). The push workflow reports every one of them, so a pushed tip carries each
         # context `next` requires; only its `Test (` jobs make a red next (`next_red.sh`), `PR body` does not.
-        self.assertEqual(set(checks['required']), (job_names(workflow('ci.yml')) | job_names(workflow(BODY_FILE))) - {'Merge Admission Result'})
+        self.assertEqual(set(checks['required']), (job_names(workflow('ci.yml')) | job_names(workflow(BODY_FILE)) | job_names(workflow(POLICY_FILE))) - {'Merge Admission Result'})
         self.assertEqual(job_names(workflow('ci-next.yml')), set(checks['required']))
         self.assertEqual({name for name in job_names(workflow('ci-next.yml')) if name.startswith(checks['red_job_prefix'])},
                          {name for name in checks['required'] if name.startswith(checks['red_job_prefix'])})
         self.assertIn('PR body', checks['required'])
+        self.assertIn('PR policy', checks['required'])
 
 
 class TrackedTest(unittest.TestCase):

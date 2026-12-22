@@ -1,6 +1,6 @@
 # A pull request to next runs the suites of README.md (signers; pipeline and admission via run_tests.py) on Python 3.14.
-# The job names are the checks factory.toml requires for a merge (`PR body` is in pr-body.yml, which also runs on
-# `edited`: attest.sh edits the body, and an edit must not re-run or cancel the tests of an unchanged head); every
+# The job names are the checks factory.toml requires for a merge (`PR body` is in pr-body.yml, `PR policy` in
+# pr-policy.yml; both also run on `edited`: attest.sh edits the body, and an edit must not re-run or cancel the tests of an unchanged head); every
 # action is pinned to a commit id.
 # A test job keeps no token in its checkout.
 # "Merge Admission Result" only reports whether the admission publisher has reported (factory.toml: it passes with a

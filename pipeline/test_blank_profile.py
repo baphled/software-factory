@@ -59,7 +59,7 @@ USER = os.environ.get('USER', '')
 SLUG = test_support.SLUG  # the delivery's key: the folder of its records under attempts
 TITLE = 'fixture: a change to review'  # the title of a PR that is already open (the stub answers it)
 HEADING = 'feature-a-change-to-review: a change to review'  # a packet's plain title: no change kinds, so `feature` is feat
-BUILT = 'feat: a change to review (%s)' % test_support.PACKET.replace('/', ' ')  # what open-pr.sh builds from it
+BUILT = 'feat(pipeline): a change to review (%s)' % test_support.PACKET.replace('/', ' ')  # what open-pr.sh builds from it
 TASK = 'Task: review the fixture change.\n'
 SCRIPTS = ('ship.sh', 'precheck.sh', 'open-pr.sh', 'rebase-confirm.sh', 'attest.sh', 'wait-merge.sh')
 SHIP_PHASES = ('pre-commit', 'pre-push')  # the phases ship.sh runs (rebase-confirm.sh through it)
@@ -524,6 +524,7 @@ class DeliveryTest(Case):
         cls.addClassCleanup(tree_unchanged, cls.status)
         cls.h = Project()
         cls.addClassCleanup(cls.h.cleanup)
+        cls.h._write("msg.txt", "test(pipeline): ship the fixture\n\nA body line.\n")  # one scope on the branch for the PR title
         cls.seal = cls.h.seal()
         cls.profile = cls.h.loaded()
         cls.runs, cls.audits = {}, {}  # step -> (Run, what it wrote); step -> Calls
@@ -790,7 +791,7 @@ class RefusalTest(HarnessCase):
         emptied still gets it, last, in the prompt open-pr.sh builds."""
         h = self.h
         h.git(h.wt, 'add', '-A')
-        h.git(h.wt, 'commit', '-q', '-m', 'fixture: open the PR')
+        h.git(h.wt, 'commit', '-q', '-m', 'fixture(pipeline): open the PR')
         h.git(h.wt, 'push', '-q', '-u', 'origin', 'feature/x')
         for name, text in (('fy-body.md', '# Fixture PR\n'), ('fy-task.txt', TASK)):
             self.work(name, text)
