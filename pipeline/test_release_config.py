@@ -192,7 +192,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_pipeline_job_runs_the_suites_in_parallel_under_its_unchanged_name(self):
         wf = workflow('ci.yml')
-        self.assertEqual(job_names(wf), {'Test (signers)', 'Test (pipeline)', 'Merge Admission Result'})
+        self.assertEqual(job_names(wf), {'Test (signers)', 'Test (pipeline)', 'Test (gates)', 'Merge Admission Result'})
         job = wf['jobs']['pipeline']
         self.assertEqual(job['name'], 'Test (pipeline)')
         runs = [step['run'] for step in job['steps'] if 'run' in step]
