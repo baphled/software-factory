@@ -1,0 +1,144 @@
+"""land-pr.sh, land-commits.sh and finish-job.sh over a scratch repository, a stub gh and stub sleeps."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHECK = HERE.parent.parent / "pipeline" / "checks" / "pr_body.py"
+READER = HERE.parent.parent / "pipeline" / "front_matter.py"  # the check loads it by path
+BODY = "## What\na\n## Why\nb\n## How it is checked\nc\n## Not in this change\nd\n"
+STUBS = {
+    "gh": """echo "gh $*" >>"$STUB/log"
+case "$1 $2" in
+ "pr list") echo "$EXISTING";; "pr create") echo https://forge/pull/7;;
+ "pr view") if [[ $* == *body* ]]; then cat "$STUB/live"; else cat "$STUB/state" 2>/dev/null; fi;;
+ "pr checks") printf '%b\\n' "$CHECKS";; "pr merge") [[ -z $REFUSE ]] || exit 1; echo MERGED >"$STUB/state";;
+ "run list") echo "$RUN";;
+esac""",
+    "sleep": 'echo "sleep $1" >>"$STUB/log"',
+    "git": 'echo "git $*" >>"$STUB/log"; exec "$REALGIT" "$@"',
+}
+TOOLS = "bash cat python3 grep sed awk date dirname head stat rm seq".split()
+
+
+class LandingTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = t = Path(tmp.name)
+        (t / "bin").mkdir()
+        for tool in TOOLS:
+            (t / "bin" / tool).symlink_to(shutil.which(tool))
+        for name, text in STUBS.items():
+            (t / "bin" / name).write_text("#!/bin/bash\n" + text + "\n")
+            (t / "bin" / name).chmod(0o755)
+        self.job = t / "ws" / "jobs" / "j"
+        self.job.mkdir(parents=True)
+        (self.job / "pr-body.md").write_text(BODY)
+        (t / "live").write_text(BODY)
+        self.env = {"PATH": str(t / "bin"), "HOME": str(t), "STUB": str(t), "REALGIT": shutil.which("git"),
+                    "FACTORY_PLAN_HOME": str(t / "ws"), "PI_SESSION_ID": "alice", "GIT_CONFIG_NOSYSTEM": "1",
+                    "EXISTING": "", "REFUSE": "", "CHECKS": r"ci\tpass", "RUN": "completed success"}
+        self.env.update({f"GIT_{who}_{part}": "a@x" for who in ("AUTHOR", "COMMITTER") for part in ("NAME", "EMAIL")})
+        seed, self.repo, self.wt = t / "seed", t / "factory.git", t / "factory.git" / "wt-x"
+        (seed / "pipeline" / "checks").mkdir(parents=True)
+        shutil.copy(CHECK, seed / "pipeline" / "checks")
+        shutil.copy(READER, seed / "pipeline")
+        (seed / "factory.toml").write_text('admission_context = "adm"\n')
+        for step in (("init", "-q", "-b", "next"), ("add", "-A"), ("commit", "-qm", "base")):
+            self.git(seed, *step)
+        self.git(t, "clone", "-q", "--bare", seed, self.repo)
+        self.git(self.repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.git(self.repo, "worktree", "add", "-q", "-b", "feat/x", self.wt, "origin/next")
+
+    def git(self, cwd, *args):
+        done = subprocess.run([self.env["REALGIT"], *map(str, args)], cwd=cwd, env=self.env, check=True,
+                              capture_output=True, text=True, timeout=30)
+        return done.stdout
+
+    def run_tool(self, name, *args, cwd=None, tools=HERE, **env):
+        (self.t / "log").write_text("")
+        done = subprocess.run([str(Path(tools) / name), *map(str, args)], cwd=cwd or self.wt,
+                              env=dict(self.env, **env), capture_output=True, text=True, timeout=60)
+        self.log = (self.t / "log").read_text().splitlines()
+        self.assertEqual([], list(self.t.glob("ws/jobs/*/pr-body.md.live")))
+        return done
+
+    def land(self, title="title", job="j", **env):
+        return self.run_tool("land-pr.sh", self.wt, "feat/x", title, job, **env)
+
+    def count(self, prefix):
+        return sum(line.startswith(prefix) for line in self.log)
+
+    def test_clean_run_merges_and_pushes_before_it_opens_the_pull_request(self):
+        done = self.land()
+        self.assertEqual((0, "j #7 MERGED\nnext CI: completed success\n"), (done.returncode, done.stdout), done.stderr)
+        calls = [" ".join(line.split()[:3]) for line in self.log]
+        self.assertLess(calls.index("git push -q"), calls.index("gh pr create"))
+        (self.t / "state").unlink()
+        self.assertIn("j #3 MERGED", self.land(EXISTING="3").stdout)
+        self.assertEqual(0, self.count("gh pr create"))
+
+    def test_bad_body_stops_before_any_git_command_and_no_gh_before_any_push(self):
+        for body in (None, "## What\n"):
+            (self.job / "pr-body.md").unlink(missing_ok=True)
+            if body:
+                (self.job / "pr-body.md").write_text(body)
+            done = self.land()
+            self.assertEqual((1, []), (done.returncode, self.log), done.stdout)
+        (self.job / "pr-body.md").write_text(BODY)
+        (self.t / "bin" / "gh").unlink()
+        self.assertEqual((1, 0), (self.land().returncode, self.count("git push")))
+
+    def test_bad_live_body_and_failing_check_merge_nothing(self):
+        done = self.land(CHECKS=r"ci\tfail")
+        self.assertIn("j #7: CI failed\nci\tfail", done.stdout)
+        self.assertEqual((1, 0), (done.returncode, self.count("gh pr merge")))
+        (self.t / "live").write_text("## What\n")
+        done = self.land()  # the body on the forge is checked too
+        self.assertIn("PR body does not follow", done.stdout)
+        self.assertEqual((1, 0), (done.returncode, self.count("gh pr merge")))
+
+    def test_refused_merge_is_tried_three_times_and_each_loop_ends_at_its_count(self):
+        done = self.land(REFUSE="1", CHECKS=r"ci\tpending", RUN="in_progress ")
+        self.assertNotIn("MERGED", done.stdout)
+        counts = [self.count(x) for x in ("gh pr merge", "gh pr checks", "gh run list", "sleep 15", "sleep 60")]
+        self.assertEqual([3, 180, 60, 240, 3], counts)
+
+    def test_hostile_job_name_or_title_is_refused_before_any_git_command(self):
+        calls = [("land-pr.sh", self.wt, "feat/x", "a\nb", "j")]
+        for job in ("a/b", "..", "-j", ""):
+            calls += [("land-pr.sh", self.wt, "feat/x", "t", job), ("land-commits.sh", "x", job),
+                      ("finish-job.sh", job, "x", "7")]
+        for call in calls:
+            done = self.run_tool(*call)
+            self.assertEqual((2, []), (done.returncode, self.log), (call, done.stdout, done.stderr))
+
+    def test_land_commits_lands_in_commit_order_and_stops_at_the_first_failure(self):
+        for subject in ("first", "second"):
+            self.git(self.wt, "commit", "-q", "--allow-empty", "-m", subject)
+        for env, code, titles in (({"REFUSE": "1"}, 1, ["first"] * 3), ({}, 0, ["first", "second"])):
+            done = self.run_tool("land-commits.sh", "x", "j", **env)
+            made = [line.split("--title ")[1].split()[0] for line in self.log if line.startswith("gh pr create")]
+            self.assertEqual((code, titles), (done.returncode, made), done.stdout + done.stderr)
+            if env:
+                self.git(self.repo, "worktree", "remove", self.repo / "wt-x-c1")
+
+    def test_finish_job_from_an_installed_copy_writes_landed_releases_and_removes(self):
+        for call in (("land-pr.sh", self.wt, "feat/x", "t", "j"), ("finish-job.sh", "j", "x", "7"), ("land-commits.sh", "x", "j")):
+            done = self.run_tool(*call, FACTORY_PLAN_HOME="")  # neither the variable nor jobs/ above the script
+            self.assertEqual((2, "no workspace: set FACTORY_PLAN_HOME\n"), (done.returncode, done.stderr))
+        done = self.run_tool("land-commits.sh", "x", "j", FACTORY_PLAN_HOME=str(self.t / "none"))
+        self.assertEqual((2, "no workspace: set FACTORY_PLAN_HOME\n"), (done.returncode, done.stderr))
+        (self.job / "claim.md").write_text("claimed-by: alice\n")
+        tools = self.t / "ws" / "_tools"
+        shutil.copytree(HERE, tools)
+        done = self.run_tool("finish-job.sh", "j", "x", "7", tools=tools, FACTORY_PLAN_HOME="")
+        self.assertEqual((0, "j finished\n"), (done.returncode, done.stdout), done.stderr)
+        self.assertRegex((self.job / "landed.md").read_text(), r"\A# landed \S+\nPR #7 merged into next\. .*\n\Z")
+        self.assertFalse((self.job / "claim.md").exists() or self.wt.exists())
+        self.assertNotIn("feat/x", self.git(self.repo, "branch"))
