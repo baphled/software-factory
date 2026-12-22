@@ -48,6 +48,10 @@ if ! gh pr view --json number >/dev/null 2>&1; then
   PACKET=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$K/$FACTORY_RECORDS_PACKET_FILE
   build=(python3 -I "$HERE/pr_title.py" --kinds "$FACTORY_CHECKS_CHANGE_KINDS")
   [[ -z $FACTORY_CHECKS_COMMIT_POLICY || ! -r $WT/$FACTORY_CHECKS_COMMIT_POLICY ]] || build+=(--policy "$WT/$FACTORY_CHECKS_COMMIT_POLICY")
+  # The scope: the one the branch's commits share; none is refused, so a PR title always names its scope.
+  SUBJECTS=$(git log --format=%s "$FACTORY_REPOSITORY_REMOTE/$FACTORY_REPOSITORY_INTEGRATION_BRANCH..HEAD" 2>/dev/null) || SUBJECTS=
+  SCOPE=$(python3 -I "$HERE/pr_title.py" --scope-of-stdin <<<"$SUBJECTS") || SCOPE=
+  build+=(--scope "$SCOPE")
   built_ok=0; BUILT=$("${build[@]}" "$PACKET" 2>/dev/null) && built_ok=1  # stdout is the title, stderr the message
   # The plain-name check's arguments, once: the fit test below and the check after it read the same ones, the worktree's
   # commit policy included when it is there.

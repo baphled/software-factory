@@ -5,7 +5,7 @@ The command is DIR/pipeline/factory.sh (to ~/.local/bin/factory); each manifest 
 (DIR/templates/pi/bundle.json) is linked to its source under DIR/templates/pi/ in every runtime whose home folder
 exists: pi (~/.pi, made when absent), claude (~/.claude) and opencode (~/.config/opencode). DIR defaults to this
 checkout. A runtime whose home is absent is reported (`no runtime <name>`) and never created. A linked worktree is
-refused (FACTORY_INSTALL_ALLOW_WORKTREE=1 lifts it, for specs); checks/bundle.py runs first.
+refused, the `live` worktree of a bare repository excepted (FACTORY_INSTALL_ALLOW_WORKTREE=1 lifts it, for specs); checks/bundle.py runs first.
 Every target is judged before any is written. A link already right is `ok`; a missing target, a link of its own left
 dangling in DIR and a regular file with the source's bytes become the link. A differing file or link is `refused`
 unless --force, which prints the `git status` line of the file when its real folder is in a git work tree; a folder
@@ -51,6 +51,14 @@ def git(folder, *args):
     return run.returncode, run.stdout.split('\n'), run.stderr.strip()
 
 
+def live_worktree(root, common):
+    """True for the linked worktree named `live` of a bare repository: its layout's live checkout (as install.sh)."""
+    if os.path.basename(os.path.normpath(root)) != 'live':
+        return False
+    code, lines, _ = git(root, '--git-dir=' + common, 'rev-parse', '--is-bare-repository')
+    return code == 0 and lines[0] == 'true'
+
+
 def worktree_fault(root):
     """Why ROOT may not install (a linked worktree, or git cannot say), or ''."""
     if os.environ.get(ALLOW) == '1':
@@ -58,7 +66,7 @@ def worktree_fault(root):
     code, lines, error = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir')
     if code or len(lines) < 2:
         return 'cannot tell whether %s is a linked worktree: %s' % (root, error or 'no answer')
-    if lines[0] != lines[1]:
+    if lines[0] != lines[1] and not live_worktree(root, lines[0]):
         return '%s is a linked worktree: install runs from the live checkout, never from a feature worktree' % root
     return ''
 

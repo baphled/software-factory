@@ -3,6 +3,8 @@
 One job: the pull request exists for the branch and a review session runs on its exact head, with everything the
 reviewer needs in one prompt file. Command: `pipeline/open-pr.sh [--title TEXT] KEY WORKTREE BUDGET_MINUTES [AGENT]`.
 The title of a new pull request is built from the packet's plain title; `--title` is the exception.
+It carries the one scope the branch's commits share (`type(scope): words`); with none or two, `--title` is needed.
+`PR policy` (`pr-policy.yml`) refuses a title or commit with no scope.
 
 ## Inputs
 - Arguments: KEY, the prefix of this pull request's files in `paths.work` (`W`); the worktree, clean and pushed

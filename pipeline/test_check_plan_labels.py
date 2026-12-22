@@ -547,12 +547,12 @@ class Text(unittest.TestCase):
         self.verdicts('--title', (
             ('PD3', 1), ('feat: PD3 M5a', 1), ('feat: ship the new checker PNC1', 1), ('feat: ship the new checker TSF1', 1),
             ('feat: the scheduler (PD3) and more', 1), ('feat: one (PD3) (M5a)', 1), ('feat(PD3): the scheduler pilot', 1),
-            ('feat: PD3 (the scheduler)', 1), ('feat: scheduler', 1), ('feat: ship the new checker', 0),
-            ('fix: read the sha256 (PD3)', 1), ('feat: ship the new checker (PNC1)', 0),
-            ('feat: parallel delivery scheduler (PLAN-SF-020 PD3)', 0),
-            ('fix: read utf8 and sha256 digests again (PLAN-SF-020 PD3)', 0),
-            ('feat: ship the new checker pnc1', 0), ('fix(checks)!: the scheduler stops early (plan-sf-020 pd3)', 0),
-            ('two plain words (REQ-PN-04)', 0), ('-x feat', 1), ('feat: two plain words\nand more', 1),
+            ('feat: PD3 (the scheduler)', 1), ('feat: scheduler', 1), ('feat(checks): ship the new checker', 0), ('feat: ship the new checker', 1),
+            ('fix: read the sha256 (PD3)', 1), ('feat(checks): ship the new checker (PNC1)', 0),
+            ('feat(next): parallel delivery scheduler (PLAN-SF-020 PD3)', 0),
+            ('fix(checks): read utf8 and sha256 digests again (PLAN-SF-020 PD3)', 0),
+            ('feat(checks): ship the new checker pnc1', 0), ('fix(checks)!: the scheduler stops early (plan-sf-020 pd3)', 0),
+            ('two plain words (REQ-PN-04)', 1), ('chore(x): two plain words (REQ-PN-04)', 0), ('-x feat', 1), ('feat: two plain words\nand more', 1),
             ('feat: two plain words\r', 1)))
 
     def test_the_release_merge_subject_is_exempt_in_subject_mode_only(self):
@@ -573,13 +573,13 @@ class Text(unittest.TestCase):
                              (plan_labels, subject_py), subject)
 
     def test_a_not_codes_word_is_plain_text_in_its_exact_case_or_either_case_under_a_lower_case_policy(self):
-        title = 'fix: decode H264 streams again (PLAN-SF-020 PD3)'
+        title = 'fix(checks): decode H264 streams again (PLAN-SF-020 PD3)'
         lower, upper = (os.path.join(FIXTURES, name) for name in ('lower-case-policy.json', 'upper-case-policy.json'))
         for words, policy, want in (('', None, 1), ('H264', None, 0), ('h264', None, 1), ('h264', upper, 1), ('h264', lower, 0)):
             extra = ('--not-codes', words) + (('--commit-policy', policy) if policy else ())
             self.assertEqual(text_check('--title', title, *extra)[0], want, (words, policy))
-        self.verdicts('--title', (('feat: handle e2e runs again', 1),), '--not-codes', '')
-        self.verdicts('--title', (('feat: handle e2e runs again', 0),), '--not-codes', 'e2e')
+        self.verdicts('--title', (('feat(checks): handle e2e runs again', 1),), '--not-codes', '')
+        self.verdicts('--title', (('feat(checks): handle e2e runs again', 0),), '--not-codes', 'e2e')
 
     def test_a_body_code_stands_only_in_a_bracket_after_plain_words(self):
         for text, want in (
@@ -640,7 +640,7 @@ class Text(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         alone = os.path.join(folder.name, 'plan_labels.py')
         shutil.copy(TOOL, alone)
-        for title, want in (('feat: two plain words (PD3)', 0), ('PD3', 1)):
+        for title, want in (('feat(checks): two plain words (PD3)', 0), ('PD3', 1)):
             done = subprocess.run([sys.executable, '-I', '-B', alone, '--kinds', KINDS, '--plain-names', 'on',
                                    '--title=' + title], capture_output=True, text=True, check=False)
             self.assertEqual(done.returncode, want)
@@ -701,7 +701,7 @@ class ProfileAt(ProfileRepo):
         self.assertIn('a reviewed profile turned', out)
 
     def test_not_codes_come_from_the_base_profile_and_the_commit_policy_from_the_worktree(self):
-        title = 'fix: decode H264 streams again (PLAN-SF-020 PD3)'
+        title = 'fix(checks): decode H264 streams again (PLAN-SF-020 PD3)'
         self.assertEqual(self.at(self.commit(), title)[0], 1)
         self.assertEqual(self.at(self.commit(not_codes='H264'), title)[0], 0)
         self.assertEqual(self.at(self.commit(not_codes='h264'), title)[0], 0)  # the lower-case policy: either case
@@ -808,7 +808,7 @@ class CiStep(ProfileRepo):
         self.assertEqual(self.go('feat: two plain words (PD3)', 'PD3\n')[0], 1)
 
     def test_a_good_title_and_body_pass_and_a_bad_one_is_refused_at_its_own_call_with_no_call_after(self):
-        good, title = 'It runs python3 and checks sha256 digests\n', 'feat: parallel delivery scheduler (PLAN-SF-020 PD3)'
+        good, title = 'It runs python3 and checks sha256 digests\n', 'feat(next): parallel delivery scheduler (PLAN-SF-020 PD3)'
         self.assertEqual(self.go(title, good), (0, ''))
         code, err = self.go('feat: PD3 scheduler', 'fine\nPacket PD3 failed\n')
         self.assertEqual((code, err.startswith('line 1: '), 'line 2' in err), (1, True, False))  # the title call stops it

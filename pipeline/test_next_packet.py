@@ -311,6 +311,10 @@ class NextPacket(unittest.TestCase):
         code, out, err = run()
         self.assertEqual((code, out, len(err.splitlines())), (2, "", 1))
         self.assertIn("Dataview reader cannot be loaded", err)
+        os.remove(os.path.join(self.jobs, "j2", "landed.md"))  # unlanded: next_packet never read it
+        code, out, err = run()
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.startswith("next: PLAN-SF-001/WM2"), out)
 
     def test_a_reader_that_fails_on_its_own_import_still_exits_2_with_one_line_of_stderr(self):
         """The reader prints its own line and exits 2: the script folds that text into its one line."""
@@ -337,6 +341,15 @@ class NextPacket(unittest.TestCase):
         before = listing()
         self.run_next()
         self.assertEqual(listing(), before)
+
+    def test_named_by_jobs_returns_every_job_that_names_a_packet_landed_or_not(self):
+        validator = next_packet.load(os.path.join(self.project.evidence_dir("plans"), "validate_plan.py"), "v")
+        self.job("# first-thing: PLAN-SF-001 packet WM1 and PLAN-SF-001 packet WM2\n", "j1")
+        self.job("# a plain title\n", "j2")
+        self.job("# x: PLAN-SF-001 packet WM3\n", "j3", landed=True)
+        self.assertEqual(next_packet.named_by_jobs(self.jobs, validator),
+                         {"j1": ["PLAN-SF-001/WM1", "PLAN-SF-001/WM2"], "j3": ["PLAN-SF-001/WM3"]})
+        self.assertEqual(next_packet.landed_by_jobs(self.jobs, validator), {"PLAN-SF-001/WM3"})
 
     def test_a_named_plan_alone_and_it_writes_nothing(self):
         before = sorted(os.listdir(self.project.evidence_dir("plans")))

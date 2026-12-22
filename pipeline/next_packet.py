@@ -6,7 +6,8 @@ packet.json), the installed validator's `packets`, the attempts folder and the j
 FACTORY_PLAN_HOME, else the evidence root, plus `/jobs`). A packet's state is its furthest attempt: no attempt,
 packet.json, the plan approval, delivery.json (delivered). Only the highest revision of a plan id is read. A packet is also delivered when a job folder holds
 `landed.md` and the first line of the body of its decide.md (the text after any front-matter block, by
-front_matter.py) holds `<plan id> packet <ID>`; the rest of that file delivers nothing. It is ready when every `depends_on` id and every
+front_matter.py) holds `<plan id> packet <ID>`; the rest of that file delivers nothing; `named_by_jobs` lists what
+that line names. It is ready when every `depends_on` id and every
 `PLAN/ID` or bare id of another packet of the same plan (a whole token, not part of a longer id, name or path) of its
 Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
 decision (owner_decision.py's parser). Output: `next: <plan id>/<ID> -- <label>`, `run: <command>`, then one
@@ -113,16 +114,17 @@ def owner_only(jobs, plan_id, name, checker):
     return held
 
 
-def landed_by_jobs(jobs, validator):
-    """{PLAN/ID} named, as `<plan id> packet <ID>`, by the first body line of decide.md of a job folder holding landed.md.
-    Unreadable when a note holds a front-matter block and the reader cannot be loaded."""
+def named_by_jobs(jobs, validator, landed_only=False):
+    """{job folder: [PLAN/ID, ...]} for each job folder whose decide.md first body line names a packet, in the line's
+    order; only folders holding landed.md when LANDED_ONLY (such a folder's note is the only one read). Unreadable when
+    a note read holds a front-matter block and the reader cannot be loaded."""
     try:
         folders = sorted(os.listdir(jobs))
     except OSError:
-        return set()
-    phrase, found = re.compile(r"\b(%s) packet (%s)\b" % (validator.PLAN, validator.PACKET)), set()
+        return {}
+    phrase, found = re.compile(r"\b(%s) packet (%s)\b" % (validator.PLAN, validator.PACKET)), {}
     for folder in folders:
-        if not os.path.isfile(os.path.join(jobs, folder, "landed.md")):
+        if landed_only and not os.path.isfile(os.path.join(jobs, folder, "landed.md")):
             continue
         try:
             with open(os.path.join(jobs, folder, "decide.md"), encoding="utf-8") as handle:
@@ -135,8 +137,15 @@ def landed_by_jobs(jobs, validator):
                 title = front_matter.first_line(text)
         except RuntimeError as error:
             raise Unreadable(" ".join([str(error), seen.getvalue()])) from None
-        found.update("%s/%s" % pair for pair in phrase.findall(title))
+        ids = list(dict.fromkeys("%s/%s" % pair for pair in phrase.findall(title)))
+        if ids:
+            found[folder] = ids
     return found
+
+
+def landed_by_jobs(jobs, validator):
+    """{PLAN/ID} named, as `<plan id> packet <ID>`, by the first body line of decide.md of a job folder holding landed.md."""
+    return {ident for ids in named_by_jobs(jobs, validator, True).values() for ident in ids}
 
 
 def command_for(state, slug, ident, plan_name, worktree):

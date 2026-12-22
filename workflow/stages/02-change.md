@@ -10,7 +10,7 @@ Do NOT load: other jobs, the delivering project's governance pack, the old job f
 
 ## Process
 1. Claim the job: `_tools/claim.sh <job> <worktree>`. It refuses a job someone else holds. Refresh it at each stage.
-2. Never edit the live checkout (`~/Projects/software-factory`): it is what the live pipeline runs. Work in a
+2. Never edit the live checkout (`~/Projects/software-factory.git/live`): it is what the live pipeline runs. Work in a
    worktree of the bare repository: `git -C ~/Projects/software-factory.git worktree add -b feature/<name>
    wt-<name> origin/next`.
 3. If a delivery script changes, first record what it does today against the unchanged script: the commands it runs,

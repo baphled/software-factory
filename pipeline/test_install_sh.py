@@ -520,16 +520,16 @@ class InstallProjectTest(HarnessTest):
                                              "git -C %s rev-parse --path-format=absolute --git-common-dir" % shown])
                 self.assertEqual(os.listdir(project), [".git"])
 
-    def copy_in_a_linked_worktree(self):
+    def copy_in_a_linked_worktree(self, folder="wt-tool"):
         """A copy of install.sh (with profile.py, profile.sh and two scripts to link) under a linked worktree."""
-        wt = os.path.join(self.h.root, "wt-tool")
+        wt = os.path.join(self.h.root, folder)
         self.h.git(self.h.root, "worktree", "add", "-q", "-b", "tool", wt, "origin/next")
         scripts = os.path.join(wt, "pipeline")
         os.makedirs(scripts)
         for name in COPIES:
             shutil.copy(os.path.join(HERE, name), scripts)
         for name in ("one.sh", "two.py"):
-            self.h._write("Projects/example.git/wt-tool/pipeline/" + name, FILES[name])
+            self.h._write("Projects/example.git/%s/pipeline/%s" % (folder, name), FILES[name])
         return os.path.join(scripts, "install.sh")
 
     def test_a_git_that_cannot_answer_for_the_scripts_own_folder_is_a_refusal(self):
@@ -652,6 +652,35 @@ class InstallProjectTest(HarnessTest):
                                  capture_output=True, text=True, timeout=60)
         self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
         self.assertEqual(sorted(os.listdir(target)), ["one.sh", "profile.py", "profile.sh", "two.py"])
+
+    def test_a_worktree_named_live_of_a_plain_repository_is_refused(self):
+        """The name alone does not make a live checkout: the owning repository must be bare."""
+        plain = os.path.join(self.h.home, "plain")
+        os.makedirs(plain)
+        self.h.git(plain, "init", "-q", "-b", "main")
+        self.h.git(plain, "commit", "-q", "--allow-empty", "-m", "first")
+        live = os.path.join(plain, "live")
+        self.h.git(plain, "worktree", "add", "-q", "--detach", live)
+        scripts = os.path.join(live, "pipeline")
+        os.makedirs(scripts)
+        for name in COPIES:
+            shutil.copy(os.path.join(HERE, name), scripts)
+        bash = os.path.join(self.h.home, "bin", "bash")
+        run = subprocess.run([bash, os.path.join(scripts, "install.sh")], cwd=self.h.home, env=self.h.env(),
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("is a linked worktree", run.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.h.home, DEFAULT)))
+
+    def test_the_linked_worktree_named_live_of_a_bare_repository_is_the_live_checkout(self):
+        """The bare repository's layout keeps its live checkout as the linked worktree `live`: the check lets it
+        through, and links into the default folder."""
+        script = self.copy_in_a_linked_worktree("live")
+        bash = os.path.join(self.h.home, "bin", "bash")
+        run = subprocess.run([bash, script], cwd=self.h.home, env=self.h.env(), capture_output=True, text=True,
+                             timeout=60)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+        self.assertIn("linked    one.sh", run.stdout)
 
 
 class InstallMigrationTest(HarnessTest):

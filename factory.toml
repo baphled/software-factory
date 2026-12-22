@@ -16,6 +16,7 @@ gates = [                               # the first three are reported, not requ
   { name = "research", argv = ["python3", "-I", "pipeline/checks/research.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/research.py", "pipeline/profile.py"], trusted_from = "base" },
   { name = "profile-compat", argv = ["python3", "-I", "pipeline/checks/profile_compat.py", "--release-ref", "refs/remotes/origin/main", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = true, trusted = ["pipeline/checks/profile_compat.py"], trusted_from = "base" },
   { name = "plan-labels", argv = ["python3", "-I", "pipeline/checks/plan_labels.py", "--kinds", "$FACTORY_CHECKS_LABEL_KINDS", "--current", "--worktree", "$FACTORY_CANDIDATE"], phase = "pre-push", blocking = true, trusted = ["pipeline/checks/plan_labels.py"], trusted_from = "base" },
+  { name = "commit-subjects", argv = ["python3", "-I", "pipeline/checks/subject.py", "--config", "$FACTORY_CHECKS_COMMIT_POLICY", "--at", "$FACTORY_BASE_SHA", "--header", "$FACTORY_SUBJECT"], phase = "ci", job = "pr-policy", each = "commit", blocking = true, trusted = ["pipeline/checks/subject.py"], trusted_from = "base" },
 ]
 
 [repository]
@@ -67,7 +68,7 @@ packet_type = "software-factory-work-packet-v1"  # the work packet's record type
 metadata_trailer = "Software-Factory-Metadata"  # the commit trailer that names the project metadata
 
 [checks]
-required = ["Test (signers)", "Test (pipeline)", "PR body"]  # the check names that gate a merge: ci.yml and pr-body.yml jobs bar the admission result
+required = ["Test (signers)", "Test (pipeline)", "PR body", "PR policy"]  # the checks that gate a merge: the jobs of ci.yml, pr-body.yml and pr-policy.yml
 admission_context = "merge-admission"           # the status the admission publisher writes: one name for every project
 admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
 admission_bot_logins = ["software-factory-merge-admission[bot]"]  # whose status counts: set, the result job passes only once the bot has reported on the head and fails when it is silent
@@ -77,6 +78,7 @@ real_failure = '^(FAIL|ERROR): |^FAILED \('    # log lines that mean a real fail
 infrastructure = 'runner has received a shutdown signal|lost communication'  # log lines that earn one rerun
 repair_env = "SOFTWARE_FACTORY_REPAIR_NEXT"    # the variable that lets a repair delivery start on a red branch
 repair_note = "next-red-repair.txt"            # under the delivery's folder: the red run it records
+commit_policy = ".commitlintrc.json"
 change_kinds = "feat=feat fix=fix docs=docs"
 size_budget = 600                              # added lines a pull request may change (size_budget.py)
 size_budget_kinds = { feat = 1200 }            # feat/* branches titled feat get 1200 (size_budget.py)
@@ -101,7 +103,7 @@ publisher = "software-factory-publisher.service"  # the admission publisher's us
 
 [release]
 auto = "plan"
-live_checkout = "~/Projects/software-factory"
+live_checkout = "~/Projects/software-factory.git/live"
 
 [paths]
 links = "~/.cache/software-factory"     # where the scripts are linked (the README's default when none is named)
@@ -148,7 +150,7 @@ rebase = "Confirm the rebased head {head} on base {base}. Run no test suite (CI 
 
 [source]
 modules = []                            # the project modules the signer imports: none (the tool's own signer)
-worktree = "~/Projects/software-factory"  # read by nothing: the signer imports from the home's trusted-src
+worktree = "~/Projects/software-factory.git/live"  # read by nothing (the signer uses trusted-src)
 packet_ids = ["runner/admission/reconcile/workmodel.py", "ids"]        # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
 load_packet = ["runner/admission/reconcile/workmodel.py", "load"]      # optional argv: loads and checks one packet record
 check_approval = ["runner/admission/reconcile/workmodel.py", "check"]  # optional argv: loads one signed approval and verifies its signature

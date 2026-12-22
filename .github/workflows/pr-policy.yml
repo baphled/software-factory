@@ -1,0 +1,40 @@
+# The `PR policy` check: the commit policy (.commitlintrc.json, read by pipeline/checks/subject.py) applied to the pull
+# request's title and to every commit it carries, so a title or commit without a scope cannot merge. The checker, the
+# policy and the gate list are the base commit's: the pull request cannot loosen the rule it is checked by.
+# Never conditional: a required check that is skipped or not started is not a pass. Until the base commit holds the
+# policy (the one pull request that adds it) the step says so and passes; after that the check cannot be skipped.
+name: pr-policy
+on:
+  pull_request:
+    branches: [next]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  policy:
+    name: PR policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ ! -f base/.commitlintrc.json ]; then
+            echo "::notice::the base commit has no .commitlintrc.json yet: nothing to check"
+            exit 0
+          fi
+          python3 -I base/pipeline/checks/subject.py --config base/.commitlintrc.json --header "$TITLE"
+          python3 -I base/pipeline/gates.py run --phase ci --base "$BASE_SHA" --job pr-policy

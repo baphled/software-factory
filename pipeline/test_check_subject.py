@@ -48,6 +48,22 @@ class Rules(unittest.TestCase):
     def test_no_scope_is_accepted_when_the_scope_rule_does_not_require_one(self):
         self.assertEqual(self.errors('feat: plain subject'), [])
 
+    def test_a_missing_scope_is_rejected_when_the_scope_rule_is_an_error(self):
+        self.config['scope-empty'] = [2, 'never']
+        self.assertEqual(self.errors('feat: plain subject'), ['scope may not be empty'])
+        self.assertIn('scope may not be empty', self.errors('feat(): plain subject'))
+        self.assertEqual(self.errors('feat(app): plain subject'), [])
+        self.assertEqual(self.errors("Merge branch 'next' into main"), [])
+
+    def test_the_scope_rule_must_be_in_the_form_the_tool_enforces(self):
+        with self.assertRaises(subject.PolicyError):
+            subject.check_rule('scope-empty', [2, 'always'])
+
+    def test_the_projects_own_policy_requires_a_scope(self):
+        config = subject.load_config(os.path.join(os.path.dirname(HERE), '.commitlintrc.json'))
+        self.assertEqual(subject.validate_header('fix: no scope here', config), ['scope may not be empty'])
+        self.assertEqual(subject.validate_header('fix(next): a scope here', config), [])
+
     def test_an_upper_case_subject_is_rejected(self):
         self.assertEqual(self.errors('feat(session): Budget Reservations'), ['subject must be lower-case'])
 

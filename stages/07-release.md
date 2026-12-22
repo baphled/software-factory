@@ -64,7 +64,8 @@ what they check), other releases' records, `.factory`.
    Nothing is sent outside the workstation; `factory software resume` and `factory software status` print the
    newest notice. A failed or pending record also pauses the policy: no automatic release until a later release
    succeeds, by hand or by `make release-restore`, which closes a pending record. A release by hand is never paused.
-6. After a release, the live checkout (`~/Projects/software-factory`) moves to the new tag and is reinstalled. When
+6. After a release, the live checkout (`~/Projects/software-factory.git/live`) would move to the new tag and be
+   reinstalled; `live_sync.py` still refuses a linked worktree, so today the sync stops with that refusal. When
    `release.live_checkout` is set, the gate starts `factory software release-sync` detached (log `sync.log` in the
    gate's log folder). It refuses a path that is not a checkout of its own, a tag not on the release branch and an
    origin that is not the profile's. It waits up to 30 minutes for a running delivery script, then defers with a

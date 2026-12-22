@@ -2,14 +2,19 @@
 import contextlib
 import fcntl
 import io
+import json
 import os
+import pathlib
 import resource
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
 import record_merge
+from test_new_packet import Project as PacketProject, git_env
+from test_next_packet import NEXT, PLAN
 from test_profile_home import HelperTestCase, Project
 
 A, B = 'ab' * 20, 'cd' * 20
@@ -147,6 +152,118 @@ class LandedFileTest(HelperTestCase):
         os.symlink(os.path.join(outside, 'real.md'), self.landed)
         self.assertEqual(self.run_main(*self.args())[0], 3)
         self.assertEqual((os.listdir(outside), os.listdir(self.folder)), ([], ['landed.md']))
+
+
+class AttemptHalfTest(unittest.TestCase):
+    """--slug: the delivery note, then the landed file of the job that names the packet (a project with a plan)."""
+
+    def setUp(self):
+        self.project = PacketProject()
+        self.addCleanup(self.project.remove)
+        plan = os.path.join(self.project.tmp, 'plan.md')
+        pathlib.Path(plan).write_text(PLAN, encoding='utf-8')
+        self.assertEqual(self.project.install(plan).returncode, 0)
+        self.jobs = os.path.join(self.project.tmp, 'jobs')
+        os.mkdir(self.jobs)
+        self.env = git_env(self.project.user_home)
+        self.env['FACTORY_HOME'] = self.project.home
+        self.project.deliver('first-thing', 'PLAN-SF-001/WM1', with_delivery=False)
+        self.attempt = os.path.join(self.project.evidence_dir('attempts'), 'first-thing')
+        self.note = os.path.join(self.attempt, 'delivery.json')
+
+    def job(self, name, title='# first-thing: PLAN-SF-001 packet WM1\n'):
+        os.makedirs(os.path.join(self.jobs, name), exist_ok=True)
+        pathlib.Path(self.jobs, name, 'decide.md').write_text(title, encoding='utf-8')
+        return os.path.join(self.jobs, name, 'landed.md')
+
+    def argv(self, slug='first-thing'):
+        return [sys.executable, '-I', SCRIPT, '--worktree', self.project.worktree, '--pr', '7', '--commit', A,
+                '--slug', slug, '--jobs', self.jobs, '--date', 'd']
+
+    def run_it(self, **kw):
+        return subprocess.run(self.argv(**kw), env=self.env, capture_output=True, text=True)
+
+    def listed(self):
+        return subprocess.run([sys.executable, '-I', '-B', NEXT, '--worktree', self.project.worktree, '--jobs', self.jobs],
+                              env=self.env, capture_output=True, text=True).stdout
+
+    def test_one_call_writes_the_note_and_the_landed_file_and_a_second_run_changes_no_byte(self):
+        landed = self.job('2026-12-21-other-name')
+        self.assertIn('PLAN-SF-001/WM1', self.listed())
+        run = self.run_it()
+        self.assertEqual((run.returncode, run.stderr, run.stdout.count('\n')), (0, '', 2))
+        self.assertTrue(run.stdout.startswith('delivery PLAN-SF-001/WM1 ' + A))
+        before = [pathlib.Path(path).read_bytes() for path in (self.note, landed)]
+        self.assertEqual(self.run_it().returncode, 0)
+        self.assertEqual([pathlib.Path(path).read_bytes() for path in (self.note, landed)], before)
+        self.assertNotIn('PLAN-SF-001/WM1', self.listed())
+
+    def test_no_job_gives_the_note_alone_and_no_record_at_all_is_one_line(self):
+        self.assertEqual((self.run_it().returncode, os.path.exists(self.note)), (0, True))
+        run = self.run_it(slug='nothing')
+        self.assertEqual((run.returncode, run.stdout), (0, 'no record: no packet record and no job for nothing\n'))
+
+    def test_a_job_naming_several_packets_gets_no_landed_file(self):
+        landed = self.job('both', '# both: PLAN-SF-001 packet WM1 and PLAN-SF-001 packet WM2\n')
+        run = self.run_it()
+        self.assertEqual((run.returncode, os.path.exists(landed), os.path.exists(self.note)), (0, False, True))
+        self.assertIn('no record: both names several packets, no landed file written\n', run.stdout)
+
+    def test_two_jobs_naming_the_packet_are_exit_3_naming_both_and_nothing_is_written(self):
+        landed = [self.job('a'), self.job('b')]
+        run = self.run_it()
+        self.assertEqual((run.returncode, 'a, b' in run.stderr), (3, True))
+        self.assertEqual([os.path.exists(path) for path in landed + [self.note]], [False] * 3)
+
+    def test_a_refused_or_unreadable_note_is_exit_3_with_no_landed_file_and_a_later_run_recovers(self):
+        landed = self.job('a')
+        for text in ('{"commit": "%s"}' % B, '', '[1]', '{cut'):
+            pathlib.Path(self.note).write_text(text, encoding='utf-8')
+            run = self.run_it()
+            self.assertEqual((run.returncode, os.path.exists(landed), pathlib.Path(self.note).read_text()), (3, False, text))
+        self.assertIn('delivery.json', run.stderr)
+        os.unlink(self.note)
+        os.symlink(landed + '.x', landed)  # the note is written, then the landed file is refused
+        self.assertEqual((self.run_it().returncode, os.path.exists(self.note)), (3, True))
+        os.unlink(landed)
+        self.assertEqual((self.run_it().returncode, os.path.isfile(landed)), (0, True))
+
+    def test_the_folder_named_as_the_slug_is_the_job_unless_its_first_line_names_another_packet(self):
+        self.project.deliver('plain', 'PLAN-SF-001/WM2', with_delivery=False)
+        plain = self.job('2026-12-21-plain', '# plain: nothing here\n')
+        self.assertEqual((self.run_it(slug='plain').returncode, os.path.isfile(plain)), (0, True))
+        taken = self.job('first-thing', '# first-thing: PLAN-SF-001 packet WM3\n')
+        self.assertEqual((self.run_it().returncode, os.path.exists(taken)), (0, False))
+
+    def test_an_empty_or_absent_decide_or_a_name_below_its_first_line_matches_nothing(self):
+        self.job('e', '')
+        self.job('t', '# a title\nPLAN-SF-001 packet WM1\n')
+        os.makedirs(os.path.join(self.jobs, 'n'))
+        self.project.deliver('first-thing-2', 'PLAN-SF-001/WM1', with_delivery=False)  # never written
+        self.assertEqual(self.run_it().returncode, 0)
+        self.assertEqual([os.listdir(os.path.join(self.jobs, name)) for name in 'etn'], [['decide.md'], ['decide.md'], []])
+        self.assertEqual(os.listdir(self.attempt + '-2'), ['packet.json'])
+
+    def test_a_bad_slug_or_a_symlinked_attempt_folder_is_refused_before_any_write(self):
+        for slug in ('a/b', '..', '-x', 'a\nb', ''):
+            self.assertEqual(self.run_it(slug=slug).returncode, 2, slug)
+        os.rename(self.attempt, self.attempt + '-real')
+        os.symlink(self.attempt + '-real', self.attempt)
+        self.assertEqual(self.run_it().returncode, 3)
+        self.assertEqual(os.listdir(self.attempt + '-real'), ['packet.json'])
+
+    def test_the_attempt_lock_is_taken_first_and_the_note_is_written_before_the_job_lock_is_asked_for(self):
+        landed = self.job('a')
+        for held, expect in ((self.attempt, (False, False)), (os.path.dirname(landed), (True, False))):
+            fd = os.open(held, os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            proc = subprocess.Popen(self.argv(), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1)
+            self.assertEqual((os.path.exists(self.note), os.path.exists(landed)), expect)
+            os.close(fd)
+            self.assertEqual((proc.wait(timeout=20), os.path.exists(self.note), os.path.exists(landed)), (0, True, True))
+            os.unlink(self.note)
+            os.unlink(landed)
 
 
 if __name__ == '__main__':

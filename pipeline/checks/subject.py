@@ -3,7 +3,8 @@
 
   subject.py --config FILE [--at COMMIT] [--message-file FILE] [--header SUBJECT ...]
 
-Enforced error-level (level 2) rules: type-enum, scope-enum, subject-case (lower-case), subject-empty,
+Enforced error-level (level 2) rules: type-enum, scope-enum, scope-empty (`[2, "never"]`: a scope is required;
+off by default), subject-case (lower-case), subject-empty,
 subject-max-length and header-max-length. A rule the file does not name takes the conventional default; lower levels
 are ignored. Merge and Revert headers are accepted, as the conventional parser does. --message-file checks the first
 line of a commit message file (a commit-msg hook); --header checks one subject (repeatable).
@@ -32,13 +33,15 @@ DEFAULT_CONFIG = {
     "type-enum": [2, "always", ["feat", "fix", "docs", "refactor", "test",
                                 "chore", "perf", "ci", "build", "revert", "style"]],
     "scope-enum": [2, "always", []],
+    "scope-empty": [0, "never"],
     "subject-case": [2, "always", "lower-case"],
     "subject-empty": [2, "never"],
     "subject-max-length": [2, "always", 72],
     "header-max-length": [2, "always", 100],
 }
 # What each rule's value must be when it is an error: (applicability word, kind of the third item or None).
-RULE_FORM = {"type-enum": ("always", list), "scope-enum": ("always", list), "subject-case": ("always", str),
+RULE_FORM = {"type-enum": ("always", list), "scope-enum": ("always", list), "scope-empty": ("never", None),
+             "subject-case": ("always", str),
              "subject-empty": ("never", None), "subject-max-length": ("always", int),
              "header-max-length": ("always", int)}
 
@@ -132,6 +135,13 @@ def scope_violation(parts, config):
     return None
 
 
+def scope_empty_violation(parts, config):
+    """Return the scope-empty violation (a scope is required), or None."""
+    if error_level(config.get("scope-empty", [])) >= 2 and not (parts["scope"] or "").strip():
+        return "scope may not be empty"
+    return None
+
+
 def empty_violation(subject, config):
     """Return the subject-empty violation, or None."""
     if error_level(config.get("subject-empty", [])) >= 2 and not subject.strip():
@@ -171,7 +181,8 @@ def validate_header(header, config):
     if match is None:
         return ["subject may not be empty"]
     parts = match.groupdict()
-    found = (type_violation(parts, config), scope_violation(parts, config), case_violation(parts, config),
+    found = (type_violation(parts, config), scope_violation(parts, config),
+             scope_empty_violation(parts, config), case_violation(parts, config),
              empty_violation(parts["subject"], config), subject_length_violation(parts["subject"], config),
              header_length_violation(header, config))
     return [violation for violation in found if violation]
