@@ -41,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from unittest import mock
 
@@ -51,6 +52,7 @@ PROFILE = "example-profile.toml"  # the example project's profile (pipeline/test
 SLUG = "fixture-packet"
 PACKET = "P/fixture"
 MKTEMP = re.compile(r"\b(ship|security|push|carry|precheck|release-tool|tmp)\.[A-Za-z0-9]{6,10}\b")
+VALIDATOR = 'PLAN = "P"\nPACKET = "[a-z0-9]+"\n'  # the plan validator the harness installs: it loads, and its patterns name the fixture's packets
 UUID7 = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b")
 HEX = re.compile(r"(?<![0-9a-fA-F])([0-9a-f]{7,40})(?![0-9a-fA-F])")
 
@@ -472,6 +474,10 @@ class Harness:
         self._seal_pack()
         self._write("evidence/example/Knowledge/Plans/RELEASE-SETS.json",
                     json.dumps({"sets": [{"id": "S1", "packets": [PACKET]}]}) + "\n")
+        # The plan validator where the profile's evidence.plan_validator names it, as new_packet.py leaves a store the
+        # pipeline fills: the writer of a merge (record_merge.py) exits 2 without one that loads.
+        self._write("evidence/example/Knowledge/Plans/" + tomllib.loads(fixture_text(PROFILE))["evidence"]["plan_validator"],
+                    VALIDATOR)
         self._write("evidence/example/Metadata/attempts/%s/packet.json" % SLUG,
                     json.dumps({"packet_id": PACKET}) + "\n")
         self._write("evidence/example/Metadata/attempts/%s/findings.json" % SLUG, "[]\n")

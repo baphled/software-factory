@@ -52,7 +52,7 @@ ALSO = {
     "01-precheck": ("gates.py",),
     "00-plan-approval": ("../signers/plan_approval.py", "../signers/attest.py"),
     "02-ship": ("build_record.py", "docs_precheck.py", "gates.py", "next_red.sh", "record_reads.py"),
-    "06-wait-merge": ("gates.py", "merge_queue.py"),
+    "06-wait-merge": ("gates.py", "merge_queue.py", "record_merge.py"),
     "05-attest": ("../signers/attest.py", "record_delivery.py", "review_threads.sh", "merge_queue.py"),
     "07-release": ("release_cli.py", "release_gate.py", "release_cut.py", "release_notes.py", "../Makefile"),
 }
@@ -308,6 +308,10 @@ class StagesTest(unittest.TestCase):
         import merge_queue
         self.assertEqual(merge_queue.EJECTING, (2, 5, 6, 7))
         self.assertIn("exit 3 or 4 leaves the entry at the head", " ".join(read(os.path.join(STAGES, "06-wait-merge.md")).split()))
+
+    def test_page_06_names_the_writer_that_records_a_merge(self):
+        """The ALSO map lists what may read a page's Inputs and requires nothing of the page: the page itself names the writer."""
+        self.assertIn("record_merge.py", page("06-wait-merge"))
 
 
 if __name__ == "__main__":
