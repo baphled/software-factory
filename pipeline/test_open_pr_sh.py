@@ -80,7 +80,8 @@ COPILOT_LINE = "confirm or refute each comment against the code:\n"
 COMMENT = "README.md:5\tthe edit has a typo\n"
 
 CHECKED = [ARGV, "git branch --show-current", "git rev-parse HEAD", "git log -1 --format=%P HEAD",
-           "git ls-remote origin refs/heads/feature/x", "git status --porcelain"]
+           "git ls-remote origin refs/heads/feature/x", "git status --porcelain",
+           "python3 -I ~/Projects/software-factory/pipeline/check_record.py ~/evidence/example/Metadata/attempts/fx HEAD NEXT"]
 PR_READ = ["gh pr view --json number", "gh pr view --json number --jq .number"]
 PATCH_AND_COPILOT = ["git diff NEXT HEAD", "bot_comments.sh 7 HEAD 120", COPILOT_REVIEWS, COPILOT_COMMENTS]
 BUILT = ["git diff --name-only NEXT HEAD", "python3 -c import uuid;print(uuid.uuid7())"]
@@ -98,6 +99,7 @@ git rev-parse HEAD
 git log -1 --format=%P HEAD
 git ls-remote origin refs/heads/feature/x
 git status --porcelain
+python3 -I ~/Projects/software-factory/pipeline/check_record.py ~/evidence/example/Metadata/attempts/fx HEAD NEXT
 gh pr view --json number
 gh pr view --json number --jq .number
 gh pr view --json title --jq .title
@@ -154,6 +156,7 @@ git rev-parse HEAD
 git log -1 --format=%P HEAD
 git ls-remote origin refs/heads/feature/x
 git status --porcelain
+python3 -I ~/Projects/software-factory/pipeline/check_record.py ~/evidence/example/Metadata/attempts/fx HEAD NEXT
 gh pr view --json number
 gh pr view --json number --jq .number
 """, ARGV=ARGV, LOOKUP="\n".join(LOOKUP))
@@ -189,6 +192,7 @@ def pin(run):
 
 
 class OpenPrTest(HarnessTest):
+    maxDiff = None
     def setUp(self):
         super().setUp()
         self.p = self.h.pipeline
@@ -203,6 +207,14 @@ class OpenPrTest(HarnessTest):
         self.h.git(self.h.wt, "add", "-A")
         self.h.git(self.h.wt, "commit", "-q", "-m", "fixture(pipeline): open the PR")
         self.h.git(self.h.wt, "push", "-q", "-u", "origin", "feature/x")
+        self.check("pass")
+
+    def check(self, first, head=True, key="fx"):
+        """The independent check's record of KEY in its attempts folder: FIRST line, then the head it was run for."""
+        path = os.path.join(self.h.tree, "Metadata", "attempts", key, "check.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write(first + "\n" + ("Head: %s\n" % self.h.git(self.h.wt, "rev-parse", "HEAD") if head else ""))
 
     def packet(self, fields, key="fx"):
         """The packet record of KEY as the JSON of FIELDS; the folder of the delivery is made."""
@@ -290,6 +302,28 @@ class OpenPrTest(HarnessTest):
         self.assertEqual(sorted(name for name in os.listdir(self.p) if name.startswith("fx-")),
                          ["fx-body.md", "fx-task.txt"])
 
+    def test_a_check_record_that_does_not_pass_this_head_opens_no_pr_and_starts_no_review(self):
+        """The gate is called by the script: a `fail`, no record, a stale head and a pass with no head each stop it,
+        whether the PR exists or is still to be made, and no file of the review is written."""
+        self.pushed()
+        stale = self.h.git(self.h.wt, "rev-parse", "HEAD")
+        records = {"fail": lambda: self.check("fail: the spec guards nothing"),
+                   "missing": lambda: os.remove(os.path.join(self.h.tree, "Metadata", "attempts", "fx", "check.md")),
+                   "no head": lambda: self.check("pass", head=False),
+                   "stale": lambda: self.check("pass") or self.h.git(self.h.wt, "-c", "user.name=t", "-c", "user.email=t@example.test",
+                                                                      "commit", "-q", "--allow-empty", "-m", "push after the check")}
+        for name, make in records.items():
+            make()
+            if name == "stale":
+                self.h.git(self.h.wt, "push", "-q", "origin", "feature/x")
+            for run in (self.open_pr(), self.create()):
+                self.assertEqual(run.code, 1, name + run.pin())
+                self.assertIn("the check record does not pass this head", run.stdout, name)
+                self.assertNotIn("gh pr create", run.pin(), name)
+                self.assertNotIn("pi-review.sh", run.pin(), name)
+            self.assertEqual(sorted(n for n in os.listdir(self.p) if n.startswith("fx-")), ["fx-body.md", "fx-task.txt"], name)
+            self.check("pass")
+
     def create(self, *flags, key="fx", **extra):
         """The call for a PR still to be opened: the title is built from the packet record; FLAGS come first."""
         return self.h.run("open-pr.sh", *flags, key, self.h.wt, "20", GH_COPILOT_REVIEWS="1", GH_PR_CREATE="1", **extra)
@@ -305,6 +339,7 @@ class OpenPrTest(HarnessTest):
         self.h.git(self.h.wt, "add", "-A")
         self.h.git(self.h.wt, "commit", "-q", "-m", "fixture(pipeline): the commit policy")
         self.h.git(self.h.wt, "push", "-q")
+        self.check("pass")
 
     def stopped(self, run, fault, code=1):
         """A refusal: exit 1 (or CODE), the check's fault and the script's line, and no PR created nor review

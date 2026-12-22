@@ -3,7 +3,8 @@
 One job: the checked change is on the tool's `next`, and the job says so. It reaches the live pipeline only by a release.
 
 ## Inputs
-- Working (this run): `check.md` with `pass` as its first line, and the feature branch
+- Working (this run): `check.md` with `pass` as its first line (`pipeline/check_record.py` refuses a pull request and a
+  signed review without it), and the feature branch
 - Reference (every run): the tool's `README.md`, "Installing the pipeline"; the release target in its `Makefile`
 
 Do NOT load: other jobs.

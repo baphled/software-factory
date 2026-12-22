@@ -154,7 +154,9 @@ class Project(Harness):
 
 def write_packet(harness, key):
     """The packet record of the delivery KEY, where the profile's evidence tables put it: open-pr.sh builds a new PR's
-    title from it."""
+    title from it. It also writes the independent check's pass for the worktree's head (check_record.py reads it)."""
+    harness._write(os.path.relpath(os.path.join(os.path.dirname(harness.attempt), key, 'check.md'), harness.home),
+                   'pass\nHead: %s\n' % harness.git(harness.wt, 'rev-parse', 'HEAD'))
     return harness._write(os.path.relpath(os.path.join(os.path.dirname(harness.attempt), key, 'packet.json'),
                                           harness.home),
                           json.dumps({'packet_id': test_support.PACKET, 'title': HEADING}) + '\n')
@@ -290,6 +292,7 @@ class Calls:
         self.pr_body = self.short(os.path.join(harness.tool, 'pipeline', 'checks', 'pr_body.py'))  # open-pr.sh's own check
         self.plain_names = self.short(os.path.join(harness.tool, 'pipeline', 'checks', 'plan_labels.py'))  # and ship.sh's
         self.pr_title = self.short(os.path.join(harness.tool, 'pipeline', 'pr_title.py'))  # open-pr.sh's title builder
+        self.check_record = self.short(os.path.join(harness.tool, 'pipeline', 'check_record.py'))  # the check record gate
         self.entries = [(('gate', index), gate['phase'], gate['argv'], gate['timeout'])
                          for index, gate in enumerate(profile['gates'])]
         self.entries += [(('command', name), None, command['argv'], 0)
@@ -355,7 +358,7 @@ class Calls:
             return  # uuid7, the JSON parses of next_red.sh, the agent file parse of pi-review.sh
         script = next((word for word in args if word.endswith('.py')), '')
         folder, name = os.path.split(script)
-        if (folder == self.links and name in self.helpers) or script in (self.loader, self.pr_body, self.plain_names, self.pr_title):
+        if (folder == self.links and name in self.helpers) or script in (self.loader, self.pr_body, self.plain_names, self.pr_title, self.check_record):
             return
         if script == self.signer_path:
             return self.signer_call(args)
@@ -563,6 +566,10 @@ class DeliveryTest(Case):
         for name, text in (('fx-body.md', '## What\nx\n\n## Why\ny\n\n## How it is checked\nz\n\n## Not in this change\nn\n'), ('fx-task.txt', TASK)):
             h._write(os.path.relpath(os.path.join(h.pipeline, name), h.home), text)
         write_packet(h, 'fx')
+        record = 'pass\nPatch-id: %s\n' % cls.patch_id(h.git(h.wt, 'rev-parse', 'HEAD~1'), h.git(h.wt, 'rev-parse', 'HEAD'))
+        for folder in (os.path.join(os.path.dirname(h.attempt), 'fx'), h.attempt):  # the independent check's pass, per key: the patch, not the head, so the rebase below keeps it
+            with open(os.path.join(folder, 'check.md'), 'w') as handle:
+                handle.write(record)
         cls.step('open-pr', 'open-pr.sh', 0, (), 'fx', h.wt, '20', GH_COPILOT_REVIEWS='1', GH_PR_CREATE='1')
         cls.step('wait-merge', 'wait-merge.sh', 4, (), h.wt, '7', WAIT_MERGE_ITERS='1',
                  GH_ADMISSION_STATE='pending', GH_ADMISSION_DESCRIPTION='rescanning')
@@ -682,7 +689,7 @@ class DeliveryTest(Case):
             body = handle.read()
         self.assertEqual(body.splitlines()[-1], '%s: %s/%s' % (records['review_trailer'], prefix, review))
         self.assertEqual(sorted(os.listdir(attempt)), sorted([
-            'body.md', 'findings.json', records['packet_file'], records['admission_file'], review, execution,
+            'body.md', 'check.md', 'findings.json', records['packet_file'], records['admission_file'], review, execution,
             records['delivery_file'], 'queue-entry.json']))  # the queue's record of the attested head
         logs = [gate['log'].replace('$FACTORY_SLUG', SLUG) for gate in profile['gates'] if gate['log']]
         self.assertEqual(sorted(name for name in os.listdir(paths['work']) if name.startswith(SLUG)),

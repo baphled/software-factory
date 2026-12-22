@@ -2,7 +2,7 @@
 # attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION FINDINGS SUMMARY ORACLE BODYFILE
 # Run in a signer turn (pi-review.sh --turn --role sign): the signer, attest.py, refuses a running session (PI_SESSION_ID)
 # that is not a persisted session launched as a review.signers agent, or is the reviewer's or the implementer's.
-# Signs review + execution for HEAD, puts the review record's reference in the PR body, joins the merge queue
+# Refuses unless check.md in the attempt folder passes this head or patch (check_record.py). Signs review + execution for HEAD, puts the review record's reference in the PR body, joins the merge queue
 # (merge_queue.py enqueue: its entry's queue-entry.json lands in the attempt folder), then waits for its turn and merges.
 # FACTORY_REATTEST=1 (wait-merge.sh sets it for the queue's own rebase of the head): sign and enqueue the new head,
 # keeping the entry's place, then stop with exit 0 before any wait.
@@ -28,6 +28,8 @@ D=$FACTORY_EVIDENCE_REF_PREFIX/$FACTORY_EVIDENCE_ATTEMPTS/$slug                 
 cd "$wt"; H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
 review=$(factory_fill "$FACTORY_RECORDS_AGENT_REVIEW_FILE" head="$H")        # the record's file name, {head} filled in
 execution=$(factory_fill "$FACTORY_RECORDS_REVIEW_EXECUTION_FILE" head="$H")
+# The independent check's record must be a pass for this head or this patch (check_record.py); nothing skips it.
+python3 -I "$L/check_record.py" "$A" "$H" "$B" || { echo "attest: not signing PR $pr: the check record does not pass this head" >&2; exit 1; }
 # Every review conversation, including a bot reviewer's, is answered and resolved before anything is signed.
 "$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" || { echo "attest: not signing PR $pr while review conversations are open (see above)" >&2; exit 1; }
 "$PY" "$AT" review --metadata-ref "$D/$review" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
