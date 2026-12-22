@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.40.0](https://github.com/baphled/software-factory/compare/v1.39.0...v1.40.0) (2026-12-22)
+
+### Features
+
+* **pipeline:** require a scope in every pull request title and commit (PLAN-SF-037 PTS1) ([#265](https://github.com/baphled/software-factory/issues/265)) ([2108ee6](https://github.com/baphled/software-factory/commit/2108ee6a4f135397df6173cd795f660e805763a1))
+* **pipeline:** the merge writer writes the delivery note and finds the job from the packet (PLAN-SF-032 MPR7) ([#264](https://github.com/baphled/software-factory/issues/264)) ([5115781](https://github.com/baphled/software-factory/commit/511578163c06848a3ee8030a5504b5fc45df7428))
+
+### Bug Fixes
+
+* **install:** accept the live worktree of a bare repository (PLAN-SF-037 ILW1) ([#266](https://github.com/baphled/software-factory/issues/266)) ([42912c2](https://github.com/baphled/software-factory/commit/42912c23d45dd2ff36bac4babc12d7384cf3ad34))
+
 ## [1.39.0](https://github.com/baphled/software-factory/compare/v1.38.0...v1.39.0) (2026-12-22)
 
 ### Features
