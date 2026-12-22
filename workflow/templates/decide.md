@@ -1,3 +1,10 @@
+---
+tags: [job]
+job: <job name>
+kind: decide
+title: <the first heading's text>
+created: <YYYY-MM-DD>
+---
 # <YYYY-MM-DD>-<kind>-<description>: what changes and why
 
 Change:

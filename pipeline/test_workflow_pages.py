@@ -1,6 +1,7 @@
 """The job workflow pages (`workflow/`: CONTEXT.md, the five stage pages, the four templates) are in the repository,
-carry the ICM headings the stage pages need, reach every stage from CONTEXT.md, and name no repository path that is
-missing. Paths in the workspace folder (`jobs/`, `_meta/`, its scripts) are the pages' stated exceptions."""
+carry the ICM headings the stage pages need, reach every stage from CONTEXT.md, name no repository path that is
+missing, and each start with its front-matter block. Paths in the workspace folder (`jobs/`, `_meta/`, its scripts)
+are the pages' stated exceptions."""
 
 import importlib.util
 import os
@@ -53,6 +54,26 @@ def names_a_repo_file(token):
     """A backticked word that is a file path of this repository (not a workspace path, a placeholder or a command)."""
     return (bool(re.search(r'\.\w{1,5}$', token)) and not PLACEHOLDER.search(token) and not token.startswith('~')
             and not WORKSPACE.match(token) and token not in JOB_FILES)
+
+
+_SPEC = importlib.util.spec_from_file_location('front_matter', os.path.join(HERE, 'front_matter.py'))
+front_matter = importlib.util.module_from_spec(_SPEC)  # the one reader of a document's front matter
+_SPEC.loader.exec_module(front_matter)
+# The templates' front matter (PLAN-SF-033 FMD3): each job-document template starts with a block that holds the keys
+# every note of its kind has, and never one that depends on the job. `tags` is the one-element list the migration tool
+# writes (`pipeline/migrate_job_front_matter.py`). A template's body is the base's (commit 5115781, as literals here,
+# never read from git): its first line, and the decide template's line 9, which the block moves down, not aside.
+KEYS = {'decide.md': ('tags', 'job', 'kind', 'title', 'created'), 'change.md': ('tags', 'job', 'kind', 'created'),
+        'check.md': ('tags', 'job', 'kind', 'created'), 'landed.md': ('tags', 'job', 'kind', 'created')}
+TAG = {'decide.md': 'job', 'change.md': 'job-record', 'check.md': 'job-record', 'landed.md': 'job-record'}
+FIRST = {'decide.md': '# <YYYY-MM-DD>-<kind>-<description>: what changes and why',
+         'change.md': '# <job name>: what was changed', 'check.md': 'pass', 'landed.md': '# <job name>: landed'}
+DECIDE_LINE_9 = ('How it is checked: a backticked command, an exit code, or a backticked file with its first line or a '
+                 'literal it must hold')
+CHECK_SENTENCE = ('The first line of the body, after the front matter block, is `pass` or `fail: <why>`; nothing else '
+                  'may come first in the body.')
+CHECK_KEPT = ('One line per point of decide.md follows, each with its evidence. Written by an agent that did not make '
+              'the change.')
 
 
 class WorkflowPagesTest(unittest.TestCase):
@@ -132,6 +153,50 @@ class WorkflowPagesTest(unittest.TestCase):
     def test_the_decide_pages_stop_only_for_owner_only_decisions(self):
         self.assertIn('Owner-only:', read(os.path.join('templates', 'decide.md')) + read('CONTEXT.md'))
         self.assertNotIn('ask, and stop', read(os.path.join('stages', '01-decide.md')))
+
+
+class TemplateFrontMatter(unittest.TestCase):
+    """Each job-document template starts with a front-matter block, and its body is the base's (PLAN-SF-033 FMD3)."""
+
+    def keys(self, name):
+        """The keys of the template's leading block, in file order."""
+        return front_matter.split(read(os.path.join('templates', name)))[0]
+
+    def test_each_template_starts_with_a_block_holding_exactly_its_keys_in_order(self):
+        for name in TEMPLATES:
+            self.assertEqual(tuple(self.keys(name)), KEYS[name], name)
+
+    def test_no_template_holds_a_key_that_depends_on_the_job(self):
+        for name in TEMPLATES:
+            self.assertFalse({'plan', 'packet', 'commit'} & set(self.keys(name)), name)
+
+    def test_the_kind_is_the_template_s_own_and_the_tags_are_the_migration_tool_s(self):
+        for name in TEMPLATES:
+            lines = read(os.path.join('templates', name)).splitlines()
+            self.assertEqual((self.keys(name)['kind'], self.keys(name)['tags']), (name[:-3], [TAG[name]]), name)
+            self.assertIn('tags: [%s]' % TAG[name], lines, name)
+
+    def test_the_first_body_line_of_each_template_is_the_base_s(self):
+        for name in TEMPLATES:
+            self.assertEqual(front_matter.first_line(read(os.path.join('templates', name))), FIRST[name], name)
+
+    def test_line_9_of_the_decide_template_keeps_its_words_and_moves_down_by_the_block(self):
+        lines = read(os.path.join('templates', 'decide.md')).splitlines()
+        self.assertEqual(front_matter.split('\n'.join(lines) + '\n')[1].splitlines()[8], DECIDE_LINE_9)
+        self.assertEqual(lines.index(DECIDE_LINE_9), lines.index('---', 1) + 9)
+
+    def test_the_check_template_keeps_pass_first_and_its_comment_names_the_first_line_of_the_body(self):
+        comment = ' '.join(read(os.path.join('templates', 'check.md')).split())
+        self.assertIn(CHECK_SENTENCE, comment)
+        self.assertIn(CHECK_KEPT, comment)
+        for name in TEMPLATES:
+            self.assertNotIn('The first line is `pass`', ' '.join(read(os.path.join('templates', name)).split()), name)
+
+    def test_the_reading_of_a_block_holds_for_an_empty_body_and_for_one_that_opens_with_a_heading(self):
+        for body in ('', '# A heading\n'):
+            text = '---\nkind: decide\n---\n' + body
+            keys, first = front_matter.split(text)[0], front_matter.first_line(text)
+            self.assertEqual((list(keys), first), (['kind'], body.rstrip('\n')))
 
 if __name__ == '__main__':
     unittest.main()

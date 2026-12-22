@@ -1,3 +1,9 @@
+---
+tags: [job-record]
+job: <job name>
+kind: change
+created: <YYYY-MM-DD>
+---
 # <job name>: what was changed
 
 What changed, by file:
