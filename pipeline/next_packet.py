@@ -4,15 +4,20 @@
 Reads the profile of DIR, the installed plans (PLAN_FILE, or every plan with a row in the plan index or named by a
 packet.json), the installed validator's `packets`, the attempts folder and the jobs folder (`--jobs`, else
 FACTORY_PLAN_HOME, else the evidence root, plus `/jobs`). A packet's state is its furthest attempt: no attempt,
-packet.json, the plan approval, delivery.json (delivered). A packet is also delivered when a job folder holds
-`landed.md` and the first line of its decide.md holds `<plan id> packet <ID>`; the rest of that file delivers
-nothing. It is ready when every `depends_on` id and every
-`PLAN/ID` of its Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
+packet.json, the plan approval, delivery.json (delivered). Only the highest revision of a plan id is read. A packet is also delivered when a job folder holds
+`landed.md` and the first line of the body of its decide.md (the text after any front-matter block, by
+front_matter.py) holds `<plan id> packet <ID>`; the rest of that file delivers nothing. It is ready when every `depends_on` id and every
+`PLAN/ID` or bare id of another packet of the same plan (a whole token, not part of a longer id, name or path) of its
+Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
 decision (owner_decision.py's parser). Output: `next: <plan id>/<ID> -- <label>`, `run: <command>`, then one
+`ready: <plan id>/<ID> -- <label>` per further ready packet, then one
 `blocked: <ID> -- <reason>` per packet neither ready nor delivered; or `done: every packet delivered`. Read-only: it
-never runs the command it prints. Exit 0; 2 when a plan, the validator or the attempts folder cannot be read.
+never runs the command it prints. Exit 0; 2 when a plan, the validator or the attempts folder cannot be read, or a decide.md
+with a front-matter block is met and the Dataview reader front_matter.py needs cannot be loaded.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -22,6 +27,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import front_matter  # noqa: E402
 import profile  # noqa: E402
 
 USAGE = "usage: next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]"
@@ -108,7 +114,8 @@ def owner_only(jobs, plan_id, name, checker):
 
 
 def landed_by_jobs(jobs, validator):
-    """{PLAN/ID} named, as `<plan id> packet <ID>`, by the first line of decide.md of a job folder holding landed.md."""
+    """{PLAN/ID} named, as `<plan id> packet <ID>`, by the first body line of decide.md of a job folder holding landed.md.
+    Unreadable when a note holds a front-matter block and the reader cannot be loaded."""
     try:
         folders = sorted(os.listdir(jobs))
     except OSError:
@@ -119,9 +126,15 @@ def landed_by_jobs(jobs, validator):
             continue
         try:
             with open(os.path.join(jobs, folder, "decide.md"), encoding="utf-8") as handle:
-                title = handle.readline()
+                text = handle.read()
         except (OSError, UnicodeDecodeError):
             continue
+        seen = io.StringIO()  # the reader may print to stderr before it leaves: that text joins the one line
+        try:
+            with contextlib.redirect_stderr(seen):
+                title = front_matter.first_line(text)
+        except RuntimeError as error:
+            raise Unreadable(" ".join([str(error), seen.getvalue()])) from None
         found.update("%s/%s" % pair for pair in phrase.findall(title))
     return found
 
@@ -161,9 +174,18 @@ def answer(worktree, jobs, only):
     heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
     todo, waiting = [], []
     delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
+    texts = {name: read(os.path.join(plans, name)) for name in names}
+    newest = {}  # a superseded revision adds no packets: only the highest revision of a plan id is read
+    for name, text in texts.items():
+        found_id = re.search(r"(?m)^id: (%s)$" % validator.PLAN, text)
+        found_rev = re.search(r"(?m)^revision: r(\d+)$", text)
+        if found_id and found_rev and int(found_rev.group(1)) >= newest.get(found_id.group(1), (-1, ""))[0]:
+            newest[found_id.group(1)] = (int(found_rev.group(1)), name)
     for name in names:
-        text = read(os.path.join(plans, name))
+        text = texts[name]
         match = re.search(r"(?m)^id: (%s)$" % validator.PLAN, text)
+        if match and newest.get(match.group(1), (0, name))[1] != name:
+            continue
         try:
             found = validator.packets(text)
         except ValueError as error:
@@ -175,20 +197,27 @@ def answer(worktree, jobs, only):
             full = "%s/%s" % (match.group(1), ident)
             deps = [match.group(1) + "/" + d for d in block["depends_on"]]
             deps += [d for d in re.findall(r"%s/%s" % (validator.PLAN, validator.PACKET), lines.get(ident, "")) if d not in deps]
+            for other, _, _ in found:  # a bare packet id of this plan in the Dependencies line is a dependency too
+                local = "%s/%s" % (match.group(1), other)
+                if other != ident and local not in deps and re.search(
+                        r"(?<![\w/-])%s(?![\w./-])" % re.escape(other), lines.get(ident, "")):
+                    deps.append(local)
             if full not in delivered:
                 todo.append((full, ident, title, name, deps, match.group(1)))
-    out = []
+    out, ready = [], []
     for full, ident, title, name, deps, plan_id in todo:
         reasons = ["waits for " + d for d in deps if d not in delivered]
         reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
         if reasons:
             waiting.append("blocked: %s -- %s" % (full, "; ".join(reasons)))
-        elif not out:
+        elif out:
+            ready.append("ready: %s -- %s" % (full, title))
+        else:
             state, slug = states.get(full, (0, ""))
             label = title.split(":", 1)[0].strip()
             slug = slug or (label if re.fullmatch(r"[a-z][a-z0-9-]*", label) else ident.lower())
             out = ["next: %s -- %s" % (full, title), "run: " + command_for(state, slug, ident, name, worktree)]
-    return (out + waiting) or ["done: every packet delivered"]
+    return (out + ready + waiting) or ["done: every packet delivered"]
 
 
 def main(argv):

@@ -59,6 +59,10 @@
 !workflow/stages/*.md
 !workflow/templates/
 !workflow/templates/*.md
+# The job workflow's tools (status, claim, start and landing scripts) with their specs: .py and .sh only.
+!workflow/tools/
+!workflow/tools/*.py
+!workflow/tools/*.sh
 # The blank glue files new-delivery.sh copies for a new delivery.
 !templates/
 !templates/*

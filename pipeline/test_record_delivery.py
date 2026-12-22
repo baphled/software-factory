@@ -6,6 +6,7 @@ import io
 import json
 import os
 import unittest
+from unittest import mock
 
 import record_delivery
 from test_profile_home import HelperTestCase, Project, set_key, sha256_of
@@ -75,6 +76,31 @@ class DeliveryTest(HelperTestCase):
             self.assertEqual(self.deliver()[0], 0)
             with open(self.note, encoding='utf-8') as handle:
                 self.assertEqual(json.load(handle)['packet_id'], 'P/fixture')
+
+    def fail_part_way(self):
+        """`json.dump` that writes some bytes and then raises, as a full disk would."""
+        def dump(_value, handle, **_kwargs):
+            handle.write('{"commit": ')
+            raise OSError('disk full')
+        return mock.patch.object(record_delivery.json, 'dump', dump)
+
+    def test_a_write_that_fails_part_way_keeps_an_existing_note_and_the_folder_as_it_was(self):
+        with open(self.note, 'w', encoding='utf-8') as handle:
+            json.dump({'commit': ''}, handle)
+        with open(self.note, 'rb') as handle:
+            before = handle.read()
+        held = sorted(os.listdir(self.attempt))
+        with self.fail_part_way(), self.assertRaises(OSError):
+            self.deliver()
+        with open(self.note, 'rb') as handle:
+            self.assertEqual(handle.read(), before)
+        self.assertEqual(sorted(os.listdir(self.attempt)), held)
+
+    def test_a_write_that_fails_part_way_with_no_prior_note_leaves_no_note(self):
+        held = sorted(os.listdir(self.attempt))
+        with self.fail_part_way(), self.assertRaises(OSError):
+            self.deliver()
+        self.assertEqual(sorted(os.listdir(self.attempt)), held)
 
     def test_a_commit_that_is_not_a_full_sha_is_refused_and_nothing_is_written(self):
         for commit in ('abc', 'AB' * 20, COMMIT + '0', ''):
