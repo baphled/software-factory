@@ -209,6 +209,12 @@ class AttemptHalfTest(unittest.TestCase):
         self.assertEqual((run.returncode, os.path.exists(landed), os.path.exists(self.note)), (0, False, True))
         self.assertIn('no record: both names several packets, no landed file written\n', run.stdout)
 
+    def test_a_job_given_by_name_naming_several_packets_gets_no_landed_file_either(self):
+        landed = self.job('both', '# both: PLAN-SF-001 packet WM1 and PLAN-SF-001 packet WM2\n')
+        run = subprocess.run(self.argv() + ['--job', 'both'], env=self.env, capture_output=True, text=True)
+        self.assertEqual((run.returncode, os.path.exists(landed), os.path.exists(self.note)), (0, False, True))
+        self.assertIn('no record: both names several packets, no landed file written\n', run.stdout)
+
     def test_two_jobs_naming_the_packet_are_exit_3_naming_both_and_nothing_is_written(self):
         landed = [self.job('a'), self.job('b')]
         run = self.run_it()
@@ -264,6 +270,26 @@ class AttemptHalfTest(unittest.TestCase):
             self.assertEqual((proc.wait(timeout=20), os.path.exists(self.note), os.path.exists(landed)), (0, True, True))
             os.unlink(self.note)
             os.unlink(landed)
+
+    def check(self, title, job='a', **kw):
+        argv = [sys.executable, '-I', SCRIPT, '--worktree', self.project.worktree, '--jobs', self.jobs, '--job', job,
+                '--check-title=' + title]
+        return subprocess.run(argv, env=self.env, capture_output=True, text=True, **kw)
+
+    def test_the_title_mode_wants_the_named_packets_bracket_and_writes_nothing(self):
+        self.job('a')
+        self.job('many', '# m: PLAN-SF-001 packet WM1 and PLAN-SF-001 packet WM2\n')
+        self.job('free', '# nothing named\n')
+        before = sorted(os.listdir(self.jobs)), os.listdir(self.attempt)
+        for title, job, code in (('feat: x', 'free', 0), ('x (PLAN-SF-001 WM1)', 'a', 0), ('x (plan-sf-001 wm1)', 'a', 0),
+                                 ('feat: x', 'a', 3), ('x (PLAN-SF-001 WM2)', 'a', 3), ('x (PLAN-SF-001 WM1) y', 'a', 3),
+                                 ('x (PLAN-SF-001 WM2)', 'many', 0), ('x (PLAN-SF-001 WM1)', 'many', 0),
+                                 ('x (PLAN-SF-001 WM3)', 'many', 3), ('x\n(PLAN-SF-001 WM1)', 'a', 2), ('-x (PLAN-SF-001 WM1)', 'a', 2)):
+            run = self.check(title, job)
+            self.assertEqual((run.returncode, run.stdout), (code, ''), (title, job, run.stderr))
+        self.assertIn('(PLAN-SF-001 WM1)', self.check('feat: x').stderr)
+        self.assertEqual((sorted(os.listdir(self.jobs)), os.listdir(self.attempt)), before)
+        self.assertEqual(os.listdir(os.path.join(self.jobs, 'a')), ['decide.md'])
 
 
 if __name__ == '__main__':

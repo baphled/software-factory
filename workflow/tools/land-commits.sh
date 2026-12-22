@@ -10,14 +10,16 @@ ws=${FACTORY_PLAN_HOME:-}; [[ -n $ws || ! -d $T/../jobs ]] || ws=$T/..
 export FACTORY_PLAN_HOME=$ws
 G=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2
 cd $G/wt-$wt && git fetch -q origin && git rebase -q origin/next || { echo "rebase conflict"; exit 1; }
+pat="MERGED|failed|conflict|record not written"
+land() { local out rc g; out=$("$@" 2>&1); rc=$?; grep -E "$pat" <<<"$out"; g=$?; [[ $rc -eq 9 ]] && return 9; [[ $rc -eq 0 && $g -eq 0 ]]; }
 mapfile -t commits < <(git log --reverse --format=%H origin/next..HEAD)
 i=0; for c in "${commits[@]}"; do
   i=$((i+1)); subj=$(git log -1 --format=%s $c); b=feat/$wt-c$i
   if [[ $i -lt ${#commits[@]} ]]; then
     git -C $G branch -f $b $c && git -C $G worktree add -q $G/wt-$wt-c$i $b
-    $T/land-pr.sh $G/wt-$wt-c$i $b "$subj" $job 2>&1 | grep -E "MERGED|failed|conflict" || exit 1
+    land $T/land-pr.sh $G/wt-$wt-c$i $b "$subj" $job || exit $(( $? == 9 ? 9 : 1 ))
     git -C $G worktree remove $G/wt-$wt-c$i; git -C $G branch -D $b -q 2>/dev/null
   else
-    $T/land-pr.sh $G/wt-$wt feat/$wt "$subj" $job 2>&1 | grep -E "MERGED|failed|conflict" || exit 1
+    land $T/land-pr.sh $G/wt-$wt feat/$wt "$subj" $job || exit $(( $? == 9 ? 9 : 1 ))
   fi
 done
