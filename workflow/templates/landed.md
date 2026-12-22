@@ -1,3 +1,9 @@
+---
+tags: [job-record]
+job: <job name>
+kind: landed
+created: <YYYY-MM-DD>
+---
 # <job name>: landed
 
 Pull request:
