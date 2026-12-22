@@ -7,7 +7,7 @@ its runtime home (`README.md`, "The profile"), and no file here names one.
 ## Where the work is recorded
 
 This tool's plan, its stage contracts and one folder per change live outside the repository, on this workstation:
-`~/Dropbox/software-factory/`. Start there: read its `AGENTS.md`, then run `python3 -I _tools/status.py` in it.
+`~/Dropbox/software-factory/`. Start there: read its `AGENTS.md`, then run `factory software jobs`.
 Every change here is one job there, made and checked by the stages in [workflow/CONTEXT.md](workflow/CONTEXT.md).
 
 ## Route by what just happened

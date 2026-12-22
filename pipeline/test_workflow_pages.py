@@ -15,8 +15,8 @@ STAGES = ('01-decide.md', '02-change.md', '03-check.md', '04-land.md', '05-canar
 TEMPLATES = ('decide.md', 'change.md', 'check.md', 'landed.md')
 HEADINGS = ('## Inputs', '## Process', '## Outputs', '## Check')
 # What the pages name that lives in the workspace folder (~/Dropbox/software-factory), not in this repository: the
-# job folders, its notes and plan, its scripts, and the job files each stage reads or writes.
-WORKSPACE = re.compile(r'^(jobs/|_meta/|PLAN\.md$|AGENTS\.md$|_tools/(status|claim|start-job|finish-job|land-pr)\.)')
+# job folders, its notes and plan, and the job files each stage reads or writes.
+WORKSPACE = re.compile(r'^(jobs/|_meta/|PLAN\.md$|AGENTS\.md$)')
 JOB_FILES = ('decide.md', 'change.md', 'check.md', 'landed.md')
 LINK = re.compile(r'\[[^\]]*\]\(([^)\s#]+)(?:#[^)]*)?\)')
 TICK = re.compile(r'`([^`\s]+)`')
