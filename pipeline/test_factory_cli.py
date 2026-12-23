@@ -29,6 +29,31 @@ def read(path):
         return handle.read()
 
 
+def files(folder):
+    """The files under FOLDER, by relative path; a `__pycache__` folder and the files in it are left out."""
+    found = []
+    for base, folders, names in os.walk(folder):
+        folders[:] = [name for name in folders if name != "__pycache__"]
+        found += [os.path.relpath(os.path.join(base, name), folder) for name in names]
+    return sorted(found)
+
+
+# Stubs for a copy of the tree: the delivery table prints its arguments as one row and exits TABLE; the merged-records
+# check writes its arguments to a file, pauses, adds a last line (there only once it has ended), prints LINES on stdout,
+# a line on stderr, and exits CODE.
+TABLE = "import sys\nprint('delivery table', *sys.argv[1:]); sys.exit(%d)\n"
+CHECK = """import sys, time
+with open(%r, "w") as handle:
+    handle.write(" ".join(sys.argv[1:]) + "\\n")
+time.sleep(1)
+with open(%r, "a") as handle:
+    handle.write("finished\\n")
+sys.stdout.write(%r)
+sys.stderr.write("the check's stderr\\n")
+sys.exit(%d)
+"""
+
+
 class FactoryCliTest(Scratch):
     def setUp(self):
         super().setUp()
@@ -248,6 +273,76 @@ class FactoryCliTest(Scratch):
         self.assertIn("== deliveries", out)
         self.assertIn("== next packet ==", out)
         self.assertEqual(os.listdir(folder), ["jobs"])
+
+    def stubbed(self, code=0, lines="", table=0, check=True, **env):
+        """Run `status` in a copy of the tree made as above, with stubs in its place: the delivery table (TABLE's exit),
+        and the merged-records check unless CHECK is false. The stub check writes its arguments to self.args, a file of
+        the case's own folder (outside the copy, the home and the plan folder), prints LINES and exits CODE."""
+        self.copy = os.path.join(self.tmp, "copy")
+        shutil.copytree(ROOT, self.copy, ignore=shutil.ignore_patterns(".git", "__pycache__", "tools"))
+        self.args = os.path.join(self.tmp, "check-args")
+        with open(os.path.join(self.copy, "pipeline", "delivery_status.py"), "w", encoding="utf-8") as handle:
+            handle.write(TABLE % table)
+        script = os.path.join(self.copy, "pipeline", "checks", "merged_records.py")
+        if check:
+            with open(script, "w", encoding="utf-8") as handle:
+                handle.write(CHECK % (self.args, self.args, lines, code))
+        else:
+            os.remove(script)
+        return lambda *extra: subprocess.run(["bash", os.path.join(self.copy, "pipeline", "factory.sh"), "software", "status",
+                                              *extra], capture_output=True, text=True, env=self.env(**env), cwd=self.repo)
+
+    def expect(self, *between):
+        """What `status` prints over the stub table: the fixture's one release line, the lines BETWEEN, the table's row."""
+        return "(release status unavailable)\n" + "".join(between) + "delivery table --worktree %s\n" % self.repo
+
+    def received(self, jobs):
+        """What the stub check's file holds after a run that waited for it: its arguments, then its last line."""
+        return "--worktree %s --jobs %s --offline\nfinished\n" % (self.repo, jobs)
+
+    def test_status_prints_the_checks_lines_between_the_release_line_and_the_table_and_gives_the_check_the_plan_folder(self):
+        first = "merged records: PLAN/ONE merged with no record: pull request 1 abc\n"
+        second = "merged records: PLAN/TWO merged with no record: pull request 2 def; pull request 3 fed\n"
+        out = self.stubbed(1, first + second)()
+        self.assertEqual((out.returncode, out.stderr), (0, ""))  # the table's exit; the check's stderr is discarded
+        self.assertEqual(out.stdout, self.expect(first, second))
+        self.assertEqual(read(self.args), self.received(os.path.join(self.plan, "jobs")))
+
+    def test_status_prints_nothing_of_a_check_that_exits_0(self):
+        out = self.stubbed(0, "merged records: none missing, 3 merged packets read\n")()
+        self.assertEqual((out.returncode, out.stdout), (0, self.expect()))
+
+    def test_status_prints_not_checked_with_the_exit_of_a_check_that_exits_2(self):
+        out = self.stubbed(2, "merged records: never printed\n")()
+        self.assertEqual((out.returncode, out.stdout), (0, self.expect("merged records: not checked (exit 2)\n")))
+
+    def test_status_with_an_option_runs_the_table_alone_and_no_check(self):
+        out = self.stubbed(1, "merged records: never printed\n")("--all")
+        self.assertEqual((out.returncode, out.stdout), (0, "delivery table --worktree %s --all\n" % self.repo))
+        self.assertFalse(os.path.exists(self.args))
+
+    def test_status_gives_the_check_the_jobs_of_the_path_the_project_names_when_the_plan_folder_is_absent(self):
+        out = self.stubbed(FACTORY_PLAN_HOME="")()
+        self.assertEqual((out.returncode, out.stdout), (0, self.expect()))
+        self.assertEqual(read(self.args), self.received(os.path.join(self.home, "evidence", "jobs")))
+
+    def test_status_prints_not_checked_absent_when_the_checks_script_is_no_file_and_the_table_prints(self):
+        out = self.stubbed(check=False)()
+        self.assertEqual((out.returncode, out.stdout), (0, self.expect("merged records: not checked (absent)\n")))
+
+    def test_a_run_of_status_with_the_stub_check_leaves_the_copy_the_home_and_the_plan_folder_as_they_were(self):
+        self.finished(self.plan)  # so the plan folder holds a jobs folder
+        run = self.stubbed(1, "merged records: PLAN/A merged with no record\n")
+        before = [files(path) for path in (self.copy, self.home, self.plan)]
+        out = run()
+        self.assertEqual((out.returncode, out.stdout), (0, self.expect("merged records: PLAN/A merged with no record\n")))
+        self.assertEqual(read(self.args), self.received(os.path.join(self.plan, "jobs")))
+        self.assertEqual([files(path) for path in (self.copy, self.home, self.plan)], before)
+        self.assertTrue(os.path.isdir(os.path.join(self.copy, "pipeline", "__pycache__")))  # left out on purpose
+
+    def test_status_prints_the_line_of_a_check_without_its_control_characters(self):
+        out = self.stubbed(1, "merged records: a\x1b[2Jb\x00\x1f\r\nc\x07\x7fd\n")()
+        self.assertEqual(out.stdout, self.expect("merged records: a[2Jb\ncd\n"))
 
     def test_status_and_project_pass_their_arguments_through(self):
         status = self.run_cli("software", "status", "--bogus")

@@ -3,7 +3,7 @@
 #   resume              print the session brief: rules to read, the project's state, job status, deliveries, worktree
 #   detect              name this project's state (read-only, offline) and the next command (factory_detect.py)
 #   init --defaults F   write factory.toml from the reviewed profile F, uncommitted; print the rest (factory_init.py)
-#   status [--all] [--forge]  where each delivery stands and its next command (delivery_status.py)
+#   status [--all] [--forge]  where each delivery stands and its next command (delivery_status.py), then each merged packet with no record (merged_records.py, offline)
 #   next [PLAN_FILE]    name the next ready packet, its command and what blocks the rest (next_packet.py)
 #   plans               print each plan's title, kind and status, with its receipt count (plan_list.py; read-only)
 #   index [--format md] print the rows of the plan index's Dataview block (plan_rows.py; read-only)
@@ -83,6 +83,15 @@ case $verb in
     [[ $# -gt 0 ]] && exec python3 -I "$here/delivery_status.py" --worktree "$work" "$@"
     code=0; table=$(python3 -I "$here/delivery_status.py" --worktree "$work") || code=$?
     [[ $code -ne 0 ]] || release_lines "$work"  # the release lines come before the table
+    if [[ $code -eq 0 ]]; then  # then each merged packet with no record; the check's exit is never this command's
+      if ! plan=$(resolve plan); then echo "merged records: not checked (no plan folder)"
+      elif [[ ! -f $here/checks/merged_records.py ]]; then echo "merged records: not checked (absent)"
+      else
+        check=$(python3 -I "$here/checks/merged_records.py" --worktree "$work" --jobs "$plan/jobs" --offline 2>/dev/null |
+                tr -d '\000-\011\013-\037\177') && check_code=0 || check_code=$?
+        case $check_code in 1) [[ -z $check ]] || printf '%s\n' "$check" ;; 0) ;; *) echo "merged records: not checked (exit $check_code)" ;; esac
+      fi
+    fi
     [[ -z $table ]] || printf '%s\n' "$table"; exit "$code" ;;
   next) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
     plan=$(resolve plan) || { echo "$plan" >&2; exit 2; }
