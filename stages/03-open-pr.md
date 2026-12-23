@@ -49,6 +49,8 @@ pull requests' files, `.factory`.
    head, the review does not start (its `.out` says why). The reviewer cites that run as the full-suite evidence and
    runs only the specs the change touches or mutates.
 
+Toolbox: start from `templates/body.md`.
+
 ## Outputs
 - The pull request; in `W`: `$K.patch`, `$K-bot.txt`, `$K-review.txt`, `$K.sid`, `$K.num`, `$K-review.out`.
 

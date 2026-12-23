@@ -27,6 +27,8 @@ the content of RELEASE-SETS.json; a hand edit of the live checkout
 
 Two stops are no decision: a check still red after two honest attempts, and a rate limit (report the reset time).
 
+Toolbox: start from `workflow/templates/decide.md`.
+
 ## Outputs
 - `jobs/<date>-<name>/decide.md`
 

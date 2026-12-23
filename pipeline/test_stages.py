@@ -11,14 +11,18 @@ Inputs or Outputs by its suffix (`-body.md`, `.sid`), so a file a script reads i
 delivery's leftovers. Every `FACTORY_*` name and every upper-case variable on the Environment line of a page's
 Inputs is in that page's script (the page's step scripts, `release_cli.py` and the `Makefile` for page 07, the
 signer for 05), or, for a `FACTORY_*` key, in `profile.sh` or `profile.py`; so a page cannot hand the caller a
-variable the script sets itself or never reads. Exit codes are out of scope here: this spec does not compare them
-with the scripts. The entry file is under 60 lines (test_layout.py holds it shorter still), has the route
-and links every page; it links no page that is missing. Nothing here reaches beyond the repository.
+variable the script sets itself or never reads. Every page that hands out a template carries one `Toolbox: start
+from` line outside ## Inputs, except stages/05-attest.md, which is exempt because the line would take that page's
+icm step over its 25,000-byte limit (test_check_icm.py). The line names the paths TOOLBOX lists (tracked, in the repository); a line inside
+## Inputs fails. Exit codes are out of scope here: this spec does not compare them with the scripts. The entry file is
+under 60 lines (test_layout.py holds it shorter still), has the route and links every page; it links no page that is
+missing. Nothing here reaches beyond the repository.
 """
 
 import glob
 import os
 import re
+import subprocess
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,6 +70,71 @@ EXIT_FORM = re.compile(r"\b(?:Exit|exits) [0-9]+")
 SPAN = re.compile(r"`([^`\n]+)`")
 FORMS = "a backticked command, an exit code, or a backticked file with 'first line' or a second backticked literal"
 PROJECT_OWN = "scripts/"  # the delivering project's own scripts, which a pipeline script names by literal
+
+# The pages that hand out a template, and the paths each must name on its "Toolbox: start from" line.
+TOOLBOX = {
+    "workflow/stages/01-decide.md": ("workflow/templates/decide.md",),
+    "workflow/stages/02-change.md": ("workflow/templates/change.md",),
+    "workflow/stages/03-check.md": ("workflow/templates/check.md",),
+    "workflow/stages/04-land.md": ("workflow/templates/landed.md",),
+    "stages/02-ship.md": ("templates/",),
+    "stages/03-open-pr.md": ("templates/body.md",),
+    "stages/00-project-contract.md": ("templates/project/", "templates/evidence/README.md"),
+}
+TOOLBOX_LINE = re.compile(r"(?mi)^[^\n]*?\bToolbox:\s*start from ([^\n]*)$")  # indented, bulleted or mid-sentence too
+
+
+def tracked_files():
+    """The repository's tracked files, one per line of `git ls-files`; None when there is no git work tree."""
+    done = subprocess.run(["git", "-C", ROOT, "ls-files"], capture_output=True, text=True, check=False)
+    return set(done.stdout.split("\n")) - {""} if done.returncode == 0 else None
+
+
+def toolbox_problem(name, text, wanted, tracked):
+    """None when no Toolbox line sits inside ## Inputs and every line's paths, with those in wanted, are safe and
+    tracked.
+
+    wanted is None for a page that need not carry the line; one that does carry it is still checked.
+    """
+    inputs = re.search(r"(?m)^## Inputs\s*$", text)
+    end = text.find("\n## ", inputs.end()) if inputs else -1
+    inside = "" if not inputs else text[inputs.end():] if end < 0 else text[inputs.end():end]
+    outside = text if not inputs else text[:inputs.start()] + ("" if end < 0 else text[end:])
+    if TOOLBOX_LINE.search(inside):
+        return "%s has a 'Toolbox: start from' line inside ## Inputs" % name
+    lines = TOOLBOX_LINE.findall(outside)
+    if not lines and wanted is None:
+        return None
+    if not lines:
+        return "%s has no 'Toolbox: start from' line outside ## Inputs" % name
+    paths = SPAN.findall(" ".join(lines))
+    for path in wanted or ():
+        if path not in paths:
+            return "%s: its Toolbox line does not name %s" % (name, path)
+    for path in paths:
+        if path.startswith("/") or ".." in path.split("/"):
+            return "%s: the Toolbox path %s is absolute or leaves the repository" % (name, path)
+        found = any(item.startswith(path) for item in tracked) if path.endswith("/") else path in tracked
+        if not found:
+            return "%s: the Toolbox path %s is not tracked" % (name, path)
+    return None
+
+
+def stage_pages(root=ROOT):
+    """Every stages/*.md and workflow/stages/*.md under root, as repository-relative names."""
+    names = glob.glob(os.path.join(root, "stages", "*.md"))
+    names += glob.glob(os.path.join(root, "workflow", "stages", "*.md"))
+    return sorted(os.path.relpath(path, root) for path in names)
+
+
+def toolbox_problems(root, tracked):
+    """Every problem across the stage pages under root: a required page missing, or a bad Toolbox line on any page."""
+    found = stage_pages(root)
+    problems = ["%s is missing" % name for name in TOOLBOX if name not in found]
+    for name in found:
+        with open(os.path.join(root, name), encoding="utf-8") as handle:
+            problems.append(toolbox_problem(name, handle.read(), TOOLBOX.get(name), tracked))
+    return [problem for problem in problems if problem]
 
 
 def read(path):
@@ -312,6 +381,91 @@ class StagesTest(unittest.TestCase):
     def test_page_06_names_the_writer_that_records_a_merge(self):
         """The ALSO map lists what may read a page's Inputs and requires nothing of the page: the page itself names the writer."""
         self.assertIn("record_merge.py", page("06-wait-merge"))
+
+    def test_the_seven_required_pages_each_carry_a_toolbox_line_naming_a_tracked_template(self):
+        """Seven pages must carry the line (all in TOOLBOX); stages/05-attest.md is exempt, any other is checked."""
+        tracked = tracked_files()
+        if tracked is None:
+            self.skipTest("no git work tree: tracked files cannot be listed")
+        self.assertEqual(toolbox_problems(ROOT, tracked), [])
+
+    def test_toolbox_lists_exactly_seven_pages_and_omits_the_exempt_attest_page(self):
+        self.assertEqual(len(TOOLBOX), 7)
+        self.assertEqual(sorted(TOOLBOX), sorted((
+            "workflow/stages/01-decide.md", "workflow/stages/02-change.md", "workflow/stages/03-check.md",
+            "workflow/stages/04-land.md", "stages/02-ship.md", "stages/03-open-pr.md",
+            "stages/00-project-contract.md")))
+        self.assertNotIn("stages/05-attest.md", TOOLBOX)
+
+    def test_a_toolbox_fixture_fails_on_an_untracked_missing_or_unsafe_path(self):
+        tracked = {"templates/body.md", "templates/project/AGENTS.md"}
+        good = "## Inputs\n- x\n\n## Process\n1. Do.\n\nToolbox: start from `templates/body.md`.\n\n## Outputs\n"
+        self.assertIsNone(toolbox_problem("f.md", good, ("templates/body.md",), tracked))
+        untracked = good.replace("body.md", "nope.md")
+        self.assertIn("not tracked", toolbox_problem("f.md", untracked, ("templates/nope.md",), tracked))
+        self.assertIn("f.md", toolbox_problem("f.md", untracked, ("templates/nope.md",), tracked))
+        self.assertIn("no 'Toolbox", toolbox_problem("f.md", "## Process\nDo.\n", ("a",), tracked))
+        self.assertIn("does not name", toolbox_problem("f.md", good, ("templates/other.md",), tracked))
+        for bad in ("../templates/body.md", "/etc/passwd", "templates/../templates/body.md"):
+            text = good.replace("templates/body.md", bad)
+            self.assertIn("absolute or leaves", toolbox_problem("f.md", text, (bad,), tracked | {bad}))
+
+    def test_no_git_work_tree_gives_no_tracked_list_so_the_spec_skips(self):
+        import unittest.mock
+        failed = subprocess.CompletedProcess([], 128, "", "not a git repository")
+        with unittest.mock.patch.object(subprocess, "run", return_value=failed):
+            self.assertIsNone(tracked_files())
+
+    def test_a_toolbox_line_inside_inputs_does_not_count(self):
+        tracked = {"templates/body.md"}
+        text = "## Inputs\nToolbox: start from `templates/body.md`.\n\n## Process\nDo.\n"
+        self.assertIn("inside ## Inputs", toolbox_problem("f.md", text, ("templates/body.md",), tracked))
+        last = "## Process\nDo.\n\n## Inputs\nToolbox: start from `templates/body.md`."
+        self.assertIn("inside ## Inputs", toolbox_problem("f.md", last, ("templates/body.md",), tracked))
+
+    def test_an_indented_bulleted_or_prose_toolbox_line_is_scanned(self):
+        tracked = {"templates/body.md"}
+        for line in ("  Toolbox: start from `templates/body.md`.", "- Toolbox: start from `templates/body.md`.",
+                     "> toolbox:  start from `templates/body.md`.", "Note: Toolbox: start from `templates/body.md`."):
+            inside = "## Inputs\n%s\n\n## Process\nDo.\n" % line
+            self.assertIn("inside ## Inputs", toolbox_problem("f.md", inside, ("templates/body.md",), tracked))
+            outside = "## Process\nDo.\n\n%s\n" % line.replace("body.md", "gone.md")
+            self.assertIn("not tracked", toolbox_problem("f.md", outside, None, tracked))
+
+    def test_a_page_with_lines_both_inside_and_outside_inputs_fails(self):
+        tracked = {"templates/body.md"}
+        text = ("## Inputs\nToolbox: start from `templates/gone.md`.\n\n## Process\nDo.\n\n"
+                "Toolbox: start from `templates/body.md`.\n")
+        self.assertIn("inside ## Inputs", toolbox_problem("f.md", text, ("templates/body.md",), tracked))
+
+    def test_the_scan_reads_unlisted_pages_and_needs_the_seven_listed_ones(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            for name in TOOLBOX:
+                os.makedirs(os.path.join(root, os.path.dirname(name)), exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as handle:
+                    named = ", ".join("`%s`" % path for path in TOOLBOX[name])
+                    handle.write("## Process\nDo.\n\nToolbox: start from %s.\n" % named)
+            tracked = {path for paths in TOOLBOX.values() for path in paths}
+            self.assertEqual(toolbox_problems(root, tracked), [])
+            with open(os.path.join(root, "stages", "99-extra.md"), "w", encoding="utf-8") as handle:
+                handle.write("## Process\nDo.\n\nToolbox: start from `templates/gone.md`.\n")
+            self.assertEqual(len(toolbox_problems(root, tracked)), 1)
+            self.assertIn("99-extra.md", toolbox_problems(root, tracked)[0])
+            os.remove(os.path.join(root, "stages", "02-ship.md"))
+            self.assertIn("stages/02-ship.md is missing", toolbox_problems(root, tracked))
+
+    def test_a_stale_path_on_an_unlisted_page_fails_and_a_page_without_a_line_passes(self):
+        tracked = {"templates/body.md"}
+        stale = "## Process\nDo.\n\nToolbox: start from `templates/gone.md`.\n"
+        self.assertIn("not tracked", toolbox_problem("other.md", stale, TOOLBOX.get("other.md"), tracked))
+        self.assertIsNone(toolbox_problem("other.md", "## Process\nDo.\n", None, tracked))
+
+    def test_a_toolbox_folder_passes_only_when_it_holds_a_tracked_file(self):
+        text = "## Process\nDo.\n\nToolbox: start from `templates/project/`.\n"
+        self.assertIsNone(toolbox_problem("f.md", text, ("templates/project/",), {"templates/project/AGENTS.md"}))
+        other = {"templates/projects.md", "templates/x"}
+        self.assertIn("not tracked", toolbox_problem("f.md", text, ("templates/project/",), other))
 
 
 if __name__ == "__main__":

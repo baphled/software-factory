@@ -26,6 +26,8 @@ Do NOT load: other jobs.
 4. On `fail`, only record it in `check.md`. The fix is the smallest edit to the stage page or gate, plus the check
    that would have caught it, made in a job whose own `decide.md` `Fixes:` line names that page or gate.
 
+Toolbox: start from `workflow/templates/check.md`.
+
 ## Outputs
 - `jobs/<date>-<name>/check.md`
 
