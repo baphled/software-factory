@@ -9,7 +9,7 @@
 #   index [--format md] print the rows of the plan index's Dataview block (plan_rows.py; read-only)
 #   release-due [--json] [--offline]  is a release due, and how big (release_explain.py over release_due.py; reads, never fetches)
 #   release-sync [--tag vX.Y.Z]  move the live checkout to a release tag and reinstall (live_sync.py)
-#   jobs                where each planned job stands (the project's plan folder, _tools/status.py)
+#   jobs                where each planned job stands (the plan folder's _tools/status.py, else workflow/tools/status.py)
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
 #   project ARGS...     make or check a project (new-project.sh)
 #   check               run the factory's own tests (make check)
@@ -41,6 +41,14 @@ release_lines() {
 # runs_plan: the plan's script runs only for FACTORY_PLAN_HOME or an installed home (source.toml, no tracked file)
 runs_plan() { local h; h=$(resolve home); [[ -f $plan/_tools/status.py && ( -n ${FACTORY_PLAN_HOME:-} ||
   ( -f $h/source.toml && -z $(git -C "$h" ls-files -- . 2>/dev/null | head -c1) ) ) ]]; }
+# plan_jobs [ARG...]: the plan's own script first; else, for a plan folder with jobs/, the repository's, given the folder
+plan_jobs() {
+  if runs_plan; then (cd "$plan" && python3 -I _tools/status.py "$@")
+  elif [[ ! -f $plan/_tools/status.py && -d $plan/jobs ]]; then
+    [[ -f $repo/workflow/tools/status.py ]] || { echo "(job status unavailable)"; return 0; }
+    python3 -I "$repo/workflow/tools/status.py" "${plan/#-/./-}" "$@"
+  else echo "no jobs folder for $(resolve slug)"; fi
+}
 # resolve KEY: the project's value (slug, plan, worktree), or its one-line refusal on stderr and exit 2
 resolve() { python3 -I "$here/factory_project.py" ${proj:+--project "$proj"} --start "$PWD" --print "$1" 2>&1; }
 case $verb in
@@ -55,8 +63,7 @@ case $verb in
     python3 -I "$here/factory_detect.py" 2>&1 || echo "project: not checked"
     echo; echo "== jobs =="  # a project with no profile still gets this heading, then its one refusal line
     [[ -z $refusal ]] || { echo "$refusal" >&2; exit 2; }
-    if runs_plan; then (cd "$plan" && python3 -I _tools/status.py) || echo "(job status unavailable)"
-    else echo "no jobs folder for $(resolve slug)"; fi
+    plan_jobs || echo "(job status unavailable)"
     echo; echo "== deliveries (this worktree's profile) =="
     if ! python3 -I "$here/delivery_status.py" --worktree "$work" 2>&1; then
       top=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)
@@ -89,8 +96,7 @@ case $verb in
   release-due) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
     exec python3 -B -I "$here/release_explain.py" --worktree "$work" "$@" ;;
   jobs) plan=$(resolve plan) || { echo "$plan" >&2; exit 2; }
-    runs_plan || { echo "no jobs folder for $(resolve slug)"; exit 0; }
-    cd "$plan" && exec python3 -I _tools/status.py "$@" ;;
+    plan_jobs "$@" ;;
   delivery) [[ $# -eq 1 ]] && set -- "$1" "$PWD"; exec "$here/new-delivery.sh" "$@" ;;
   project) exec "$here/new-project.sh" "$@" ;;
   install) exec python3 -I "$here/bundle.py" install --root "$repo" "$@" ;;

@@ -9,7 +9,7 @@ One job: the change exists on a feature branch in its own worktree with its test
 Do NOT load: other jobs, the delivering project's governance pack, the old job files in the state directory.
 
 ## Process
-1. Claim the job: `_tools/claim.sh <job> <worktree>`. It refuses a job someone else holds. Refresh it at each stage.
+1. Claim the job: `workflow/tools/claim.sh <job> <worktree>`. It refuses a job someone else holds. Refresh it at each stage.
 2. Never edit the live checkout (`~/Projects/software-factory.git/live`): it is what the live pipeline runs. Work in a
    worktree of the bare repository: `git -C ~/Projects/software-factory.git worktree add -b feature/<name>
    wt-<name> origin/next`.
@@ -24,6 +24,8 @@ Do NOT load: other jobs, the delivering project's governance pack, the old job f
    Run it detached and poll its log. After a fix, run `make fast`, then the full `make check` again.
 6. Create `change.md` in the job folder: what changed, which files, the test result, and for a changed script that its
    behaviour today is unchanged.
+
+Toolbox: start from `workflow/templates/change.md`.
 
 ## Outputs
 - the change, committed on the feature branch (plain git; no hooks in this repository)

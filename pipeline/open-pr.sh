@@ -4,7 +4,7 @@
 # is for a packet whose words build none, or whose built title fails the plain-name check, and is refused when the
 # built title fits. A call without --title opens no PR when the record is absent or unusable; with --title the typed
 # text is the title whatever the record holds (it still passes the plain-name check). A PR that exists keeps its own title, which the review's intro carries. Refuses to start a review unless the branch is pushed at the worktree's HEAD and the PR exists.
-# Needs KEY-body.md (it must follow the pull request template: checks/pr_body.py, else no PR is opened) and KEY-task.txt in the profile's paths.work. Writes KEY.sid, KEY.num, KEY.patch, KEY-review.txt,
+# Refuses unless check.md in the attempts folder passes this head or patch (check_record.py). Needs KEY-body.md (it must follow the pull request template: checks/pr_body.py, else no PR is opened) and KEY-task.txt in the profile's paths.work. Writes KEY.sid, KEY.num, KEY.patch, KEY-review.txt,
 # KEY-review.out there, and KEY-bot.txt (the bot reviewer's comments). BOT_WAIT is the seconds to wait for the bot
 # (default 120); the old name COPILOT_WAIT still reads when BOT_WAIT is unset or empty.
 # The project is the worktree's profile (profile.sh, profile.py): its repository and bot reviewer (asked about the
@@ -41,6 +41,9 @@ fi
 cd "$WT"; BR=$(git branch --show-current); H=$(git rev-parse HEAD); B=$(git log -1 --format=%P HEAD)
 [ "$(git ls-remote "$FACTORY_REPOSITORY_REMOTE" "refs/heads/$BR" | cut -f1)" = "$H" ] || { echo "branch $BR is not pushed at $H: no review started"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "worktree is dirty: no review started"; exit 1; }
+# The independent check's record (check.md in the delivery's attempts folder) must be a pass for this head or this patch.
+python3 -I "$HERE/check_record.py" "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$K" "$H" "$B" \
+  || { echo "no PR opened, no review started: the check record does not pass this head"; exit 1; }
 if ! gh pr view --json number >/dev/null 2>&1; then
   python3 -I "$HERE/checks/pr_body.py" --file "$D/$K-body.md" >/dev/null || { echo "the body does not follow the pull request template: no PR opened"; exit 1; }
   # The title: built from the packet record. With --title, the typed text is used instead, and only when the built title

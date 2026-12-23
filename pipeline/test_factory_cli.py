@@ -119,8 +119,11 @@ class FactoryCliTest(Scratch):
         def seen(verb, **env):
             return self.run_cli("software", verb, FACTORY_PLAN_HOME="", **env).stdout
         put(os.path.join(self.home, "evidence"), "_tools/status.py")
+        os.makedirs(os.path.join(self.home, "evidence", "jobs"))  # the refused script's folder still has jobs/
         self.assertNotIn("from-the-profile", seen("jobs") + seen("resume"))
         self.assertEqual(seen("jobs"), "no jobs folder for %s\n" % SLUG)
+        self.assertIn("no jobs folder for %s\n" % SLUG, seen("resume"))
+        self.assertNotIn("no jobs: start", seen("jobs") + seen("resume"))
         installed = os.path.join(self.tmp, "installed")
         put(installed, "source.toml")
         self.assertEqual(seen("jobs", FACTORY_HOME=installed), "from-the-profile\n")
@@ -194,6 +197,57 @@ class FactoryCliTest(Scratch):
 
     def test_jobs_prints_the_plan_status_alone(self):
         self.assertEqual(self.run_cli("software", "jobs").stdout, "job-one\t1 of 4 decided\n")
+
+    def jobs_only(self, name="jobs-only"):
+        """A plan folder with jobs/ and no script of its own."""
+        folder = os.path.join(self.tmp, name)
+        os.makedirs(os.path.join(folder, "jobs"))
+        return folder
+
+    def finished(self, folder):
+        os.makedirs(os.path.join(folder, "jobs", "done-job"), exist_ok=True)
+        with open(os.path.join(folder, "jobs", "done-job", "landed.md"), "w", encoding="utf-8") as handle:
+            handle.write("landed\n")
+
+    def test_a_plan_folder_with_jobs_and_no_script_runs_the_repositorys_status_script(self):
+        folder = self.jobs_only("a plan")  # a space: one argument
+        self.finished(folder)
+        for verb in ("jobs", "resume"):
+            run = self.run_cli("software", verb, FACTORY_PLAN_HOME=folder)
+            self.assertIn("(1 finished jobs not listed", run.stdout, verb)
+            self.assertNotIn("no jobs folder", run.stdout)
+        self.assertEqual(sorted(os.listdir(folder)), ["jobs"])
+        arg = self.run_cli("software", "jobs", "--all", FACTORY_PLAN_HOME=folder)
+        self.assertIn("done-job", arg.stdout)
+        self.assertNotIn("finished jobs not listed", arg.stdout)
+
+    def test_a_leading_dash_plan_folder_is_an_argument_not_an_option(self):
+        # the profile validator only takes absolute roots, so a dashed folder can only come from FACTORY_PLAN_HOME
+        self.finished(os.path.join(self.repo, "--all"))
+        run = self.run_cli("software", "jobs", FACTORY_PLAN_HOME="--all")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("(1 finished jobs not listed", run.stdout)
+
+    def test_the_plan_folders_own_script_runs_before_the_repositorys(self):
+        os.makedirs(os.path.join(self.plan, "jobs"))
+        for verb in ("jobs", "resume"):
+            self.assertIn("job-one\t1 of 4 decided", self.run_cli("software", verb).stdout)
+            self.assertNotIn("no jobs: start", self.run_cli("software", verb).stdout)
+
+    def test_a_checkout_without_the_repository_script_prints_unavailable_and_goes_on(self):
+        copy = os.path.join(self.tmp, "copy")
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__", "tools"))
+        self.assertFalse(os.path.exists(os.path.join(copy, "workflow", "tools")))
+        folder = self.jobs_only()
+        env = self.env(FACTORY_PLAN_HOME=folder)
+        run = lambda verb: subprocess.run(["bash", os.path.join(copy, "pipeline", "factory.sh"), "software", verb],
+                                          capture_output=True, text=True, env=env, cwd=self.repo)
+        self.assertEqual(run("jobs").stdout, "(job status unavailable)\n")
+        out = run("resume").stdout
+        self.assertIn("== jobs ==\n(job status unavailable)\n", out)
+        self.assertIn("== deliveries", out)
+        self.assertIn("== next packet ==", out)
+        self.assertEqual(os.listdir(folder), ["jobs"])
 
     def test_status_and_project_pass_their_arguments_through(self):
         status = self.run_cli("software", "status", "--bogus")

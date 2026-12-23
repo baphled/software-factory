@@ -146,6 +146,8 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
    in that worktree. The signer itself still reads the profile from the fetched tip; the command reads that
    worktree's `factory.toml` and policy file, so the two must agree.
 
+Toolbox: start from `templates/project/` and `templates/evidence/README.md`.
+
 ## Outputs
 - A loaded profile: `FACTORY_<SECTION>_<KEY>` variables for scripts (`profile.sh`), a frozen `Profile` for Python.
 - The commands and gates a project supplies are the profile's `commands` and `gates`, run by `gates.py`
@@ -254,6 +256,10 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
   change under review, so a change cannot alter the gates that judge it. This is the rule deliveries follow (the
   fetched integration tip). The stub's own trust: it runs as the owner and holds only quoted constants; the gates are
   argv lists run without a shell, as the profile writes them.
+- This repository's CI base: the merge commit's first parent on a pull request (`HEAD^1`), the tip before the push on a
+  push to `next` (`github.event.before`; all zeros fails, since `next` exists). The job `Test (gates)` runs
+  `gates.py` from a worktree of that base. The factory has no hooks, and `workflow/tools/land-pr.sh` pushes
+  without `ship.sh`, so on that route CI is the only ADR control.
 - Exit rule: 0 every blocking gate passed; 1 a blocking gate failed, timed out or could not start (a missing tool is
   exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
   profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
@@ -286,16 +292,24 @@ that does not use it stays valid for every loader.
 
 ### Making a new project
 
-`pipeline/new-project.sh NAME [--root DIR] [--owner OWNER] [--stack a,b] [--origin URL] [--public|--private] [--dry-run]`
-builds a project that meets this contract from the start, offline unless `--origin` names a remote (never `gh`). It makes
-the bare repository `<root>/NAME.git` with `main` (released) and `next` (integration), one initial commit each, and
-a worktree of each inside it (`NAME.git/main`, `NAME.git/next`). The core set of `templates/project/` is committed on
-`next`: `AGENTS.md` (every agent makes a worktree first and never works in the bare directory or on `main` or
-`next`), `CLAUDE.md` and `GEMINI.md` (pointers to it), `.gitignore`, `.editorconfig`, `README.md`, `CONTRIBUTING.md`,
-`LICENSE` (MIT, `{owner}`), `Makefile`, and `factory.toml` made from `profile.py template` for the project.
-`{name}`, `{owner}` and `{slug}` are filled in. It refuses a NAME that is not `[a-z0-9-]+`, an existing target (exit 1,
-nothing written) and a stack with no `templates/stacks/<id>/pack.toml` (exit 2); it never overwrites, and a failure
-part way removes only what the run made. Stack packs, CI, the forge repository and branch protection are later steps.
+`pipeline/new-project.sh NAME --evidence-root DIR [--evidence-tree NAME] [--root DIR] [--owner OWNER] [--stack a,b]
+[--origin URL] [--public|--private] [--dry-run]` builds a project that meets this contract from the start, offline
+unless `--origin` names a remote (never `gh`). It makes the bare repository `<root>/NAME.git` with `main` (released)
+and `next` (integration), one initial commit each, and a worktree of each inside it (`NAME.git/main`,
+`NAME.git/next`). The core set of `templates/project/` is committed on `next`: `AGENTS.md` (every agent makes a
+worktree first and never works in the bare directory or on `main` or `next`), `CLAUDE.md` and `GEMINI.md` (pointers to
+it), `.gitignore`, `.editorconfig`, `README.md`, `CONTRIBUTING.md`, `LICENSE` (MIT, `{owner}`), `Makefile`, and
+`factory.toml` made from `profile.py template` for the project. `{name}`, `{owner}` and `{slug}` are filled in. It
+refuses a NAME that is not `[a-z0-9-]+`, an existing target (exit 1, nothing written) and a stack with no
+`templates/stacks/<id>/pack.toml` (exit 2); it never overwrites, and a failure part way removes only what the run
+made. Stack packs, CI, the forge repository and branch protection are later steps.
+
+`--evidence-root DIR` names the existing folder outside the repository that holds the project's records (any shared or
+synced folder); it has no default, and a run without it is exit 2 with one line and nothing made. The tree
+`DIR/<tree>/` (`--evidence-tree`, default NAME: letters, digits and hyphens) is made there by `evidence_tree.py` after
+the scaffold commit and before any push; the folders already made stay if it is refused, and a rerun completes them.
+`next` also holds `docs/adr/template.md` and a decision log, and `factory.toml` names the tree, `adr.dir`, the two
+`read_roots` and two `pre-push` gates: `adr` (blocking) and `evidence-tree` (reported, not blocking).
 
 `--origin URL` (an empty repository, or one without `main` and `next`) makes the project complete. After the scaffold
 commit it adds remote `origin`, runs `install.sh --project <bare> --profile-ref refs/remotes/origin/next` (the runtime
@@ -435,6 +449,17 @@ effort, by text), or a cited file:line does not exist or no longer holds the lit
 list the keys to set and the commands to supply from this page and `AGENTS.md` alone.
 
 ## Known gaps
+- A new project has no `ci` gate until bootstrap slice 3 gives it one, so its ADR freeze is a pre-push gate only: a
+  push that skips the hook, or an edit made on the forge, lands unjudged.
+- The ADR gate can be weakened for the change after it, by a change that passes it. Four files are read at the base and
+  protected by nothing: `pipeline/checks/adr.py`, `pipeline/profile.py`, `pipeline/gates.py` and
+  `pipeline/trusted_base.py`. `factory.toml` may drop the `ci` gate, drop the `[adr]` table with both gates (no
+  `adr.dir`, no rule) or re-point `adr.dir` with both gates kept (nothing is deleted, so the next change is judged
+  against the new folder). A workflow edit can change the job's steps. Each shows in the diff, and the reviewer is the
+  control until admission is live. A red `next` from `Test (gates)` lasts one push: the failed run is the record, and
+  the repair is owed after the check has gone green. Repair: a red from an edited accepted ADR's body is repaired by a
+  change that supersedes that ADR (a revert is itself a body edit and fails); any other red from `Test (gates)` goes to
+  the owner, and `SOFTWARE_FACTORY_REPAIR_NEXT` is not used for it.
 - The `icm` gates reach what a static check can of the ten invariants of RinDig/icm-architect, and every key is
   opt-in. Not enforced: 5 (factory apart from product) and 10 (instantiate by copying), which are judgement; that
   every working folder has a contract file, and exactly one check (1, 4); that the entry routes and holds no

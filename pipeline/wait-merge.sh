@@ -1,10 +1,14 @@
 #!/bin/bash
-# wait-merge.sh WORKTREE PR : wait for the required checks and merge admission on HEAD, then merge.
+# wait-merge.sh WORKTREE PR [SLUG] : wait for the required checks and merge admission on HEAD, then merge and record.
 # Any failing check stops the wait at once (exit 2), except the admission status's mirroring check and the
 # shadow context (the admission context plus `-shadow`, from profile.py), which is advisory.
 # Exits: 0 merged, 2 real check failure, 3 admission publisher down, 4 not merged in time, 5 persistent admission
 # failure, 6 unresolved review conversations, 7 the PR was merged at a head other than this worktree's, 8 the merge
-# queue ejected the PR (its reason is printed; the entry's queue-entry.json names it too).
+# queue ejected the PR (its reason is printed; the entry's queue-entry.json names it too), 9 merged but the record
+# was not written. A merge at this worktree's head is recorded, whoever made it: the queue is told, then the writer
+# (record_merge.py) writes the delivery note and the landed file under the slug, the argument, else the second field
+# of the saved attest arguments. No slug known: no writer, one stderr line, exit 0. A writer that fails: exit 9, its
+# lines, then the repair (this script again with the slug) on stderr; `MERGED <commit>` stays the last stdout line.
 # The merge queue (merge_queue.py; attest.sh enqueued the PR and kept its arguments in paths.work/pr-PR-attest.argv):
 # a PR with that file and an entry waits for its turn. Each poll sends the queue the tip, the PR's checks and its
 # admission, and acts on what it answers for this PR: wait; rebase (rebase-confirm.sh, stage 04, then the new head is
@@ -13,7 +17,8 @@
 # failed re-attest, ejects. A failure a non-head PR meets (exits 2, 5, 6) is waited out behind the head. A PR with no
 # such file or entry waits exactly as before. FACTORY_SHIP_SOURCE (default Pi) is the rebase's ship label.
 # A PR that is already MERGED at this worktree's head (by hand, by another process) ends the wait at once, exit 0,
-# before the publisher is asked; the caller (attest.sh) then runs its post-merge steps once, as after any merge.
+# or 9 when the record is not written, before the publisher is asked; the caller (attest.sh) then runs its
+# post-merge steps once, as after any merge.
 # The admission status can flap (2026-12-16: pending/success on a ~20 s cycle, success for ~4 s), so a poll can miss
 # every success: while the checks are green and the status is pending, it is read each WAIT_MERGE_RETRY seconds (1)
 # in place of the sleep, and the merge command runs on a success, or on a pending after a success was seen. A failed
@@ -35,7 +40,7 @@
 # built-in `gh pr merge PR --merge` when empty: gates.py runs it), the user unit of the admission publisher (none:
 # it is never asked about) and where the scripts are linked.
 set -uo pipefail
-wt=$1; pr=$2
+wt=$1; pr=$2; slug_arg=${3:-}
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
 L=$FACTORY_PATHS_LINKS; publisher=$FACTORY_SERVICES_PUBLISHER
 # The status's context, as the jq program's string literal needs it: a backslash and a quote escaped.
@@ -59,11 +64,15 @@ fi
 # waits behind the head (only the head is ejected) or the queue cannot answer now.
 # An event the queue refuses (it takes its lock without waiting) is sent again, five tries in all, POLL seconds apart.
 queue_send() {
-  local k out; for k in 1 2 3 4 5; do
+  local k out why; for k in 1 2 3 4 5; do
     out=$(queue_step "$2" 2>&1) && { printf '%s' "$out"; return 0; }
+    # One line per refusal: event, pr, attempt, reason (the last line of the refusal, squeezed to safe characters).
+    why=$(printf '%s' "${out##*$'\n'}" | tr -c 'A-Za-z0-9._-' _ | cut -c1-60)
+    printf '%s %s %s %s\n' "$1" "$pr" "$k" "${why:-refused}" >> "$(dirname "$QE")/retries.log" 2>/dev/null ||
+      echo "retries.log cannot be written for PR $pr" >&2
     [[ $k == 5 ]] || sleep "${POLL:-1}"
   done
-  echo "the queue refused the $1 event for PR $pr five times" >&2; return 1
+  echo "the queue refused the $1 event for PR $pr five times (see retries.log)" >&2; return 1
 }
 queue_failed() {
   local out; [[ $queued == 1 ]] || return 0
@@ -71,8 +80,20 @@ queue_failed() {
   [[ $out == *"eject $pr "* ]]
 }
 queue_merged() { [[ $queued != 1 ]] || queue_send merged "{\"kind\":\"merged\",\"pr\":$pr,\"commit\":\"$(json_text "$1")\"}" >/dev/null || true; }
-# Already merged: at this head, the wait is over (exit 0, same last lines as a merge made here); at another head, it is
-# not this delivery's merge (exit 7), so no delivery note is made for it.
+# Both merged paths end here, COMMIT the merge commit: the queue first (a record fault never holds it), then the writer
+# under the slug, the argument, else the second field of the saved attest arguments; none: no writer, one stderr line.
+merged() {
+  local out rc s; queue_merged "$1"
+  s=${slug_arg:-${slug:-}}
+  if [[ -z $s ]]; then echo "wait-merge: PR $pr merged, no slug known, no record written" >&2; return 0; fi
+  out=$(python3 -B "$L/record_merge.py" --worktree "$wt" --pr "$pr" --commit "$1" --slug "$s" 2>&1); rc=$?
+  [[ $rc == 0 ]] && return 0
+  [[ -z $out ]] || printf '%s\n' "$out" >&2
+  echo "wait-merge: PR $pr merged as $1 but record_merge.py exited $rc; run wait-merge.sh $wt $pr $s again to write the record" >&2
+  return 9
+}
+# Already merged: at this head, the wait is over (exit 0, 9 when the record is not written; same last lines as a
+# merge made here); at another head, it is not this delivery's merge (exit 7), so no delivery note is made for it.
 exit_if_merged() {
   local view final; view=$(gh pr view "$pr" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"' 2>/dev/null) || return 0
   [[ $view == MERGED* ]] || return 0
@@ -84,7 +105,7 @@ exit_if_merged() {
   echo "admission=$S"
   final=$(gh pr view "$pr" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"') || final=
   [[ $final == MERGED\ * ]] || { echo "PR $pr is MERGED but its merge commit cannot be read" >&2; exit 4; }
-  queue_merged "${final#MERGED }"; echo "$final"; exit 0
+  echo "$final"; merged "${final#MERGED }"; exit $?
 }
 exit_if_merged
 # The merge-admission status is published by a local service. If it is down
@@ -312,6 +333,6 @@ done
 echo "admission=$S"
 final=$(gh pr view "$pr" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"')
 echo "$final"
-[[ $final == MERGED* ]] && { queue_merged "${final#MERGED }"; exit 0; }
+[[ $final == MERGED* ]] && { merged "${final#MERGED }"; exit $?; }
 echo "NOT MERGED after $ITERS polls: PR $pr is ${final%% *}, admission=$S" >&2
 exit 4

@@ -25,3 +25,5 @@ Entry file for every agent (Claude Code, Pi, OpenCode, Gemini, others). Read it 
 | How to contribute, branch and commit | `CONTRIBUTING.md` |
 | What the delivery tool checks, and the commands it runs | `factory.toml` |
 | Build, test and lint commands | `Makefile` |
+| A decision already made, or to be recorded | `docs/adr/README.md`: an accepted ADR is never edited |
+| Plans, records and notes | the evidence tree: `{tree}/` in the store (`evidence.root`); start at its `README.md` |

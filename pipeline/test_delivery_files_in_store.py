@@ -72,10 +72,16 @@ class StoreTest(HarnessTest):
             h.git(h.wt, "add", "-A")
             h.git(h.wt, "commit", "-q", "-m", "fixture: open the PR")
         h.git(h.wt, "push", "-q", "-u", "origin", "feature/x")
+        self.check_record(os.path.join(h.tree, "Metadata", "attempts", "fx"))
         extra.setdefault("GH_PR_TITLE", TITLE)
         extra.setdefault("GH_COPILOT_REVIEWS", "1")
         extra.setdefault("GH_COPILOT_COMMENTS", COMMENT)
         return h.run("open-pr.sh", "fx", h.wt, "20", **extra)
+
+    def check_record(self, folder):
+        """The independent check's pass for the worktree's HEAD, in the delivery's attempts folder."""
+        with open(os.path.join(folder, "check.md"), "w") as handle:
+            handle.write("pass\nHead: %s\n" % self.h.git(self.h.wt, "rev-parse", "HEAD"))
 
     def work(self):
         """The files in paths.work that are not the harness's own scripts."""
@@ -374,6 +380,7 @@ class StoreTest(HarnessTest):
                          "#!/bin/bash\nfor i in $(seq 1 %d); do echo \"gate line $i\"; done\n" % lines)
         base_is_current(self.h)
         a = self.h.attempt
+        self.check_record(a)
         return self.h.run("attest.sh", self.h.wt, SLUG, "7", "reviewer-session-0002", "implementer-session-0001",
                           a + "/findings.json", "No findings", "nothing was run", a + "/body.md", **extra)
 

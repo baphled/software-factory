@@ -532,8 +532,10 @@ class CheckTest(unittest.TestCase):
                     if key not in ('FACTORY_HOME', 'FACTORY_PROJECT_ROOT', 'FACTORY_COMMON_DIR')}
         self.env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null',
                         GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
+        store = os.path.join(self.tmp, 'store')
+        os.mkdir(store)
         run = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'new_project.py'), 'demo', '--root', self.tmp,
-                              '--owner', 'acme'], env=self.env, capture_output=True, text=True)
+                              '--owner', 'acme', '--evidence-root', store], env=self.env, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.bare = os.path.join(self.tmp, 'demo.git')
         self.home = os.path.join(self.bare, '.factory')
