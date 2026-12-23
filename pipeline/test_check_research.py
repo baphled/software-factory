@@ -385,10 +385,19 @@ class G6(ResearchTest):
         with open(path, 'rb') as handle:
             sha = hashlib.sha256(handle.read()).hexdigest()
         line = 'See %s/%s%s' % (REL, name, ' sha256:' + sha if digest else '') + suffix
+        self.review(name, sha)
         return line
 
+    def review(self, name, sha, verdict='ACCEPT', reviewer='another agent'):
+        folder = os.path.join(self.store, 'blank', 'Metadata', 'attempts', name[:-len('.md')])
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'research-review.md')
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('%s\nreviewer: %s\nread sha256:%s\n' % (verdict, reviewer, sha))
+        return path
+
     def problems(self, text):
-        return research.cite_problems(text, REL, os.path.join(self.store, 'blank'))
+        return research.cite_problems(text, REL, os.path.join(self.store, 'blank'), 'Metadata/attempts')
 
     def test_a_pinned_final_note_passes(self):
         self.assertEqual(self.problems(self.cite()), [])
@@ -430,6 +439,107 @@ class G6(ResearchTest):
         with open(plan, 'w', encoding='utf-8') as handle:
             handle.write(self.cite())
         done = self.run_check('--cites', plan, '--base', self.base, '--worktree', self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class MeasuredNumbers(ResearchTest):
+    def test_a_figure_with_no_source_fails_wherever_it_is_not_evidenced_or_inferred(self):
+        for text in (note(self.base).replace('# RES-1\n', '# RES-1\n\nIt takes 40 seconds.\n'),
+                     note(self.base, ran='it took 40s'),
+                     note(self.base, extra='\n## Summary\n\n- 40% is waiting\n'),
+                     note(self.base, questions='| id | question | answer |\n|---|---|---|\n| Q1 | how long? | 40 seconds |\n'),
+                     note(self.base, questions='| id | question | answer |\n|---|---|---|\n| Q1 | how long? | 40 s (F9) |\n')):
+            self.fails(text, 'how it was measured')
+
+    def test_a_figure_that_names_its_source_passes(self):
+        self.put('n.md', note(self.base, ran='`wc -l alpha.txt` printed\n10 lines', inferred='maybe 40 seconds',
+                              questions='| id | question | answer |\n|---|---|---|\n| Q1 | how long? | 40 s (F1) |\n'))
+        done = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_ids_dates_references_and_fences_are_not_figures(self):
+        self.put('n.md', note(self.base, ran='Read RES-2026-12-15-x on 2026-12-15, Q1, G2 and PLAN-SF-020.\n\n~~~\n40\n~~~'))
+        done = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_only_an_f_number_heading_under_findings_is_an_id(self):
+        evidence = '\nEvidence: `alpha.txt:3-4`\n'
+        for text in (note(self.base, findings='### The queue is slow' + evidence, extra='\n## Summary\n\nThe wait took 40 s.\n'),
+                     note(self.base, extra='\n## Summary\n\n### F9 elsewhere\n\nF9 took 40 s.\n')):
+            self.fails(text, 'how it was measured')
+        self.put('n.md', note(self.base, findings='### F1: it is slow' + evidence, extra='\n## Summary\n\nF1 took 40 s.\n'))
+        done = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_findings_are_exempt_and_an_issue_number_is_a_source(self):
+        self.put('n.md', note(self.base, findings='### F1 slow\nIt took 40 s.\n\nEvidence: `alpha.txt:3-4`\n',
+                              ran='see #12: 40 s'))
+        done = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_figure_that_starts_with_a_point_counts(self):
+        self.fails(note(self.base, ran='it took .5 seconds'), 'how it was measured')
+
+    def test_only_hashes_then_a_space_make_a_heading(self):
+        self.fails(note(self.base, ran='#hashtag runs took 40 seconds'), 'how it was measured')
+        self.put('n.md', note(self.base, ran='It took 40 s, as said in\n#226, on the same day.'))
+        done = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_an_empty_note_and_empty_ran_or_inferred_fail(self):
+        self.fails('', 'no front matter')
+        self.fails(note(self.base, ran=''), '## Ran is empty')
+        self.fails(note(self.base, inferred=''), '## Inferred is empty')
+
+
+class IndependentReview(ResearchTest):
+    cite, review, problems = G6.cite, G6.review, G6.problems
+
+    def test_a_cited_note_needs_a_review(self):
+        line = self.cite()
+        os.remove(self.review('n.md', '0' * 64))
+        self.assertIn('research-review.md', self.problems(line)[0])
+
+    def test_a_review_that_does_not_accept_these_bytes_from_another_agent_fails(self):
+        line = self.cite()
+        sha = line.rsplit(':', 1)[1]
+        for args, word in (((sha, 'REQUEST_CHANGES'), 'ACCEPT'), ((('0' * 64),), 'sha256'),
+                           ((sha, 'ACCEPT', 'a researcher'), 'author'), ((sha, 'ACCEPT', ''), 'reviewer')):
+            self.review('n.md', *args)
+            self.assertIn(word, self.problems(line)[0], args)
+
+    def test_a_linked_review_fails(self):
+        line = self.cite()
+        path = self.review('n.md', line.rsplit(':', 1)[1])
+        os.rename(path, path + '.real')
+        os.symlink(path + '.real', path)
+        self.assertIn('research-review.md', self.problems(line)[0])
+
+
+class NoteLocation(ResearchTest):
+    def test_a_note_in_the_repository_fails_committed_or_not(self):
+        self.write('docs/RES-2026-12-15-x.md', 'anything\n')
+        self.write('docs/shape.md', note(self.base))
+        for committed in (False, True):
+            if committed:
+                self.commit('notes')
+            done = self.gate()
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn('docs/RES-2026-12-15-x.md', done.stderr)
+            self.assertIn('docs/shape.md', done.stderr)
+
+    def test_templates_and_other_pages_pass(self):
+        self.write('templates/research-template.md', note(self.base))
+        self.write('docs/page.md', '---\nid: ADR-1\nstatus: accepted\n---\ntext\n')
+        done = self.gate()
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_store_inside_the_worktree_is_not_the_repository(self):
+        self.store = os.path.join(self.root, 'store')
+        self.write('factory.toml', self.profile())
+        base = self.commit('store inside')
+        self.write('store/blank/%s/RES-1.md' % REL, note(base))
+        done = self.gate(base)
         self.assertEqual(done.returncode, 0, done.stderr)
 
 
