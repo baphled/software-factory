@@ -14,6 +14,10 @@
 # With checks.label_kinds set, the plan the record names is read in full by pipeline/checks/plan_labels.py under the
 # plain-name settings of the reviewed profile before anything is signed: a fault, or a plan or record it cannot read,
 # stops here with exit 1 and no signature.
+# Before that, for every slug and with or without checks.label_kinds, pipeline/checks/plan_installed.py judges the plan
+# the record names (plan_ref, plan_sha256) by the index: it must be the newest installed revision of its plan (one row
+# with its sha256, the file at those bytes, no later row), or approve.sh stops with exit 1, the check's line and
+# `nothing is signed`, before the label check and the first signature.
 set -euo pipefail
 (( $# >= 3 )) || { echo "usage: approve.sh WORKTREE SLUG FINDINGS | approve.sh WORKTREE FINDINGS SLUG SLUG..." >&2; exit 2; }
 wt=$1
@@ -36,12 +40,16 @@ sid=$(cat "$sidfile" 2>/dev/null || true)
 [[ $sid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "approve: no plan-review session id in $sidfile: run the plan-review turn first (pipeline/pi-review.sh --turn --slug $slug --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE)" >&2; exit 1; }
 [[ -n ${PI_SESSION_ID:-} ]] || { echo "approve: PI_SESSION_ID is unset: approve.sh signs only in a signer turn (pipeline/pi-review.sh --turn --slug $slug --role sign factory-signer WORKTREE PROMPT_FILE)" >&2; exit 1; }
 plan_check() {
+  here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+  plan=$(python3 -I -c 'import json, os, sys; record = json.load(open(sys.argv[1])); print(os.path.basename(record["plan_ref"]));
+print(record.get("plan_sha256") or "")' "$A/$FACTORY_RECORDS_PACKET_FILE" 2>/dev/null) || plan=  # two lines: the plan's name, its sha256
+  planfile=${plan%%$'\n'*}; plansha=${plan#*$'\n'}
+  [[ -n $planfile && $planfile != .* ]] || { echo "approve: the packet record $A/$FACTORY_RECORDS_PACKET_FILE names no plan (plan_ref): nothing is signed" >&2; exit 1; }
+  plans=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS
+  python3 -I "$here/checks/plan_installed.py" --plans "$plans" --index "$FACTORY_EVIDENCE_PLAN_INDEX" \
+      --validator "$FACTORY_EVIDENCE_PLAN_VALIDATOR" --plan="$planfile" --sha256="$plansha" >/dev/null || {
+    echo "approve: $slug: the plan $planfile fails the installed check: nothing is signed" >&2; exit 1; }
   if [[ -n ${FACTORY_CHECKS_LABEL_KINDS//[[:space:]]/} ]]; then
-    here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
-    planfile=$(python3 -I -c 'import json, os, sys; print(os.path.basename(json.load(open(sys.argv[1]))["plan_ref"]))' \
-      "$A/$FACTORY_RECORDS_PACKET_FILE" 2>/dev/null) || planfile=
-    [[ -n $planfile && $planfile != .* ]] || { echo "approve: the packet record $A/$FACTORY_RECORDS_PACKET_FILE names no plan (plan_ref): nothing is signed" >&2; exit 1; }
-    plans=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS
     args=(--kinds "$FACTORY_CHECKS_LABEL_KINDS" --plan "$plans/$planfile" --plans "$plans" --policy "$wt/$FACTORY_ADMISSION_POLICY"
           --plain-names "$FACTORY_CHECKS_PLAIN_NAMES" --bare-code-limit "$FACTORY_CHECKS_BARE_CODE_LIMIT"
           --not-codes "$FACTORY_CHECKS_NOT_CODES")

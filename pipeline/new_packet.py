@@ -9,8 +9,9 @@ holding `=` then being refused as no packet of the plan, and a second plan file 
 The profile is read through profile.load of WORKTREE; the plan's live bytes come from the installed plans folder
 (`<evidence.root>/<evidence.tree>/<evidence.plans>/PLAN_FILE`) and are refused unless the installed validator (the
 copy in that folder, imported by path with its constants) passes them, with PACKET_ID one of its packet headings
-(the validator's `packets` gives the title and block). The record: record_type is the profile's
-records.packet_type, packet_id `<plan id>/<PACKET_ID>` from the front matter, title the heading's, plan_ref
+(the validator's `packets` gives the title and block).
+Before the validator is loaded, pipeline/checks/plan_installed.py judges the plan by its row in `evidence.plan_index`: the plan must be the newest installed revision of its plan (one row with its sha256, the file at those bytes, no later row), or nothing is written and the check's line is the refusal; the batch form is refused whole.
+The record: record_type is the profile's records.packet_type, packet_id `<plan id>/<PACKET_ID>` from the front matter, title the heading's, plan_ref
 `<ref_prefix>/<plans>/<PLAN_FILE>`, plan_sha256 of the plan bytes, author_session PI_SESSION_ID (refused when
 unset or not a session id), the block's four path lists, one dependency entry per `depends_on` id -- the delivered
 attempt whose packet.json names `<plan id>/<id>` and which holds a delivery.json beside it, refused otherwise
@@ -70,6 +71,17 @@ def _validator(folder, name):
     except (OSError, SyntaxError, ValueError, AttributeError) as error:
         raise Refused("%s does not load: %s" % (name, error)) from None
     return module
+
+
+def _installed(plans, index, validator, name, raw):
+    """The installed check (pipeline/checks/plan_installed.py), reached by path as `_labels` reaches the label check: the plan must be the newest installed revision of its plan, judged by the pin table of the plans folder's index (REQ-SG-01). Either of its refusals is a Refused with the check's line kept, so nothing is written."""
+    spec = importlib.util.spec_from_file_location("plan_installed", os.path.join(HERE, "checks", "plan_installed.py"))
+    try:
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.check(plans, index, validator, name, hashlib.sha256(raw).hexdigest())
+    except (OSError, SyntaxError, ValueError) as error:
+        raise Refused(" ".join(str(error).split())) from None
 
 
 def _labels(values, worktree, plans, slug, raw, plan_name):
@@ -180,6 +192,7 @@ def make(loaded, worktree, slug, heading, plan_name, session, write=True):
     root = os.path.expanduser(evidence["root"])
     plans = os.path.join(root, evidence["tree"], evidence["plans"])
     raw = _read(os.path.join(plans, plan_name), "plan")
+    _installed(plans, evidence["plan_index"], evidence["plan_validator"], plan_name, raw)
     validator = _validator(plans, evidence["plan_validator"])
     try:
         text = raw.decode("utf-8")

@@ -2,15 +2,20 @@
 and the session id the plan-review turn saved, and it refuses before the signer when that session file is missing
 or empty. Nothing reaches GitHub, the real ~/.cache, a real evidence folder or a key; the signer is a stub in the
 virtualenv path that records its argv and its environment.
+
+Since PLAN-SF-045 (fix-installed-plan-gate) the plan a packet record names is first judged by the installed check,
+pipeline/checks/plan_installed.py, against the plans folder's index; the cases that are approve.sh's own follow it.
 """
 import json
 import os
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import test_support
+from test_plan_installed import REFUSED, STATES, checks, plan_text, put, table
 from test_support import HarnessTest, write_executable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,18 +33,28 @@ class ApproveTest(HarnessTest):
     def setUp(self):
         super().setUp()
         self.packet = os.path.join(self.h.attempt, "packet.json")
+        self.plans = os.path.join(self.h.tree, "Knowledge", "Plans")
         self.put_plan("good-plan.md")
 
+    def pin(self, name):
+        """The fixture plan NAME in the plans folder and its row in the index: its sha256."""
+        digest = put(self.plans, name, Path(FIXTURES, name).read_bytes())
+        table(self.plans, [(name, digest)])
+        return digest
+
+    def record(self, name, digest, attempt=None):
+        """A packet record naming the plan NAME with DIGEST as its plan_sha256, in this attempt (or ATTEMPT's folder)."""
+        with open(os.path.join(attempt or self.h.attempt, "packet.json"), "w") as handle:
+            json.dump({"packet_id": test_support.PACKET, "plan_ref": "local:/evidence/Knowledge/Plans/" + name,
+                       "plan_sha256": digest}, handle)
+
     def put_plan(self, name):
-        """The plan the packet record names (plan_ref) is a fixture plan in the evidence tree's plans folder; the
-        profile reads the plan policy from the worktree."""
-        plans = os.path.join(self.h.tree, "Knowledge", "Plans")
-        shutil.copy(os.path.join(FIXTURES, name), os.path.join(plans, name))
+        """The plan the packet record names (plan_ref) is a fixture plan in the evidence tree's plans folder, with its
+        row in the index; the profile reads the plan policy from the worktree."""
         policy = os.path.join(self.h.wt, "admission-policy.json")
         if not os.path.exists(policy):
             shutil.copy(os.path.join(ROOT, "admission-policy.json"), policy)
-        with open(self.packet, "w") as handle:
-            json.dump({"packet_id": test_support.PACKET, "plan_ref": "local:/evidence/Knowledge/Plans/" + name}, handle)
+        self.record(name, self.pin(name))
 
     def profile_with(self, **settings):
         """The reviewed commit's profile with plain-name settings added under [checks]."""
@@ -236,11 +251,11 @@ class ApproveTest(HarnessTest):
         self.save_session()
         shutil.copy(os.path.join(FIXTURES, "later-bare-mention.md"),
                     os.path.join(self.h.tree, "Knowledge", "Plans", "later-bare-mention.md"))
-        with open(os.path.join(os.path.dirname(self.h.attempt), two, "packet.json"), "w") as handle:
-            json.dump({"packet_id": test_support.PACKET,
-                       "plan_ref": "local:/evidence/Knowledge/Plans/later-bare-mention.md"}, handle)
+        self.record("later-bare-mention.md", self.pin("later-bare-mention.md"),
+                    os.path.join(os.path.dirname(self.h.attempt), two))
         run = self.h.run("approve.sh", self.h.wt, os.path.join(self.h.attempt, "findings.json"), one, two)
         self.assertEqual((run.code, run.stdout, self.signed()), (1, "", []), run.pin())
+        self.assertIn("line 20: ", run.stderr)  # installed, so it is the label check that refuses it
 
     def approve(self):
         return self.h.run("approve.sh", self.h.wt, test_support.SLUG, os.path.join(self.h.attempt, "findings.json"))
@@ -308,7 +323,76 @@ class ApproveTest(HarnessTest):
         os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "good-plan.md"))
         self.put_plan("good-plan.md")
         os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "good-plan.md"))
-        self.refused_before_the_signer(self.approve(), "plain-name check")
+        self.refused_before_the_signer(self.approve(), REFUSED)  # the installed check reads the file before the label check
+
+    def test_every_store_state_refuses_or_signs_as_the_table_marks(self):
+        """PLAN-SF-045: each state of the shared table on this store, the signer run only where the table passes."""
+        self.install_stub_signer()
+        self.save_session()
+        self.profile_with(plain_names="off")  # no plan label check here: the installed check alone decides
+        base = os.path.join(self.h.home, "base-plans")
+        shutil.copytree(self.plans, base)
+        for state in STATES:
+            shutil.rmtree(self.plans)
+            shutil.copytree(base, self.plans)
+            for name, digest, code, words in checks(state, self.plans, plan_text):
+                with self.subTest(state=state[0], plan=name):
+                    self.record(name, digest)
+                    argv = Path(self.h.state, "signer.argv")
+                    argv.unlink(missing_ok=True)
+                    run = self.approve()
+                    self.assertEqual((run.code, argv.exists()), (code, code == 0), run.pin())
+                    for word in words if code else ():  # a pass prints the signer's line alone; the check's stdout is dropped
+                        self.assertIn(word, run.stderr, run.pin())
+
+    def test_a_record_whose_plan_sha256_is_not_the_row_s_is_refused_before_the_signer(self):
+        self.install_stub_signer()
+        self.save_session()
+        self.record("good-plan.md", "0" * 64)
+        self.refused_before_the_signer(self.approve(), REFUSED + "the row of good-plan.md holds")
+
+    def test_a_batch_whose_second_slug_names_a_plan_with_no_row_signs_nothing_not_even_the_first(self):
+        one, two = self.second_attempt()
+        self.batch_stub("nothing-matches")
+        self.save_session()
+        self.record("draft.md", put(self.plans, "draft.md", Path(FIXTURES, "good-plan.md").read_bytes()),
+                    os.path.join(os.path.dirname(self.h.attempt), two))  # in the folder, not in the index
+        run = self.h.run("approve.sh", self.h.wt, os.path.join(self.h.attempt, "findings.json"), one, two)
+        self.assertEqual((run.code, run.stdout, self.signed()), (1, "", []), run.pin())
+        self.assertIn(REFUSED + "draft.md", run.stderr)
+
+    def test_the_installed_check_runs_before_the_label_check_even_with_no_kinds(self):
+        """The loader refuses an empty `checks.label_kinds` and gives an absent one the default words, so no store
+        holds it empty: the call is proved to sit outside the label check's conditional, and before it."""
+        self.install_stub_signer()
+        self.save_session()
+        draft = put(self.plans, "later-bare-mention.md", Path(FIXTURES, "later-bare-mention.md").read_bytes())  # not in the index
+        self.record("later-bare-mention.md", draft)
+        run = self.approve()  # fails both checks: the installed one speaks, the label check is never reached
+        self.refused_before_the_signer(run, REFUSED + "later-bare-mention.md")
+        self.assertNotIn("line 20: ", run.stderr)
+        body = Path(ROOT, "pipeline", "approve.sh").read_text(encoding="utf-8").split("plan_check() {", 1)[1]
+        self.assertLess(body.index("checks/plan_installed.py"), body.index("if [[ -n ${FACTORY_CHECKS_LABEL_KINDS"))
+
+    def test_a_store_whose_profile_names_another_index_is_judged_by_it(self):
+        self.install_stub_signer()
+        self.save_session()
+        original = test_support.fixture_text
+        other = lambda name: original(name).replace('plan_index = "PLAN-INDEX.md"', 'plan_index = "INDEX-OTHER.md"').replace(
+            'plan_validator = "validate_plan.py"', 'plan_validator = "check_plan.py"')
+        with mock.patch.object(test_support, "fixture_text", other):
+            self.h.use_profile()
+        digest = self.pin("good-plan.md")
+        self.record("good-plan.md", digest)
+        table(self.plans, [("good-plan.md", "0" * 64)], index="INDEX-OTHER.md")  # the other index: a wrong digest
+        run = self.approve()  # PLAN-INDEX.md holds the right row and is no longer the index: the other one's digest shows
+        self.refused_before_the_signer(run, REFUSED + "the row of good-plan.md holds " + "0" * 64)
+        self.record("check_plan.py", digest)  # a plan named as the other validator: refused by that name alone
+        self.refused_before_the_signer(self.approve(), REFUSED + "check_plan.py is the validator")
+        self.record("good-plan.md", digest)
+        table(self.plans, [("good-plan.md", digest)], index="INDEX-OTHER.md")
+        run = self.approve()
+        self.assertEqual((run.code, run.stdout), (0, "signed\n"), run.pin())
 
 
 if __name__ == "__main__":
