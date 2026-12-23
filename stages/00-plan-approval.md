@@ -60,11 +60,14 @@ One chain turns a review into a plan.
 1. Intake: `analyst.md` (read, grep, find, ls, graphify, write; `anthropic/claude-sonnet-5-5`) writes `ledger.md`.
 2. Plan: `planner.md` (same tools, no subagent; `anthropic/claude-fable-5-2`, no failover) writes one plan file.
 3. Checks: the coordinator (bash): `python3 -I pipeline/plan_lint.py [--ledger LEDGER]... PLAN [WORKTREE]` runs the
-   validator, the label check and the sources check (with each LEDGER) in one go and prints every fault (exit 1 for
-   a fault, 2 when it cannot read). Each one alone:
+   validator, the label check, the sources check (with each LEDGER) and the ADR check in one go and prints every
+   fault (exit 1 for a fault, 2 when it cannot read or run `git`). Each one alone:
    `python3 -I pipeline/validate_plan.py PLAN`,
    `python3 -I pipeline/checks/plan_labels.py --kinds WORDS --plan PLAN --plain-names on --policy POLICY`,
-   `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`, and each packet's write scope.
+   `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`,
+   `python3 -I pipeline/checks/plan_adrs.py --plan PLAN [--worktree WORKTREE]`, and each packet's write scope.
+   The ADR check: each ADR of the plan's `adrs:` line is a file of the project's ADR folder (its profile's `adr.dir`)
+   at the commit. A plan that needs an ADR not yet written says so and waits for the ADR route, or names `none`.
 4. Review: `plan-reviewer.md` (read-only; `anthropic-account-2/claude-sonnet-5-5`), its own persisted session.
 5. Decision: the owner, once, in `decide.md`.
 6. Packets: the coordinator, an author turn, a plan-review turn and one `approve.sh` loop each.
