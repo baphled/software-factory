@@ -146,6 +146,8 @@ from `FACTORY_RUN_JSON`, which `profile.py env` exports with `FACTORY_PYTHON`.
    in that worktree. The signer itself still reads the profile from the fetched tip; the command reads that
    worktree's `factory.toml` and policy file, so the two must agree.
 
+Toolbox: start from `templates/project/` and `templates/evidence/README.md`.
+
 ## Outputs
 - A loaded profile: `FACTORY_<SECTION>_<KEY>` variables for scripts (`profile.sh`), a frozen `Profile` for Python.
 - The commands and gates a project supplies are the profile's `commands` and `gates`, run by `gates.py`

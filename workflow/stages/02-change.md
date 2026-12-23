@@ -25,6 +25,8 @@ Do NOT load: other jobs, the delivering project's governance pack, the old job f
 6. Create `change.md` in the job folder: what changed, which files, the test result, and for a changed script that its
    behaviour today is unchanged.
 
+Toolbox: start from `workflow/templates/change.md`.
+
 ## Outputs
 - the change, committed on the feature branch (plain git; no hooks in this repository)
 - `jobs/<date>-<name>/change.md`

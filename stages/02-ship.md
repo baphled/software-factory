@@ -52,6 +52,8 @@ Do NOT load: the last delivery's files in `paths.work` (copy no glue file from t
 7. Ship does not merge and does not queue. The delivery joins the merge queue (`merge_queue.py`) at stage 05, which
    enqueues the approved head.
 
+Toolbox: start from `templates/`.
+
 ## Outputs
 - The commit, pushed; `<attempts>/SLUG/admission.json` (`records.admission_file`); the records map
   `$W/$slug-records.json` (`W` is `paths.work`), exported as `FACTORY_COMMANDS_RECORDS_ENV`; any gate's `log`

@@ -26,6 +26,8 @@ Do NOT load: other jobs.
 4. Create `landed.md` in the job folder: the pull request, the merge commit, the release if any, the installer's result,
    the date. Release the claim: `workflow/tools/claim.sh --release <job>`.
 
+Toolbox: start from `workflow/templates/landed.md`.
+
 ## Outputs
 - the merge on `next` (and the release on `main` when one was cut)
 - `jobs/<date>-<name>/landed.md`
