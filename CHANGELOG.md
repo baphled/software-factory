@@ -1,5 +1,26 @@
 # Software Factory Changelog
 
+## [1.41.0](https://github.com/baphled/software-factory/compare/v1.40.0...v1.41.0) (2026-12-23)
+
+### Features
+
+* **factory:** the factory turns the ADR gate on, before each push and in CI (PLAN-SF-002 KA5) ([#279](https://github.com/baphled/software-factory/issues/279)) ([abd598d](https://github.com/baphled/software-factory/commit/abd598d8dc9ef1d7f14b1f338872c3923a438c49))
+* **pipeline:** a new project is born with its ADR folder and its tree (PLAN-SF-002 KA4b) ([#273](https://github.com/baphled/software-factory/issues/273)) ([234a1c8](https://github.com/baphled/software-factory/commit/234a1c833c654329b51c3230a77f41ef92e97ab6))
+* **pipeline:** a patch whose independent check did not pass is refused at open and attest (PLAN-SF-022 CRG1) ([#277](https://github.com/baphled/software-factory/issues/277)) ([76639a2](https://github.com/baphled/software-factory/commit/76639a2481499177876d5ec43b6b5808c7405171))
+* **pipeline:** name merged packets with no record (PLAN-SF-032 MPR12) ([#281](https://github.com/baphled/software-factory/issues/281)) ([5d6a944](https://github.com/baphled/software-factory/commit/5d6a9444f3225019a2adb220e8b94f0e0a0899a0))
+* **pipeline:** the job templates carry front matter and the PR body check refuses it (PLAN-SF-033 FMD3) ([#271](https://github.com/baphled/software-factory/issues/271)) ([19b94f5](https://github.com/baphled/software-factory/commit/19b94f5297f18917988677acf57b22b99f93375c))
+* **pipeline:** the landing scripts name the packet in the title and call the writer (PLAN-SF-032 MPR15) ([#282](https://github.com/baphled/software-factory/issues/282)) ([a5b22cd](https://github.com/baphled/software-factory/commit/a5b22cdbcb56a1927703a1bcb29eb144e7228431))
+* **pipeline:** the merge wait records each merge (PLAN-SF-032 MPR9) ([#280](https://github.com/baphled/software-factory/issues/280)) ([b8ed6ef](https://github.com/baphled/software-factory/commit/b8ed6ef4ab043e66308f903ff663efaf693395ab))
+* **pipeline:** the pages and the factory command name the repository's landing scripts (PLAN-SF-032 MPR4) ([#275](https://github.com/baphled/software-factory/issues/275)) ([b841d46](https://github.com/baphled/software-factory/commit/b841d46b02f598d3a4a5b686b6d7c80b4588fb86))
+* **pipeline:** write merge records after a dry run (PLAN-SF-032 MPR14) ([#284](https://github.com/baphled/software-factory/issues/284)) ([b9deb27](https://github.com/baphled/software-factory/commit/b9deb278aff44ef507e2ff3e616e71ae615de36f))
+* **workflow:** put the three landing scripts in the repository (PLAN-SF-032 MPR3) ([#269](https://github.com/baphled/software-factory/issues/269)) ([a29cf59](https://github.com/baphled/software-factory/commit/a29cf599dda71d7e1c2a5fba1a3230bf03d5675c))
+
+### Bug Fixes
+
+* **adr:** the decision log block holds no blank lines (PLAN-SF-002 KA5b) ([#285](https://github.com/baphled/software-factory/issues/285)) ([530304b](https://github.com/baphled/software-factory/commit/530304b52fdce316be69a48f9662f2c049d51862))
+* **pipeline:** every retry of a refused merge event leaves one line in the delivery folder (PLAN-SF-022 WMV1) ([#274](https://github.com/baphled/software-factory/issues/274)) ([74d238e](https://github.com/baphled/software-factory/commit/74d238efdbb385fed22aeae17a6579c6940c7a5b))
+* **pipeline:** pin the wait-merge retry in specs (PLAN-SF-022 WMS1) ([#268](https://github.com/baphled/software-factory/issues/268)) ([9440152](https://github.com/baphled/software-factory/commit/9440152e8f17d73f196e1c907e130bf3ec78c523))
+
 ## [1.40.0](https://github.com/baphled/software-factory/compare/v1.39.0...v1.40.0) (2026-12-22)
 
 ### Features
