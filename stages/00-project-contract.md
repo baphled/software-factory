@@ -254,6 +254,10 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
   change under review, so a change cannot alter the gates that judge it. This is the rule deliveries follow (the
   fetched integration tip). The stub's own trust: it runs as the owner and holds only quoted constants; the gates are
   argv lists run without a shell, as the profile writes them.
+- This repository's CI base: the merge commit's first parent on a pull request (`HEAD^1`), the tip before the push on a
+  push to `next` (`github.event.before`; all zeros fails, since `next` exists). The job `Test (gates)` runs
+  `gates.py` from a worktree of that base. The factory has no hooks, and `workflow/tools/land-pr.sh` pushes
+  without `ship.sh`, so on that route CI is the only ADR control.
 - Exit rule: 0 every blocking gate passed; 1 a blocking gate failed, timed out or could not start (a missing tool is
   exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
   profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
@@ -445,6 +449,15 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
 ## Known gaps
 - A new project has no `ci` gate until bootstrap slice 3 gives it one, so its ADR freeze is a pre-push gate only: a
   push that skips the hook, or an edit made on the forge, lands unjudged.
+- The ADR gate can be weakened for the change after it, by a change that passes it. Four files are read at the base and
+  protected by nothing: `pipeline/checks/adr.py`, `pipeline/profile.py`, `pipeline/gates.py` and
+  `pipeline/trusted_base.py`. `factory.toml` may drop the `ci` gate, drop the `[adr]` table with both gates (no
+  `adr.dir`, no rule) or re-point `adr.dir` with both gates kept (nothing is deleted, so the next change is judged
+  against the new folder). A workflow edit can change the job's steps. Each shows in the diff, and the reviewer is the
+  control until admission is live. A red `next` from `Test (gates)` lasts one push: the failed run is the record, and
+  the repair is owed after the check has gone green. Repair: a red from an edited accepted ADR's body is repaired by a
+  change that supersedes that ADR (a revert is itself a body edit and fails); any other red from `Test (gates)` goes to
+  the owner, and `SOFTWARE_FACTORY_REPAIR_NEXT` is not used for it.
 - The `icm` gates reach what a static check can of the ten invariants of RinDig/icm-architect, and every key is
   opt-in. Not enforced: 5 (factory apart from product) and 10 (instantiate by copying), which are judgement; that
   every working folder has a contract file, and exactly one check (1, 4); that the entry routes and holds no

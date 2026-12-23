@@ -13,8 +13,9 @@ Do NOT load: other jobs.
 1. Confirm no delivery of this repository is running: no open pull request of it, no ship, merge-wait or land run
    for it. Another project's deliveries do not count.
 2. Rebase the branch on `origin/next`, run `make fast` (the full `make check` ran once in stage 02; CI's
-   `Test (pipeline)` is the full gate), push the branch, open a pull request into `next`, and merge it when both
-   checks (`Test (signers)`, `Test (pipeline)`) pass: wait until the checks EXIST and have finished (`gh pr checks`
+   `Test (pipeline)` is the full gate), push the branch, open a pull request into `next`, and merge it when the
+   three checks (`Test (signers)`, `Test (pipeline)`, `Test (gates)`) pass:
+   wait until the checks EXIST and have finished (`gh pr checks`
    printing nothing means they have not started, not that they passed). No force push to `next` or `main`; no copy
    kept aside.
 3. A change that touches a script the live pipeline runs waits for the next release (`factory software release-due`

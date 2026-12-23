@@ -2,21 +2,20 @@
 # the way it delivers a project: this is the blank starting file (`profile.py template` prints it) filled for the
 # repository that holds the tool. The scripts read it from the reviewed commit of origin/next
 # (pipeline/install.sh --project), never from a worktree.
-# A path starting with ~ is expanded when the file is loaded; every other path is absolute. Texts are printed, or
-# given to an agent, as they are, with the values they name in braces filled in by the script.
-# The evidence tables name this project's own records (no project's reference tree): a delivery's folder under
-# attempts, the delivery records the pipeline writes, the plans and the release sets. The sealed pack is the last
-# name the schema asks for; this project has none, so nothing is a required read.
+# A path starting with ~ is expanded when the file is loaded; every other path is absolute.
+# The evidence tables name this project's own records; it has no sealed pack, so nothing is a required read.
 
 schema = "factory-profile-v1"
 name = "software-factory"               # the project's short name, for messages
-gates = [                               # the first three are reported, not required; profile-compat blocks at precheck, plan-labels the push (a precheck copy has no branch)
+gates = [                               # the first three are reported, not required
   { name = "icm", argv = ["python3", "-I", "pipeline/checks/icm.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/icm.py", "pipeline/checks/dataview.py", "pipeline/profile.py", "_tools/links.py"], trusted_from = "base", timeout = 120 },
   { name = "gate-integrity", argv = ["python3", "-I", "pipeline/checks/gate_integrity.py", "--base", "$FACTORY_BASE_SHA", "--head", "HEAD", "--paths", "test_*.py,.github/workflows/*"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/gate_integrity.py"], trusted_from = "base" },
   { name = "research", argv = ["python3", "-I", "pipeline/checks/research.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = false, trusted = ["pipeline/checks/research.py", "pipeline/profile.py"], trusted_from = "base" },
   { name = "profile-compat", argv = ["python3", "-I", "pipeline/checks/profile_compat.py", "--release-ref", "refs/remotes/origin/main", "--worktree", "$FACTORY_CANDIDATE"], phase = "precheck", blocking = true, trusted = ["pipeline/checks/profile_compat.py"], trusted_from = "base" },
   { name = "plan-labels", argv = ["python3", "-I", "pipeline/checks/plan_labels.py", "--kinds", "$FACTORY_CHECKS_LABEL_KINDS", "--current", "--worktree", "$FACTORY_CANDIDATE"], phase = "pre-push", blocking = true, trusted = ["pipeline/checks/plan_labels.py"], trusted_from = "base" },
   { name = "commit-subjects", argv = ["python3", "-I", "pipeline/checks/subject.py", "--config", "$FACTORY_CHECKS_COMMIT_POLICY", "--at", "$FACTORY_BASE_SHA", "--header", "$FACTORY_SUBJECT"], phase = "ci", job = "pr-policy", each = "commit", blocking = true, trusted = ["pipeline/checks/subject.py"], trusted_from = "base" },
+  { name = "adr", argv = ["python3", "-I", "pipeline/checks/adr.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "pre-push", blocking = true, trusted = ["pipeline/checks/adr.py", "pipeline/profile.py"], trusted_from = "base" },
+  { name = "adr", argv = ["python3", "-I", "pipeline/checks/adr.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "ci", job = "gates", blocking = true, trusted = ["pipeline/checks/adr.py", "pipeline/profile.py"], trusted_from = "base" },
 ]
 
 [repository]
@@ -45,7 +44,7 @@ active = "Metadata/ACTIVE.json"         # under tree: names the sealed pack's di
 required_reads = []                     # paths under root (leading slash) read before every record: none
 repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
 read_source = "local-folder"            # the record's label for where the reads came from
-read_roots = ["/evidence/Metadata", "/evidence/Knowledge/Plans"]  # under root: what the publisher may read (delivery records, ACTIVE) and the gate reads (the plan reference)
+read_roots = ["/evidence/Metadata", "/evidence/Knowledge/Plans"]  # under root: what the publisher and the gate read
 deliveries = "store"                  # a delivery's files live in the evidence store, not the work folder
 jobs = "jobs"                           # under root, beside the tree: one folder per job
 
@@ -68,10 +67,10 @@ packet_type = "software-factory-work-packet-v1"  # the work packet's record type
 metadata_trailer = "Software-Factory-Metadata"  # the commit trailer that names the project metadata
 
 [checks]
-required = ["Test (signers)", "Test (pipeline)", "PR body", "PR policy"]  # the checks that gate a merge: the jobs of ci.yml, pr-body.yml and pr-policy.yml
+required = ["Test (signers)", "Test (pipeline)", "Test (gates)", "PR body", "PR policy"]  # the checks that gate a merge: the jobs of the workflows
 admission_context = "merge-admission"           # the status the admission publisher writes: one name for every project
 admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
-admission_bot_logins = ["software-factory-merge-admission[bot]"]  # whose status counts: set, the result job passes only once the bot has reported on the head and fails when it is silent
+admission_bot_logins = ["software-factory-merge-admission[bot]"]  # whose status counts: the result job fails while the bot is silent
 workflow = ".github/workflows/ci-next.yml"     # the integration branch's push workflow
 red_job_prefix = "Test ("                      # its jobs whose failure stop new deliveries
 real_failure = '^(FAIL|ERROR): |^FAILED \('    # log lines that mean a real failure (unittest's; a Python regex)
@@ -83,7 +82,10 @@ change_kinds = "feat=feat fix=fix docs=docs"
 size_budget = 600                              # added lines a pull request may change (size_budget.py)
 size_budget_kinds = { feat = 1200 }            # feat/* branches titled feat get 1200 (size_budget.py)
 size_moved_tests = ["runner/admission/test_*.py"]  # moved test files: not counted; new tests go elsewhere
-label_kinds = "fix feature feat research docs refactor chore test"  # the kind words a plan, job or branch label starts with (plan_labels.py); feat is a commit type, kept for the feat/* budget
+label_kinds = "fix feature feat research docs refactor chore test"  # the kind words a label starts with (plan_labels.py)
+
+[adr]
+dir = "docs/adr"                       # the decision log (pipeline/checks/adr.py)
 
 [icm]                                   # the documentation tree's rules (pipeline/checks/icm.py)
 entry = "AGENTS.md"                     # the page every stage page must be reachable from
@@ -151,7 +153,7 @@ rebase = "Confirm the rebased head {head} on base {base}. Run no test suite (CI 
 [source]
 modules = []                            # the project modules the signer imports: none (the tool's own signer)
 worktree = "~/Projects/software-factory.git/live"  # read by nothing (the signer uses trusted-src)
-packet_ids = ["runner/admission/reconcile/workmodel.py", "ids"]        # optional argv: lists a plan's work items (first item: a .py file in the source checkout)
+packet_ids = ["runner/admission/reconcile/workmodel.py", "ids"]        # optional argv: lists a plan's work items
 load_packet = ["runner/admission/reconcile/workmodel.py", "load"]      # optional argv: loads and checks one packet record
 check_approval = ["runner/admission/reconcile/workmodel.py", "check"]  # optional argv: loads one signed approval and verifies its signature
 
