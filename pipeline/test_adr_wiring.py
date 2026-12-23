@@ -110,7 +110,7 @@ class Fixture(unittest.TestCase):
         subprocess.run([sys.executable, '-I', 'pipeline/checks/adr.py', '--write-log', '--worktree', self.repo],
                        cwd=self.repo, check=True, capture_output=True)
         self.git(self.repo, 'add', '-A')
-        self.git(self.repo, 'commit', '-q', '--amend', '--no-edit')
+        self.git(self.repo, 'commit', '-q', '--amend', '--allow-empty', '--no-edit')
         return self.git(self.repo, 'rev-parse', 'HEAD')
 
     def branch(self, name, make, advance=None):
