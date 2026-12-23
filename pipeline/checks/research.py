@@ -24,11 +24,16 @@ created and status. Findings sit under `## Findings`, one `### ` heading each, t
 - G4 (final): every row of the Questions table has an id (once) and an answer that is not empty or a placeholder, or
   `unanswered: <reason>` with a reason; `TBD` and `TODO` appear nowhere outside a fence (the plan validator's placeholder
   words: tbd, todo, n/a, unknown, none, as a whole answer).
+- G3 (final): a block (paragraph, list item or table row) with a figure, outside fences, `## Findings` and
+  `## Inferred`, names a code span, `#N` or one of the note's finding ids (`F<n>`); `## Ran` and `## Inferred` are not empty.
+  Ids, dates, `#N` and code spans are not figures. A source is checked for presence, not for truth.
+- G5 (`--cites`): each cited note has `<evidence.attempts>/NAME/research-review.md`: ACCEPT or APPROVE first, a
+  `reviewer:` other than the note's author and the note's sha256. An uncited note needs none. The text is not attested.
+- G7 (`--base`): no tracked or unignored `.md` of DIR is a research note (`RES-*.md`, or front matter with question,
+  decision and base), except `*-template.md`. Skipped when `evidence.research` is unset.
 - G6 (`cite_problems`, `--cites`): each `<evidence.research>/NAME.md` in the text is followed by `sha256:<64 hex>`; the file
   is a regular file inside the folder, its bytes hash to that digest and its status is final. A missing digest, a changed
   or missing file, a draft or a path that climbs out of the folder fails. Not yet called by the plan validator.
-Not checked here: G3 (how a number was measured), G5 (the independent review), G7 (research committed to the repository).
-
 Exits: 0 passes (prints `{"notes": N}` or `{"cites": N}`, or that there is no research folder), 1 a rule broken or the
 data unusable (each problem on stderr, `file: what`; a profile the loader refuses, a short or unknown id), 2 cannot start
 (argparse error, DIR not the top level of a worktree, `git` not found, a store folder that is a link out of the tree).
@@ -53,6 +58,13 @@ REF = re.compile(r'([^\s:`]+):([0-9]+)(?:-([0-9]+))?')
 NUMBER = re.compile(r'(?:(?:PR|pr|issue|Issue) )?#[0-9]+')
 FENCE = re.compile(r'\s*(```|~~~)(.*)')
 SECTIONS = ('Findings', 'Questions', 'Ran', 'Inferred')
+# G3: what only looks like a figure (a code span, a date, `#N`, an id such as F1 or PR-12, a commit), and a figure
+NOT_FIGURES = re.compile(r'`[^`]*`|[0-9]{4}-[0-9]{2}-[0-9]{2}|#[0-9]+|\b[A-Z]+-?[0-9][\w-]*|\b(?=[0-9]*[a-f])[0-9a-f]{7,}\b'
+                         r'|^\s*[0-9]+[.)]\s')
+FIGURE = re.compile(r'(?<![\w.])\.?[0-9]')
+SOURCE = re.compile(r'`[^`]+`|#[0-9]+')
+REVIEW = 'research-review.md'
+VERDICT = re.compile(r'(?:VERDICT:\s*)?(?:ACCEPT|APPROVE)')
 REGULAR = ('100644', '100755')
 
 
@@ -270,6 +282,34 @@ def question_problems(body, offset=0):
     return out
 
 
+def number_problems(body, offset=0):
+    """G3: each block (paragraph, list item, table row) holding a figure outside `## Findings` (G2 asks its evidence) and
+    `## Inferred` (said to be no measurement) names a source: a code span, `#N` or the id of a finding of the note."""
+    walked = walk(body)[0]
+    ids = {found[1] for line in sections([line for _, line, _ in walked]).get('Findings', [])
+           if (found := re.match(r'### (F[0-9]+)\b', line))}
+    blocks, current, section = [], [], None
+    for number, line, inside in walked:
+        heading = not inside and re.match(r'#{1,6}\s', line)
+        if heading and line.startswith('## '):
+            section = line[3:].strip()
+        if inside or heading or not line.strip() or section in ('Findings', 'Inferred'):
+            current = []
+            continue
+        if not current or re.match(r'\s*(?:[-*+]|[0-9]+[.)]|\|)\s?', line):
+            current = []
+            blocks.append(current)
+        current.append((number, line))
+    out = []
+    for block in blocks:
+        text = '\n'.join(line for _, line in block)
+        if (any(FIGURE.search(NOT_FIGURES.sub(' ', line)) for _, line in block) and not SOURCE.search(text)
+                and not ids.intersection(re.findall(r'\w+', text))):
+            out.append('line %d: a figure does not say how it was measured (name a `command`, a `path:LINE`, #N or a '
+                       'finding, or move it to ## Inferred)' % (block[0][0] + 1 + offset))
+    return out
+
+
 def note_problems(worktree, text):
     """The problems of one note's text; [] when it passes."""
     meta, body = front_matter(text)
@@ -280,7 +320,11 @@ def note_problems(worktree, text):
         return ['a %s code fence is never closed (it would hide the lines after it)' % walk(body)[1]]
     found = sections(body)
     out += ['section ## %s is missing' % name for name in SECTIONS if name not in found]
-    return out + evidence_problems(worktree, meta['base'], body) + question_problems(body, len(text.lstrip('\ufeff').replace('\r\n', '\n').split('\n')) - len(body))
+    out += ['section ## %s is empty' % name for name in ('Ran', 'Inferred')
+            if name in found and not any(line.strip() for line in found[name])]
+    offset = len(text.lstrip('\ufeff').replace('\r\n', '\n').split('\n')) - len(body)
+    return (out + evidence_problems(worktree, meta['base'], body) + question_problems(body, offset)
+            + number_problems(body, offset))
 
 
 def research_folder(values):
@@ -304,8 +348,27 @@ def read_text(path):
         return handle.read()
 
 
-def cite_problems(text, research, top):
-    """G6: the problems of the research notes `text` cites as `<research>/NAME.md sha256:<hex>`; `top` is the tree."""
+def review_problems(top, attempts, name, author, digest):
+    """G5: why the cited note NAME.md has no independent review: `<attempts>/NAME/research-review.md` in the tree, its
+    first line ACCEPT or APPROVE, a `reviewer:` that is not the note's author, and the sha256 of the bytes it read."""
+    label = '%s/%s/%s' % (attempts, name[:-len('.md')], REVIEW)
+    path = os.path.join(top, label)
+    if os.path.realpath(path) != os.path.normpath(os.path.join(os.path.realpath(top), label)) or not os.path.isfile(path):
+        return ['%s: a cited note needs this review, a regular file' % label]
+    lines = [line.strip() for line in read_text(path).lstrip('\ufeff').split('\n') if line.strip()]
+    if not lines or not VERDICT.fullmatch(lines[0]):
+        return ['%s: the first line is not the verdict ACCEPT' % label]
+    reviewer = next((line[len('reviewer:'):].strip() for line in lines if line.startswith('reviewer:')), '')
+    if not reviewer or reviewer.lower() == (author or '').lower():
+        return ['%s: no `reviewer:` other than the note\'s author' % label]
+    if digest not in '\n'.join(lines):
+        return ['%s: it does not name the sha256 of the note it read' % label]
+    return []
+
+
+def cite_problems(text, research, top, attempts):
+    """G6 and G5: the problems of the research notes `text` cites as `<research>/NAME.md sha256:<hex>`; `top` is the tree
+    and `attempts` the folder under it that holds the reviews."""
     folder = os.path.realpath(os.path.join(top, research))
     out = []
     pattern = re.compile(re.escape(research) + r'/([^\s`)\]>,;"\']+?\.md)(?:[\s`)\]:,(-]*sha256:([0-9a-f]{64}))?')
@@ -327,6 +390,27 @@ def cite_problems(text, research, top):
                 out.append('%s: sha256 does not match the file (it changed after it was cited)' % label)
             elif not meta or meta.get('status') != 'final':
                 out.append('%s: status is not final' % label)
+            else:
+                out += review_problems(top, attempts, name, meta.get('author'), digest)
+    return out
+
+
+def misplaced(worktree, top):
+    """G7: the research notes in the repository: a `RES-*.md`, or a page with a note's question, decision and base. The
+    store (`top`), when it is inside the worktree, and `*-template.md` are not looked at."""
+    listed = git(worktree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    if listed.returncode:
+        raise Cannot('git ls-files failed: %s' % profile.last_line(listed.stderr))
+    out = []
+    for name in sorted(set(listed.stdout.decode('utf-8', 'surrogateescape').split('\0'))):
+        path = os.path.join(worktree, name)
+        if not name.endswith('.md') or name.endswith('-template.md') or profile.under(os.path.realpath(path), top):
+            continue
+        meta = None
+        if not os.path.islink(path) and os.path.isfile(path):
+            meta = front_matter(read_text(path))[0]
+        if os.path.basename(name).startswith('RES-') or {'question', 'decision', 'base'} <= set(meta or ()):
+            out.append('%s: a research note belongs in the store (evidence.research), not in the repository' % name)
     return out
 
 
@@ -359,10 +443,13 @@ def run(args):
             return 'no research folder: nothing to pin', []
         text = read_text(args.cites)
         return '{"cites": %d}' % len(re.findall(re.escape(values['evidence']['research']) + '/', text)), [
-            '%s: %s' % (os.path.basename(args.cites), why) for why in cite_problems(text, values['evidence']['research'], placed[0])]
+            '%s: %s' % (os.path.basename(args.cites), why)
+            for why in cite_problems(text, values['evidence']['research'], placed[0], values['evidence']['attempts'])]
+    evidence = values['evidence']
+    top = os.path.realpath(os.path.join(evidence['root'], evidence['tree']))
+    problems, count = misplaced(args.worktree, top) if evidence['research'] else [], 0
     if placed is None:
-        return 'no research folder: nothing to check', []
-    problems, count = [], 0
+        return 'no research folder: nothing to check', problems
     for name in sorted(os.listdir(placed[1])):
         path = os.path.join(placed[1], name)
         if not is_note(name):
