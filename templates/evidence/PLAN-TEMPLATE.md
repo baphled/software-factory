@@ -19,6 +19,17 @@ Two to ten lines: why the plan exists, what it changes and what it leaves alone.
 
 What must be true when the plan is done.
 
+### Pitch
+
+The plan lint checks a pitch only when the profile's method names `pitch_fields`; a project keeps the fields it names.
+- **Problem.** The need, and who has it.
+- **Appetite.** The most added and deleted lines, set before the design.
+- **Paths and turns.** The most paths, and the most agent turns.
+- **Solution sketch.** The parts, and how they meet.
+- **Rabbit holes.** Each risk seen, and how it is avoided.
+- **Oracle.** One passing case and one failing case.
+- **No-gos.** What the work will not do.
+
 ## 2. Scope and exclusions
 
 What the plan covers, and what it does not.

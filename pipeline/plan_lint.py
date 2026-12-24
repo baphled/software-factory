@@ -8,8 +8,9 @@ repeat, before PLAN). A plan that cites a ledger row id needs that ledger; a led
 The fourth is the ADR check (checks/plan_adrs.py): each ADR of the plan's `adrs:` line is a file of the profile's
 `adr.dir` at WORKTREE's HEAD; a profile with no ADR folder skips it when a plan names an ADR, with a note line too.
 The fifth, last and only after a clean validator, is the method check (checks/plan_method.py): under the profile's
-`[method]` table, a plan that declares a pitch, or was created on or after `applies_from`, lacks a pitch field, holds
-more packets than `packets_max` or states a packet over `lines_max`; with no method named it gives no line.
+`[method]` table, a plan that declares a pitch, or was created on or after `applies_from`, lacks a pitch field (only
+while the method names `pitch_fields`; with none named the plan lint checks no pitch), holds more packets than
+`packets_max` or states a packet over `lines_max`; with no method named it gives no line.
 WORKTREE defaults to `.`. The first four run even when one fails; each fault is one stdout line,
 `<check>: <fault>`. A profile with no label kinds, or with plain names off, skips the label check and says so in a
 `plan_lint: note:` line beside the verdict. PLAN is always a path, even when it starts with `-`.
