@@ -7,9 +7,12 @@ label check (checks/plan_labels.py, with the settings of the profile at WORKTREE
 repeat, before PLAN). A plan that cites a ledger row id needs that ledger; a ledger row naming the plan must be cited.
 The fourth is the ADR check (checks/plan_adrs.py): each ADR of the plan's `adrs:` line is a file of the profile's
 `adr.dir` at WORKTREE's HEAD; a profile with no ADR folder skips it when a plan names an ADR, with a note line too.
-WORKTREE defaults to `.`. All four run even when one fails; each fault is one stdout line, `<check>: <fault>`. A
-profile with no label kinds, or with plain names off, skips the label check and says so in a `plan_lint: note:` line
-beside the verdict. PLAN is always a path, even when it starts with `-`.
+The fifth, last and only after a clean validator, is the method check (checks/plan_method.py): under the profile's
+`[method]` table, a plan that declares a pitch, or was created on or after `applies_from`, lacks a pitch field, holds
+more packets than `packets_max` or states a packet over `lines_max`; with no method named it gives no line.
+WORKTREE defaults to `.`. The first four run even when one fails; each fault is one stdout line,
+`<check>: <fault>`. A profile with no label kinds, or with plain names off, skips the label check and says so in a
+`plan_lint: note:` line beside the verdict. PLAN is always a path, even when it starts with `-`.
 
 Exits: 0 (one OK line, plus a note line per skipped check), 1 for any fault, 2 when a profile, policy, ledger or plan
 cannot be read or `git` cannot run (one stderr line). Writes no file. Standard library and `git` only; the profile and
@@ -26,6 +29,7 @@ for folder in (HERE, os.path.join(HERE, "checks")):
 
 import plan_adrs  # noqa: E402
 import plan_labels  # noqa: E402
+import plan_method  # noqa: E402
 import plan_sources  # noqa: E402
 import plans_install  # noqa: E402
 import profile  # noqa: E402
@@ -108,13 +112,16 @@ def main(argv):
         except (OSError, UnicodeDecodeError) as error:
             raise ValueError("the plan %s cannot be read: %s" % (plan, error)) from None
         values, policy, grammar, commit = settings(worktree)
-        faults = validator(text, grammar) + labels(raw, values, policy, worktree, notes)
+        kept = validator(text, grammar)
+        faults = kept + labels(raw, values, policy, worktree, notes)
         try:
             faults += sources(plan, ledgers)
             found, skipped = plan_adrs.check(text, worktree, commit, values["adr"]["dir"])
             faults += found
             if skipped:
                 notes.append("plan_lint: note: " + plan_adrs.NOTE)
+            if not kept:
+                faults += plan_method.check(text, values["method"], grammar)
         except SystemExit:  # plan_sources.py says why on stderr and exits 2
             return 2
     except ValueError as error:

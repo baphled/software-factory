@@ -41,6 +41,7 @@ FACTORY_<SECTION>_<KEY> and lists of scalars as shell arrays, every value quoted
 pipeline/gates.py, and FACTORY_PYTHON is the interpreter that read the profile. Standard library only; Python 3.14 (tomllib).
 """
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -151,6 +152,10 @@ WORD_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 WORK_CODE = re.compile(r'PLAN-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|[A-Z]+-[A-Z]+-[0-9]{3}',
                        re.IGNORECASE)
 QUEUE_DEPTH, QUEUE_TIMEOUT = 'queue depth', 'queue head timeout'
+PITCH_FIELD, DAY = 'pitch field name', 'date'
+PITCH_FIELD_FORM = re.compile(r'[A-Z][A-Za-z]*(?:[ -][A-Za-z]+)*')  # compared as text: no pattern character
+DAY_FORM = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+DEFAULT_PITCH_FIELDS = ('Problem', 'Appetite', 'Paths and turns', 'Oracle', 'No-gos')
 DELIVERIES, LOG_MAX = 'deliveries mode', 'log size limit'
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 
@@ -217,6 +222,10 @@ SCHEMA = {
                'max_age_days': Opt(RELEASE_AGE, 14)}, {}),
     # The merge queue's settings (specs/merge-queue/, pipeline/merge_queue.py); the defaults are the queue's built-in.
     'queue': Opt({'speculative_depth': Opt(QUEUE_DEPTH, 0), 'head_timeout_minutes': Opt(QUEUE_TIMEOUT, 60)}, {}),
+    # Optional, so a project that does not declare it (and every older loader) is unchanged: the planning method the
+    # plan lint holds a plan to (checks/plan_method.py). No line names a method, so the check is off by default.
+    'method': Opt({'name': Opt(SCALAR, ''), 'packets_max': Opt(SIZE, 2), 'lines_max': Opt(SIZE, 400),
+                   'pitch_fields': Opt(List(PITCH_FIELD), DEFAULT_PITCH_FIELDS), 'applies_from': Opt(DAY, '')}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
@@ -410,6 +419,15 @@ def _check(value, kind, key):
         fail('a non-blank single line with no space at either edge')
     if kind == TRUSTED_PATH and not safe_trusted_path(value):
         fail('a relative path of plain names (no .., no .git, no glob or leading dash)')
+    if kind == PITCH_FIELD and not PITCH_FIELD_FORM.fullmatch(value):
+        fail('a name with a capital first, then letters, single spaces and hyphens (no pattern character)')
+    if kind == DAY and value:
+        try:
+            ok = DAY_FORM.fullmatch(value) and datetime.date.fromisoformat(value)
+        except ValueError:  # a day the calendar lacks, as 2026-02-30
+            ok = False
+        if not ok:
+            fail('empty, or a date YYYY-MM-DD')
     return value
 
 
