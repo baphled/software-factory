@@ -167,7 +167,7 @@ echo "$sid"
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
        GIT_CONFIG_KEY_1=tag.gpgsign GIT_CONFIG_VALUE_1=false
 cd "$cwd"
-rc=0; timeout --signal=TERM --kill-after=30 "${REVIEW_TIMEOUT:-$FACTORY_REVIEW_REVIEW_TIMEOUT}" pi "${args[@]}" "$text" || rc=$?
+rc=0; timeout --signal=TERM --kill-after=30 "${REVIEW_TIMEOUT:-$FACTORY_REVIEW_REVIEW_TIMEOUT}" pi "${args[@]}" "$text" </dev/null || rc=$?
 if [[ $rc -eq 124 || $rc -eq 137 ]]; then
   echo "REVIEW TIMED OUT after ${REVIEW_TIMEOUT:-$FACTORY_REVIEW_REVIEW_TIMEOUT}s without a verdict (session $sid). See review-status.sh."
 fi
