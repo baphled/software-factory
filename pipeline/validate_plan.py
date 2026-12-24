@@ -1,6 +1,5 @@
 """Check a plan file: validate_plan.py PLAN. Exit 0 if its layout is the one the gate reads, else exit 1 with one line
-on stderr.
-
+on stderr. `validate_plan.py --cut-applies PLAN` is the plan-review turn's question about the plan's age (below).
 PLAN, PACKET and SECTION are None here, so this source names no project and, run as it is, refuses everything ("not
 installed"). The installer writes them into the installed copy from the policy's `plan` table, exactly so:
 PLAN is the inner text of the FIRST CAPTURE GROUP of `plan.id`, PACKET the inner text of the first capture group of
@@ -17,6 +16,12 @@ fifteen fields (five of them one line) and block. An item of `Requirements` or `
 with its id in a trailing bracket, `<name> (<id>)`; the id is judged as a bare id is. A name holds no comma.
 A `### <ID> — ` line is a heading wherever it is (the gate's reading); an empty or space-led title is refused, and so
 is any `\r`, which the gate's line patterns cannot read. Lines split on `\n` only, as the gate's `^` does.
+A plan whose front-matter `created` is on or after TWO_LINES_FROM is a new plan: each of its packets of Kind
+`implementation` holds `Edge cases:` in its Test oracle field and `Doc impact:` in its Contract and failure
+behaviour field, outside a code span, and the refusal names the packet and the line. A plan created before that day,
+and a packet of another Kind, are judged without the two lines. `validate_plan.py --cut-applies PLAN` answers `no`
+when the plan's `created` is before TWO_LINES_FROM and `yes` from that day on, and exits 2 with one line when it
+cannot be read; it reads the front matter alone.
 AS_WRITTEN is empty in this source; the installer writes into the installed copy the sha256 of each plan named
 with --as-written. check() stops after the kept checks, before the standard's, on a text whose UTF-8 bytes hash
 to one of them. Standard library only.
@@ -27,10 +32,22 @@ import json
 import re
 import sys
 
+
+def _date(value):
+    """VALUE as a date; ValueError unless it is a real YYYY-MM-DD calendar date."""
+    match = re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", value)
+    if not match:
+        raise ValueError("not a YYYY-MM-DD date")
+    return datetime.date(*map(int, match.groups()))
+
+
 PLAN = None
 PACKET = None
 SECTION = None
 AS_WRITTEN = ()
+# The cut date, the day the two-line rule was shipped: a plan created this day or later states its edge cases and its
+# doc impact (_packet). One YYYY-MM-DD string; a constant that is no date does not load.
+TWO_LINES_FROM = _date("2026-12-24").isoformat()
 
 KEYS = ("allowed_paths", "protected_paths", "deliverables_new", "watched", "depends_on")
 LIST_MAX = 32
@@ -137,6 +154,18 @@ def packets(text):
     return found
 
 
+def _created(text):
+    """The front matter's `created` of TEXT as a YYYY-MM-DD string, read alone: nothing else of the plan is judged. A
+    ValueError when there is no front matter or no calendar date in its `created`."""
+    lines = text.split("\n")
+    front = lines[1:lines.index("---", 1)] if lines[:1] == ["---"] and "---" in lines[1:] else []
+    value = next((line[len("created: "):] for line in front if line.startswith("created: ")), "")
+    try:
+        return _date(value).isoformat()
+    except ValueError:
+        raise ValueError("front-matter created is not a YYYY-MM-DD date") from None
+
+
 def check(text):
     """Refuse (ValueError) a plan whose layout, front matter or packet blocks are wrong."""
     packets_found = packets(text)
@@ -193,7 +222,8 @@ def _yaml(key, value):
 
 
 def _front(front):
-    """Refuse front-matter LINES that are not the ten keys of META, in order, with the values the standard asks."""
+    """Refuse front-matter LINES that are not the ten keys of META, in order, with the values the standard asks; the
+    keys' values as a dict."""
     parsed = [re.fullmatch(r"([a-z]+): (\S.*)", line) for line in front]
     if None in parsed:
         raise ValueError("front matter line {0} is not 'key: value'".format(parsed.index(None) + 1))
@@ -208,15 +238,15 @@ def _front(front):
         if not ok:
             raise ValueError("front-matter " + fault)
     try:
-        datetime.date(*map(int, re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", meta["created"]).groups()))
-    except (AttributeError, ValueError):
+        _date(meta["created"])
+    except ValueError:
         raise ValueError("front-matter created is not a YYYY-MM-DD date") from None
     for key in ("author", "scope", "base", "supersedes"):
         if meta[key].lower() in ("tbd", "todo", "unknown"):
             raise ValueError("front-matter {0} is a placeholder".format(key))
     for key in META:
         _yaml(key, meta[key])
-    return meta["id"]
+    return meta
 
 
 def _headings(plain, plan_id, lines):
@@ -256,8 +286,9 @@ def _id(item):
     return match[2] if match and match[1].strip() else item
 
 
-def _packet(name, span, lines, plain, block, names, requirements):
-    """Refuse packet NAME unless its text, fields and block are the standard's; the requirement ids it names."""
+def _packet(name, span, lines, plain, block, names, requirements, created):
+    """Refuse packet NAME unless its text, fields and block are the standard's, the two-line rule included for a plan
+    CREATED on or after TWO_LINES_FROM; the requirement ids it names."""
     where, (start, stop) = "packet " + name, span
     opening = next((n for n in range(start, stop) if lines[n].strip()), None)
     if opening is None or lines[opening].startswith("- **") or FENCE.match(lines[opening]):
@@ -306,6 +337,14 @@ def _packet(name, span, lines, plain, block, names, requirements):
     opened = start + [fence for fence in _fences(lines[start:stop]) if fence[2] == "json"][0][0]
     if opened < marks[-1][0]:
         raise ValueError("{0}: the json block comes before the last field".format(where))
+    if created >= TWO_LINES_FROM and values["Kind"] == "implementation":
+        for label, words in (("Test oracle", "Edge cases:"), ("Contract and failure behaviour", "Doc impact:")):
+            number = next(n for n, match in marks if match[1] == label)
+            end = next((n for n, _ in marks if n > number), stop)  # the field's lines, up to the next field's
+            field = "\n".join(re.sub(r"`[^`]*`", "", line) for line in lines[number:end])
+            if words not in field:
+                raise ValueError("{0}: {1} has no `{2}` (a plan created {3} or later asks it of a packet of Kind "
+                                 "implementation)".format(where, label, words, TWO_LINES_FROM))
     return refs
 
 
@@ -313,7 +352,8 @@ def standard(text, found):
     """Refuse (ValueError) a plan not written to the standard of stages/00-plan-approval.md; FOUND is packets(text)."""
     lines = text.split("\n")
     plain = unfenced(lines)
-    heads = _headings(plain, _front(lines[1:lines.index("---", 1)]), lines)
+    meta = _front(lines[1:lines.index("---", 1)])
+    heads = _headings(plain, meta["id"], lines)
     if _section_lines(text) != (heads[8], heads[9]):
         raise ValueError("the packet section the policy's pattern finds is not section 9, line {0} to the heading "
                          "of section 10".format(heads[8] + 1))
@@ -333,22 +373,32 @@ def standard(text, found):
             marks.append((number, match[1]))
     names, covered = [item[1] for item in marks], set()
     for (start, name), stop, (_, _, block) in zip(marks, [item[0] for item in marks[1:]] + [heads[9]], found):
-        covered.update(_packet(name, (start + 1, stop), lines, plain, block, names, requirements))
+        covered.update(_packet(name, (start + 1, stop), lines, plain, block, names, requirements, meta["created"]))
     for ident in requirements:
         if ident not in covered:
             raise ValueError("requirement {0} is named by no packet".format(ident))
 
 
 def main(argv):
-    """Exit status of the command: 0 for a valid plan, 1 with one stderr line otherwise."""
+    """Exit status of the command: 0 for a valid plan, 1 with one stderr line otherwise. `--cut-applies PLAN` prints
+    `no` when the plan's `created` is before TWO_LINES_FROM and `yes` from that day on, and exits 2 with one line
+    when that date cannot be read."""
+    cut = argv[1:2] == ["--cut-applies"]
     try:
+        if cut:
+            if len(argv) != 3:
+                raise ValueError("usage: validate_plan.py --cut-applies PLAN")
+            with open(argv[2], "rb") as handle:
+                created = _created(handle.read().decode("utf-8"))
+            print("no" if created < TWO_LINES_FROM else "yes")
+            return 0
         if len(argv) != 2:
             raise ValueError("usage: validate_plan.py PLAN")
         with open(argv[1], "rb") as handle:
             check(handle.read().decode("utf-8"))
     except (OSError, ValueError, re.error) as error:
         sys.stderr.write("validate_plan: " + " ".join(str(error).split()) + "\n")
-        return 1
+        return 2 if cut else 1
     return 0
 
 

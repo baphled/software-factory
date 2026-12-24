@@ -5,7 +5,8 @@
 # else the one the project's profile gives a session whose agent file names none (review.agent_model): the profile of
 # CWD, a worktree of the project (profile.sh, profile.py).
 # One command for a whole turn, reviewer or planner (stages/03-open-pr.md):
-#   pi-review.sh --turn [--slug SLUG] [--role ROLE] [--branch BRANCH] [--session SID] AGENT CWD PROMPT_FILE
+#   pi-review.sh --turn [--slug SLUG] [--role ROLE] [--plan PLAN_FILE] [--branch BRANCH] [--session SID] \
+#     AGENT CWD PROMPT_FILE
 # It refuses (exit 2, pi not run) a CWD that is not a linked worktree of the profile's repository, is its release
 # worktree or release branch, or, with a SLUG, is not on the delivery's branch (SLUG, or ending /SLUG, or BRANCH).
 # It runs the turn (the legacy form above) in CWD, checks that the signer's observation (signers/
@@ -15,6 +16,12 @@
 # delivery_dir.sh names, where a stopped turn also leaves SLUG-ROLE.exit; an unwritable folder stops the turn before pi
 # runs). It ends with the next command. A stopped turn keeps its
 # exit code (124) and saves no session. Without a SLUG (a planner's turn) nothing is saved.
+# A plan-review turn (--role plan-review) takes --plan PLAN_FILE, and no other role does. Before the store folder is
+# read or anything is written, the turn asks validate_plan.py --cut-applies PLAN_FILE whether the plan was created
+# on or after the validator's cut date (TWO_LINES_FROM); a plan older than that is reviewed as today, with no lint.
+# Any other answer runs plan_lint.py -- PLAN_FILE CWD first: a lint exit of 1 or 2 ends the turn with exit 3, the
+# lint's lines on stderr after `pi-review --turn: plan lint refused PLAN_FILE`, pi not run and no file saved. The
+# inner CI wait's value 3 is not this one: it still ends the turn with exit 1.
 # A prompt that holds the token @CI_RUN@ (review.rules does) is a review that trusts CI's full run: the token becomes the
 # finished, green run of every required test job (checks.required, named with checks.red_job_prefix) on the head SHA the
 # prompt's scope line names, read from GitHub; no such run on that exact head (none, another head's, red, or one still
@@ -24,13 +31,17 @@ set -euo pipefail
 HERE=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 turn_refuse() { echo "pi-review --turn: $1" >&2; exit "${2:-2}"; }
 turn() {
-  local slug= role=review branch= sid=
+  local slug= role=review branch= sid= plan=
+  local usage="usage: pi-review.sh --turn [--slug SLUG] [--role ROLE] [--plan PLAN_FILE] [--branch BRANCH]"
+  usage+=" [--session SID] AGENT CWD PROMPT_FILE"
   while [[ ${1:-} == --* ]]; do
     [[ $# -ge 2 ]] || turn_refuse "$1 needs a value"
-    case $1 in --slug) slug=$2;; --role) role=$2;; --branch) branch=$2;; --session) sid=$2;; *) turn_refuse "unknown option $1";; esac
+    case $1 in --slug) slug=$2;; --role) role=$2;; --plan) plan=$2;; --branch) branch=$2;; --session) sid=$2;; *) turn_refuse "unknown option $1";; esac
     shift 2
   done
-  [[ $# -eq 3 ]] || turn_refuse "usage: pi-review.sh --turn [--slug SLUG] [--role ROLE] [--branch BRANCH] [--session SID] AGENT CWD PROMPT_FILE"
+  [[ $# -eq 3 ]] || turn_refuse "$usage"
+  [[ $role != plan-review || -n $plan ]] || turn_refuse "$usage (--role plan-review needs --plan PLAN_FILE)"
+  [[ -z $plan || $role == plan-review ]] || turn_refuse "$usage (--plan goes with --role plan-review only)"
   local agent=$1 cwd=$2 prompt=$3 tok='^[A-Za-z0-9_][A-Za-z0-9._-]*$'
   [[ -z $slug || $slug =~ $tok ]] || turn_refuse "slug $slug must start with a letter, digit or _, then letters, digits, . _ -"
   [[ $role =~ $tok ]] || turn_refuse "role $role must start with a letter, digit or _, then letters, digits, . _ -"
@@ -51,6 +62,16 @@ turn() {
   [[ $here_branch != "$FACTORY_REPOSITORY_RELEASE_BRANCH" ]] || turn_refuse "$cwd is on the release branch $here_branch"
   if [[ -n $slug && $here_branch != "$slug" && $here_branch != */"$slug" && $here_branch != "$branch" ]]; then
     turn_refuse "$cwd is on branch $here_branch, not the branch of delivery $slug (pass --branch if it is)"
+  fi
+  if [[ $role == plan-review ]]; then  # no plan review starts on a plan the lint refuses
+    local answer
+    answer=$(python3 -I "$HERE/validate_plan.py" --cut-applies "$plan" 2>/dev/null) || answer=
+    if [[ $answer != no ]]; then  # `no`: created before the validator's cut date, reviewed as today
+      [[ -f $HERE/plan_lint.py ]] || turn_refuse "no plan_lint.py beside this script: no turn run" 3
+      local lint
+      lint=$(python3 -I "$HERE/plan_lint.py" -- "$plan" "$cwd" 2>&1) \
+        || turn_refuse "plan lint refused $plan"$'\n'"${lint%$'\n'}" 3
+    fi
   fi
   [[ -n $sid ]] || sid=$(python3 -c "import uuid;print(uuid.uuid7())")
   local out rc=0 W=$FACTORY_PATHS_WORK store=0

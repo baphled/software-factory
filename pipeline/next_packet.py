@@ -154,8 +154,8 @@ def command_for(state, slug, ident, plan_name, worktree):
         return "python3 -I %s %s %s %s %s   (in an author turn of pi-review.sh --turn)" % (
             os.path.join(HERE, "new_packet.py"), worktree, slug, ident, plan_name)
     if state == 1:
-        return ("the plan-review turn (pi-review.sh --turn --slug %s --role plan-review), then %s %s %s FINDINGS in a "
-                "signer turn" % (slug, os.path.join(HERE, "approve.sh"), worktree, slug))
+        return ("the plan-review turn (pi-review.sh --turn --slug %s --role plan-review --plan PLAN_FILE), "
+                "then %s %s %s FINDINGS in a signer turn" % (slug, os.path.join(HERE, "approve.sh"), worktree, slug))
     done = subprocess.run([sys.executable, "-I", os.path.join(HERE, "delivery_status.py"), "--worktree", worktree],
                           capture_output=True, text=True, check=False)
     for row in done.stdout.splitlines():
