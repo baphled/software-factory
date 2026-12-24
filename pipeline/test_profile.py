@@ -1129,13 +1129,15 @@ class MethodKeysTest(unittest.TestCase):
 
     def test_a_profile_without_the_table_names_no_method_and_gets_the_defaults(self):
         self.assertEqual(self.load()['method'], {'name': '', 'packets_max': 2, 'lines_max': 400,
-                                                 'pitch_fields': (), 'applies_from': '', 'breaker_revisions': 0})
+                                                 'pitch_fields': (), 'applies_from': '', 'breaker_revisions': 0,
+                                                 'wip_limit': 0})
 
     def test_each_key_loads(self):
         loaded = self.load('\n[method]\nname = "shaped-kanban"\npackets_max = 3\nlines_max = 0\npitch_fields = ["Why"]\n'
                            'applies_from = "2026-12-24"\n')['method']
         self.assertEqual(loaded, {'name': 'shaped-kanban', 'packets_max': 3, 'lines_max': 0, 'pitch_fields': ('Why',),
-                                  'breaker_revisions': 0, 'applies_from': '2026-12-24'})  # its text does not set it
+                                  'breaker_revisions': 0,  # its text does not set it
+                                  'applies_from': '2026-12-24', 'wip_limit': 0})
 
     def test_an_empty_pitch_fields_loads_as_no_field(self):
         """`pitch_fields = []` loads, and is what no `pitch_fields` line gives: the lint asks for no pitch field."""
@@ -1161,6 +1163,26 @@ class MethodKeysTest(unittest.TestCase):
                 sha256='y', keys='k', values=profile.freeze(self.load(table))))
             self.assertIn(name, lines)
             self.assertIn("FACTORY_METHOD_PITCH_FIELDS=()", lines)
+
+    def test_no_wip_limit_line_gives_0_the_limit_off(self):
+        self.assertEqual(self.load('\n[method]\nname = "scrum"\n')['method']['wip_limit'], 0)
+
+    def test_a_wip_limit_line_loads(self):
+        self.assertEqual(self.load('\n[method]\nname = "scrum"\nwip_limit = 3\n')['method']['wip_limit'], 3)
+
+    def test_every_bad_wip_limit_is_refused_naming_the_key(self):
+        """Not the unknown-key line: each refusal names the key and what it expected."""
+        for bad in ('-1', 'true', '"3"', '1000000'):
+            with self.subTest(value=bad):
+                self.assertIn('method.wip_limit: expected', self.refusal('\n[method]\nwip_limit = %s\n' % bad))
+
+    def test_the_wip_limit_reaches_the_shell(self):
+        for table, line in (('', 'FACTORY_METHOD_WIP_LIMIT=0'),
+                            ('\n[method]\nname = "scrum"\nwip_limit = 3\n', 'FACTORY_METHOD_WIP_LIMIT=3')):
+            lines = profile.assignments(profile.Profile(
+                home='h', common='c', root='r', layout='l', ref='r', remote='o', branch='b', path='p', commit='x',
+                sha256='y', keys='k', values=profile.freeze(self.load(table))))
+            self.assertIn(line, lines)
 
 
 class BreakerKeyTest(unittest.TestCase):

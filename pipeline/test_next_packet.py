@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import front_matter  # noqa: E402
 import next_packet  # noqa: E402
-from test_new_packet import Project, TOOL, git_env  # noqa: E402
+from test_new_packet import COMMIT, Project, TOOL, git_env  # noqa: E402
 from test_plans_install import standard_plan  # noqa: E402
 
 NEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "next_packet.py")
@@ -36,6 +36,9 @@ PLAN = standard_plan("PLAN-SF-001", "r1", [
     ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
     ("WM2", "second-thing: The second packet", "WM1", BLOCK % '["WM1"]'),
     ("WM3", "third-thing: The third packet", "PLAN-SF-009/XX1", BLOCK % "[]")])
+SECOND = standard_plan("PLAN-SF-002", "r1", [  # the unstarted plan of the WIP limit specs: two packets, no dependency
+    ("XX1", "a-thing: A packet of its own", "none", BLOCK % "[]"),
+    ("XX2", "another-thing: Another packet of its own", "none", BLOCK % "[]")])
 IDS = r"PLAN-SF-[0-9]{3}"  # the installed validator's PLAN, which the strict form of a `supersedes` cell is built on
 PIN, REC, NO = "a pin row and a packet record name it", "a packet record names it", "nothing names it"
 LIVE = (  # (file, id, revision, supersedes, what names the file): the live rows, one per shape of the cell
@@ -617,6 +620,209 @@ class NextPacket(unittest.TestCase):
         run = self.run_next()
         self.assertEqual(run.returncode, 2)
         self.assertIn("attempts", run.stderr)
+
+
+class WipLimit(unittest.TestCase):
+    """`[method] wip_limit`: with a method named and the key above 0, a packet of an unstarted plan is a held
+    `blocked:` line while as many plans as the key are in progress, unless an open packet of an in-progress plan
+    needs it; with the hold off nothing changes. The store: the fixture plan, started (WM1 has a packet record), and
+    PLAN-SF-002 in `second.md`, which sorts after `plan.md`, with two packets and no dependency. Each case that
+    writes the key asserts exit 0, so none passes by the loader's refusal of an unknown key."""
+
+    HELD = ("wip limit %d reached: %d plans in progress (%s); "
+            "finish one, or withdraw every open packet of one, first")
+    # the fixture's helpers: each needs only the project and its jobs folder
+    attempt, job, listing, run_next = NextPacket.attempt, NextPacket.job, NextPacket.listing, NextPacket.run_next
+
+    def setUp(self):
+        self.store(("plan.md", PLAN), ("second.md", SECOND))
+        self.attempt("a1", "PLAN-SF-001/WM1")
+
+    def install(self, name, text):
+        """Install a plan written to NAME in the scratch project."""
+        path = os.path.join(self.project.tmp, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        run = self.project.install(path)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+
+    def store(self, *plans):
+        """A new scratch project with each (file name, plan text) installed and no attempt; its jobs folder."""
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.jobs = os.path.join(self.project.tmp, "jobs")
+        for plan in plans:
+            self.install(*plan)
+
+    def method(self, **table):
+        """Commit the `[method]` TABLE (in place of any) to the scratch profile and point source.toml at it."""
+        path = os.path.join(self.project.worktree, "factory.toml")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read().split("\n[method]\n")[0]
+        body = "".join("%s = %s\n" % (key, json.dumps(value)) for key, value in table.items())
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text + ("\n[method]\n" + body if body else ""))
+        self.project.git("add", "factory.toml")
+        self.project.git(*COMMIT, "commit", "-q", "--allow-empty", "-m", "method")
+        self.project.put(".factory/source.toml", 'ref = "%s"\n' % self.project.git("rev-parse", "HEAD"))
+
+    def lines(self, *extra):
+        """The output lines of a run: exit 0 and nothing on stderr."""
+        run = self.run_next(*extra)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+        return run.stdout.splitlines()
+
+    def answer(self, *extra, **table):
+        """The lines of a run with the method TABLE committed to the profile."""
+        self.method(**table)
+        return self.lines(*extra)
+
+    def held(self, *ids):
+        """The second plan's two packets, each held at a limit of 1 for the plans IDS in progress."""
+        return ["blocked: PLAN-SF-002/%s -- " % name + self.HELD % (1, len(ids), ", ".join(ids))
+                for name in ("XX1", "XX2")]
+
+    def held_lines(self, lines):
+        """The blocked lines that hold a packet for the limit."""
+        return [line for line in lines if " -- wip limit " in line]
+
+    def free(self, lines):
+        """Nothing is in progress: the second plan's first packet is next and no line holds a packet."""
+        self.assertEqual(lines[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")
+        self.assertEqual(self.held_lines(lines), [])
+
+    def test_one_plan_in_progress_holds_the_unstarted_plan_at_limit_1(self):
+        """Case 1: the count is 1 at a limit of 1, so both packets of PLAN-SF-002 name the limit, the count and the
+        fixture's id once; the started plan's first packet is still next."""
+        lines = self.answer(name="shaped-kanban", wip_limit=1)
+        self.assertEqual(lines[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+        self.assertEqual(self.held_lines(lines), self.held("PLAN-SF-001"))
+
+    def test_limit_2_holds_nothing_at_a_count_of_1(self):
+        """Case 2: the boundary: the hold starts when the count is at the key, not under it."""
+        lines = self.answer(name="shaped-kanban", wip_limit=2)
+        self.assertEqual(self.held_lines(lines), [])
+        self.assertIn("ready: PLAN-SF-002/XX1 -- a-thing: A packet of its own", lines)
+        self.assertEqual(lines[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+
+    def test_a_started_plan_is_never_held(self):
+        """Case 3: the fixture's blocked packets show their own reasons only."""
+        lines = self.answer(name="shaped-kanban", wip_limit=1)
+        self.assertIn("next: PLAN-SF-001/WM1 -- first-thing: The first packet", lines)
+        for line in ("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1",
+                     "blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1 (no attempt records it)"):
+            self.assertIn(line, lines)
+
+    def test_a_landed_plan_leaves_the_count(self):
+        """Case 4: every fixture packet delivered, so nothing is in progress and the second plan is next."""
+        for number, name in enumerate(("WM1", "WM2", "WM3")):
+            self.attempt("d%d" % number, "PLAN-SF-001/" + name, "delivery.json")
+        self.free(self.answer(name="shaped-kanban", wip_limit=1))
+
+    def test_a_withdraw_job_naming_every_open_packet_of_the_plan_ends_the_hold(self):
+        """Case 5: a landed job whose decide.md first body line names all three fixture packets, two never started,
+        delivers them: the plan is landed, so the second plan is next."""
+        self.assertEqual(self.held_lines(self.answer(name="shaped-kanban", wip_limit=1)), self.held("PLAN-SF-001"))
+        self.job("# all: PLAN-SF-001 packet WM1 and PLAN-SF-001 packet WM2 and PLAN-SF-001 packet WM3\n", landed=True)
+        self.free(self.answer(name="shaped-kanban", wip_limit=1))
+
+    def test_two_revisions_of_one_plan_id_are_counted_once(self):
+        """Case 6: an r1 and an r2 of the fixture's id: the index skips the r1, or nothing skips it and only the
+        newest revision is read; either way the count is 1 and the id is named once."""
+        older = standard_plan("PLAN-SF-001", "r1", [("WM1", "first-thing: The first packet", "none", BLOCK % "[]")])
+        newer = standard_plan("PLAN-SF-001", "r2", [
+            ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
+            ("WM2", "second-thing: The second packet", "none", BLOCK % "[]")])
+        for cell in ("PLAN-SF-001 r1", "initial"):
+            with self.subTest(supersedes=cell):
+                text = newer.replace("supersedes: initial", "supersedes: " + cell)
+                self.store(("plan.md", older), ("PLAN-SF-001-r2-a-plan.md", text), ("second.md", SECOND))
+                self.attempt("a1", "PLAN-SF-001/WM1")
+                lines = self.answer(name="shaped-kanban", wip_limit=1)
+                self.assertEqual(self.held_lines(lines), self.held("PLAN-SF-001"))
+
+    def test_a_status_changed_after_install_is_still_counted(self):
+        """Case 7: no digest check reads the page: `status: done` written after install leaves the plan in progress."""
+        path = os.path.join(self.project.evidence_dir("plans"), "plan.md")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("status: draft\n", text)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace("status: draft\n", "status: done\n", 1))
+        lines = self.answer(name="shaped-kanban", wip_limit=1)
+        self.assertEqual(self.held_lines(lines), self.held("PLAN-SF-001"))
+
+    def test_a_named_plan_file_is_held_too(self):
+        """Case 8: the count reads the whole index, never the one named file."""
+        self.assertEqual(self.answer("second.md", name="shaped-kanban", wip_limit=1), self.held("PLAN-SF-001"))
+
+    def test_a_packet_an_in_progress_plan_waits_on_is_never_held(self):
+        """Case 9: PLAN-SF-009 is installed and unstarted; the fixture's third packet waits on its packet, so that
+        packet is not held, with no plan file named (the second plan's packets are) and with the ninth plan named."""
+        ninth = "PLAN-SF-009-r1-a-plan.md"
+        self.install(ninth, standard_plan("PLAN-SF-009", "r1", [
+            ("XX1", "a-thing: The scheduler", "none", BLOCK % "[]")]))
+        lines = self.answer(name="shaped-kanban", wip_limit=1)
+        self.assertEqual(self.held_lines(lines), self.held("PLAN-SF-001"))
+        self.assertEqual(lines[0], "next: PLAN-SF-009/XX1 -- a-thing: The scheduler")  # its file sorts first
+        named = self.answer(ninth, name="shaped-kanban", wip_limit=1)
+        self.assertEqual(([named[0], named[1].split(" ")[0], len(named)]),
+                         (["next: PLAN-SF-009/XX1 -- a-thing: The scheduler", "run:", 2]))
+
+    def test_a_packet_needed_in_turn_is_not_held_either(self):
+        """Case 10: the needed packet waits on another packet of the ninth plan, which is free too, while the second
+        plan's packets are held in the same run."""
+        self.install("PLAN-SF-009-r1-a-plan.md", standard_plan("PLAN-SF-009", "r1", [
+            ("XX2", "another-thing: Its base", "none", BLOCK % "[]"),
+            ("XX1", "a-thing: The scheduler", "XX2", BLOCK % '["XX2"]')]))
+        lines = self.answer(name="shaped-kanban", wip_limit=1)
+        self.assertEqual(self.held_lines(lines), self.held("PLAN-SF-001"))
+        self.assertEqual(lines[0], "next: PLAN-SF-009/XX2 -- another-thing: Its base")  # its file sorts first
+        self.assertIn("blocked: PLAN-SF-009/XX1 -- waits for PLAN-SF-009/XX2 (no attempt records it)", lines)
+
+    def test_the_hold_is_off_without_a_named_method_and_a_key_above_0(self):
+        """Case 11: no table, a table with no name and the key 1, a named method with no key, and a named method
+        with key 0 each give the lines of no table."""
+        plain = self.answer()
+        self.assertEqual(plain[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+        for table in ({"wip_limit": 1}, {"name": "shaped-kanban"}, {"name": "shaped-kanban", "wip_limit": 0}):
+            with self.subTest(table=table):
+                self.assertEqual(self.answer(**table), plain)
+
+    def test_an_indexed_plan_that_cannot_be_read_exits_2_only_with_the_hold_on(self):
+        """Case 12: with the hold on under a named plan file the answer reads every installed plan, so one it cannot
+        parse exits 2 with one stderr line naming it and nothing on stdout; with the hold off it exits 0 as today."""
+        with open(os.path.join(self.project.evidence_dir("plans"), "plan.md"), "a", encoding="utf-8") as handle:
+            handle.write("\n### WM9 \u2014 a-thing: A heading under the last section\n")  # outside the packet section
+        self.assertEqual(self.answer("second.md")[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")
+        self.method(name="shaped-kanban", wip_limit=1)
+        run = self.run_next("second.md")
+        self.assertEqual((run.returncode, run.stdout, len(run.stderr.splitlines())), (2, "", 1), run.stderr)
+        self.assertTrue(run.stderr.startswith("next_packet: "), run.stderr)
+        self.assertIn("plan.md", run.stderr)
+
+    def test_held_packets_keep_their_order_and_the_plans_counted_are_sorted_by_id(self):
+        """Case 13: a third plan in progress, in a file that sorts before the fixture's: its packet is next, the two
+        held packets keep their order and the ids counted are sorted."""
+        self.install("PLAN-SF-003-r1-a-plan.md", standard_plan("PLAN-SF-003", "r1", [
+            ("XX9", "a-thing: A third packet", "none", BLOCK % "[]")]))
+        self.attempt("a3", "PLAN-SF-003/XX9")
+        lines = self.answer(name="shaped-kanban", wip_limit=1)
+        self.assertEqual(lines[0], "next: PLAN-SF-003/XX9 -- a-thing: A third packet")
+        self.assertEqual(self.held_lines(lines), self.held("PLAN-SF-001", "PLAN-SF-003"))
+
+    def test_a_run_with_the_hold_on_changes_no_file(self):
+        """Case 14: the store lists the same files, sizes and times before and after a run; the profile commits touch
+        nothing under the evidence tree."""
+        before = self.listing()
+        self.assertEqual(self.held_lines(self.answer(name="shaped-kanban", wip_limit=1)), self.held("PLAN-SF-001"))
+        self.assertEqual(self.listing(), before)
+
+    def test_the_held_line_names_the_plan_id_never_its_file_name(self):
+        """Case 15: the fixture's file is `plan.md`; the validator's plan pattern matched its id."""
+        output = "\n".join(self.answer(name="shaped-kanban", wip_limit=1))
+        self.assertEqual(self.held_lines(output.split("\n")), self.held("PLAN-SF-001"))
+        self.assertNotIn("plan.md", output)
 
 
 if __name__ == "__main__":

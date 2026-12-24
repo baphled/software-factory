@@ -15,7 +15,12 @@ Dependencies line is delivered, and no job naming it holds an unanswered `Owner-
 decision (owner_decision.py's parser). A dependency no attempt records says so in its reason. Output:
 `next: <plan id>/<ID> -- <label>`, `run: <command>`, then one `ready: <plan id>/<ID> -- <label>` per further ready
 packet, then one `blocked: <ID> -- <reason>` per packet neither ready nor delivered; or `done: every packet
-delivered`; then one `superseded:` line per skipped file. Read-only: it never runs the command it prints. Exit 0; 2
+delivered`; then one `superseded:` line per skipped file. With `[method] name` set and `wip_limit` above 0, a packet
+of a plan no attempt has started is a `blocked:` line naming the limit and the plans in progress (installed, started,
+with an open packet) while that many or more are in progress, unless an open packet of an in-progress plan depends
+on it, directly or through other open packets. The count reads every installed plan, a plan file named too, so a
+plan it cannot read or parse is exit 2 as below. With the hold off nothing else is read. Read-only: it never runs
+the command it prints. Exit 0; 2
 when the rows, the pin table, a plan, the validator or the attempts folder cannot be read, or a decide.md with a
 front-matter block is met and the Dataview reader front_matter.py needs cannot be loaded: each with one line on stderr
 and nothing on stdout. A page with no block is exit 2: the page is not read for names instead.
@@ -38,6 +43,8 @@ import profile  # noqa: E402
 
 USAGE = "usage: next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]"
 REVISION = r"r[1-9][0-9]*"  # a revision of the plan standard: `r` then N from 1, with no leading zero
+HELD = ("wip limit %d reached: %d plans in progress (%s); "
+        "finish one, or withdraw every open packet of one, first")  # the reason of a packet the WIP limit holds
 
 
 class Unreadable(Exception):
@@ -230,25 +237,10 @@ def command_for(state, slug, ident, plan_name, worktree):
     return "%s %s %s MSGFILE SOURCE" % (os.path.join(HERE, "ship.sh"), worktree, slug)
 
 
-def answer(worktree, jobs, only):
-    """The output lines, from the files."""
-    values = profile.load(worktree).values
-    evidence, records = values["evidence"], values["records"]
-    root = os.path.expanduser(evidence["root"])
-    plans = os.path.join(root, evidence["tree"], evidence["plans"])
-    states, named = attempts_of(os.path.join(root, evidence["tree"], evidence["attempts"]), records)
-    validator = load(os.path.join(plans, evidence["plan_validator"]), "installed_validate_plan")
-    checker = load(os.path.join(HERE, "checks", "owner_decision.py"), "owner_decision")
-    skipped = []
-    if only:
-        names = [only]
-    else:
-        index = os.path.join(plans, evidence["plan_index"])
-        recorded = {n for n in named if n != evidence["plan_index"] and os.path.isfile(os.path.join(plans, n))}
-        names, skipped = chosen(index_rows(values), index_pins(index), recorded, validator.PLAN)
-    heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
-    todo, waiting = [], []
-    delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
+def undelivered(names, plans, validator, heading, delivered):
+    """The todo entries (packet, id, title, file, dependencies, plan id) of every undelivered packet of the newest
+    revision of each plan id among NAMES, in file order; Unreadable for a plan that cannot be read or parsed."""
+    todo = []
     texts = {name: read(os.path.join(plans, name)) for name in names}
     newest = {}  # a superseded revision adds no packets: only the highest revision of a plan id is read
     for name, text in texts.items():
@@ -279,11 +271,57 @@ def answer(worktree, jobs, only):
                     deps.append(local)
             if full not in delivered:
                 todo.append((full, ident, title, name, deps, match.group(1)))
+    return todo
+
+
+def in_progress(indexed, plans, validator, heading, started, delivered):
+    """(the plan ids, sorted, that are started and hold an open packet; NEEDED, every packet an open packet of one of
+    them depends on, through the open packets so reached) over every installed plan INDEXED; a plan that cannot be
+    read or parsed is Unreadable."""
+    entries = undelivered(indexed, plans, validator, heading, delivered)
+    open_by_id = {full: deps for full, _, _, _, deps, _ in entries}
+    queue = [full for full, _, _, _, _, plan_id in entries if plan_id in started]
+    busy = sorted({full.split("/", 1)[0] for full in queue})
+    needed = set()
+    while queue:
+        for dep in open_by_id.get(queue.pop(), []):
+            if dep not in needed:
+                needed.add(dep)
+                queue.append(dep)
+    return busy, needed
+
+
+def answer(worktree, jobs, only):
+    """The output lines, from the files."""
+    values = profile.load(worktree).values
+    evidence, records = values["evidence"], values["records"]
+    root = os.path.expanduser(evidence["root"])
+    plans = os.path.join(root, evidence["tree"], evidence["plans"])
+    states, named = attempts_of(os.path.join(root, evidence["tree"], evidence["attempts"]), records)
+    validator = load(os.path.join(plans, evidence["plan_validator"]), "installed_validate_plan")
+    checker = load(os.path.join(HERE, "checks", "owner_decision.py"), "owner_decision")
+    limit = values["method"]["wip_limit"] if values["method"]["name"] else 0  # the hold needs a named method
+    indexed, skipped = [], []
+    if limit or not only:  # under the hold the count reads the whole index, with a plan file named too
+        index = os.path.join(plans, evidence["plan_index"])
+        recorded = {n for n in named if n != evidence["plan_index"] and os.path.isfile(os.path.join(plans, n))}
+        indexed, skipped = chosen(index_rows(values), index_pins(index), recorded, validator.PLAN)
+    names = [only] if only else indexed  # a plan file named: its packets alone, and no skip line, as today
+    heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
+    delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
+    todo = undelivered(names, plans, validator, heading, delivered)
+    busy, needed, started = [], set(), set()
+    if limit:
+        started = {packet.split("/", 1)[0] for packet in set(states) | delivered}
+        busy, needed = in_progress(indexed, plans, validator, heading, started, delivered)
+    waiting = []
     out, ready = [], []
     for full, ident, title, name, deps, plan_id in todo:
         reasons = ["waits for %s%s" % (d, "" if d in states else " (no attempt records it)")
                    for d in deps if d not in delivered]
         reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
+        if limit and plan_id not in started and full not in needed and len(busy) >= limit:
+            reasons.append(HELD % (limit, len(busy), ", ".join(busy)))
         if reasons:
             waiting.append("blocked: %s -- %s" % (full, "; ".join(reasons)))
         elif out:
@@ -293,7 +331,7 @@ def answer(worktree, jobs, only):
             label = title.split(":", 1)[0].strip()
             slug = slug or (label if re.fullmatch(r"[a-z][a-z0-9-]*", label) else ident.lower())
             out = ["next: %s -- %s" % (full, title), "run: " + command_for(state, slug, ident, name, worktree)]
-    return ((out + ready + waiting) or ["done: every packet delivered"]) + skipped
+    return ((out + ready + waiting) or ["done: every packet delivered"]) + ([] if only else skipped)
 
 
 def main(argv):

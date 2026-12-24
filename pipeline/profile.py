@@ -226,9 +226,10 @@ SCHEMA = {
     # plan lint holds a plan to (checks/plan_method.py). No line names a method, so the check is off by default.
     # `breaker_revisions` is the method's circuit breaker (plans_install.py): 0, the default, is none; above 0, with
     # the method named, a new plan of the run whose revision is past it is refused at install.
+    # `wip_limit` is read by next_packet.py alone: 0 holds no packet.
     'method': Opt({'name': Opt(SCALAR, ''), 'packets_max': Opt(SIZE, 2), 'lines_max': Opt(SIZE, 400),
                    'pitch_fields': Opt(List(PITCH_FIELD), DEFAULT_PITCH_FIELDS), 'applies_from': Opt(DAY, ''),
-                   'breaker_revisions': Opt(SIZE, 0)}, {}),
+                   'breaker_revisions': Opt(SIZE, 0), 'wip_limit': Opt(SIZE, 0)}, {}),
     'admission': Opt({'policy': Opt(POLICY_PATH, ''), 'gate_cache': Opt('abspath-or-empty', '')}, {}),
     'records': {'project_metadata_type': STR, 'agent_review_type': STR, 'review_execution_type': STR,
                 'plan_approval_type': STR, 'activation_type': STR, 'delivery_type': STR,
