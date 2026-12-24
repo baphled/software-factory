@@ -35,11 +35,12 @@ class _Whole:
 
 
 def _keys(lines):
-    """The Dataview reader's reading (checks/dataview.py, loaded by path: the one reader) of the block LINES."""
+    """The Dataview reader's reading (checks/dataview.py, loaded by path from the real file's folder: the one reader)
+    of the block LINES."""
     if not _READER:
         try:
             spec = importlib.util.spec_from_file_location("front_matter_dataview", os.path.join(
-                os.path.dirname(os.path.abspath(__file__)), "checks", "dataview.py"))
+                os.path.dirname(os.path.realpath(__file__)), "checks", "dataview.py"))
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
         except (OSError, ImportError, SystemExit) as error:

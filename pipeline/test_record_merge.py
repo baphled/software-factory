@@ -8,11 +8,13 @@ import pathlib
 import resource
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
 
 import record_merge
+from test_front_matter import helper_folder
 from test_new_packet import Project as PacketProject, git_env
 from test_next_packet import NEXT, PLAN
 from test_profile_home import HelperTestCase, Project
@@ -176,8 +178,8 @@ class AttemptHalfTest(unittest.TestCase):
         pathlib.Path(self.jobs, name, 'decide.md').write_text(title, encoding='utf-8')
         return os.path.join(self.jobs, name, 'landed.md')
 
-    def argv(self, slug='first-thing'):
-        return [sys.executable, '-I', SCRIPT, '--worktree', self.project.worktree, '--pr', '7', '--commit', A,
+    def argv(self, slug='first-thing', script=SCRIPT):
+        return [sys.executable, '-I', script, '--worktree', self.project.worktree, '--pr', '7', '--commit', A,
                 '--slug', slug, '--jobs', self.jobs, '--date', 'd']
 
     def run_it(self, **kw):
@@ -291,6 +293,21 @@ class AttemptHalfTest(unittest.TestCase):
         self.assertIn('(PLAN-SF-001 WM1)', self.check('feat: x').stderr)
         self.assertEqual((sorted(os.listdir(self.jobs)), os.listdir(self.attempt)), before)
         self.assertEqual(os.listdir(os.path.join(self.jobs, 'a')), ['decide.md'])
+
+
+class LinkedWriterTest(unittest.TestCase):
+    """The writer run through its link in a helper folder made as install.sh makes one: no checks/ beside the links."""
+
+    setUp, job, argv, run_it = (AttemptHalfTest.setUp, AttemptHalfTest.job, AttemptHalfTest.argv,
+                                AttemptHalfTest.run_it)
+
+    def test_a_decide_md_that_opens_with_a_front_matter_block_still_gets_the_note_and_the_landed_file(self):
+        landed = self.job('2026-12-21-other-name', '---\nstatus: open\n---\n# first-thing: PLAN-SF-001 packet WM1\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_it(script=os.path.join(helper_folder(tmp), 'record_merge.py'))
+        self.assertEqual((run.returncode, run.stderr), (0, ''), run.stdout)
+        self.assertTrue(run.stdout.startswith('delivery PLAN-SF-001/WM1 ' + A), run.stdout)
+        self.assertTrue(os.path.isfile(self.note) and os.path.isfile(landed))
 
 
 if __name__ == '__main__':
