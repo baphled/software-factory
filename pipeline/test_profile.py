@@ -1114,6 +1114,52 @@ class ReleaseKeysTest(unittest.TestCase):
         self.assertEqual(self.load('\n[release]\nlive_checkout = "%s"\n' % near)['release']['live_checkout'], near)
 
 
+class MethodKeysTest(unittest.TestCase):
+    """The optional [method] table: `name` switches the plan lint's method check on (no line: off), both caps (0 means
+    no cap), the pitch field names and `applies_from` (empty, or a date). No method is named in the code."""
+
+    FIELDS = ('Problem', 'Appetite', 'Paths and turns', 'Oracle', 'No-gos')
+
+    def load(self, table=''):
+        import tomllib
+        return profile.validate(tomllib.loads(fixture_text() + table), profile.SCHEMA)
+
+    def refusal(self, table):
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(table)
+        return '\n'.join(raised.exception.lines)
+
+    def test_a_profile_without_the_table_names_no_method_and_gets_the_defaults(self):
+        self.assertEqual(self.load()['method'], {'name': '', 'packets_max': 2, 'lines_max': 400,
+                                                 'pitch_fields': self.FIELDS, 'applies_from': ''})
+
+    def test_each_key_loads(self):
+        loaded = self.load('\n[method]\nname = "shaped-kanban"\npackets_max = 3\nlines_max = 0\npitch_fields = ["Why"]\n'
+                           'applies_from = "2026-12-24"\n')['method']
+        self.assertEqual(loaded, {'name': 'shaped-kanban', 'packets_max': 3, 'lines_max': 0, 'pitch_fields': ('Why',),
+                                  'applies_from': '2026-12-24'})
+
+    def test_every_bad_value_is_refused_naming_its_key(self):
+        for key, bad in (('name', '""'), ('name', '"shaped kanban"'), ('packets_max', '-1'),
+                         ('packets_max', 'true'), ('packets_max', '1000000'), ('pitch_fields', '["Problem", "oracle"]'),
+                         ('pitch_fields', '["Oracle.*"]'), ('lines_max', '1000000'), ('applies_from', '"2026-1-1"'),
+                         ('applies_from', '"2026-12-32"')):
+            with self.subTest(key=key, value=bad):
+                self.assertIn('method.' + key, self.refusal('\n[method]\n%s = %s\n' % (key, bad)))
+
+    def test_an_unknown_method_key_is_refused_by_name(self):
+        self.assertIn("unknown key 'method.cadence'", self.refusal('\n[method]\ncadence = 1\n'))
+
+    def test_the_name_and_the_pitch_fields_reach_the_shell_as_a_scalar_and_an_array(self):
+        import tomllib
+        for table, name in (('', "FACTORY_METHOD_NAME=''"), ('\n[method]\nname = "scrum"\n', 'FACTORY_METHOD_NAME=scrum')):
+            lines = profile.assignments(profile.Profile(
+                home='h', common='c', root='r', layout='l', ref='r', remote='o', branch='b', path='p', commit='x',
+                sha256='y', keys='k', values=profile.freeze(self.load(table))))
+            self.assertIn(name, lines)
+            self.assertIn("FACTORY_METHOD_PITCH_FIELDS=(Problem Appetite 'Paths and turns' Oracle No-gos)", lines)
+
+
 class EvidenceVaultTest(unittest.TestCase):
     """evidence.vault: optional, an absolute path (a leading ~ expanded) or empty, the default, which means
     evidence.root. It is the folder a person opens as a vault, so the plans folder's path inside it is what a
