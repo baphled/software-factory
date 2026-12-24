@@ -1,7 +1,8 @@
 """Specs for the plan template in templates/evidence/: it follows the validator's own lists (META, SECTIONS, FIELDS),
-passes the strict validator and the label check once its id is filled in, is refused while the id holds a brace, and
-is copied to the top of a tree. The review, note and record templates are held to their own shapes below. The
-validator is this repository's, rendered with the policy's grammar."""
+passes the strict validator and the label check once its id is filled in (so it states the two lines its sample packet
+needs, created on the cut date), is refused while the id holds a brace, and is copied to the top of a tree. The review,
+note and record templates are held to their own shapes below. The validator is this repository's, rendered with the
+policy's grammar."""
 import io
 import ast
 import contextlib
@@ -76,6 +77,18 @@ class PlanTemplate(unittest.TestCase):
         self.assertEqual(judged(filled), (0, ''))
         policy = os.path.join(ROOT, 'admission-policy.json')
         self.assertEqual(plan_labels.check_plan_bytes(filled.encode('utf-8'), KINDS, policy), [])
+
+    def test_b2_the_template_is_created_on_the_cut_date_and_its_sample_packet_states_the_two_lines(self):
+        """The two-line rule and the template agree: the validator reads TWO_LINES_FROM as the first day a plan must
+        state `Edge cases:` and `Doc impact:`, and the template is created on that day with both lines in place."""
+        self.assertEqual(re.findall(r'^created: (\S+)$', self.raw, re.M), [validate_plan.TWO_LINES_FROM])
+        for name, label in (('Test oracle', 'Edge cases:'), ('Contract and failure behaviour', 'Doc impact:')):
+            with self.subTest(field=name):
+                field = re.search(r'^- \*\*%s:\*\*(.*(?:\n  .*)*)' % name, self.raw, re.M)[0]  # its next lines too
+                self.assertIn(label, re.sub(r'`[^`]*`', '', field))
+                filled = read(TEMPLATE).replace('{plan id}', 'PLAN-SF-001').replace(label, 'Notes:')
+                status, message = judged(filled)
+                self.assertEqual((status, 'packet AB1' in message, label in message), (1, True, True), message)
 
     def test_c_the_raw_template_is_refused_because_its_id_holds_a_brace(self):
         self.assertIn('id: {plan id}\n', self.raw)

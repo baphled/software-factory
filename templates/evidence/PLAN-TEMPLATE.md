@@ -3,7 +3,7 @@ schema: software-factory-plan-v2
 id: {plan id}
 revision: r1
 status: draft
-created: 2026-01-01
+created: 2026-12-24
 author: the planner session that wrote this plan
 scope: one line naming what the plan changes
 base: the commit of the repository the plan was written against
@@ -64,7 +64,9 @@ One or two lines of plain text before the fields.
 - **Allowed paths:** `path/to/file`
 - **Steps:** 1. Write the spec and see it fail. 2. Make it pass. 3. Run the checks.
 - **Contract and failure behaviour:** What the change promises, and what happens on bad input.
+  Doc impact: the pages, comments and messages the change touches, or none.
 - **Test oracle:** The cases that prove it, the negative cases included.
+  Edge cases: the empty, missing and boundary inputs and what each does, or none.
 - **Required checks:** The checks that must pass.
 - **Evidence:** What the reviewer is shown.
 - **Budget:** 1–2 agent-hours; one pull request, 1 path, at most 100 added and deleted lines

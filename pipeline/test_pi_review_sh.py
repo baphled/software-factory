@@ -13,7 +13,12 @@ lines `profile.py env` and the loader's git calls in every record that gets that
 example of `testdata/example-profile.toml`, which the harness installs as its profile (test_support.py), so the
 default model in these records is the profile's review.agent_model; the last test puts the blank profile in its
 place and runs the same agent.
+
+The plan-review turn with `--plan PLAN_FILE` (PlanReviewTurnTest, at the end) runs the real `plan_lint.py` inside the
+harness: for that class alone the fixture worktree's HEAD holds the example profile and this repository's admission
+policy, which the lint reads, and the plans are test_plan_lint's, under the evidence tree's `Knowledge/Plans`.
 """
+import datetime
 import hashlib
 import json
 import os
@@ -23,7 +28,10 @@ import subprocess
 import tomllib
 import unittest
 
-from test_support import UUID7, HarnessTest, Run, agent_body, logged, record, yaml_path
+import validate_plan
+from test_delivery_dir import store_profile
+from test_plan_lint import good_plan
+from test_support import PROFILE, UUID7, HarnessTest, Run, agent_body, fixture_text, logged, record, yaml_path
 from test_ship_sh import LOOKUP
 
 PROMPT = "Review the fixture PR. Answer APPROVE or REJECT first.\n"
@@ -192,7 +200,8 @@ class PiReviewTest(HarnessTest):
 
 class TurnTest(HarnessTest):
     """`pi-review.sh --turn [--slug SLUG] [--role ROLE] [--branch BRANCH] [--session SID] AGENT CWD PROMPT_FILE`: one
-    command for a reviewer's or a planner's turn. It refuses the wrong place before pi runs, runs the turn with the
+    command for a reviewer's or a planner's turn (a plan-review turn's `--plan PLAN_FILE` is PlanReviewTurnTest's,
+    below). It refuses the wrong place before pi runs, runs the turn with the
     persisted session in CWD, saves the reply and the session id under the delivery's names, checks that the
     signer's observation finds that one session under CWD, and prints the next command. The fixture's worktree is on
     feature/x, so the slug `x` is its delivery; the stub pi writes a session under the cwd it ran in."""
@@ -419,6 +428,250 @@ class CiRunTest(HarnessTest):
         rebase = review["rebase"]
         self.assertEqual(("{old_patch_id}" in rebase, "{new_patch_id}" in rebase, "run no test suite" in rebase.lower(),
                           "{test_command}" in rebase), (True, True, True, False), rebase)
+
+
+def dated(text, created):
+    """A plan of test_plan_lint with its `created` moved to CREATED."""
+    return text.replace("created: 2026-01-02", "created: " + created)
+
+
+def new(text):
+    """A plan of test_plan_lint as created on the cut date, with the two lines its implementation packet then needs."""
+    return dated(text, validate_plan.TWO_LINES_FROM) \
+        .replace("- **Test oracle:** Text.", "- **Test oracle:** Text. Edge cases: a folder for a plan.") \
+        .replace("- **Contract and failure behaviour:** Text.",
+                 "- **Contract and failure behaviour:** Text. Doc impact: one page.")
+
+
+CLEAN = new(good_plan())
+BARE = new(good_plan(" See WM1."))
+THREE = new(good_plan(" See WM1.").replace("revision: r1", "revision: x1").replace("owner 2026-01-02", "job nowhere"))
+# A bare-code plan with its requirements table cut to the ID and requirement columns, so it has no Sources column.
+NO_SOURCES = good_plan(" See WM1.").replace(
+    "| ID | The requirement must hold | Sources |\n| --- | --- | --- |\n"
+    "| REQ-XX-01 | feature-plain-behaviour: A behaviour | owner 2026-01-02 |",
+    "| ID | The requirement must hold |\n| --- | --- |\n| REQ-XX-01 | feature-plain-behaviour: A behaviour |")
+TOOLS = "~/Projects/software-factory/pipeline/"
+CUT, LINT = TOOLS + "validate_plan.py", TOOLS + "plan_lint.py"
+
+
+class PlanReviewTurnTest(HarnessTest):
+    """`--role plan-review --plan PLAN_FILE`: no plan review starts on a plan the lint refuses. The lint is the real
+    plan_lint.py, on plans under the evidence tree's Knowledge/Plans; the fixture worktree's HEAD holds the example
+    profile and the admission policy, which the lint reads (profile.load_at reads the worktree's HEAD)."""
+
+    def setUp(self):
+        super().setUp()
+        self.prompt = self.h._write("prompt.txt", PROMPT)
+        with open(os.path.join(os.path.dirname(__file__), "..", "admission-policy.json"), encoding="utf-8") as handle:
+            policy = handle.read()
+        for name, text in (("admission-policy.json", policy), ("factory.toml", fixture_text(PROFILE))):
+            self.h._write(os.path.relpath(os.path.join(self.h.wt, name), self.h.home), text)
+        self.h.git(self.h.wt, "add", "factory.toml", "admission-policy.json")
+        self.h.git(self.h.wt, "commit", "-q", "-m", "the profile and the policy")
+
+    def plan(self, text, name="PLAN-SF-001-r1-fixture.md", folder=None):
+        """TEXT as a plan file NAME in the evidence tree's Knowledge/Plans (or FOLDER); its path."""
+        path = os.path.join(folder or os.path.join(self.h.tree, "Knowledge", "Plans"), name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def turn(self, *args, **extra):
+        extra.setdefault("PYTHONPATH", yaml_path())
+        extra.setdefault("PI_REPLY", REPLY)
+        extra.setdefault("PI_SESSION", "here")
+        return self.h.run("pi-review.sh", "--turn", *args, **extra)
+
+    def review(self, plan, prompt=None, **extra):
+        return self.turn("--slug", "x", "--role", "plan-review", "--plan", plan, "QA-Engineer", self.h.wt,
+                         prompt or self.prompt, **extra)
+
+    def pi_ran(self):
+        """Whether the pi stub ran since this was last asked (its argv file goes when it is read)."""
+        path = os.path.join(self.h.state, "pi.argv")
+        ran = os.path.exists(path)
+        ran and os.remove(path)
+        return ran
+
+    def shown(self, text):
+        """TEXT as the harness shows a path of the temporary HOME."""
+        return text.replace(self.h.home, "~")
+
+    def calls(self, run):
+        """RUN's cut and lint calls, in order: `cut PLAN`, `lint -- PLAN CWD` (read from the raw trace)."""
+        return [line.replace("python3 -I " + CUT + " --cut-applies", "cut").replace("python3 -I " + LINT, "lint")
+                for line in self.shown(run.raw_trace).splitlines()
+                if line.startswith(("python3 -I " + CUT, "python3 -I " + LINT))]
+
+    def refused(self, run, plan, code=3):
+        """RUN was refused with CODE before pi ran, writing nothing on stdout, its first stderr line naming PLAN."""
+        self.assertEqual((run.code, run.stdout, self.pi_ran(), run.stderr.splitlines()[0]),
+                         (code, "", False, "pi-review --turn: plan lint refused " + run.normalised(plan)), run.pin())
+
+    def test_a_clean_plan_lets_the_turn_run(self):
+        path = self.plan(CLEAN)
+        run = self.turn("--slug", "x", "--role", "plan-review", "--plan", path, "--session", GIVEN, "QA-Engineer",
+                        self.h.wt, self.prompt)
+        shown = self.shown(path)
+        self.assertEqual(run.code, 0, run.pin())  # first: a refused turn writes no session file for saved() to read
+        self.assertEqual((self.pi_ran(), self.saved("x-plan-review.session")), (True, GIVEN + "\n"), run.pin())
+        self.assertEqual(self.calls(run), ["cut " + shown, "lint -- " + shown + " ~/Projects/example.git/wt-ship"])
+        self.assertEqual(run.stderr, "")
+
+    def saved(self, name):
+        with open(os.path.join(self.h.pipeline, name)) as handle:
+            return handle.read()
+
+    def test_a_plan_with_a_bare_code_is_refused_with_the_lint_s_line(self):
+        path = self.plan(BARE)
+        run = self.review(path)
+        self.refused(run, path)
+        self.assertEqual(run.stderr.splitlines()[1:], ["plan_labels: line 20: the code WM1 is bare: put its label "
+                                                     "beside it, or the code alone in one bracket after plain words"])
+        self.assertEqual(self.calls(run), ["cut " + self.shown(path),
+                                          "lint -- " + self.shown(path) + " ~/Projects/example.git/wt-ship"])
+
+    def test_a_lint_with_three_faults_prints_every_line(self):
+        path = self.plan(THREE)
+        run = self.review(path)
+        self.refused(run, path)
+        self.assertEqual([line.split(":", 1)[0] for line in run.stderr.splitlines()[1:]],
+                         ["validate_plan", "plan_labels", "plan_sources", "plan_sources"])
+        self.assertIn("plan_sources: line 34: job nowhere is not a folder of the jobs folder", run.stderr)
+
+    def test_a_plan_created_the_day_before_the_cut_starts_with_no_lint(self):
+        earlier = (datetime.date.fromisoformat(validate_plan.TWO_LINES_FROM) - datetime.timedelta(days=1)).isoformat()
+        # no Sources column, a bare code and a created before the cut: reviewed as today
+        path = self.plan(dated(NO_SOURCES, earlier))
+        run = self.review(path)
+        self.assertEqual((run.code, self.pi_ran(), self.calls(run)), (0, True, ["cut " + self.shown(path)]),
+                         run.pin())
+
+    def test_the_same_plan_created_on_the_cut_date_is_refused(self):
+        path = self.plan(dated(NO_SOURCES, validate_plan.TWO_LINES_FROM))
+        run = self.review(path)
+        self.refused(run, path)
+        self.assertIn("the code WM1 is bare", run.stderr)
+        self.assertIn("plan_sources: line 32: no Sources column", run.stderr)
+
+    def test_a_plan_review_turn_without_a_plan_is_exit_2_with_the_usage_line(self):
+        run = self.turn("--slug", "x", "--role", "plan-review", "QA-Engineer", self.h.wt, self.prompt)
+        self.assertEqual((run.code, "usage: pi-review.sh --turn" in run.stderr, self.pi_ran(), self.calls(run)),
+                         (2, True, False, []), run.pin())
+
+    def test_the_plan_goes_with_the_plan_review_role_only(self):
+        for role in ("review", "plan"):
+            with self.subTest(role=role):
+                run = self.turn("--slug", "x", "--role", role, "--plan", self.plan(CLEAN), "QA-Engineer", self.h.wt,
+                               self.prompt)
+                self.assertEqual((run.code, "usage: pi-review.sh --turn" in run.stderr, self.pi_ran(), self.calls(run)),
+                                 (2, True, False, []), run.pin())
+
+    def test_a_turn_of_another_role_runs_as_today(self):
+        for role in ("review", "plan"):
+            with self.subTest(role=role):
+                self.h.forget_trace()
+                run = self.turn("--slug", "x", "--role", role, "QA-Engineer", self.h.wt, self.prompt)
+                self.assertEqual((run.code, self.pi_ran(), self.calls(run)), (0, True, []), run.pin())
+                # the gate is the plan-review role's alone: the same role with a plan is refused before any call
+                run = self.turn("--slug", "x", "--role", role, "--plan", self.plan(CLEAN), "QA-Engineer", self.h.wt,
+                                self.prompt)
+                self.assertEqual((run.code, "(--plan goes with --role plan-review only)" in run.stderr,
+                                  self.pi_ran(), self.calls(run)), (2, True, False, []), run.pin())
+
+    def test_a_clean_lint_and_no_finished_ci_run_end_the_turn_with_1_not_3(self):
+        prompt = self.h._write("ci-prompt.txt", CI_PROMPT)
+        run = self.review(self.plan(CLEAN), prompt, GH_RUNS="", GH_JOBS="", REVIEW_CI_WAIT="0")
+        # the inner run's stderr is the turn's stdout (tee); the raw texts: a CI prompt names fixture SHAs
+        self.assertEqual((run.code, "no finished CI run" in run.process.stdout, self.pi_ran()), (1, True, False),
+                         run.process.stdout + run.process.stderr)
+        self.assertEqual(len(self.calls(run)), 2)
+
+    def test_a_folder_a_missing_file_and_a_broken_symlink_are_refused_with_the_lint_s_own_line(self):
+        missing = os.path.join(self.h.home, "none.md")
+        broken = os.path.join(self.h.home, "broken.md")
+        os.symlink(missing, broken)
+        folder = os.path.join(self.h.home, "a folder")
+        os.makedirs(folder)
+        for path in (folder, missing, broken):
+            with self.subTest(path=os.path.basename(path)):
+                run = self.review(path)
+                self.refused(run, path)
+                self.assertEqual(run.stderr.count("\n"), 2, run.stderr)
+                self.assertTrue(run.stderr.splitlines()[1].startswith("plan_lint: the plan "), run.stderr)
+                self.assertIn("cannot be read", run.stderr)
+
+    def test_a_symlink_to_a_clean_plan_runs_the_turn(self):
+        link = os.path.join(self.h.home, "link.md")
+        os.symlink(self.plan(CLEAN), link)
+        run = self.review(link)
+        self.assertEqual((run.code, self.pi_ran()), (0, True), run.pin())
+
+    def test_a_plan_path_with_a_space_is_one_path(self):
+        folder = os.path.join(self.h.home, "a folder")
+        clean, bare = self.plan(CLEAN, folder=folder), self.plan(BARE, name="with space.md", folder=folder)
+        run = self.review(clean)
+        self.assertEqual((run.code, self.pi_ran()), (0, True), run.pin())
+        self.assertEqual(self.calls(run), ["cut ~/a folder/PLAN-SF-001-r1-fixture.md",
+                                          "lint -- ~/a folder/PLAN-SF-001-r1-fixture.md "
+                                          "~/Projects/example.git/wt-ship"])
+        run = self.review(bare)
+        self.refused(run, bare)
+
+    def test_a_plan_path_that_starts_with_a_dash_is_read_as_a_path_after_the_double_dash(self):
+        self.h._write("-x.md", BARE)  # a script runs with HOME as its working folder
+        run = self.turn("--slug", "x", "--role", "plan-review", "--plan", "-x.md", "QA-Engineer", self.h.wt,
+                        self.prompt)
+        self.assertEqual((run.code, self.pi_ran()), (3, False), run.pin())
+        self.assertEqual(run.stderr.splitlines()[0], "pi-review --turn: plan lint refused -x.md")
+        self.assertEqual(self.calls(run), ["cut -x.md", "lint -- -x.md ~/Projects/example.git/wt-ship"])
+
+    def test_no_plan_lint_beside_the_script_is_exit_3_with_one_line(self):
+        os.remove(os.path.join(self.h.tool, "pipeline", "plan_lint.py"))
+        run = self.review(self.plan(BARE))
+        self.assertEqual((run.code, run.stdout, self.pi_ran(), run.stderr),
+                         (3, "", False, "pi-review --turn: no plan_lint.py beside this script: no turn run\n"),
+                         run.pin())
+
+    def test_a_refused_turn_saves_no_file_and_makes_no_store_folder_in_work_mode_or_in_store_mode(self):
+        bare = self.plan(BARE)
+        store_folder = os.path.join(os.path.realpath(self.h.tree), "Metadata", "attempts", "x")
+        for store in (False, True):
+            with self.subTest(store=store):
+                if store:
+                    store_profile(self.h)
+                run = self.review(bare)
+                self.refused(run, bare)
+                self.assertEqual(os.path.exists(store_folder), False)  # delivery_dir.sh never ran
+                self.assertEqual([name for name in os.listdir(self.h.pipeline) if name.startswith("x-plan-review")], [])
+
+    def test_the_order_is_worktree_checks_cut_lint_store_folder_inner_run_ci_wait_pi(self):
+        store_profile(self.h)
+        path = self.plan(CLEAN)
+        run = self.review(path, self.h._write("ci-prompt.txt", CI_PROMPT), GH_RUNS=ci_runs(), GH_JOBS=ci_jobs(),
+                          REVIEW_CI_WAIT="0")
+        self.assertEqual((run.code, self.pi_ran()), (0, True), run.process.stderr)
+        trace, shown = self.shown(run.raw_trace).splitlines(), self.shown(
+            path)  # the raw trace: a CI prompt names fixture SHAs the harness cannot name
+
+        def at(prefix, last=False):
+            found = [i for i, line in enumerate(trace) if line.startswith(prefix)]
+            self.assertTrue(found, prefix)
+            return found[-1] if last else found[0]
+
+        # The store folder is read (delivery_dir.sh, which logs nothing) after the lint and before the inner run: this
+        # clean turn saves its session there, and a refused turn makes no folder (the test above). The inner run is the
+        # real script, not the logged wrapper: its first logged call is its own profile lookup, LOOKUP's second time.
+        folder = os.path.join(os.path.realpath(self.h.tree), "Metadata", "attempts", "x", "work")
+        self.assertIn("x-plan-review.session", os.listdir(folder))
+        self.assertEqual(sum(line.startswith(LOOKUP[0]) for line in trace), 2)
+        order = [at(LOOKUP[0]), at("git -C ~/Projects/example.git/wt-ship branch --show-current"),
+                 at("python3 -I " + CUT + " --cut-applies " + shown),
+                 at("python3 -I " + LINT + " -- " + shown), at("python3 -c import uuid"),
+                 at(LOOKUP[0], last=True), at("gh api "), at("pi 14 args", last=True)]
+        self.assertEqual(order, sorted(set(order)), trace)
 
 
 if __name__ == "__main__":

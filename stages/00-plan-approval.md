@@ -23,6 +23,10 @@ A plan's structure is the factory's, the same in every project (below); who writ
   failure behaviour, Test oracle, Required checks, Evidence, Budget, Stop and rollback), then one `json` block.
 - **One line:** `Kind`, `Readiness`, `Requirements`, `Dependencies` and `Budget` hold their whole value on the
   field's line; the other ten may continue on indented lines.
+- **The two lines:** a plan created on or after 2026-12-24 holds, in every packet of Kind `implementation`,
+  `Edge cases:` in its Test oracle field and `Doc impact:` in its Contract and failure behaviour field, outside a code
+  span (the template shows both); the validator refuses the packet without them, naming it and the line. A plan created
+  before that day is judged as before.
 - **Values:** no bare `TBD`, `TODO`, `N/A`, `unknown` or `none` (`Dependencies` may be `none`); a packet names every
   requirement; `Dependencies` names earlier packets and holds the block's `depends_on`.
 
@@ -87,7 +91,7 @@ This tool approves its own work items the same way. A job's `decide.md` names on
 `pipeline/new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE` writes `packet.json` and prints the packet's and the
 plan's digests; the plan-review turn
 
-`pipeline/pi-review.sh --turn --slug SLUG --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE`
+`pipeline/pi-review.sh --turn --slug SLUG --role plan-review --plan PLAN_FILE PLAN_REVIEWER WORKTREE PROMPT_FILE`
 
 reads the plan and the packet, and saves the reviewer's session id as `W/SLUG-plan-review.session`; then the signer
 turn
@@ -102,6 +106,12 @@ the signer prompt carries the packet's. The reviewer's last message ends `VERDIC
 line. The signer refuses, writing nothing, unless `PI_SESSION_ID` is a `review.signers` agent's session holding
 the packet's digest, neither the author's nor the reviewer's; `approve.sh` prints it, the receipt does not. No
 cryptographic proof.
+
+The plan-review turn takes `--plan PLAN_FILE`, and no other role does. Before the delivery's folder is read or
+anything is written, the turn asks `python3 -I pipeline/validate_plan.py --cut-applies PLAN_FILE` whether the plan
+was created on or after the validator's cut date; any answer but `no` runs `pipeline/plan_lint.py` on the plan
+first, and a plan with a lint fault ends the turn with exit 3 and the lint's lines, the reviewer not run. A plan
+created before 2026-12-24 is reviewed with no lint.
 
 A packet's `author_session` must be a persisted Pi session: run `new_packet.py` in a `pipeline/pi-review.sh
 --turn` whose prompt runs only that command, never in a subagent, whose session is not persisted. It is never the
@@ -127,9 +137,10 @@ round `approve.sh` is not refused, and no profile key turns the check off.
 
 An agent installs a plan with `plans_install.py`, in a signer turn (REQ-AS-01, REQ-AS-02).
 The author session (a persisted Pi session) writes the plan; a plan-review turn
-(`pi-review.sh --turn --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE`, no `--slug`, so the session id is the
-`--session SID` you pass, or the one the turn prints) holds the plan's sha256 and ends `VERDICT: ACCEPT` then a
-`FINDINGS:` line. Then the coordinating session starts the signer turn
+(`pi-review.sh --turn --role plan-review --plan PLAN_FILE PLAN_REVIEWER WORKTREE PROMPT_FILE`, no `--slug`, so the
+session id is the `--session SID` you pass, or the one the turn prints) holds the plan's sha256 and ends
+`VERDICT: ACCEPT` then a `FINDINGS:` line. It lints the plan as the packet's turn does ("This repository"). Then the
+coordinating session starts the signer turn
 
 `pipeline/pi-review.sh --turn --role sign factory-signer WORKTREE PROMPT_FILE`
 

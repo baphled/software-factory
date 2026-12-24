@@ -37,7 +37,7 @@ W=$FACTORY_PATHS_WORK
 [[ ${FACTORY_EVIDENCE_DELIVERIES:-work} != store ]] || W=$("$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/delivery_dir.sh" "$slug") || exit 1  # the store's folder
 sidfile=$W/$slug-plan-review.session
 sid=$(cat "$sidfile" 2>/dev/null || true)
-[[ $sid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "approve: no plan-review session id in $sidfile: run the plan-review turn first (pipeline/pi-review.sh --turn --slug $slug --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE)" >&2; exit 1; }
+[[ $sid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "approve: no plan-review session id in $sidfile: run the plan-review turn first (pipeline/pi-review.sh --turn --slug $slug --role plan-review --plan PLAN_FILE PLAN_REVIEWER WORKTREE PROMPT_FILE)" >&2; exit 1; }
 [[ -n ${PI_SESSION_ID:-} ]] || { echo "approve: PI_SESSION_ID is unset: approve.sh signs only in a signer turn (pipeline/pi-review.sh --turn --slug $slug --role sign factory-signer WORKTREE PROMPT_FILE)" >&2; exit 1; }
 plan_check() {
   here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")

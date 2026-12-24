@@ -1,4 +1,5 @@
 """validate_plan.py on literal plans: the module's ids equal the gate's, and each rule refuses what it guards."""
+import datetime
 import hashlib
 import json
 import os
@@ -430,6 +431,147 @@ class ValidatePlanTest(unittest.TestCase):
     def test_no_project_name_in_the_source(self):
         with open(validate_plan.__file__, encoding="utf-8") as handle:
             self.assertNotIn("PLAN-" + "SF", handle.read())
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DAY = validate_plan.TWO_LINES_FROM  # read from the module, so these cases hold for any date the author sets
+EARLIER = (datetime.date.fromisoformat(DAY) - datetime.timedelta(days=1)).isoformat()
+LATER = (datetime.date.fromisoformat(DAY) + datetime.timedelta(days=1)).isoformat()
+ORACLE, CONTRACT = "- **Test oracle:** Text.\n", "- **Contract and failure behaviour:** Text.\n"
+LINES = {ORACLE: "- **Test oracle:** Text. Edge cases: a plan that is a folder.\n",
+         CONTRACT: "- **Contract and failure behaviour:** Text. Doc impact: one page.\n"}
+
+
+def dated(text, created):
+    """TEXT with its `created` moved to CREATED."""
+    return edit(text, "created: 2026-01-02", "created: " + created)
+
+
+def with_lines(text, count=2):
+    """TEXT with the two lines in its packets' Test oracle and Contract and failure behaviour: COUNT packets."""
+    for old, new in LINES.items():
+        text = edit(text, old, new, count)
+    return text
+
+
+class TwoLinesTest(unittest.TestCase):
+    """The two-line rule: a packet of Kind implementation in a plan created on or after TWO_LINES_FROM holds
+    `Edge cases:` in its Test oracle and `Doc impact:` in its Contract and failure behaviour. `--cut-applies PLAN` is
+    the plan-review turn's question whether a plan is that new; it reads the front matter's `created` alone."""
+
+    def setUp(self):
+        self.addCleanup(lambda: [setattr(validate_plan, n, None) for n in ("PLAN", "PACKET", "SECTION")])
+        validate_plan.PLAN, validate_plan.PACKET, validate_plan.SECTION = ID, HEADING, SECTION
+
+    def refused(self, text, fragment):
+        with self.assertRaisesRegex(ValueError, fragment):
+            validate_plan.check(text)
+
+    def cut(self, plan, cwd=None):
+        """`validate_plan.py --cut-applies PLAN` on this repository's validator: (exit status, stdout, stderr)."""
+        run = subprocess.run([sys.executable, "-I", "-B", validate_plan.__file__, "--cut-applies", plan], cwd=cwd,
+                             capture_output=True, text=True, check=False)
+        return run.returncode, run.stdout, run.stderr
+
+    def test_a_plan_created_before_the_cut_is_judged_as_today(self):
+        for created in ("2026-01-02", EARLIER):
+            with self.subTest(created=created):
+                self.assertIsNone(validate_plan.check(dated(plan(), created)))
+        self.refused(dated(plan(), DAY), "packet X1: Test oracle has no `Edge cases:`")  # the same plan from the cut on
+
+    def test_a_new_plan_s_implementation_packets_need_the_two_lines(self):
+        self.assertLess(EARLIER, DAY)
+        for created in (DAY, LATER):
+            with self.subTest(created=created):
+                text = dated(plan(), created)
+                self.refused(text, "packet X1: Test oracle has no `Edge cases:`")
+                self.refused(edit(text, ORACLE, LINES[ORACLE]),
+                             "packet X1: Contract and failure behaviour has no `Doc impact:`")
+                self.refused(edit(edit(text, ORACLE, LINES[ORACLE], 1), CONTRACT, LINES[CONTRACT], 1),
+                             "packet WM2b.1: Test oracle has no `Edge cases:`")  # the second packet, by name
+                self.assertIsNone(validate_plan.check(with_lines(text)))
+
+    def test_the_lines_may_run_on_to_the_next_line_of_the_field(self):
+        text = edit(edit(dated(plan(), DAY), ORACLE, ORACLE + "  Edge cases: none yet.\n", 2), CONTRACT,
+                    CONTRACT + "  Doc impact: none.\n", 2)
+        self.assertIsNone(validate_plan.check(text))
+        self.refused(dated(plan(), DAY), "packet X1: Test oracle has no `Edge cases:`")  # without them it is refused
+
+    def test_the_lines_count_only_in_their_own_field_and_outside_a_code_span(self):
+        text = dated(plan(), DAY)
+        swapped = edit(edit(text, ORACLE, "- **Test oracle:** Text. Doc impact: the page.\n"),
+                       CONTRACT, "- **Contract and failure behaviour:** Text. Edge cases: a folder.\n")
+        self.refused(swapped, "packet X1: Test oracle has no `Edge cases:`")
+        both = edit(text, ORACLE, LINES[ORACLE], 1)  # the first packet states its edge cases alone
+        for start, old, line, fragment in (
+                (text, ORACLE, "- **Test oracle:** Text, then `Edge cases:` as words.\n",
+                 "packet X1: Test oracle has no `Edge cases:`"),
+                (both, CONTRACT, "- **Contract and failure behaviour:** Text and `Doc impact:`.\n",
+                 "packet X1: Contract and failure behaviour has no `Doc impact:`")):
+            with self.subTest(fragment=fragment):
+                self.refused(edit(start, old, line, 1), fragment)
+
+    def test_a_packet_of_another_kind_needs_neither_line(self):
+        research = edit(dated(plan(), DAY), "Kind:** implementation", "Kind:** research", 2)
+        self.assertIsNone(validate_plan.check(research))
+        mixed = edit(dated(plan(), DAY), "Kind:** implementation", "Kind:** research")  # the first packet only
+        self.refused(mixed, "packet WM2b.1: Test oracle has no `Edge cases:`")
+        head, tail = mixed.split("### WM2b.1")
+        self.assertIsNone(validate_plan.check(head + "### WM2b.1" + with_lines(tail)))  # the second packet, alone
+
+    def test_cut_applies_answers_no_before_the_cut_and_yes_from_it_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "plan.md")
+            for created, answer in ((EARLIER, "no"), (DAY, "yes"), (LATER, "yes")):
+                with self.subTest(created=created):
+                    with open(path, "w", encoding="utf-8", newline="") as handle:
+                        handle.write(dated(plan(), created))
+                    self.assertEqual(self.cut(path), (0, answer + "\n", ""))
+
+    def test_cut_applies_on_a_created_that_cannot_be_read_exits_2_and_does_not_print_no(self):
+        """So the turn lints the plan: an unreadable date never excuses the lint."""
+        no_date = plan().replace("created: 2026-01-02", "created: soon")
+        for label, text in (("not a date", no_date), ("no created", edit(plan(), "created: 2026-01-02\n", "")),
+                            ("no front matter", plan().replace("---\n", "", 1))):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "plan.md")
+                with open(path, "w", encoding="utf-8", newline="") as handle:
+                    handle.write(text)
+                code, out, err = self.cut(path)
+                self.assertEqual((code, out, err.count("\n"), err.startswith("validate_plan: ")),
+                                 (2, "", 1, True), err)
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in (tmp, os.path.join(tmp, "none.md")):
+                with self.subTest(path=path):
+                    code, out, err = self.cut(path)
+                    self.assertEqual((code, out, err.count("\n"), err.startswith("validate_plan: ")),
+                                     (2, "", 1, True), err)
+
+    def test_cut_applies_reads_a_path_that_starts_with_a_dash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "-x.md"), "w", encoding="utf-8", newline="") as handle:
+                handle.write(dated(plan(), DAY))
+            self.assertEqual(self.cut("-x.md", cwd=tmp), (0, "yes\n", ""))
+
+    def test_a_copy_whose_cut_date_is_no_date_does_not_load(self):
+        with open(validate_plan.__file__, encoding="utf-8") as handle:
+            source = handle.read()
+        broken = re.sub(r'^(TWO_LINES_FROM = [^"\n]*)"[^"\n]*"(.*)$', r'\g<1>"2026-13-01"\g<2>', source, count=1,
+                        flags=re.M)
+        self.assertNotEqual(broken, source)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "validate.py")
+            with open(path, "w", encoding="utf-8", newline="") as handle:
+                handle.write(broken)
+            run = subprocess.run([sys.executable, "-I", "-B", path, "plan.md"], capture_output=True, text=True,
+                                 check=False)
+        self.assertEqual((run.returncode, run.stdout, "ValueError" in run.stderr), (1, "", True), run.stderr)
+
+    def test_the_stage_page_gives_the_cut_date(self):
+        with open(os.path.join(ROOT, "stages", "00-plan-approval.md"), encoding="utf-8") as handle:
+            dates = re.findall(r"created\s+(?:on or after|before)\s+(\d{4}-\d{2}-\d{2})", handle.read())
+        self.assertEqual(set(dates), {DAY})
+        self.assertGreaterEqual(len(dates), 2)  # the two-line rule and the lint each name the date
 
 
 if __name__ == "__main__":
