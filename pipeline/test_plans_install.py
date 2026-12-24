@@ -1009,5 +1009,192 @@ class KeptRows(unittest.TestCase):
         self.assertIn("PI_SESSION_ID", run.stderr)
 
 
+class CircuitBreaker(unittest.TestCase):
+    """The circuit breaker (REQ-BX-02, REQ-BX-03): with a method named and `[method] breaker_revisions` N above 0, a
+    new plan of the run (no row of the index names it) whose revision is past N, or whose name and front matter
+    disagree, is refused with one line, exit 1, before any write; an installed plan is never read for it, and with no
+    method named, or the key 0 or absent, every install is as today. The cases are the plan's oracle, in its order.
+    Each runs the installer as a command: none runs it in this process or patches anything."""
+
+    THIRD = "PLAN-SF-001-r3-feature-x.md"  # the third revision's base name
+    R3 = standard_plan("PLAN-SF-001", "r3", [PACKET])
+    PAST = ("plans_install: %s: revision r%s is past the circuit breaker ([method] breaker_revisions = %d): re-pitch "
+            "it as a new plan with a new number, or split it; do not revise it again")
+    OTHER = ("plans_install: %s: its name says r%s but its front matter says r%s: the circuit breaker cannot tell "
+             "its revision")
+    MISMATCHED = (("PLAN-SF-001-r2-feature-x.md", "2", "r3"),  # (base name, the revision its name says, its own)
+                  ("PLAN-SF-001-r3-feature-y.md", "3", "r2"))
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.folder = self.project.plans_dir()  # before any [method] table: each case must also run on today's loader
+        self.text = self.project.profile_text()
+        self.third = self.project.source(self.THIRD, self.R3)
+
+    def save(self, name, revision, packets=(PACKET,), more=""):
+        """A plan of the fixture id at REVISION (as written), its PACKETS, MORE appended to its body, saved as NAME."""
+        return self.project.source(name, standard_plan("PLAN-SF-001", revision, packets) + more)
+
+    def method(self, *lines):
+        """Commit the saved profile text plus one [method] table of LINES: a second call replaces the table."""
+        self.project.reprofile(self.text + "\n[method]\n" + "".join(line + "\n" for line in lines))
+
+    def breaker(self, count):
+        """The method `shaped-kanban` named, the breaker at COUNT."""
+        self.method('name = "shaped-kanban"', "breaker_revisions = %d" % count)
+
+    def held(self):
+        """The plans folder's files and their bytes, {name: bytes}; {} while the folder is not there."""
+        files = {}
+        for name in os.listdir(self.folder) if os.path.isdir(self.folder) else ():
+            with open(os.path.join(self.folder, name), "rb") as handle:
+                files[name] = handle.read()
+        return files
+
+    def index(self):
+        with open(os.path.join(self.folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
+            return handle.read()
+
+    def lines_of(self, name):
+        """The index's row of NAME and its `Installed by:` line."""
+        return [line for line in self.index().splitlines()
+                if line.startswith(("| `%s` |" % name, "Installed by: %s: " % name))]
+
+    def refused(self, run, line):
+        """The run exits 1 with LINE as its one stderr line."""
+        self.assertEqual((run.returncode, run.stderr), (1, line + "\n"), run.stdout)
+
+    def installs(self, run):
+        """The run exits 0 and says nothing on stderr."""
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+
+    def other_bytes(self, run, name):
+        """The run refuses NAME for the bytes installed under it, exit 1, and no line names the breaker."""
+        self.assertEqual((run.returncode, "circuit breaker" in run.stderr), (1, False), run.stderr)
+        self.assertIn("%s is installed with other bytes" % name, run.stderr)
+
+    def test_1_five_third_or_later_files_are_refused_with_the_first_line_and_no_folder_is_made(self):
+        """`-r3-` holding r3, `-r4-` holding r4, `plan.md` holding r3, `-r3-` holding r3 whose body ends with a line
+        `revision: r1`, and a large plan at r3 whose reviewer holds no structure line: the breaker speaks first."""
+        self.breaker(2)
+        five = [("WM%d" % number, "Packet %d" % number, "none", PACKET[3]) for number in range(1, 6)]  # as `wide`
+        for name, revision, packets, more in (("PLAN-SF-001-r3-feature-x.md", "r3", (PACKET,), ""),
+                                              ("PLAN-SF-001-r4-feature-x.md", "r4", (PACKET,), ""),
+                                              ("plan.md", "r3", (PACKET,), ""),
+                                              ("PLAN-SF-001-r3-body.md", "r3", (PACKET,), "revision: r1\n"),
+                                              ("PLAN-SF-001-r3-large.md", "r3", five, "")):
+            with self.subTest(name=name):
+                run = self.project.install(self.save(name, revision, packets, more))
+                self.refused(run, self.PAST % (name, revision[1:], 2))
+                self.assertFalse(os.path.exists(self.folder))
+
+    def test_2_a_revision_at_the_cap_installs(self):
+        self.breaker(2)
+        self.installs(self.project.install(self.save("PLAN-SF-001-r2-feature-x.md", "r2")))
+
+    def test_3_a_name_and_a_front_matter_that_disagree_give_the_second_line_whatever_the_cap(self):
+        self.breaker(2)
+        for name, said, revision in self.MISMATCHED:
+            with self.subTest(name=name):
+                run = self.project.install(self.save(name, revision))
+                self.refused(run, self.OTHER % (name, said, revision[1:]))
+
+    def test_4_a_run_naming_a_first_and_a_third_revision_refuses_the_third_and_writes_nothing(self):
+        self.breaker(2)
+        run = self.project.install(self.save("PLAN-SF-001-r1-feature-x.md", "r1"), self.third)
+        self.refused(run, self.PAST % (self.THIRD, "3", 2))
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_5_raising_the_cap_lets_the_same_third_revision_install(self):
+        self.breaker(2)
+        self.refused(self.project.install(self.third), self.PAST % (self.THIRD, "3", 2))
+        self.breaker(3)  # replaces the table: never a second [method]
+        self.installs(self.project.install(self.third))
+
+    def test_6_the_changed_source_of_an_installed_plan_is_refused_for_its_bytes_not_by_the_breaker(self):
+        self.installs(self.project.install(self.third))  # installed with no method
+        changed = self.project.source(self.THIRD, self.R3.replace("A summary", "Another summary"))  # source changed
+        self.breaker(2)
+        self.other_bytes(self.project.install(changed), self.THIRD)
+
+    def test_7_an_installed_third_revision_keeps_its_bytes_row_and_line_and_installs_again(self):
+        """The plan 52 case: the third revision has a row, so the breaker never reads it."""
+        self.installs(self.project.install(self.third))
+        before = self.held()[self.THIRD], self.lines_of(self.THIRD)
+        self.assertEqual(len(before[1]), 2)  # a row and an `Installed by:` line, there to be kept
+        self.breaker(2)
+        self.installs(self.project.install(self.save("PLAN-SF-001-r1-feature-x.md", "r1")))
+        self.assertEqual((self.held()[self.THIRD], self.lines_of(self.THIRD)), before)
+        self.installs(self.project.install(self.third))  # the same bytes again
+
+    def test_8_the_key_at_0_or_at_its_maximum_or_a_table_with_no_name_installs_the_third_revision(self):
+        for table in ('name = "shaped-kanban"\nbreaker_revisions = 0\n',  # 0: no breaker
+                      'name = "shaped-kanban"\nbreaker_revisions = 999999\n',  # the maximum
+                      "breaker_revisions = 2\n"):  # the key with no name: nothing changes
+            with self.subTest(table=table):
+                shutil.rmtree(self.folder, True)  # a fresh install: a plan with a row is never new
+                self.method(*table.splitlines())
+                self.installs(self.project.install(self.third))
+
+    def test_9_a_negative_key_is_refused_at_load_naming_the_key_and_nothing_is_written(self):
+        self.method('name = "shaped-kanban"', "breaker_revisions = -1")
+        run = self.project.install(self.third)
+        self.assertEqual((run.returncode, run.stderr.startswith("plans_install: ")), (1, True), run.stderr)
+        self.assertIn("method.breaker_revisions: expected 0 (no budget) or a positive integer of at most "
+                      "999999", run.stderr)
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_10_a_draft_in_the_plans_folder_with_no_row_is_a_new_plan_wherever_its_file_is(self):
+        """Drafts live in the plans folder (`cb1-breaker-never-fires-drafts-live-in-plans-folder`): no row, so new."""
+        self.breaker(2)
+        self.installs(self.project.install(self.save("PLAN-SF-001-r1-feature-x.md", "r1")))
+        draft = shutil.copyfile(self.third, os.path.join(self.folder, self.THIRD))
+        before = self.held()
+        self.refused(self.project.install(draft), self.PAST % (self.THIRD, "3", 2))
+        self.assertEqual(self.held(), before)  # the index's bytes and the folder's file list, as before
+
+    def test_11_a_cap_of_1_refuses_a_second_revision_and_passes_a_first(self):
+        self.breaker(1)
+        name = "PLAN-SF-001-r2-feature-x.md"
+        self.refused(self.project.install(self.save(name, "r2")), self.PAST % (name, "2", 1))
+        self.installs(self.project.install(self.save("PLAN-SF-001-r1-feature-x.md", "r1")))
+
+    def test_12_a_draft_with_other_bytes_and_no_row_is_refused_for_its_bytes_not_by_the_breaker(self):
+        """The ordering case (`cb1-case6-ordering-not-pinned`): the bytes check comes before the breaker."""
+        self.breaker(2)
+        self.installs(self.project.install(self.save("PLAN-SF-001-r1-feature-x.md", "r1")))
+        with open(os.path.join(self.folder, self.THIRD), "w", encoding="utf-8") as handle:
+            handle.write(self.R3.replace("A summary", "Another summary"))  # a draft with other bytes, and no row
+        before = sorted(self.held())
+        self.other_bytes(self.project.install(self.third), self.THIRD)
+        self.assertEqual(sorted(self.held()), before)
+
+    def test_13_a_revision_of_5000_digits_gets_the_first_line_and_never_a_traceback(self):
+        """Past Python's 4300-digit limit for `int()`: the digits are compared as text, so nothing raises."""
+        self.breaker(2)
+        digits = "1" + "0" * 4999
+        run = self.project.install(self.save("plan.md", "r" + digits))
+        self.refused(run, self.PAST % ("plan.md", digits, 2))  # one line, exit 1: no Traceback
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_14_a_name_s_revision_with_leading_zeros_reads_as_its_number(self):
+        self.breaker(2)
+        name = "PLAN-SF-001-r03-feature-x.md"
+        self.refused(self.project.install(self.save(name, "r3")), self.PAST % (name, "3", 2))  # r03 agrees with r3
+        self.installs(self.project.install(self.save("PLAN-SF-001-r02-feature-x.md", "r2")))
+
+    def test_g1_with_no_method_table_the_third_revision_and_the_two_mismatched_files_install(self):
+        """Guard one: today's behaviour, which the change keeps."""
+        for name, _, revision in self.MISMATCHED:
+            self.installs(self.project.install(self.save(name, revision)))
+        self.installs(self.project.install(self.third))
+
+    def test_g2_a_method_table_with_a_name_and_no_key_installs_the_third_revision(self):
+        """Guard two: a method named and the key absent (0) is today's behaviour."""
+        self.method('name = "shaped-kanban"')
+        self.installs(self.project.install(self.third))
+
+
 if __name__ == "__main__":
     unittest.main()
