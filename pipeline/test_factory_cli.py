@@ -2,6 +2,7 @@
 HOME and a stub plan folder (FACTORY_PLAN_HOME), so nothing reads the real workspace. `resume` names the files to read
 and prints the job and delivery status; an unknown verb or no `software` word exits 2; `install` links the command, the
 `/factory` prompt and the skill under HOME, changes nothing on a second run and refuses a file that differs."""
+import json
 import os
 import shutil
 import subprocess
@@ -380,7 +381,10 @@ class FactoryCliTest(Scratch):
         self.assertEqual((before.returncode, "factory-signer pi missing" in before.stdout), (1, True))
         self.assertEqual(self.run_cli("software", "install").returncode, 0)
         after = self.run_cli("software", "bundle", "--check")
-        self.assertEqual((after.returncode, after.stdout.count(" linked")), (0, 7))
+        # .pi is this HOME's only runtime home, so one `linked` line per manifest entry with a pi target.
+        manifest = json.loads(read(os.path.join(PI, "bundle.json")))
+        linked = sum(1 for entry in manifest["files"] if "pi" in entry.get("targets", {}))
+        self.assertEqual((after.returncode, after.stdout.count(" linked")), (0, linked))
 
     def test_install_refuses_a_file_that_differs_and_force_replaces_it(self):
         dst = os.path.join(self.home, ".pi", "agent", "prompts", "factory.md")
