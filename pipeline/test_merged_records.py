@@ -178,8 +178,12 @@ class MergedRecords(Fixture):
         pathlib.Path(self.jobs, "bad\x1b[31mname", "decide.md").write_text("PLAN-SF-001 packet WM2: a job\n")
         self.assertEqual(self.check(), (1, [MISSING % ("PLAN-SF-001/WM1", "pull request 5 " + commit)], []))
         plans = self.project.evidence_dir("plans")
-        index = pathlib.Path(plans, "PLAN-INDEX.md")
-        index.write_text(index.read_text() + "| `bad\x07name.md` |\n")  # a plan the answer cannot read: its name reaches exit 2
+        # a packet record names the plan the answer cannot read: attempts_of() adds its plan_ref to the plans judged however
+        # the index is read (a bare backticked name needs its loose scan). \u0007 is six characters in the file: json.load
+        # refuses a raw control character, and attempts_of() then skips the record
+        attempt = pathlib.Path(self.project.evidence_dir("attempts"), "named")
+        attempt.mkdir(parents=True)
+        (attempt / "packet.json").write_text('{"packet_id": "PLAN-SF-001/WM2", "plan_ref": "bad\\u0007name.md"}')
         pathlib.Path(plans, "bad\x07name.md").write_text("")
         code, out, err = self.check()
         self.assertEqual((code, out, len(err), "badname.md" in err[0], CONTROL.search("".join(err))), (2, [], 1, True, None))
