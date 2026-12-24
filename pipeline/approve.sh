@@ -18,6 +18,9 @@
 # the record names (plan_ref, plan_sha256) by the index: it must be the newest installed revision of its plan (one row
 # with its sha256, the file at those bytes, no later row), or approve.sh stops with exit 1, the check's line and
 # `nothing is signed`, before the label check and the first signature.
+# After the installed and label checks of every slug, and before the first signature, pipeline/checks/review_turns.py
+# counts each slug's plan with the installed validator: a plan of more than four packets is signed one slug per turn,
+# so a batch holding such a slug is refused, and a slug whose plan-review session another attempt's approval names.
 set -euo pipefail
 (( $# >= 3 )) || { echo "usage: approve.sh WORKTREE SLUG FINDINGS | approve.sh WORKTREE FINDINGS SLUG SLUG..." >&2; exit 2; }
 wt=$1
@@ -61,6 +64,10 @@ unset FACTORY_SOURCE_WORKTREE  # the commands run from trusted-src, not the deli
 # The signer reads the working folder's repository to find the project (runner/common.py): run it in the worktree.
 cd "$wt"
 for slug in "${slugs[@]}"; do A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug; plan_check; done
+python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/review_turns.py" \
+    --plans "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS" --session "$sid" \
+    --attempts "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS" "${slugs[@]}" >/dev/null || {
+  echo "approve: nothing is signed: a large plan is signed one slug per plan-review turn" >&2; exit 1; }
 for slug in "${slugs[@]}"; do
   A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug
   "$PY" "$AT" plan-approval --packet "$A/$FACTORY_RECORDS_PACKET_FILE" --reviewer-session "$sid" \
