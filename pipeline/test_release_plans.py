@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import plan_rows  # noqa: E402
 import profile  # noqa: E402
 import release_cut as rc  # noqa: E402
 import release_due as due  # noqa: E402
@@ -226,6 +227,28 @@ class KindReportTest(unittest.TestCase):
 
     def test_kind_of_reads_the_first_word_of_the_label(self):
         self.assertEqual([rp.kind_of(x) for x in ("feature-a-b: x", "fix-a: x", "A title")], ["feature", "fix", ""])
+
+
+class OwnReading(Scene):
+    """The two readers of the index stay apart, which is what this module's docstring of `_files` now says."""
+
+    def test_a_revision_the_next_packet_answer_skips_is_still_a_name_this_reader_returns(self):
+        """With r2 installed beside r1 and its `supersedes` naming r1, the rows make the next-packet answer skip r1;
+        this reader takes the backticked names of the page and returns both, as it did before."""
+        text = plan_text("r2").replace("supersedes: initial", "supersedes: PLAN-SF-001-r1")
+        self.assertNotIn("supersedes: initial", text)
+        path = os.path.join(self.project.tmp, "PLAN-SF-001-r2-a-plan.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        self.assertEqual(self.project.install(path).returncode, 0)
+        values = profile.load(self.where, self.project.home).values
+        folder = self.project.evidence_dir("plans")
+        self.assertEqual(rp._files(folder, values["evidence"], set()), ["PLAN-SF-001-r2-a-plan.md", "plan.md"])
+        with open(os.path.join(folder, values["evidence"]["plan_index"]), encoding="utf-8") as handle:
+            pinned = {name for name, _ in plan_rows.pins(handle.read())}
+        judged, skips = rp.next_packet.chosen(plan_rows.rows(values), pinned, set(), r"PLAN-SF-[0-9]{3}")
+        self.assertEqual(judged, ["PLAN-SF-001-r2-a-plan.md"])  # the other reader skips what this one keeps
+        self.assertEqual(skips, ["superseded: plan.md -- PLAN-SF-001-r2-a-plan.md supersedes it"])
 
 
 if __name__ == "__main__":

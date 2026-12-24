@@ -40,7 +40,7 @@ def _unreadable(call, *args):
 
 
 def _files(folder, evidence, named):
-    """The plan file names, chosen as next_packet.answer chooses them."""
+    """The plan file names, by this reader's own reading of the index: its backticked names and the recorded ones."""
     indexed = re.findall(r"`([^`/ ]+\.md)`", _unreadable(next_packet.read, os.path.join(folder, evidence["plan_index"])))
     return sorted(n for n in set(indexed) | named if n != evidence["plan_index"]
                   and (n in indexed or os.path.isfile(os.path.join(folder, n))))

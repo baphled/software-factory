@@ -3,7 +3,12 @@ depends on WM1 and WM3 on PLAN-SF-009/XX1, a packet of another plan. Each names 
 dependency with a receipt but no delivery.json is not delivered (WM2 stays blocked); an unanswered `Owner-only:`
 decision of a job is the named block; a delivered packet is never printed as next; a cross-plan dependency counts;
 a packet with two attempts takes the furthest; the command never runs; an unreadable attempts folder exits 2; a
-packet the title line of a landed job names is delivered, and nothing else of a job delivers one."""
+packet the title line of a landed job names is delivered, and nothing else of a job delivers one.
+
+`Chooser` runs `chosen`, the one function that decides which plan files are judged and which are skipped, on a copy
+of the live rows: the rows the index verb prints, one per shape of the `supersedes` cell, with `created` and `scope`
+shortened. It needs no project and no store, so the rules are read in one place and a later live index changes
+neither the rows below nor the skips the specs name."""
 import contextlib
 import importlib.util
 import io
@@ -31,6 +36,125 @@ PLAN = standard_plan("PLAN-SF-001", "r1", [
     ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
     ("WM2", "second-thing: The second packet", "WM1", BLOCK % '["WM1"]'),
     ("WM3", "third-thing: The third packet", "PLAN-SF-009/XX1", BLOCK % "[]")])
+IDS = r"PLAN-SF-[0-9]{3}"  # the installed validator's PLAN, which the strict form of a `supersedes` cell is built on
+PIN, REC, NO = "a pin row and a packet record name it", "a packet record names it", "nothing names it"
+LIVE = (  # (file, id, revision, supersedes, what names the file): the live rows, one per shape of the cell
+    ("PLAN-SF-002-r11-adrs-records-plan-structure", "PLAN-SF-002", "r11",
+     "plan-r10.md 536e149d1551daf8db01834aaf1d004e4bc0dfe05377691753c7de42e3200a6e", PIN),
+    ("PLAN-SF-008-r1-factory-cli", "PLAN-SF-008", "r1", "none", REC),
+    ("PLAN-SF-008-r2-factory-init", "PLAN-SF-008", "r2", "PLAN-SF-008 r1", REC),
+    ("PLAN-SF-008-r3-factory-polish", "PLAN-SF-008", "r3", "PLAN-SF-008 r2", PIN),
+    ("PLAN-SF-015-r1-feature-automatic-releases", "PLAN-SF-015", "r1", "none", REC),
+    ("PLAN-SF-015-r2-feature-automatic-releases", "PLAN-SF-015", "r2",
+     "PLAN-SF-015-r1 for AP1, LS1 and DR1 only; RS1, RD1 and LK1 stay approved against r1", PIN),
+    ("PLAN-SF-019-r1-fix-install-from-live-checkout", "PLAN-SF-019", "r1", "none", REC),
+    ("PLAN-SF-019-r2-fix-install-from-live-checkout", "PLAN-SF-019", "r2",
+     "PLAN-SF-019-r1 for RM1 only; IL1 and IL2 stay approved against r1", PIN),
+    ("PLAN-SF-021-r7-plain-names-everywhere", "PLAN-SF-021", "r7", "PLAN-SF-021-r6", PIN),
+    ("PLAN-SF-021-r8-plain-names-everywhere", "PLAN-SF-021", "r8", "PLAN-SF-021-r7", REC),
+    ("PLAN-SF-021-r9-plain-names-everywhere", "PLAN-SF-021", "r9", "PLAN-SF-021-r8", PIN),
+    ("PLAN-SF-021-r12-plain-names-everywhere", "PLAN-SF-021", "r12", "PLAN-SF-021-r11", NO),
+    ("PLAN-SF-021-r13-plain-names-everywhere", "PLAN-SF-021", "r13", "PLAN-SF-021-r12", PIN),
+    ("plan", "PLAN-SF-001", "r2", None, REC))  # a page of three front-matter keys: three of its cells are no text
+
+
+def row(file, ident, revision, supersedes):
+    """One row of the block in its seven columns. `status` is one of the two values the live block holds and `created`
+    and `scope` are shortened: no rule reads any of the three. A key the page lacks reaches the cell as None."""
+    text = supersedes is not None
+    return {"file": file, "id": ident, "revision": revision, "status": "review-candidate",
+            "supersedes": supersedes, "created": "2026-12-15" if text else None,
+            "scope": "shortened" if text else None}
+
+
+ROWS = [row(*item[:4]) for item in LIVE]
+PINNED = {item[0] + ".md" for item in LIVE if item[4] is PIN}
+RECORDED = {item[0] + ".md" for item in LIVE if item[4] in (PIN, REC)}
+
+
+class Chooser(unittest.TestCase):
+    """`chosen(rows, pinned, recorded, ids)` on the copy of the live rows: it opens no file and reads no store."""
+
+    def chosen(self, rows=None, pinned=None, recorded=None):
+        return next_packet.chosen(ROWS if rows is None else rows, PINNED if pinned is None else pinned,
+                                  RECORDED if recorded is None else recorded, IDS)
+
+    def test_the_live_shapes_skip_the_revisions_the_strict_reading_names_and_no_others(self):
+        """Of the live shapes, only a cell that is a plan id, one hyphen or one space and a revision of an installed
+        row skips anything: the two prose cells, the file name with a digest, `none` and the cell that is no text
+        skip nothing, and every file they would have named stays judged."""
+        names, lines = self.chosen()
+        self.assertEqual(names, [
+            "PLAN-SF-002-r11-adrs-records-plan-structure.md",
+            "PLAN-SF-008-r3-factory-polish.md",
+            "PLAN-SF-015-r1-feature-automatic-releases.md",
+            "PLAN-SF-015-r2-feature-automatic-releases.md",
+            "PLAN-SF-019-r1-fix-install-from-live-checkout.md",
+            "PLAN-SF-019-r2-fix-install-from-live-checkout.md",
+            "PLAN-SF-021-r13-plain-names-everywhere.md",
+            "PLAN-SF-021-r9-plain-names-everywhere.md",
+            "plan.md"])
+        self.assertEqual(lines, [
+            "superseded: PLAN-SF-008-r1-factory-cli.md -- PLAN-SF-008-r2-factory-init.md supersedes it",
+            "superseded: PLAN-SF-008-r2-factory-init.md -- PLAN-SF-008-r3-factory-polish.md supersedes it",
+            "superseded: PLAN-SF-021-r7-plain-names-everywhere.md -- "
+            "PLAN-SF-021-r8-plain-names-everywhere.md supersedes it",
+            "superseded: PLAN-SF-021-r8-plain-names-everywhere.md -- "
+            "PLAN-SF-021-r9-plain-names-everywhere.md supersedes it"])
+
+    def test_a_prefix_reading_of_the_two_prose_cells_would_hide_the_packets_they_keep_approved(self):
+        """The guard against loosening the whole-string match: both prose cells open with a name the strict form would
+        read, so a prefix match would skip the two revisions whose packets stay approved against them."""
+        prose = [item[3] for item in LIVE if item[3] and item[3].endswith("approved against r1")]
+        self.assertEqual(len(prose), 2, prose)
+        for cell in prose:
+            self.assertTrue(re.match(r"%s-r[1-9][0-9]*" % IDS, cell), cell)  # what a prefix match would read
+        names, lines = self.chosen()
+        for kept in ("PLAN-SF-015-r1-feature-automatic-releases.md",
+                     "PLAN-SF-019-r1-fix-install-from-live-checkout.md"):
+            self.assertIn(kept, names)
+            self.assertEqual([line for line in lines if kept in line], [])
+
+    def test_a_row_is_judged_when_a_pin_row_names_its_file_with_md_added_and_the_validator_names_no_row(self):
+        pinned = {"validate_plan.py", "PLAN-SF-008-r3-factory-polish.md", "PLAN-SF-021-r7-plain-names-everywhere"}
+        names, lines = self.chosen(pinned=pinned, recorded=set())
+        self.assertEqual(names, ["PLAN-SF-008-r3-factory-polish.md"])  # the name without `.md` joined no row either
+        self.assertEqual(lines, [])  # the one installed row names a revision no installed row holds
+
+    def test_a_plan_a_packet_record_names_is_judged_with_no_row_and_names_no_supersession(self):
+        """A plan file a packet record names and the plans folder holds is judged whether or not the block gives it a
+        row; with no row it has no cell to read, so it supersedes nothing and no skip names it."""
+        names, lines = self.chosen(recorded=RECORDED | {"PLAN-SF-021-r6-plain-names-everywhere.md"})
+        self.assertIn("PLAN-SF-021-r6-plain-names-everywhere.md", names)  # named by r7's cell, and still judged
+        self.assertEqual([line for line in lines if "-r6-" in line], [])
+
+    def test_one_list_on_both_sides_of_the_skip_and_a_row_named_by_nothing_does_neither(self):
+        """A row a packet record alone names is skipped by a pinned row and skips a pinned row itself, so neither side
+        of the skip is the pinned rows alone; a row that is neither pinned nor recorded names nothing and is
+        skipped by nothing, so a page installed nowhere retires no revision."""
+        names, lines = self.chosen()
+        self.assertNotIn("PLAN-SF-021-r8-plain-names-everywhere.md", names)  # recorded, skipped by the pinned r9
+        self.assertNotIn("PLAN-SF-021-r7-plain-names-everywhere.md", names)  # pinned, skipped by the recorded r8
+        self.assertNotIn("PLAN-SF-021-r12-plain-names-everywhere.md", names)  # named by nothing: never judged
+        self.assertEqual([line for line in lines if "-r11-" in line or "-r12-" in line], [])
+
+    def test_a_row_whose_id_or_revision_is_no_text_joins_nothing_and_names_nothing(self):
+        """It carries no id and revision for another cell to name, and its own cell skips nothing; its plan is judged
+        when a packet record names the file, and otherwise not."""
+        odd = row("PLAN-SF-008-r3-factory-polish", None, None, "PLAN-SF-008 r2")
+        rows = [item for item in ROWS if item["file"] != odd["file"]] + [odd]
+        names, lines = self.chosen(rows=rows)
+        self.assertIn("PLAN-SF-008-r3-factory-polish.md", names)  # a packet record names the file
+        self.assertIn("PLAN-SF-008-r2-factory-init.md", names)  # the cell of a row that joins nothing skipped nothing
+        self.assertEqual([line for line in lines if "-r2-factory-init.md --" in line], [])
+        self.assertNotIn("PLAN-SF-008-r3-factory-polish.md", self.chosen(rows=rows, recorded=set())[0])
+
+    def test_a_row_whose_file_name_holds_a_path_part_is_refused_and_joins_nothing(self):
+        paths = ["../outside", "a/b", "..", "", "a\\b"]
+        rows = ROWS + [row(name, "PLAN-SF-099", "r1", "PLAN-SF-021-r9") for name in paths]
+        names, lines = self.chosen(rows=rows, pinned=PINNED | {name + ".md" for name in paths})
+        self.assertEqual(names, self.chosen()[0])  # not one of them reached the plans folder, or named a skip
+        self.assertEqual(lines, self.chosen()[1])
 
 
 class NextPacket(unittest.TestCase):
@@ -44,14 +168,40 @@ class NextPacket(unittest.TestCase):
         self.assertEqual((run.returncode, run.stderr), (0, ""))
         self.jobs = os.path.join(self.project.tmp, "jobs")
 
-    def attempt(self, slug, packet_id, *files):
+    def attempt(self, slug, packet_id, *files, plan="plan.md"):
         folder = os.path.join(self.project.evidence_dir("attempts"), slug)
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, "packet.json"), "w", encoding="utf-8") as handle:
-            json.dump({"packet_id": packet_id, "plan_ref": "local:/evidence/Knowledge/Plans/plan.md"}, handle)
+            json.dump({"packet_id": packet_id, "plan_ref": "local:/evidence/Knowledge/Plans/" + plan}, handle)
         for name in files:
             with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
                 handle.write("{}\n")
+
+    def page(self, name, plan_id, ident="XX1"):
+        """A plan page written straight into the plans folder: the block gives it a row, no pin row names it."""
+        text = standard_plan(plan_id, "r1", [(ident, "a-thing: A packet of its own", "none", BLOCK % "[]")])
+        with open(os.path.join(self.project.evidence_dir("plans"), name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def second(self, plan_id="PLAN-SF-002", ident="XX1"):
+        """Install a second plan whose file name sorts before the fixture's `plan.md`; its base name."""
+        name = "%s-r1-a-plan.md" % plan_id
+        path = os.path.join(self.project.tmp, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(standard_plan(plan_id, "r1", [(ident, "a-thing: A packet of its own", "none", BLOCK % "[]")]))
+        run = self.project.install(path)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+        return name
+
+    def listing(self):
+        """(path, size, modified) of every file under the evidence tree, in order: what a read-only run leaves."""
+        found = []
+        for base, folders, files in os.walk(os.path.dirname(self.project.evidence_dir("plans"))):
+            folders.sort()
+            for name in sorted(files):
+                stat = os.stat(os.path.join(base, name))
+                found.append((os.path.join(base, name), stat.st_size, stat.st_mtime_ns))
+        return found
 
     def job(self, text, folder="j1", landed=False):
         os.makedirs(os.path.join(self.jobs, folder), exist_ok=True)
@@ -75,8 +225,8 @@ class NextPacket(unittest.TestCase):
         self.assertIn("new_packet.py", lines[1])
         self.assertIn("first-thing WM1 plan.md", lines[1])
         self.assertIn("author turn", lines[1])
-        self.assertEqual(lines[2:], ["blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1",
-                                     "blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1"])
+        self.assertEqual(lines[2:], ["blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1 (no attempt records it)",
+                                     "blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1 (no attempt records it)"])
 
     def test_a_plain_name_beside_a_dependency_id_waits_for_the_same_packet(self):
         """The reader takes each `PLAN/ID` token of a Dependencies line, so `the scheduler (PLAN-SF-009/XX1)` gives the
@@ -97,24 +247,122 @@ class NextPacket(unittest.TestCase):
                              check=False)
         self.assertEqual(run.stderr, "")
         self.assertEqual(run.stdout.replace(other.tmp, "TMP"), self.run_next().stdout.replace(self.project.tmp, "TMP"))
-        self.assertIn("blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1", run.stdout.splitlines())
+        self.assertIn("blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1 (no attempt records it)",
+                      run.stdout.splitlines())
 
-    def test_the_index_block_adds_no_backticked_name_so_the_answer_is_the_same_without_it(self):
-        """Spec (e) of the index block: the answer reads every backticked `.md` name of the page, so the block must
-        hold none; the same reading with the block removed gives the same lines."""
+    def test_the_index_block_holds_no_backticked_md_name(self):
+        """The block the installer writes carries no backticked `.md` name, which is what keeps the pin table and the
+        pin reader of the attestation untouched by it. A page with no block is no fallback: the answer exits 2,
+        which the spec of the three unavailable inputs holds."""
         index = os.path.join(self.project.evidence_dir("plans"), "PLAN-INDEX.md")
         with open(index, encoding="utf-8") as handle:
             text = handle.read()
         self.assertIn("```dataview", text)
         body = text[text.index("```dataview"):]
         block = body[:body.index("\n```", 3)] + "\n```\n"
-        self.assertEqual(re.findall(r"`([^`/ ]+\.md)`", block), [])  # the reader of next_packet.py
-        with_block = self.run_next()
-        with open(index, "w", encoding="utf-8") as handle:
-            handle.write(text.replace(block, ""))
-        self.assertEqual((with_block.returncode, with_block.stderr), (0, ""))
-        self.assertEqual(self.run_next().stdout, with_block.stdout)
-        self.assertIn("next: PLAN-SF-001/WM1", with_block.stdout)
+        self.assertEqual(re.findall(r"`([^`/ ]+\.md)`", block), [])  # the readers of a backticked name on the page
+        run = self.run_next()
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertIn("next: PLAN-SF-001/WM1", run.stdout)
+
+    def test_only_the_rows_a_pin_row_or_a_packet_record_names_are_judged(self):
+        """Two plans are pinned, the fixture and one more, and two pages are written straight into the plans folder,
+        so the block gives each a row and no pin row names either: only the two pinned are judged, until an attempt's
+        packet record names one page, which then joins them."""
+        self.second()  # PLAN-SF-002-r1-a-plan.md sorts before plan.md, so its packet is the next one
+        self.page("PLAN-SF-007-r1-a-page.md", "PLAN-SF-007")
+        self.page("PLAN-SF-009-r1-a-page.md", "PLAN-SF-009")
+        lines = self.run_next().stdout.splitlines()
+        self.assertEqual(lines[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")
+        self.assertIn("ready: PLAN-SF-001/WM1 -- first-thing: The first packet", lines)  # the fixture, pinned too
+        self.assertNotIn("PLAN-SF-007/", "\n".join(lines))
+        self.assertNotIn("PLAN-SF-009/XX1 --", "\n".join(lines))  # WM3 still waits for it; no packet of it is judged
+        self.attempt("a1", "PLAN-SF-009/XX1", plan="PLAN-SF-009-r1-a-page.md")
+        lines = self.run_next().stdout.splitlines()
+        self.assertNotIn("PLAN-SF-007/", "\n".join(lines))
+        self.assertIn("ready: PLAN-SF-009/XX1 -- a-thing: A packet of its own", lines)  # recorded, so judged
+
+    def test_a_recorded_plan_file_whose_page_has_no_row_is_judged_as_today_and_names_no_supersession(self):
+        """A plan file an attempt's packet record names and the plans folder holds is judged though the block gives it
+        no row, here because its page carries no `schema` key: as today. It has no cell to read, so no skip names it
+        and it names none."""
+        name = "PLAN-SF-007-r1-a-page.md"
+        text = re.sub(r"(?m)^schema: .*\n", "", standard_plan("PLAN-SF-007", "r1", [
+            ("XX1", "a-thing: A packet of its own", "none", BLOCK % "[]")]))
+        with open(os.path.join(self.project.evidence_dir("plans"), name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+        self.assertNotIn("PLAN-SF-007/", self.run_next().stdout)  # no row, no pin row and no record: not judged
+        self.attempt("a1", "PLAN-SF-007/XX1", plan=name)
+        lines = self.run_next().stdout.splitlines()
+        self.assertEqual(lines[0], "next: PLAN-SF-007/XX1 -- a-thing: A packet of its own")
+        self.assertEqual([line for line in lines if line.startswith("superseded:")], [])
+
+    def test_two_revisions_of_one_plan_judge_the_newer_alone_and_name_the_skip_once(self):
+        """The `supersedes` cell of the newer revision, with the hyphen shape and with the space shape, takes the
+        older revision's packets out of the answer and prints one line naming the skipped file and the row."""
+        older = standard_plan("PLAN-SF-001", "r3", [("WM7", "older-thing: The older packet", "none", BLOCK % "[]")])
+        newer = standard_plan("PLAN-SF-001", "r4", [("WM8", "newer-thing: The newer packet", "none", BLOCK % "[]")])
+        for cell in ("PLAN-SF-001-r3", "PLAN-SF-001 r3"):
+            with self.subTest(cell=cell):
+                text = newer.replace("supersedes: initial", "supersedes: " + cell)
+                self.assertNotEqual(text, newer)
+                lines = self.next_for(("PLAN-SF-001-r3-a-plan.md", older), ("PLAN-SF-001-r4-a-plan.md", text))
+                self.assertIn("next: PLAN-SF-001/WM8 -- newer-thing: The newer packet", lines)
+                self.assertNotIn("WM7", "\n".join(lines))
+                self.assertIn("superseded: PLAN-SF-001-r3-a-plan.md -- PLAN-SF-001-r4-a-plan.md supersedes it", lines)
+
+    def test_a_dependency_no_attempt_records_says_so_and_one_with_an_attempt_reads_as_before(self):
+        self.assertIn("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1 (no attempt records it)",
+                      self.run_next().stdout.splitlines())
+        self.attempt("a1", "PLAN-SF-001/WM1")
+        self.assertIn("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1", self.run_next().stdout.splitlines())
+
+    def test_an_index_that_cannot_be_read_whole_exits_2_with_nothing_printed(self):
+        """No index page, a page with no block and a pin table holding a line that is no row: each is a refusal of
+        one line, and none of them falls back to reading the page for backticked names."""
+        index = os.path.join(self.project.evidence_dir("plans"), "PLAN-INDEX.md")
+        with open(index, encoding="utf-8") as handle:
+            text = handle.read()
+        body = text[text.index("```dataview"):]
+        block = body[:body.index("\n```", 3)] + "\n```\n"
+        cases = (("no block", text.replace(block, ""), "an install run writes it"),
+                 ("a pin row that is no row", re.sub(r"`[0-9a-f]{64}`", "`short`", text, count=1), "no row"),
+                 ("no index page", None, "PLAN-INDEX.md"))
+        for name, written, wanted in cases:
+            with self.subTest(name):
+                if written is None:
+                    os.remove(index)
+                else:
+                    with open(index, "w", encoding="utf-8") as handle:
+                        handle.write(written)
+                run = self.run_next()
+                self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+                self.assertEqual(len(run.stderr.splitlines()), 1, run.stderr)
+                self.assertIn(wanted, run.stderr)
+
+    def test_a_plan_that_cannot_be_read_after_another_was_judged_leaves_stdout_empty(self):
+        self.second()
+        self.assertIn("PLAN-SF-002/XX1", self.run_next().stdout)
+        with open(os.path.join(self.project.evidence_dir("plans"), "plan.md"), "a", encoding="utf-8") as handle:
+            handle.write("\n### WM9 \u2014 a-thing: A heading under the last section\n")  # outside the packet section
+        run = self.run_next()
+        self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+        self.assertIn("plan.md", run.stderr)
+
+    def test_the_plans_are_judged_in_file_name_order_with_a_plan_file_given_and_without(self):
+        self.second()
+        lines = self.run_next().stdout.splitlines()
+        self.assertEqual(lines[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")  # it sorts before plan.md
+        self.assertEqual([line.split()[1] for line in lines if line.startswith("blocked:")],
+                         ["PLAN-SF-001/WM2", "PLAN-SF-001/WM3"])
+        named = self.run_next("plan.md").stdout.splitlines()
+        self.assertEqual(named[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+        self.assertNotIn("PLAN-SF-002", self.run_next("plan.md").stdout)
+
+    def test_a_full_run_changes_nothing_under_the_evidence_tree(self):
+        before = self.listing()
+        self.assertEqual(self.run_next().returncode, 0)
+        self.assertEqual(self.listing(), before)
 
     def next_for(self, *plans):
         """The output of next on a scratch project holding each (file name, plan text)."""
@@ -145,7 +393,7 @@ class NextPacket(unittest.TestCase):
         lines = self.next_for(("plan.md", standard_plan("PLAN-SF-001", "r1", [
             ("WM1", "first-thing: The first packet", "none", BLOCK % "[]"),
             ("WM2", "second-thing: The second packet", "WM1", BLOCK % "[]")])))
-        self.assertIn("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1", lines)
+        self.assertIn("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1 (no attempt records it)", lines)
 
     def test_a_superseded_revision_adds_no_packets(self):
         lines = self.next_for(
@@ -171,7 +419,7 @@ class NextPacket(unittest.TestCase):
             ("WM1.1", "second-thing: The second packet", "none", BLOCK % "[]"),
             ("WM2", "third-thing: The third packet", "WM1.1", BLOCK % "[]")])))
         self.assertEqual([l for l in lines if l.startswith("blocked:")],
-                         ["blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1.1"])
+                         ["blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1.1 (no attempt records it)"])
 
     def test_a_dependency_with_a_receipt_but_no_delivery_is_not_delivered(self):
         self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json")

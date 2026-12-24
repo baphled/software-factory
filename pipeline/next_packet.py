@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]: name the next ready packet and its command, from files alone.
 
-Reads the profile of DIR, the installed plans (PLAN_FILE, or every plan with a row in the plan index or named by a
-packet.json), the installed validator's `packets`, the attempts folder and the jobs folder (`--jobs`, else
-FACTORY_PLAN_HOME, else the evidence root, plus `/jobs`). A packet's state is its furthest attempt: no attempt,
+Reads the profile of DIR, the installed plans (PLAN_FILE, or the rows of the plan index's Dataview block whose file,
+with `.md` added, a pin row of that page or an attempt's packet.json names, plus a plan the plans folder holds that
+only a packet.json names), the installed validator's `packets`, the attempts folder and the jobs folder (`--jobs`,
+else FACTORY_PLAN_HOME, else the evidence root, plus `/jobs`). A revision an installed row supersedes is skipped: see
+`chosen`. A packet's state is its furthest attempt: no attempt,
 packet.json, the plan approval, delivery.json (delivered). Only the highest revision of a plan id is read. A packet is also delivered when a job folder holds
 `landed.md` and the first line of the body of its decide.md (the text after any front-matter block, by
 front_matter.py) holds `<plan id> packet <ID>`; the rest of that file delivers nothing; `named_by_jobs` lists what
 that line names. It is ready when every `depends_on` id and every
 `PLAN/ID` or bare id of another packet of the same plan (a whole token, not part of a longer id, name or path) of its
 Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
-decision (owner_decision.py's parser). Output: `next: <plan id>/<ID> -- <label>`, `run: <command>`, then one
-`ready: <plan id>/<ID> -- <label>` per further ready packet, then one
-`blocked: <ID> -- <reason>` per packet neither ready nor delivered; or `done: every packet delivered`. Read-only: it
-never runs the command it prints. Exit 0; 2 when a plan, the validator or the attempts folder cannot be read, or a decide.md
-with a front-matter block is met and the Dataview reader front_matter.py needs cannot be loaded.
+decision (owner_decision.py's parser). A dependency no attempt records says so in its reason. Output:
+`next: <plan id>/<ID> -- <label>`, `run: <command>`, then one `ready: <plan id>/<ID> -- <label>` per further ready
+packet, then one `blocked: <ID> -- <reason>` per packet neither ready nor delivered; or `done: every packet
+delivered`; then one `superseded:` line per skipped file. Read-only: it never runs the command it prints. Exit 0; 2
+when the rows, the pin table, a plan, the validator or the attempts folder cannot be read, or a decide.md with a
+front-matter block is met and the Dataview reader front_matter.py needs cannot be loaded: each with one line on stderr
+and nothing on stdout. A page with no block is exit 2: the page is not read for names instead.
 """
 import contextlib
 import importlib.util
@@ -29,9 +33,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import front_matter  # noqa: E402
+import plan_rows  # noqa: E402
 import profile  # noqa: E402
 
 USAGE = "usage: next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]"
+REVISION = r"r[1-9][0-9]*"  # a revision of the plan standard: `r` then N from 1, with no leading zero
 
 
 class Unreadable(Exception):
@@ -81,6 +87,65 @@ def attempts_of(folder, records):
         if state > states.get(wanted, (0, ""))[0]:
             states[wanted] = (state, name)
     return states, plans
+
+
+def joined(row):
+    """The plan file name a row joins to, or "" for a row that joins nothing: one whose `file`, `id` or `revision`
+    cell is no text, or whose file name holds a path part, which is never joined to the plans folder."""
+    cell = row.get("file")
+    if not all(isinstance(row.get(key), str) for key in ("file", "id", "revision")):
+        return ""
+    if cell in ("", ".", "..") or "/" in cell or "\\" in cell:
+        return ""
+    return cell + ".md"
+
+
+def chosen(rows, pinned, recorded, ids):
+    """(the plan file names to judge, in file-name order; one `superseded:` line per skip) from the index's ROWS, the
+    file names its PINNED table holds, the names RECORDED by packet records, and IDS, the validator's plan pattern.
+
+    The installed rows are those a pin row or a packet record names, and that one list is both sides of a skip: every
+    installed row may name a supersession and may be skipped; a row that joins nothing does neither, and its plan is
+    judged when a packet record names the file and otherwise not. A `supersedes` cell is read only when the whole of it,
+    trimmed, is a plan id, one hyphen or one space and a revision, and an installed row carries that id and that
+    revision; prose, a file name with a digest, `none`, an empty cell and a cell that is no text name nothing and skip
+    nothing. A recorded plan with no row is judged, names nothing and is named by nothing.
+    """
+    strict = re.compile(r"(%s)[- ](%s)" % (ids, REVISION))
+    installed = {}
+    for row in rows:
+        name = joined(row)
+        if name and (name in pinned or name in recorded):
+            installed[name] = row
+    revisions = {}
+    for name, row in sorted(installed.items()):
+        revisions.setdefault((row["id"], row["revision"]), name)
+    skipped = {}
+    for name, row in sorted(installed.items()):
+        cell = row.get("supersedes")
+        found = strict.fullmatch(cell.strip()) if isinstance(cell, str) else None
+        older = revisions.get(found.groups()) if found else None
+        if older and older != name:
+            skipped.setdefault(older, []).append(name)
+    lines = ["superseded: %s -- %s supersedes it" % (older, name)
+             for older in sorted(skipped) for name in skipped[older]]
+    return sorted((set(installed) | set(recorded)) - set(skipped)), lines
+
+
+def index_rows(values):
+    """The rows of the plan index's block; Unreadable when the page, its block or its query cannot be read."""
+    try:
+        return plan_rows.rows(values)
+    except (plan_rows.Refused, plan_rows.Failed) as error:
+        raise Unreadable(str(error)) from None
+
+
+def index_pins(page):
+    """The file names the pin table of the index at PAGE holds; Unreadable when that table is not read whole."""
+    try:
+        return {name for name, _ in plan_rows.pins(read(page))}
+    except ValueError as error:
+        raise Unreadable("%s: %s" % (page, error)) from None
 
 
 def dependency_lines(text, heading):
@@ -174,12 +239,13 @@ def answer(worktree, jobs, only):
     states, named = attempts_of(os.path.join(root, evidence["tree"], evidence["attempts"]), records)
     validator = load(os.path.join(plans, evidence["plan_validator"]), "installed_validate_plan")
     checker = load(os.path.join(HERE, "checks", "owner_decision.py"), "owner_decision")
+    skipped = []
     if only:
         names = [only]
     else:
-        indexed = re.findall(r"`([^`/ ]+\.md)`", read(os.path.join(plans, evidence["plan_index"])))
-        names = sorted(n for n in set(indexed) | named if n != evidence["plan_index"]
-                       and (n in indexed or os.path.isfile(os.path.join(plans, n))))
+        index = os.path.join(plans, evidence["plan_index"])
+        recorded = {n for n in named if n != evidence["plan_index"] and os.path.isfile(os.path.join(plans, n))}
+        names, skipped = chosen(index_rows(values), index_pins(index), recorded, validator.PLAN)
     heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
     todo, waiting = [], []
     delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
@@ -215,7 +281,8 @@ def answer(worktree, jobs, only):
                 todo.append((full, ident, title, name, deps, match.group(1)))
     out, ready = [], []
     for full, ident, title, name, deps, plan_id in todo:
-        reasons = ["waits for " + d for d in deps if d not in delivered]
+        reasons = ["waits for %s%s" % (d, "" if d in states else " (no attempt records it)")
+                   for d in deps if d not in delivered]
         reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
         if reasons:
             waiting.append("blocked: %s -- %s" % (full, "; ".join(reasons)))
@@ -226,7 +293,7 @@ def answer(worktree, jobs, only):
             label = title.split(":", 1)[0].strip()
             slug = slug or (label if re.fullmatch(r"[a-z][a-z0-9-]*", label) else ident.lower())
             out = ["next: %s -- %s" % (full, title), "run: " + command_for(state, slug, ident, name, worktree)]
-    return (out + ready + waiting) or ["done: every packet delivered"]
+    return ((out + ready + waiting) or ["done: every packet delivered"]) + skipped
 
 
 def main(argv):
