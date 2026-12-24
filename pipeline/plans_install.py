@@ -31,6 +31,10 @@ A plan of more than four packets (a large plan) installs only when its reviewer'
 of templates/plan-review-structure.txt, searched for as a literal as the digest is. The count is made with the validator
 this run judges by (pipeline/checks/review_turns.py, as approve.sh counts); a prompt file that cannot be read refuses
 a large plan only. The refusal comes before the first write.
+With a method named and its `[method] breaker_revisions` N above 0, a new plan of the run (no row of the index names
+it) whose front-matter revision is past N is refused before the first write: it is re-pitched as a new plan with a new
+number, or split, and not revised again. A new plan whose name says one revision and whose front matter another is
+refused the same way, whatever the cap: the circuit breaker cannot tell its revision.
 The page is written whole, so an index that holds a block has it replaced and never gains a second.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
@@ -278,13 +282,45 @@ def queried_folder(evidence, folder):
     return relative
 
 
+def revision_of(raw):
+    """The digits of the plan's front-matter revision, as the validator's `check` reads them: the first `revision:`
+    line between the first two `---` lines, its leading zeros gone (no revision at all, or zeros alone, read `0`)."""
+    lines = raw.decode("utf-8", "replace").split("\n")
+    front = lines[1:lines.index("---", 1)] if lines[:1] == ["---"] and "---" in lines[1:] else []
+    fields = {}
+    for line in front:
+        if ": " in line:
+            fields.setdefault(*line.split(": ", 1))
+    return fields.get("revision", "")[1:].lstrip("0") or "0"
+
+
+def breaker(method, base, raw):
+    """Refuse a new plan of the run past the method's circuit breaker: with a method named and its `[method]
+    breaker_revisions` above 0, a front-matter revision past the cap. A name of the shape `-rN-` is read first and
+    must agree with the front matter, whatever the cap: either number could hide an overrun. Reads no file, and
+    raises nothing but its two refusals for a plan the validator passed, however long its revision."""
+    cap = method["breaker_revisions"]
+    if not method["name"] or not cap:
+        return
+    front = revision_of(raw)
+    found = plan_list.NAME.fullmatch(base)
+    if found and (found[2].lstrip("0") or "0") != front:
+        raise Refused("%s: its name says r%s but its front matter says r%s: the circuit breaker cannot tell its "
+                      "revision" % (base, found[2].lstrip("0") or "0", front))
+    if len(front) > 6 or int(front) > cap:  # above 6 digits it is past every cap: int() never sees it
+        raise Refused("%s: revision r%s is past the circuit breaker ([method] breaker_revisions = %d): re-pitch it "
+                      "as a new plan with a new number, or split it; do not revise it again" % (base, front, cap))
+
+
 def kept_rows(folder, evidence, run):
     """The old index's signer-table rows of plans not in RUN, kept when the plan's file still has its row's sha256:
-    ([(name, sha256)], {name: its `Installed by:` line}, the names on its `Accepted as written` line). The validator
-    row is skipped; no index is no kept row; a bad table line, or a kept file missing or changed, is refused."""
+    ([(name, sha256)], {name: its `Installed by:` line}, the names on its `Accepted as written` line), and `seen`,
+    the names of the table's rows, the validator's and the run's included: a plan of the run not in it is new.
+    The validator row is skipped; no index is no kept row; a bad table line, or a kept file missing or changed, is
+    refused."""
     raw = read_or_none(os.path.join(folder, evidence["plan_index"]))
     if raw is None:
-        return [], {}, set()
+        return [], {}, set(), set()
     lines = raw.decode("utf-8", "replace").splitlines()
     if "| name | sha256 |" not in lines:
         raise Refused("%s holds no `| name | sha256 |` table" % evidence["plan_index"])
@@ -317,7 +353,7 @@ def kept_rows(folder, evidence, run):
     for line in lines[end:]:
         if line.startswith(ACCEPTED):
             accepted |= kept & set(line[len(ACCEPTED):].split(", "))
-    return rows, notes, accepted
+    return rows, notes, accepted, seen
 
 
 def install(loaded, args, out=sys.stdout):
@@ -357,7 +393,7 @@ def install(loaded, args, out=sys.stdout):
     folder = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
     queried = queried_folder(evidence, folder)
     block = BLOCK % queried  # before any write
-    kept, kept_notes, kept_accepted = kept_rows(folder, evidence, bases)
+    kept, kept_notes, kept_accepted, seen = kept_rows(folder, evidence, bases)
     shas = dict(kept)
     listed |= {shas[name] for name in kept_accepted}
     for name in args.as_written:
@@ -390,6 +426,8 @@ def install(loaded, args, out=sys.stdout):
         there_plan = read_or_none(os.path.join(folder, base))
         if there_plan not in (None, raw):
             raise Refused("%s is installed with other bytes: a plan's bytes are never replaced" % base)
+        if base not in seen:  # a new plan of the run: past the method's circuit breaker, or of two revisions
+            breaker(values["method"], base, raw)
         plans.append((base, raw, there_plan is not None))
     # A large plan is reviewed one packet per turn, which its reviewer's session proves by holding the structure
     # prompt's first line (REQ-RG-03); counted with the validator this run judges by, as approve.sh counts.

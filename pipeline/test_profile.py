@@ -1129,13 +1129,13 @@ class MethodKeysTest(unittest.TestCase):
 
     def test_a_profile_without_the_table_names_no_method_and_gets_the_defaults(self):
         self.assertEqual(self.load()['method'], {'name': '', 'packets_max': 2, 'lines_max': 400,
-                                                 'pitch_fields': (), 'applies_from': ''})
+                                                 'pitch_fields': (), 'applies_from': '', 'breaker_revisions': 0})
 
     def test_each_key_loads(self):
         loaded = self.load('\n[method]\nname = "shaped-kanban"\npackets_max = 3\nlines_max = 0\npitch_fields = ["Why"]\n'
                            'applies_from = "2026-12-24"\n')['method']
         self.assertEqual(loaded, {'name': 'shaped-kanban', 'packets_max': 3, 'lines_max': 0, 'pitch_fields': ('Why',),
-                                  'applies_from': '2026-12-24'})
+                                  'breaker_revisions': 0, 'applies_from': '2026-12-24'})  # its text does not set it
 
     def test_an_empty_pitch_fields_loads_as_no_field(self):
         """`pitch_fields = []` loads, and is what no `pitch_fields` line gives: the lint asks for no pitch field."""
@@ -1161,6 +1161,41 @@ class MethodKeysTest(unittest.TestCase):
                 sha256='y', keys='k', values=profile.freeze(self.load(table))))
             self.assertIn(name, lines)
             self.assertIn("FACTORY_METHOD_PITCH_FIELDS=()", lines)
+
+
+class BreakerKeyTest(unittest.TestCase):
+    """`[method] breaker_revisions`: the circuit breaker's revision cap, a size as the method's caps (0, the default:
+    no breaker; REQ-BX-01)."""
+
+    KEY = 'method.breaker_revisions'
+
+    def load(self, table=''):
+        import tomllib
+        return profile.validate(tomllib.loads(fixture_text() + table), profile.SCHEMA)['method']
+
+    def lines(self, table):
+        """The lines of the refusal a profile holding TABLE gets."""
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(table)
+        return raised.exception.lines
+
+    def test_no_key_gives_0(self):
+        self.assertEqual(self.load('\n[method]\nname = "shaped-kanban"\n').get('breaker_revisions'), 0)
+
+    def test_2_loads_as_2(self):
+        self.assertEqual(self.load('\n[method]\nbreaker_revisions = 2\n')['breaker_revisions'], 2)
+
+    def test_a_negative_or_an_oversized_value_is_refused_with_the_size_line(self):
+        for bad in ('-1', '1000000'):
+            with self.subTest(value=bad):
+                self.assertIn(self.KEY + ': expected 0 (no budget) or a positive integer of at most 999999',
+                              self.lines('\n[method]\nbreaker_revisions = %s\n' % bad))
+
+    def test_a_boolean_or_a_string_is_refused_naming_its_kind(self):
+        for bad, kind in (('true', 'a boolean'), ('"2"', 'a string')):
+            with self.subTest(value=bad):
+                self.assertIn(self.KEY + ': expected an integer, got ' + kind,
+                              self.lines('\n[method]\nbreaker_revisions = %s\n' % bad))
 
 
 class EvidenceVaultTest(unittest.TestCase):
