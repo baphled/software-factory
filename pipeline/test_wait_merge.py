@@ -574,6 +574,13 @@ class MergeRecordTest(WaitMergeTest):
         os.unlink(os.path.join(self.links, 'record_merge.py')); self.merged_by_hand()
         self.assertEqual(self.run_script().returncode, 9)  # the writer absent: exit 9 too, never 0
 
+    def test_with_no_link_for_the_writer_the_wait_exits_nine_and_names_the_install_and_the_run_again(self):
+        os.unlink(os.path.join(self.links, 'record_merge.py'))
+        result = self.run_script(slug='attempt-7')
+        self.assertEqual(result.returncode, 9)
+        for part in ('is not linked', 'run pipeline/install.sh from the live checkout', 'then run wait-merge.sh'):
+            self.assertIn(part, result.stderr)
+
     def test_two_waits_started_together_on_one_pr_both_exit_zero_and_leave_one_landed_file(self):
         self.real_writer()
         env, argv = self.env(WAIT_MERGE_ITERS='40'), ['bash', SCRIPT, self.wt, '7', 'attempt-7']

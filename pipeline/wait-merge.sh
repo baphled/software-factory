@@ -9,6 +9,7 @@
 # (record_merge.py) writes the delivery note and the landed file under the slug, the argument, else the second field
 # of the saved attest arguments. No slug known: no writer, one stderr line, exit 0. A writer that fails: exit 9, its
 # lines, then the repair (this script again with the slug) on stderr; `MERGED <commit>` stays the last stdout line.
+# No link to the writer where the scripts are: exit 9, one stderr line naming pipeline/install.sh and the run again.
 # The merge queue (merge_queue.py; attest.sh enqueued the PR and kept its arguments in paths.work/pr-PR-attest.argv):
 # a PR with that file and an entry waits for its turn. Each poll sends the queue the tip, the PR's checks and its
 # admission, and acts on what it answers for this PR: wait; rebase (rebase-confirm.sh, stage 04, then the new head is
@@ -86,6 +87,10 @@ merged() {
   local out rc s; queue_merged "$1"
   s=${slug_arg:-${slug:-}}
   if [[ -z $s ]]; then echo "wait-merge: PR $pr merged, no slug known, no record written" >&2; return 0; fi
+  if [[ ! -e $L/record_merge.py ]]; then
+    echo "wait-merge: $L/record_merge.py is not linked: run pipeline/install.sh from the live checkout, then run wait-merge.sh $wt $pr $s again to write the record" >&2
+    return 9
+  fi
   out=$(python3 -B "$L/record_merge.py" --worktree "$wt" --pr "$pr" --commit "$1" --slug "$s" 2>&1); rc=$?
   [[ $rc == 0 ]] && return 0
   [[ -z $out ]] || printf '%s\n' "$out" >&2

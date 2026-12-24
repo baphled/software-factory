@@ -3,8 +3,10 @@ readings drift); a missing closing marker is body; `render` raises before any te
 import builtins
 import importlib
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import types
 import unittest
@@ -33,6 +35,15 @@ def dataview_keys(text):
     end = text.find("\n---", 3)
     links = types.SimpleNamespace(front_matter=lambda _t: (text[3:end], text[end + 4:]))
     return DATAVIEW.front(text, links)
+
+
+def helper_folder(folder):
+    """FOLDER as the loop of install.sh leaves it: a link to every top-level pipeline/*.py and *.sh but test_* and
+    install.sh; checks/ is not beside them."""
+    for name in os.listdir(HERE):
+        if name.endswith((".py", ".sh")) and not name.startswith("test_") and name != "install.sh":
+            os.symlink(os.path.join(HERE, name), os.path.join(folder, name))
+    return folder
 
 
 class SplitTest(unittest.TestCase):
@@ -135,6 +146,19 @@ class JobDocumentTest(unittest.TestCase):
                 self.assertIn(is_job_document(name), (True, False))
 
 
+class LinkedTest(unittest.TestCase):
+    """The module loaded from its link in a helper folder, as the writer of a merge record loads it."""
+
+    def test_through_its_link_the_reader_is_loaded_beside_the_real_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(helper_folder(tmp), "front_matter.py")
+            spec = importlib.util.spec_from_file_location("linked_front_matter", path)
+            linked = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(linked)
+            self.assertEqual(linked.split("---\nstatus: open\n---\nbody\n"), ({"status": "open"}, "body\n"))
+            self.assertEqual(linked.split(linked.render({"status": "open"})), ({"status": "open"}, ""))
+
+
 class NegativeTest(unittest.TestCase):
     def test_imports_only_the_standard_library(self):
         real = builtins.__import__
@@ -155,6 +179,17 @@ class NegativeTest(unittest.TestCase):
                 for _ in range(2):
                     with self.assertRaisesRegex(RuntimeError, "Dataview reader cannot be loaded"):
                         module.split("---\na: 1\n---\n")
+        self.assertEqual(module.split("---\na: 1\n---\n")[0], {"a": 1})
+
+    def test_a_real_file_with_no_checks_beside_it_gives_the_named_error_and_renders_no_text(self):
+        module = importlib.reload(front_matter)
+        with tempfile.TemporaryDirectory() as tmp:
+            alone = os.path.join(tmp, "front_matter.py")
+            shutil.copy(front_matter.__file__, alone)  # a real file, not a link: the realpath of a link leads back to checks/
+            with mock.patch.object(module, "__file__", alone):
+                for call in (lambda: module.split("---\na: 1\n---\n"), lambda: module.render({"a": 1})):
+                    with self.assertRaisesRegex(RuntimeError, "Dataview reader cannot be loaded"):
+                        call()
         self.assertEqual(module.split("---\na: 1\n---\n")[0], {"a": 1})
 
     def test_starts_no_process_and_no_thread(self):
