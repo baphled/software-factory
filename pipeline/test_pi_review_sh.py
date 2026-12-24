@@ -18,10 +18,12 @@ import hashlib
 import json
 import os
 import shutil
+import signal
+import subprocess
 import tomllib
 import unittest
 
-from test_support import UUID7, HarnessTest, agent_body, logged, record, yaml_path
+from test_support import UUID7, HarnessTest, Run, agent_body, logged, record, yaml_path
 from test_ship_sh import LOOKUP
 
 PROMPT = "Review the fixture PR. Answer APPROVE or REJECT first.\n"
@@ -300,6 +302,39 @@ class TurnTest(HarnessTest):
     def test_a_stopped_turn_keeps_the_exit_code_and_saves_no_session(self):
         run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_EXIT="124")
         self.assertEqual((run.code, os.path.exists(self.work("x-review.session"))), (124, False), run.pin())
+
+    def test_a_turn_started_with_a_caller_stdin_that_never_closes_reaches_pi_at_once(self):
+        """pi reads a piped stdin to its end before it starts, so a turn whose caller keeps its stdin open (a
+        coordinator's socket) waits for an end that never comes: pi-review.sh gives pi no stdin instead. The stub pi
+        does not read stdin, so the probe is the file BASH_ENV names: every bash of the run sources it and it goes on
+        for the stub pi alone, recording what one read of its stdin returned: 1 at an end of file (/dev/null), 142 after
+        2 s of a pipe whose writer, this test, is still holding it open."""
+        probe = self.h._write("pi-stdin.sh", r'''[[ ${0##*/} == pi ]] || return
+IFS= read -r -t 2 _; printf '%s\n' "$?" > "$STUB_STATE/pi.stdin"
+''')
+        limit = 30
+        reader, writer = os.pipe()  # the caller's stdin: held open until the turn is over
+        argv = [os.path.join(self.h.pipeline, "pi-review.sh"), "--turn", "--role", "planner", "QA-Engineer",
+                self.h.wt, self.prompt]
+        try:
+            with subprocess.Popen(argv, cwd=self.h.home, stdin=reader, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, start_new_session=True,
+                                  env=self.h.env(PYTHONPATH=yaml_path(), PI_REPLY=REPLY, PI_SESSION="here",
+                                                  BASH_ENV=probe)) as child:
+                os.close(reader)
+                try:
+                    out, err = child.communicate(timeout=limit)
+                except subprocess.TimeoutExpired:  # the whole turn, pi and the wrapper of it included
+                    os.killpg(child.pid, signal.SIGKILL)
+                    out, err = child.communicate()
+                    self.fail("the turn did not end in %ds\n--- stdout\n%s--- stderr\n%s" % (limit, out, err))
+        finally:
+            os.close(writer)
+        self.h.settle(child.pid)
+        run = Run(self.h, subprocess.CompletedProcess(argv, child.returncode, out, err))
+        self.assertEqual((run.code, REPLY in run.stdout), (0, True), run.pin())
+        with open(os.path.join(self.h.state, "pi.stdin")) as handle:
+            self.assertEqual(handle.read(), "1\n", "what the pi stub read from its stdin\n" + run.pin())
 
 
 HEAD = "a1" * 20
