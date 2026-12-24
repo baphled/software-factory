@@ -19,7 +19,7 @@ import merged_records  # noqa: E402
 import next_packet  # noqa: E402
 import profile  # noqa: E402
 from test_new_packet import COMMIT, PLAN_TEXT, Project, git_env  # noqa: E402
-from test_plans_install import standard_plan  # noqa: E402
+from test_plans_install import LINE, fixture_sessions, standard_plan  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, "checks", "merged_records.py")
@@ -55,7 +55,9 @@ class Fixture(unittest.TestCase):
         self.addCleanup(self.project.remove)
         plan = pathlib.Path(self.project.tmp, "plan.md")
         plan.write_text(self.TEXT)
-        run = self.project.install(str(plan))
+        with mock.patch("test_new_packet.fixture_sessions",  # more than four packets: the reviewer must hold LINE
+                        lambda tmp, paths: fixture_sessions(tmp, paths, review_terms=[LINE])):
+            run = self.project.install(str(plan))
         self.assertEqual((run.returncode, run.stderr), (0, ""))
         self.enterContext(mock.patch.dict(os.environ, FACTORY_HOME=self.project.home))
         self.remote, self.branch = (profile.load(self.project.worktree).values["repository"][k] for k in ("remote", "integration_branch"))

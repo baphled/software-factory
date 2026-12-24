@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import plan_rows  # noqa: E402
 import profile  # noqa: E402
 import validate_plan  # noqa: E402
+import plans_install  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BLANK = os.path.join(ROOT, "pipeline", "testdata", "blank-profile.toml")
@@ -70,6 +71,20 @@ PACKET = ("WM1", "The installer", "none", """```json
 ```
 """)
 PLAN_TEXT = standard_plan("PLAN-SF-001", "r2", [PACKET])
+LINE = "Whole-plan structure review: no packet is judged in this turn."  # the first line of the structure prompt
+
+
+def wide(count, tail=None):
+    """A plan the validator passes, with COUNT packets, more than four a large plan (REQ-RG-03); TAIL follows them."""
+    return standard_plan("PLAN-SF-001", "r1", [("WM%d" % number, "Packet %d" % number, "none", PACKET[3])
+                                              for number in range(1, count + 1)], tail)
+
+
+def validator_bytes():
+    """This repository's validator as the installer writes it: its source rendered with the policy's grammar."""
+    plan_id, packet = plans_install.grammar(POLICY)
+    with open(os.path.join(ROOT, "pipeline", "validate_plan.py"), encoding="utf-8") as handle:
+        return plans_install.rendered(handle.read(), plan_id, packet, POLICY["section"]).encode("utf-8")
 
 
 def blank_text():
@@ -121,13 +136,13 @@ def write_session(store, sid, agent, texts, replies=("done",)):
 
 
 def fixture_sessions(tmp, plan_paths, as_written=(), signer=(SIGNER, "factory-signer"), reviewer_agent="plan-reviewer",
-                     verdict=VERDICT, review_term=None, shared_author=None):
+                     verdict=VERDICT, review_term=None, shared_author=None, review_terms=()):
     """Fixture sessions for an install of PLAN_PATHS: one author and one reviewer per plan, and the signer.
 
     Returns (argv, env): the `--review` and `--author` arguments, and the scratch store and `PI_SESSION_ID` the
     installer reads. The reviewer holds the plan's sha256 (REVIEW_TERM replaces it) and ends with VERDICT (a name
-    in AS_WRITTEN adds its `AS-WRITTEN:` line); SIGNER is (id, agent), an id of None leaves PI_SESSION_ID unset;
-    SHARED_AUTHOR makes every plan's author that id."""
+    in AS_WRITTEN adds its `AS-WRITTEN:` line); REVIEW_TERMS are more literal terms its user texts hold; SIGNER is
+    (id, agent), an id of None leaves PI_SESSION_ID unset; SHARED_AUTHOR makes every plan's author that id."""
     store = os.path.join(tmp, "pi-sessions")
     argv, shas = [], []
     for number, path in enumerate(plan_paths):
@@ -137,7 +152,7 @@ def fixture_sessions(tmp, plan_paths, as_written=(), signer=(SIGNER, "factory-si
         author, reviewer = shared_author or session_id(100 + number), session_id(200 + number)
         reply = "\n".join(["AS-WRITTEN: %s" % name] * (name in as_written) + [verdict])
         write_session(store, author, "Senior-Engineer", ["write the plan"])
-        write_session(store, reviewer, reviewer_agent, ["review %s" % (review_term or sha)], [reply])
+        write_session(store, reviewer, reviewer_agent, ["review %s" % (review_term or sha), *review_terms], [reply])
         argv += ["--review=%s=%s" % (name, reviewer), "--author=%s=%s" % (name, author)]
         shas.append(sha)
     env = {"FACTORY_SESSION_STORE_PI": store}
@@ -567,6 +582,73 @@ class IndexBlock(unittest.TestCase):
             source = handle.read()
         for word in (self.from_path(), self.evidence()["tree"], self.evidence()["plans"].split("/")[0]):
             self.assertNotIn(word, source)
+
+    def held(self):
+        """The plans folder's files and digests; {} while the install has not made it."""
+        folder = self.project.plans_dir()
+        return {name: hashlib.sha256(open(os.path.join(folder, name), "rb").read()).hexdigest()
+                for name in (sorted(os.listdir(folder)) if os.path.isdir(folder) else ())}
+
+    def large(self, count, name="five", **sessions):
+        """The installer run on a plan of COUNT packets beside the project (a first install: empty plans folder)."""
+        return self.project.install(self.project.source("PLAN-SF-001-r1-%s.md" % name, wide(count)), **sessions)
+
+    def test_a_large_plan_installs_only_when_its_review_holds_the_structure_prompt_s_first_line(self):
+        """REQ-RG-03: five packets without the line are refused with one line before the first write; four install as
+        today; five with the line install; the line in another case or spacing does not count."""
+        run = self.large(5)
+        self.assertEqual((run.returncode, run.stderr.count("\n"), "plan-review-structure.txt" in run.stderr),
+                         (1, 1, True), run.stderr)
+        self.assertEqual(self.held(), {})  # nothing is half done
+        self.assertEqual(self.large(4, "four").returncode, 0)
+        for term in (LINE.upper(), LINE.replace("review: no", "review:  no")):
+            self.assertEqual(self.large(5, review_terms=[term]).returncode, 1, term)
+        self.assertEqual(self.large(5, review_terms=[LINE]).returncode, 0)
+
+    def test_the_line_comes_after_the_session_checks_and_before_the_first_write(self):
+        """Ordering: a session check speaks before the line is asked for; a refusal on --ack-validator, and one without
+        it, leaves the plans folder as it was."""
+        run = self.large(5, verdict="Looks right.\nVERDICT: REVISE\nFINDINGS: none")
+        self.assertEqual((run.returncode, "VERDICT: ACCEPT" in run.stderr, "plan-review-structure.txt" in run.stderr),
+                         (1, True, False), run.stderr)
+        self.assertEqual(self.large(4, "four").returncode, 0)
+        before = self.held()
+        self.assertEqual((self.large(5).returncode, self.held()), (1, before))
+        self.assertEqual((self.large(5, ack=True).returncode, self.held()), (1, before))
+
+    def test_an_ack_validator_run_counts_with_the_new_copy_not_the_one_on_disk(self):
+        self.assertEqual(self.large(4, "four").returncode, 0)
+        folder = self.project.plans_dir()
+        with open(os.path.join(folder, "validate_plan.py"), "wb") as handle:  # an installed copy that cannot count
+            handle.write(b'PLAN = "P"\nPACKET = "[a-z0-9]+"\n')
+        stub = hashlib.sha256(open(os.path.join(folder, "validate_plan.py"), "rb").read()).hexdigest()
+        self.assertEqual((self.large(5, ack=True).returncode, self.held()["validate_plan.py"]), (1, stub))
+        run = self.large(5, ack=True, review_terms=[LINE])
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stderr)
+        self.assertNotEqual(self.held()["validate_plan.py"], stub)  # the new copy, the one that counted, is written
+
+    def test_a_prompt_file_that_cannot_be_read_refuses_a_large_plan_in_one_line_and_still_installs_a_small_one(self):
+        """Unavailable dependency: the installer's `install` in this process, its sessions stubbed and the prompt's path
+        pointing at no file."""
+        four, five = (self.project.source("PLAN-SF-001-r1-%s.md" % name, wide(count))
+                      for name, count in (("four", 4), ("five", 5)))
+        args = argparse.Namespace(worktree=self.project.worktree, plans=[four], as_written=[], ack_validator=False,
+                                  review=[], author=[])
+        pairs = {os.path.basename(path): ("a", "r", ["VERDICT: ACCEPT", "FINDINGS: none"]) for path in (four, five)}
+        module = importlib.util.spec_from_file_location("plans_install_inproc", INSTALLER)
+        installer = importlib.util.module_from_spec(module)
+        module.loader.exec_module(installer)
+        with mock.patch.dict(os.environ, {"FACTORY_HOME": self.project.home, "HOME": self.project.user_home}), \
+                mock.patch.object(installer, "check_sessions", return_value=("s", pairs)), \
+                mock.patch.object(installer, "PROMPT", os.path.join(self.project.tmp, "no-prompt.txt")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            installer.install(profile.load(self.project.worktree, self.project.home), args)  # four packets: written
+            before = self.held()
+            args.plans = [five]
+            with self.assertRaises(installer.Refused) as refused:
+                installer.install(profile.load(self.project.worktree, self.project.home), args)
+        self.assertEqual((str(refused.exception).count("\n"), self.held() == before), (0, True))
+        self.assertIn("plan-review-structure.txt", str(refused.exception))
 
 
 class VaultFound(unittest.TestCase):

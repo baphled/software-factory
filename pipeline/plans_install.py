@@ -27,6 +27,10 @@ plan_list.py's table of every plan in the folder and in the run (computed before
 folder is the plans folder relative to the vault, which is `evidence.vault` or, unset, the nearest ancestor of
 `evidence.root` holding `.obsidian`, else the root; a vault that cannot be resolved, a plans folder outside it
 and a path inside it that the query cannot carry are refused before the first write.
+A plan of more than four packets (a large plan) installs only when its reviewer's session also holds the first line
+of templates/plan-review-structure.txt, searched for as a literal as the digest is. The count is made with the validator
+this run judges by (pipeline/checks/review_turns.py, as approve.sh counts); a prompt file that cannot be read refuses
+a large plan only. The refusal comes before the first write.
 The page is written whole, so an index that holds a block has it replaced and never gains a second.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
@@ -58,6 +62,12 @@ class Refused(Exception):
 
 
 VALIDATOR_PATH = "pipeline/validate_plan.py"  # where a project's reviewed commit holds the validator it may acknowledge
+PROMPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates",
+                      "plan-review-structure.txt")  # the structure prompt of this checkout: its first line is the term
+_SPEC = importlib.util.spec_from_file_location("review_turns", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "checks", "review_turns.py"))
+review_turns = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(review_turns)  # the review-turn check, as approve.sh runs it: its LIMIT and `count`
 
 
 def observation():
@@ -212,6 +222,18 @@ def read_or_none(path):
             return handle.read()
     except OSError:
         return None
+
+
+def structure_line():
+    """The structure prompt's first line; Refused when the prompt cannot be read or holds no line."""
+    try:
+        with open(PROMPT, encoding="utf-8") as handle:
+            line = handle.readline().rstrip("\n")
+    except (OSError, UnicodeError) as error:
+        raise Refused("plan-review-structure.txt: %s" % (getattr(error, "strerror", None) or error)) from None
+    if not line:
+        raise Refused("templates/plan-review-structure.txt holds no first line")
+    return line
 
 
 def write(path, raw):
@@ -369,6 +391,23 @@ def install(loaded, args, out=sys.stdout):
         if there_plan not in (None, raw):
             raise Refused("%s is installed with other bytes: a plan's bytes are never replaced" % base)
         plans.append((base, raw, there_plan is not None))
+    # A large plan is reviewed one packet per turn, which its reviewer's session proves by holding the structure
+    # prompt's first line (REQ-RG-03); counted with the validator this run judges by, as approve.sh counts.
+    counted = installed_raw if args.ack_validator or there is None else there
+    try:
+        large = [base for base, raw, _ in plans if review_turns.count(counted, raw) > review_turns.LIMIT]
+    except ValueError as error:  # the check's Cannot: the validator cannot count
+        raise Refused(" ".join(str(error).split())) from None
+    if large:
+        line = structure_line()
+        so = observation()
+        for base in large:
+            try:
+                so.observe("reviewer", pairs[base][1], [line])
+            except ValueError:
+                raise Refused("%s holds more than %d packets and its reviewer session %s does not hold the first line "
+                              "of templates/plan-review-structure.txt: a large plan is reviewed one packet per turn"
+                              % (base, review_turns.LIMIT, pairs[base][1])) from None
     attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
     listing = plan_list.table(folder, attempts, installed_raw, {base: raw for base, raw, _ in plans},
                               evidence["plan_validator"], values["records"]["plan_approval_file"])  # before any write

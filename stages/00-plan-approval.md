@@ -124,6 +124,16 @@ turn with `--slug` the first slug holds every digest; one signer turn runs `appr
 stops at the first refusal naming its slug, keeps the receipts already signed and signs nothing after it; a packet
 whose digest the reviewer's transcript lacks is refused by the signer.
 
+That batch is for a plan of four packets or fewer. A plan of more than four packets (a large plan) is reviewed and
+signed one packet per turn: one plan-review turn with `--slug SLUG`, from its own session, then one signer turn
+running `pipeline/approve.sh WORKTREE SLUG FINDINGS` for that packet alone. After the installed and label checks of
+every slug, and before its first signature, `approve.sh` runs `pipeline/checks/review_turns.py`, which counts the
+packets of each slug's plan with the installed validator: a batch holding a slug of a large plan is refused, and so
+is a slug whose plan-review session the approval of another attempt (a closed attempt's counts) names as its
+reviewer; either way exit 1 and `nothing is signed`. The check proves which prompt the reviewer was given and that
+no session approved two packets of a large plan; what the reviewer judged stays the reviewer's. A receipt signed
+before this rule is not judged again.
+
 A packet is made, and approved, only from the newest installed revision of its plan (REQ-SG-01).
 `pipeline/checks/plan_installed.py` reads the plan's row in the index (`evidence.plan_index`), through the one reader
 of its pin table: the row holds the plan file's name and sha256, the file has those bytes now, and no row holds a
@@ -153,6 +163,11 @@ Name only the plans to install, each with `--review` and `--author` (PLAN is the
 other rows, refusing if a file changed. It refuses, writing nothing, unless the reviewer was launched as a
 `review.plan_reviewers` agent and `PI_SESSION_ID` as a `review.signers` one holding every sha256; the three
 sessions differ per plan.
+A plan of more than four packets (a large plan) installs only when its reviewer's session also holds the first line
+of `templates/plan-review-structure.txt`: its whole-plan review runs from a prompt that starts with that file and
+then names the plan file and its sha256. The installer reads the file's first line and searches the session for it
+as a literal, as it searches for the sha256. The count is made with the installed validator. A plan of four packets or
+fewer installs as today; the refusal, one line, comes before the first write.
 `--ack-validator` also needs `validate_plan.py` to equal the reviewed commit's `pipeline/validate_plan.py`;
 `--as-written NAME` needs a line `AS-WRITTEN: NAME` in that plan's review. The index gains an `Installed by:` line
 per plan; the signer's pin read is unchanged.
