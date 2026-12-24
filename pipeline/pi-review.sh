@@ -16,6 +16,8 @@
 # delivery_dir.sh names, where a stopped turn also leaves SLUG-ROLE.exit; an unwritable folder stops the turn before pi
 # runs). It ends with the next command. A stopped turn keeps its
 # exit code (124) and saves no session. Without a SLUG (a planner's turn) nothing is saved.
+# A --turn runs with PI_REVIEW_PLAN_LINT=1, which hands pi `-e` and templates/pi/extensions/plan-lint-turn.ts: each plan
+# file the turn writes comes back with the plan lint's lines in its own result. Without the hook the turn goes on.
 # A plan-review turn (--role plan-review) takes --plan PLAN_FILE, and no other role does. Before the store folder is
 # read or anything is written, the turn asks validate_plan.py --cut-applies PLAN_FILE whether the plan was created
 # on or after the validator's cut date (TWO_LINES_FROM); a plan older than that is reviewed as today, with no lint.
@@ -81,7 +83,7 @@ turn() {
   fi
   if (( store )); then out=$(mktemp "$FACTORY_PATHS_SCRATCH/turn.XXXXXX"); else out=$(mktemp); fi
   TURN_OUT=$out; trap 'rm -f -- "$TURN_OUT"' EXIT
-  "$HERE/pi-review.sh" "$agent" "$cwd" "$prompt" "$sid" 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
+  PI_REVIEW_PLAN_LINT=1 "$HERE/pi-review.sh" "$agent" "$cwd" "$prompt" "$sid" 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
   [[ $rc -eq 0 ]] || { [[ -z $slug ]] || { mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; (( ! store )) || printf '%s\n' "$rc" > "$W/$slug-$role.exit"; }; exit "$rc"; }
   python3 -I - "$HERE/../signers/session_observation.py" "$sid" "$cwd" << 'PY' \
     || { echo "pi-review --turn: session $sid is not the one observed under $cwd" >&2; exit 5; }
@@ -182,6 +184,10 @@ fi
 args=(-p --session-id "$sid" --name "$agent" --model "$model" --thinking "$FACTORY_REVIEW_THINKING" --append-system-prompt "$body")
 [[ $tools != - ]] && args+=(--tools "$tools")
 echo "$sid"
+if [[ ${PI_REVIEW_PLAN_LINT:-} == 1 ]]; then  # a --turn: every plan file the turn writes gets the plan lint's lines
+  hook=$HERE/../templates/pi/extensions/plan-lint-turn.ts  # as built, not normalised: the missing-hook line shows it
+  if [[ -f $hook ]]; then args+=(-e "$hook"); else echo "pi-review: no plan lint hook at $hook: the turn runs without it" >&2; fi
+fi
 # A review is time-boxed: one that has not reported within REVIEW_TIMEOUT seconds (default: review.review_timeout)
 # is stopped and says so, instead of hanging the pipeline. Fixture commits must not use the operator's
 # signing key (gpg waits ~20 s per commit inside a sandbox), so signing is switched off for the review.

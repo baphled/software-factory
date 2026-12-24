@@ -41,6 +41,7 @@ REPLY = "APPROVE: the fixture change is sound."
 ARGV = "pi-review.sh QA-Engineer ~/Projects/example.git/wt-ship ~/prompt.txt reviewer-session-0002"
 GIVEN = "01990000-0000-7000-8000-000000000001"  # a uuid7: what the observation accepts as a Pi session
 PARSE = "python3 - ~/.pi/agent/agents/QA-Engineer.md ~/tmp/tmp.XXXXXX"
+HOOK = os.path.join("templates", "pi", "extensions", "plan-lint-turn.ts")  # the plan lint hook a --turn loads
 # The system prompt: the agent definition's text after its front matter, handed to pi as a file (named after
 # --append-system-prompt) that the script removes on exit. One sha256 per agent; the text is AGENTS in test_support.
 SYSTEM_PROMPT_SHA = {
@@ -197,6 +198,14 @@ class PiReviewTest(HarnessTest):
             run = self.review("QA-Engineer", self.h.wt, self.prompt, "reviewer-session-0002", PI_EXIT=str(code))
             self.assertEqual(run.pin(), TIMED_OUT.replace("124", str(code)), code)
 
+    def test_without_the_variable_at_exactly_1_pi_is_handed_no_hook(self):
+        """PI_REVIEW_PLAN_LINT unset, `yes` or `true`: the call of pi is the recorded one, with no `-e`."""
+        for value in (None, "yes", "true"):
+            self.h.forget_trace()
+            run = self.review("QA-Engineer", self.h.wt, self.prompt, "reviewer-session-0002", PI_REPLY=REPLY,
+                              **({} if value is None else {"PI_REVIEW_PLAN_LINT": value}))
+            self.assertEqual((run.pin(), "-e" in self.pi_argv()), (NORMAL, False), value)
+
 
 class TurnTest(HarnessTest):
     """`pi-review.sh --turn [--slug SLUG] [--role ROLE] [--branch BRANCH] [--session SID] AGENT CWD PROMPT_FILE`: one
@@ -235,9 +244,12 @@ class TurnTest(HarnessTest):
         self.assertIn("next: python3 -I", run.process.stdout.splitlines()[-1])
 
     def pi_argv_session(self):
-        with open(os.path.join(self.h.state, "pi.argv"), "rb") as handle:
-            argv = [arg.decode() for arg in handle.read().split(b"\0")[:-1]]
+        argv = self.pi_argv()
         return argv[argv.index("--session-id") + 1]
+
+    def pi_argv(self):
+        with open(os.path.join(self.h.state, "pi.argv"), "rb") as handle:
+            return [arg.decode() for arg in handle.read().split(b"\0")[:-1]]
 
     def test_the_delivery_status_sees_the_saved_review_and_a_saved_plan_turn(self):
         self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt)
@@ -344,6 +356,29 @@ IFS= read -r -t 2 _; printf '%s\n' "$?" > "$STUB_STATE/pi.stdin"
         self.assertEqual((run.code, REPLY in run.stdout), (0, True), run.pin())
         with open(os.path.join(self.h.state, "pi.stdin")) as handle:
             self.assertEqual(handle.read(), "1\n", "what the pi stub read from its stdin\n" + run.pin())
+
+    def test_every_turn_hands_pi_the_hook_once_through_e_with_and_without_a_slug(self):
+        """Every `--turn` loads the plan lint hook through Pi's `-e`: the flag once, then the hook of the checkout the
+        script runs from, compared as real paths."""
+        hook = os.path.realpath(os.path.join(self.h.tool, HOOK))
+        for slug in (["--role", "planner"], ["--slug", "x"]):
+            run = self.turn(*slug, "QA-Engineer", self.h.wt, self.prompt)
+            argv = self.pi_argv()
+            given = argv[argv.index("-e") + 1] if "-e" in argv else None
+            self.assertEqual((run.code, argv.count("-e"), given and os.path.realpath(given)), (0, 1, hook),
+                             " ".join(slug) + run.pin())
+
+    def test_with_no_hook_in_the_checkout_the_turn_goes_on_and_names_the_path(self):
+        """No hook in the checkout stops no turn: pi is handed no `-e`, and the line that says so, with the path as the
+        script builds it (`pipeline/..` kept), is the turn's stdout and in the saved reply."""
+        hook = os.path.join(self.h.tool, HOOK)
+        if os.path.exists(hook):  # a base with no hook yet has nothing to remove
+            os.remove(hook)
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt)
+        there = os.path.realpath(os.path.join(self.h.tool, "pipeline")) + "/../" + HOOK
+        line = "pi-review: no plan lint hook at %s: the turn runs without it\n" % there
+        self.assertEqual((run.code, "-e" in self.pi_argv(), line in run.process.stdout,
+                          line in self.saved("x-review.out")), (0, False, True, True), run.pin())
 
 
 HEAD = "a1" * 20
@@ -670,7 +705,7 @@ class PlanReviewTurnTest(HarnessTest):
         order = [at(LOOKUP[0]), at("git -C ~/Projects/example.git/wt-ship branch --show-current"),
                  at("python3 -I " + CUT + " --cut-applies " + shown),
                  at("python3 -I " + LINT + " -- " + shown), at("python3 -c import uuid"),
-                 at(LOOKUP[0], last=True), at("gh api "), at("pi 14 args", last=True)]
+                 at(LOOKUP[0], last=True), at("gh api "), at("pi 16 args", last=True)]
         self.assertEqual(order, sorted(set(order)), trace)
 
 
