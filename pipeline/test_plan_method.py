@@ -23,6 +23,7 @@ PITCH = ("### Pitch\n\n- **Problem.** No lint holds a plan to a pitch.\n- **Appe
          "- **Paths and turns.** 6 paths.\n%s\n- **No-gos.** None.\n" % ORACLE)
 FIGURE = "at most 400 added and deleted lines"  # what a packet's Budget line states in plan()
 OVER = "at most 401 added and deleted lines"
+OWNER = ("Problem", "Appetite", "Solution sketch", "Rabbit holes", "No-gos")  # the owner's five; FIELDS is plan 55's
 
 
 SHAPED = {"name": "shaped-kanban", "packets_max": 2, "lines_max": 400, "pitch_fields": FIELDS, "applies_from": ""}
@@ -31,6 +32,11 @@ SHAPED = {"name": "shaped-kanban", "packets_max": 2, "lines_max": 400, "pitch_fi
 def method(**keys):
     """The method table as the loader hands it to the lint, with KEYS replaced."""
     return {**SHAPED, **keys}
+
+
+def five(name="shaped-kanban"):
+    """A [method] table naming plan 55's five pitch fields, for the loader or a commit: the code default is empty."""
+    return '\n[method]\nname = "%s"\npitch_fields = [%s]\n' % (name, ", ".join('"%s"' % field for field in FIELDS))
 
 
 def one(text, *words, **keys):
@@ -101,8 +107,8 @@ class Check(unittest.TestCase):
         self.assertEqual(plan_method.check(plan(figures=(OVER,)), method(lines_max=0), GRAMMAR), [])
         one(plan(), "Why", pitch_fields=["Why"])  # Why alone is asked, and is missing
         self.assertEqual(plan_method.check(plan(pitch=PITCH + "- **Why.** A reason.\n"), method(pitch_fields=["Why"]), GRAMMAR), [])
-        scrum = profile.validate(tomllib.loads(blank_text() + '\n[method]\nname = "scrum"\n'), profile.SCHEMA)["method"]
-        lines = plan_method.check(THREE_FAULTS, scrum, GRAMMAR)  # another name: the defaults
+        scrum = profile.validate(tomllib.loads(blank_text() + five("scrum")), profile.SCHEMA)["method"]
+        lines = plan_method.check(THREE_FAULTS, scrum, GRAMMAR)  # another name: plan 55's five, set in its table
         self.assertEqual((len(lines), ["Oracle" in lines[0], "3 packets" in lines[1], "401" in lines[2]]), (3, [True] * 3))
 
     def test_two_calls_share_no_result_and_fields_are_compared_as_text_not_patterns(self):
@@ -111,6 +117,33 @@ class Check(unittest.TestCase):
         self.assertEqual(len(plan_method.check(why, method(), GRAMMAR)), 5)  # the five default fields, none present
         self.assertEqual(plan_method.check(why, method(pitch_fields=["Why"]), GRAMMAR), [])
         one(plan(), "Ora.*", pitch_fields=["Ora.*"])  # the loader refuses it; the check never matches a pattern
+
+    def test_no_pitch_fields_gives_no_pitch_line_by_the_date_or_for_a_pitch_and_the_caps_still_hold(self):
+        """`pitch_fields = []`: the date alone asks for no section, a pitch lacks no field and a fenced pitch is no
+        pitch; the count line is given as before."""
+        empty = {"pitch_fields": [], "applies_from": "2026-01-02"}  # the date alone: NO_PITCH was created on it
+        why = plan(pitch="### Pitch\n\n- **Why.** A reason.\n")  # a pitch that holds none of the five
+        for name, text in (("no pitch", NO_PITCH), ("a fenced pitch", FENCED), ("no named field", why)):
+            with self.subTest(plan=name):
+                self.assertEqual(plan_method.check(text, method(**empty), GRAMMAR), [])
+        one(plan(pitch="", figures=(FIGURE,) * 3), "3 packets", **empty)  # the count line, and no pitch line
+        # no pitch and no date: the method does not hold the plan, as before, so the caps stay off
+        self.assertEqual(plan_method.check(plan(pitch="", figures=(FIGURE,) * 3), method(pitch_fields=[]), GRAMMAR), [])
+
+    def test_two_calls_one_with_fields_and_one_without_share_no_result(self):
+        since = {"applies_from": "2026-01-02"}
+        one(NO_PITCH, "Pitch", "section", **since)
+        self.assertEqual(plan_method.check(NO_PITCH, method(pitch_fields=[], **since), GRAMMAR), [])
+        one(NO_PITCH, "Pitch", "section", **since)
+
+    def test_the_fields_named_decide_what_a_pitch_lacks_in_their_order(self):
+        """Plan 55's five ask a pitch without Oracle for Oracle; the owner's five ask a pitch of plan 55's five, with a
+        `- **Solution.**` line, for Solution sketch, then Rabbit holes."""
+        one(plan(pitch=PITCH.replace(ORACLE + "\n", "")), "Oracle", pitch_fields=FIELDS)
+        sketched = plan(pitch=PITCH + "- **Solution.** A sketch.\n")
+        lines = plan_method.check(sketched, method(pitch_fields=OWNER), GRAMMAR)
+        self.assertEqual(lines, ["plan_method: the Pitch lacks the Solution sketch field",
+                                 "plan_method: the Pitch lacks the Rabbit holes field"])
 
 
 class Command(unittest.TestCase):
@@ -153,6 +186,7 @@ class Command(unittest.TestCase):
         self.assertEqual(self.listing(), before)
 
     def test_three_faults_print_three_lines_in_order_and_exit_1(self):
+        self.commit(five())  # plan 55's five named: the code default becomes empty
         done = self.lint(THREE_FAULTS)
         lines = done.stdout.splitlines()
         self.assertEqual((done.returncode, len(lines), [line.startswith("plan_method: ") for line in lines]), (1, 3, [True] * 3))
@@ -174,6 +208,24 @@ class Command(unittest.TestCase):
         done = self.lint(plan())
         self.assertEqual((done.returncode, done.stdout), (2, ""))
         self.assertEqual((len(done.stderr.strip().split("\n")), "method.packets_max" in done.stderr), (1, True))
+
+    def test_with_no_pitch_fields_line_or_an_empty_one_the_date_alone_asks_for_no_pitch_and_the_caps_hold(self):
+        """The committed profile names the method and a date, with no `pitch_fields` line or an empty list: a plan with
+        no pitch passes, and three packets still print the count line alone."""
+        table = '\n[method]\nname = "shaped-kanban"\napplies_from = "2026-01-02"\n'
+        for profile_text in (table, table + "pitch_fields = []\n"):
+            with self.subTest(table=profile_text[-20:]):
+                self.commit(profile_text)
+                done = self.lint(NO_PITCH)
+                self.assertEqual((done.returncode, done.stdout), (0, "plan_lint: OK PLAN-SF-001.md\n"))
+                done = self.lint(plan(pitch="", figures=(FIGURE,) * 3))
+                self.assertEqual((done.returncode, done.stdout.count("\n"), "3 packets" in done.stdout), (1, 1, True))
+
+    def test_a_committed_profile_with_a_pattern_for_a_field_name_exits_2_with_one_line_and_nothing_on_stdout(self):
+        self.commit('\n[method]\nname = "shaped-kanban"\npitch_fields = ["Ora.*"]\n')
+        done = self.lint(plan())
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
+        self.assertEqual((len(done.stderr.strip().split("\n")), "method.pitch_fields" in done.stderr), (1, True))
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ A plan's structure is the factory's, the same in every project (below); who writ
   Decisions and assumptions; Architecture and contracts; Quality and acceptance targets; Dependencies and
   sequencing; Delivery packets; Verification and quality gates; Risks and recovery; Admission and closeout.
   The project's `plan.section` pattern must match exactly section 9.
+- **Pitch:** optional, in section 1: a `### Pitch` heading and `- **Field.** text` lines. The plan lint checks it only
+  when the profile's method names `pitch_fields`; a project that names none is asked for no pitch.
 - **Packets:** in section 9, each `### <ID> — <title>`, a line of plain text, fifteen `- **Name:** value` fields in
   order (Kind, Readiness, Outcome, Owner, Requirements, Dependencies, Inputs, Allowed paths, Steps, Contract and
   failure behaviour, Test oracle, Required checks, Evidence, Budget, Stop and rollback), then one `json` block.

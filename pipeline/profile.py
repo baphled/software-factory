@@ -155,7 +155,7 @@ QUEUE_DEPTH, QUEUE_TIMEOUT = 'queue depth', 'queue head timeout'
 PITCH_FIELD, DAY = 'pitch field name', 'date'
 PITCH_FIELD_FORM = re.compile(r'[A-Z][A-Za-z]*(?:[ -][A-Za-z]+)*')  # compared as text: no pattern character
 DAY_FORM = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
-DEFAULT_PITCH_FIELDS = ('Problem', 'Appetite', 'Paths and turns', 'Oracle', 'No-gos')
+DEFAULT_PITCH_FIELDS = ()  # empty: a named method alone asks a plan for no pitch; the profile names the fields
 DELIVERIES, LOG_MAX = 'deliveries mode', 'log size limit'
 STRINGS = 'variable table'  # a table whose keys are variable names and whose values are strings
 

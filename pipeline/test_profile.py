@@ -1118,8 +1118,6 @@ class MethodKeysTest(unittest.TestCase):
     """The optional [method] table: `name` switches the plan lint's method check on (no line: off), both caps (0 means
     no cap), the pitch field names and `applies_from` (empty, or a date). No method is named in the code."""
 
-    FIELDS = ('Problem', 'Appetite', 'Paths and turns', 'Oracle', 'No-gos')
-
     def load(self, table=''):
         import tomllib
         return profile.validate(tomllib.loads(fixture_text() + table), profile.SCHEMA)
@@ -1131,13 +1129,18 @@ class MethodKeysTest(unittest.TestCase):
 
     def test_a_profile_without_the_table_names_no_method_and_gets_the_defaults(self):
         self.assertEqual(self.load()['method'], {'name': '', 'packets_max': 2, 'lines_max': 400,
-                                                 'pitch_fields': self.FIELDS, 'applies_from': ''})
+                                                 'pitch_fields': (), 'applies_from': ''})
 
     def test_each_key_loads(self):
         loaded = self.load('\n[method]\nname = "shaped-kanban"\npackets_max = 3\nlines_max = 0\npitch_fields = ["Why"]\n'
                            'applies_from = "2026-12-24"\n')['method']
         self.assertEqual(loaded, {'name': 'shaped-kanban', 'packets_max': 3, 'lines_max': 0, 'pitch_fields': ('Why',),
                                   'applies_from': '2026-12-24'})
+
+    def test_an_empty_pitch_fields_loads_as_no_field(self):
+        """`pitch_fields = []` loads, and is what no `pitch_fields` line gives: the lint asks for no pitch field."""
+        loaded = self.load('\n[method]\nname = "scrum"\npitch_fields = []\n')['method']
+        self.assertEqual(loaded, {**self.load()['method'], 'name': 'scrum'})
 
     def test_every_bad_value_is_refused_naming_its_key(self):
         for key, bad in (('name', '""'), ('name', '"shaped kanban"'), ('packets_max', '-1'),
@@ -1157,7 +1160,7 @@ class MethodKeysTest(unittest.TestCase):
                 home='h', common='c', root='r', layout='l', ref='r', remote='o', branch='b', path='p', commit='x',
                 sha256='y', keys='k', values=profile.freeze(self.load(table))))
             self.assertIn(name, lines)
-            self.assertIn("FACTORY_METHOD_PITCH_FIELDS=(Problem Appetite 'Paths and turns' Oracle No-gos)", lines)
+            self.assertIn("FACTORY_METHOD_PITCH_FIELDS=()", lines)
 
 
 class EvidenceVaultTest(unittest.TestCase):

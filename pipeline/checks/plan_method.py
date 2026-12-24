@@ -5,9 +5,10 @@ and GRAMMAR the lint's plan, packet and section patterns. With no method named t
 for a plan that declares a pitch (a `### Pitch` heading outside a code fence) or whose `created` date is on or after
 `applies_from`; then, in this order: a missing pitch section, each missing pitch field in the profile's order, more
 packets than `packets_max`, and each packet whose Budget line states more added and deleted lines than `lines_max`.
-A field is a `- **Field.** text` line under the heading; a field line with no text counts as missing, and fields are
-compared as text, never as patterns. The figure is the first run of 1 to 9 digits directly before
-` added and deleted lines`; a Budget line that states none says so. A cap of 0 is no cap.
+The pitch lines come only while `pitch_fields` is not empty (the default is empty): with no field named the pitch part
+is skipped whole, and the caps follow. A field is a `- **Field.** text` line under the heading; a field line with
+no text counts as missing, and fields are compared as text, never as patterns. The figure is the first run of 1 to 9
+digits directly before ` added and deleted lines`; a Budget line that states none says so. A cap of 0 is no cap.
 
 The check reads no file, runs no git, keeps no state between calls and raises on no plan text: one the validator
 refuses (a fence never closed, no packet section found once) gives no line here, as the validator's line comes first.
@@ -96,6 +97,8 @@ def check(text, method, grammar):
         since, made = day(method["applies_from"]), day(created(lines))
         if since is None or made is None or made < since:
             return []
+        if not method["pitch_fields"]:  # no field named: no section line; the caps follow
+            return packets(plain, text, method, grammar)
         faults = ["plan_method: the %s method holds the plan to a Pitch section, and the plan declares none"
                   % method["name"]]
     else:
