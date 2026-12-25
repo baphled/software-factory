@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.43.0](https://github.com/baphled/software-factory/compare/v1.42.0...v1.43.0) (2026-12-25)
+
+### Features
+
+* **pipeline:** ask gate searches the store first (PLAN-SF-072 AG1) ([#304](https://github.com/baphled/software-factory/issues/304)) ([225756d](https://github.com/baphled/software-factory/commit/225756dc62fcc962f89bee7f0c75a4c950447cb4))
+* **pipeline:** stage runs append the job timing line (PLAN-SF-074 SW1) ([#307](https://github.com/baphled/software-factory/issues/307)) ([8ab4195](https://github.com/baphled/software-factory/commit/8ab419506bf689833a7da790f669db3e528a9242))
+* **pipeline:** the store check flags structure drift (PLAN-SF-073 IC1) ([#305](https://github.com/baphled/software-factory/issues/305)) ([e53a77b](https://github.com/baphled/software-factory/commit/e53a77b7a94d1280fed4994223e18d8e54a787cd))
+
+### Bug Fixes
+
+* **pipeline:** release sync accepts the live worktree (PLAN-SF-075 BW1) ([#306](https://github.com/baphled/software-factory/issues/306)) ([abd4ef7](https://github.com/baphled/software-factory/commit/abd4ef7859b0a0c7a41fd326ca7a22a5137f7316))
+
 ## [1.42.0](https://github.com/baphled/software-factory/compare/v1.41.0...v1.42.0) (2026-12-25)
 
 ### Features
