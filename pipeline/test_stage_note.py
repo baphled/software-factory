@@ -1,5 +1,7 @@
-"""stage_note.py and stage_note.sh (PLAN-SF-074 SW1): the outermost stage of a run appends its line to the job's timing.md,
-its finish line last; a child, a run with no jobs key and a failing writer change nothing. The cases are the oracle's."""
+"""stage_note.py and stage_note.sh (PLAN-SF-074 SW1, PLAN-SF-092 WB1): the outermost stage of a run appends its line to
+the job's timing.md, its finish line last; a child and a run with no jobs key change nothing. The writer is the one beside
+stage_note.sh: missing or failing, it costs the line, and the stage ends with one `stage_note:` stderr line and exit 11 in
+place of a 0. The cases are the oracle's."""
 import os
 import re
 import subprocess
@@ -17,6 +19,9 @@ from test_support import HERE, Harness, SLUG, HarnessTest
 BOARD = re.compile(r"^(installed|merged|stopped|done)\b|\b(merged|installed) (at|as|r\d)", re.I)  # what finishes a job
 APPENDS = ("import sys; sys.path.insert(0, sys.argv[1]); import stage_note\n"
            "for i in range(100): stage_note.append(sys.argv[2], sys.argv[3] + ' %d\\n' % i)")
+FAULT = 'import sys; print("writer fault", file=sys.stderr); sys.exit(3)'  # a writer that fails: one line of its own, exit 3
+MISSING = "stage_note: %s is missing: no timing line written; restore the checkout (git -C %s status) or reinstall"
+FAILING = "stage_note: %s exited %d: no timing line written; fix the writer (its lines above) or restore the checkout"
 
 
 class StageNoteTest(HarnessTest):
@@ -24,6 +29,7 @@ class StageNoteTest(HarnessTest):
         super().setUp()
         os.environ.pop("FACTORY_STAGE_OUTER", None)  # an outermost stage may have started this very run
         self.root = os.path.dirname(self.h.tree)  # the evidence root: jobs/ under it is the profile's jobs folder
+        self.tool = os.path.join(self.h.tool, "pipeline", "stage_note.py")  # the writer, beside the stage_note.sh a stage sources
 
     def job(self, slug, root=None):  # JOBS/SLUG under the evidence root (the harness's, else ROOT), made
         folder = os.path.join(root or self.root, "jobs", slug)
@@ -45,8 +51,11 @@ class StageNoteTest(HarnessTest):
         self.addCleanup(project.remove)
         return project
 
-    def call(self, *slugs, worktree=None):  # the writer as stage_end runs it: the command form, from the links folder
-        writer = [sys.executable, "-I", os.path.join(self.h.pipeline, "stage_note.py"), "record", "--stage", "approve",
+    def notes(self, run):  # the run's stderr lines that start `stage_note:`: the writer's gap lines, and stage_end's lost line
+        return [line for line in run.stderr.splitlines() if line.startswith("stage_note:")]
+
+    def call(self, *slugs, worktree=None):  # the writer as stage_end runs it: the command form, beside stage_note.sh
+        writer = [sys.executable, "-I", self.tool, "record", "--stage", "approve",
                   "--start", "09:00", "--exit", "0", "--worktree", worktree or self.h.wt, "--"]
         return subprocess.run(writer + list(slugs), env=self.h.env(), capture_output=True, text=True, check=False)
 
@@ -76,8 +85,11 @@ class StageNoteTest(HarnessTest):
         self.assertRegex(stage_note.text("attest", "09:05", 0, dict(keys, slug="s" * 60), None), r"^attest 09:05-\d\d:\d\d ok exit 0 slug=s{60} head=a{12} pr=7$")  # whole keys go, the last that fits stays
         self.assertRegex(stage_note.text("attest", "09:05", 9, keys, "merged"), r"^attest 09:05-\d\d:\d\d failed exit 9 slug=s head=a{12} pr=7 merge=b{12} plan=PLAN-1$")  # no finish: the job stays open
         page = lambda *path: open(os.path.join(HERE, "..", *path)).read()
+        section = lambda heading: page("templates", "evidence", "RECORDS.md").split("\n## %s\n" % heading, 1)[1].split("\n## ", 1)[0]
         for heading, writer in (("timing.md", "pipeline/stage_note.py"), ("landed.md", "pipeline/record_merge.py")):
-            self.assertIn(writer, page("templates", "evidence", "RECORDS.md").split("\n## %s\n" % heading, 1)[1].split("\n## ", 1)[0])
+            self.assertIn(writer, section(heading))
+        self.assertIn("`<stage> <HH:MM>-<HH:MM> <ok|failed> exit <N>[ <key>=<value>]...`", section("timing.md"))  # raw: one line
+        self.assertIn("exit 11", section("timing.md"))
         self.assertIn("jobs/<date>-<name>/timing.md", page("workflow", "CONTEXT.md"))
 
     def test_a_gap_is_one_stderr_line_and_the_exit_is_0(self):
@@ -107,9 +119,45 @@ class StageNoteTest(HarnessTest):
         run = self.h.run(*argv)
         self.assertEqual((run.code, "no plan-review session id" in run.stderr), (1, True), run.stderr)  # refused before the work
         self.assertEqual([self.timing(folder)[-1] for folder in jobs], ["approve HH:MM-HH:MM failed exit 1 slug=%s" % slug for slug in slugs])
-        os.remove(os.path.join(self.h.pipeline, "stage_note.py"))  # the writer is not linked: the exit is kept, nothing is written
-        before = [self.timing(folder) for folder in jobs]
-        self.assertEqual((self.h.run(*argv).code, [self.timing(folder) for folder in jobs]), (1, before))
+        os.remove(os.path.join(self.h.pipeline, "stage_note.py"))  # not linked: the writer beside stage_note.sh runs, a line each again
+        again = [self.timing(folder) * 2 for folder in jobs]
+        run = self.h.run(*argv)
+        self.assertEqual((run.code, [self.timing(folder) for folder in jobs]), (1, again), run.stderr)
+        os.remove(self.tool)  # missing: the stage's own exit is kept, nothing is written, one line names the file and the fix
+        run = self.h.run(*argv)
+        self.assertEqual((run.code, [self.timing(folder) for folder in jobs], self.notes(run)),
+                         (1, again, [run.normalised(MISSING % (self.tool, self.h.tool))]), run.stderr)
+        with open(self.tool, "w") as handle:
+            handle.write(FAULT)  # failing: as missing, the writer's own line first
+        run = self.h.run(*argv)
+        self.assertEqual((run.code, [self.timing(folder) for folder in jobs], self.notes(run)),
+                         (1, again, [run.normalised(FAILING % (self.tool, 3))]), run.stderr)
+
+    def test_a_missing_writer_fails_a_stage_that_would_exit_0(self):
+        folder = self.job(SLUG)  # fresh: no timing.md yet
+        store_profile(self.h, 'deliveries = "store"\njobs = "jobs"')
+        os.remove(self.tool)
+        run = self.h.run("ship.sh", self.h.wt, SLUG, self.h.message, "Pi")  # store mode: the trap that removes its scratch first
+        self.assertEqual((run.code, self.notes(run), os.path.exists(os.path.join(folder, "timing.md")),
+                          [name for name in os.listdir(self.h.scratch) if name.startswith("ship.")]),
+                         (11, [run.normalised(MISSING % (self.tool, self.h.tool))], False, []), run.stderr)
+
+    def test_a_writer_that_exits_non_zero_fails_the_stage(self):
+        folder = self.job(SLUG)
+        store_profile(self.h, 'jobs = "jobs"')
+        with open(self.tool, "w") as handle:
+            handle.write(FAULT)
+        run = self.h.run("ship.sh", self.h.wt, SLUG, self.h.message, "Pi")  # plain ship: the first trap shape
+        stderr, notes = run.stderr.splitlines(), self.notes(run)
+        self.assertEqual((run.code, notes, os.path.exists(os.path.join(folder, "timing.md"))),
+                         (11, [run.normalised(FAILING % (self.tool, 3))], False), run.stderr)
+        self.assertLess(stderr.index("writer fault"), stderr.index(notes[0]), run.stderr)  # the writer's own line comes first
+
+    def test_no_jobs_key_and_no_writer_change_nothing(self):
+        folder = self.job(SLUG)  # a folder a writer would find, though the profile names no jobs folder
+        os.remove(self.tool)
+        run = self.h.run("ship.sh", self.h.wt, SLUG, self.h.message, "Pi")
+        self.assertEqual((run.code, self.notes(run), os.path.exists(os.path.join(folder, "timing.md"))), (0, [], False), run.stderr)
 
     def test_on_the_attest_merge_path_and_wait_merge_alone_the_finish_line_is_last(self):
         other = Harness()
