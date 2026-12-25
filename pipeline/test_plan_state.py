@@ -1,0 +1,207 @@
+"""Specs for plan_state.py, the plan state rule (the plan state rule packet, decisions 1 to 5): one entry per
+plan file, in name order, each with a word of PLAN_STATES and its line; in force only where the installed check
+returns; every saved review holding the file's sha256 weighed; a fault is `unknown: <why>`, never an exception;
+nothing written, nothing started, nothing stored. Every case builds its own scratch folders with `put` and
+`table`, and reads no live store."""
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import plan_rows  # noqa: E402
+from test_plan_installed import A, B, C, D, INDEX, OTHER, VALIDATOR, plan_text, put, table  # noqa: E402
+
+REVIEW_TAIL = "jobs/j1/r1-whole-plan-review.out"
+
+
+def answer(plans, jobs, index=INDEX, validator=VALIDATOR):
+    """plan_state.answer on the scratch folders; imported here, so the base, with no module, reads red."""
+    import plan_state
+    return plan_state.answer(plans, index, validator, jobs)
+
+
+def states(plans, jobs, index=INDEX, validator=VALIDATOR):
+    """The answer mapped file to line."""
+    return {item["file"]: item["line"] for item in answer(plans, jobs, index, validator)["plans"]}
+
+
+def review(job, name, digest, verdict="ACCEPT"):
+    """A saved review in JOB, making the job folder: the digest in a sentence, the VERDICT and FINDINGS pair, then
+    the next: line."""
+    os.makedirs(job, exist_ok=True)
+    lines = ["I quoted the given digest in full, `%s`, and did not hash the file myself.\n" % digest,
+             "VERDICT: %s\n" % verdict, "FINDINGS: []\n",
+             "next: session 01a2aad0 ran in /tmp; pass --slug SLUG to save it with a delivery\n"]
+    Path(job, name).write_text("".join(lines), encoding="utf-8")
+
+
+class Scratch(unittest.TestCase):
+    """A plans folder as a store leaves it, and a jobs folder beside it, in a temporary folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="plan-state.")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.plans = os.path.join(self.tmp, "plans")
+        self.jobs = os.path.join(self.tmp, "jobs")
+        os.mkdir(self.plans)
+        os.mkdir(self.jobs)
+        put(self.plans, VALIDATOR, "PLAN = 'X'\n")
+        table(self.plans, [])
+        with open(os.path.join(self.plans, INDEX), "a") as handle:
+            handle.write("\nInstalled by: a fixture.\n")  # after the blank line that ends the table
+
+    def test_a_candidate_with_an_accepting_review_reads_reviewed_waiting_for_signing(self):
+        a = put(self.plans, A, plan_text(A))
+        review(os.path.join(self.jobs, "j1"), "r1-whole-plan-review.out", a)
+        self.assertEqual(states(self.plans, self.jobs), {A: "reviewed, waiting for signing: " + REVIEW_TAIL})
+
+    def test_b_a_pinned_r1_with_a_newer_unpinned_r2_reads_r1_in_force(self):
+        a, b, c = put(self.plans, A, plan_text(A)), put(self.plans, B, plan_text(B)), put(self.plans, C, plan_text(C))
+        table(self.plans, [(A, a)])
+        review(os.path.join(self.jobs, "j1"), "r1-whole-plan-review.out", b)
+        lines = states(self.plans, self.jobs)  # two unpinned revisions above A at one number: the first name is named
+        self.assertEqual(lines[A], "installed and in force; newer: %s reviewed, waiting for signing: %s" % (B, REVIEW_TAIL))
+        self.assertEqual(lines[B], "reviewed, waiting for signing: " + REVIEW_TAIL)
+        import plan_state
+        spec = importlib.util.spec_from_file_location("plan_installed_spec_b", plan_state.CHECK)
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        for name, digest in ((A, a), (B, b), (C, c)):
+            try:
+                check.check(self.plans, INDEX, VALIDATOR, name, digest)
+                judged = True
+            except ValueError:
+                judged = False
+            self.assertEqual("installed and in force" in lines[name], judged, name)
+
+    def test_c_two_pinned_revisions_read_the_older_superseded_and_the_newer_in_force(self):
+        a, b, c = put(self.plans, A, plan_text(A)), put(self.plans, B, plan_text(B)), put(self.plans, C, plan_text(C))
+        table(self.plans, [(A, a), (B, b)])
+        self.assertEqual(states(self.plans, self.jobs),
+                         {A: "superseded by " + B, B: "installed and in force", C: "waiting for review"})
+        table(self.plans, [(A, a), (B, b), (C, c)])  # two pinned at one number: the first name in sorted order
+        self.assertEqual(states(self.plans, self.jobs)[A], "superseded by " + B)
+
+    def test_d_an_unpinned_older_revision_reads_superseded(self):
+        c = put(self.plans, C, plan_text(C))
+        put(self.plans, B, plan_text(B))
+        put(self.plans, A, plan_text(A))
+        self.assertEqual(states(self.plans, self.jobs)[A], "superseded by " + B)  # one number, none pinned: first name
+        table(self.plans, [(C, c)])  # one number: a pinned file before an unpinned one; A itself has no pin row
+        self.assertEqual(states(self.plans, self.jobs)[A], "superseded by " + C)
+        d = put(self.plans, D, plan_text(D))
+        lines = states(self.plans, self.jobs)
+        self.assertEqual([lines[n] for n in (A, D)], ["superseded by " + D, "waiting for review"])  # both unpinned
+        table(self.plans, [(D, d)])  # the newest revision pinned, A unpinned beside it: a state, never an exception
+        self.assertEqual(states(self.plans, self.jobs)[A], "superseded by " + D)
+        os.remove(os.path.join(self.plans, D))  # pinned, absent from the folder: the pin table alone decides
+        self.assertEqual(states(self.plans, self.jobs)[A], "superseded by " + D)
+
+    def test_e_every_review_of_the_bytes_is_weighed(self):
+        a = put(self.plans, A, plan_text(A))
+        job = os.path.join(self.jobs, "j1")
+        review(job, "another-plan-review.out", OTHER)
+        review(job, "no-such-bytes-review.out", "b" * 64)
+        sentence = ("End your reply with exactly two plain lines, never in a code block: `VERDICT: ACCEPT` or "
+                    "`VERDICT: REVISE`, then `FINDINGS:` and the list on the same line\n")
+        Path(job, "r1-whole-plan-review-prompt.md").write_text(  # a prompt: the pair in a sentence, a FINDINGS line after
+            "The digest `%s`.\n%sFINDINGS: each finding names its id, packet and severity.\n" % (a, sentence))
+        Path(job, "r1-bare-review.txt").write_text(a + "\n")
+        self.assertEqual(states(self.plans, self.jobs), {A: "waiting for review"})
+        review(job, "r1-whole-plan-review.out", a)
+        review(job, "r1-packet-one-review.out", a, verdict="REVISE")
+        self.assertEqual(states(self.plans, self.jobs)[A],
+                         "unknown: a review asks for a revision: jobs/j1/r1-packet-one-review.out")
+        review(job, "plan-review-r9.md", a)
+        review(job, "plan-review-r10.md", a, verdict="REVISE")
+        self.assertEqual(states(self.plans, self.jobs)[A],
+                         "unknown: a review asks for a revision: jobs/j1/plan-review-r10.md")  # the first such
+
+    def test_f_a_broken_pin_row_or_a_missing_index_makes_every_file_unknown(self):
+        put(self.plans, A, plan_text(A))
+        put(self.plans, B, plan_text(B))
+        for label, act in (("broken row", lambda: put(self.plans, INDEX, plan_rows.HEADER + "\n" + plan_rows.RULE
+                                                      + "\n| `%s` | `sh\u00f6rt` |\n" % A)),
+                           ("missing", lambda: os.remove(os.path.join(self.plans, INDEX)))):
+            with self.subTest(index=label):
+                act()
+                lines = states(self.plans, self.jobs)
+                self.assertEqual(sorted(lines), [A, B])
+                self.assertEqual(set(lines.values()), {lines[A]})  # one shared why
+                self.assertTrue(lines[A].startswith("unknown: ") and "\u00f6" not in lines[A])  # the why passes `shown`
+
+    def test_g_a_wrong_or_doubled_pin_row_reads_unknown_not_installed(self):
+        a = put(self.plans, A, plan_text(A))
+        table(self.plans, [(A, OTHER)])
+        self.assertTrue(states(self.plans, self.jobs)[A].startswith("unknown: not installed: "))
+        table(self.plans, [(A, a), (A, a)])
+        self.assertTrue(states(self.plans, self.jobs)[A].startswith("unknown: not installed: "))
+
+    def test_h_hostile_inputs_give_a_state(self):
+        a = put(self.plans, A, b"\xff\xfe")
+        pipe = "PLAN-ZZ-r1-a-pipe.md"  # a pipe under a plan name of its own
+        os.mkfifo(os.path.join(self.plans, pipe))
+        lines = states(self.plans, self.jobs)
+        self.assertEqual(lines[A], "waiting for review")  # the bytes are hashed, never decoded
+        self.assertEqual(lines[pipe], "unknown: not a regular file")  # never opened: no block
+        pair, head = b"VERDICT: ACCEPT\nFINDINGS: []\n", (a + "\n").encode("utf-8")
+        job = Path(self.jobs, "j1")
+        job.mkdir()
+        job.joinpath("r1-huge-review.out").write_bytes(head + b"x" * (3000000 - len(head) - len(pair) - 1)
+                                                       + b"\n" + pair)  # the pair sits past the cap
+        self.assertEqual(states(self.plans, self.jobs)[A], "waiting for review")  # a verdict past the cap is none
+        job.joinpath("r1-binary-review.out").write_bytes(head + pair + b"\xff\xfe")
+        self.assertEqual(states(self.plans, self.jobs)[A],
+                         "reviewed, waiting for signing: jobs/j1/r1-binary-review.out")  # non-UTF-8: no raise
+
+    def test_i_missing_empty_or_unreadable_folders(self):
+        os.mkdir(os.path.join(self.tmp, "empty"))
+        self.assertEqual([states(os.path.join(self.tmp, n), self.jobs) for n in ("empty", "gone")], [{}, {}])
+        a = put(self.plans, A, plan_text(A))
+        shutil.rmtree(self.jobs)
+        self.assertEqual(states(self.plans, self.jobs), {A: "waiting for review"})  # no jobs folder: no reviews
+        os.mkdir(self.jobs)
+        Path(self.jobs, "a-file").write_text("no folder\n")
+        review(os.path.join(self.tmp, "real-jobs"), "r1-whole-plan-review.out", a)
+        os.symlink(os.path.join(self.tmp, "real-jobs"), os.path.join(self.jobs, "a-link"))
+        self.assertEqual(states(self.plans, self.jobs), {A: "waiting for review"})  # a file and a link: skipped
+        review(os.path.join(self.jobs, "j1"), "r1-whole-plan-review.out", a)
+        os.chmod(os.path.join(self.jobs, "j1"), 0)
+        if os.getuid() == 0:  # root reads a mode-0 folder, so nothing is skipped and the review counts
+            self.assertEqual(states(self.plans, self.jobs)[A], "reviewed, waiting for signing: " + REVIEW_TAIL)
+        else:
+            self.assertTrue(states(self.plans, self.jobs)[A].startswith("unknown"))
+
+    def test_j_writes_nothing_starts_nothing_and_repeats(self):
+        a = put(self.plans, A, plan_text(A))
+        table(self.plans, [(A, a)])
+        review(os.path.join(self.jobs, "j1"), "r1-whole-plan-review.out", a)
+
+        def snap():
+            """Every file under the temporary folder, its bytes and its mtime."""
+            return {os.path.join(base, name): (Path(base, name).read_bytes(),
+                                               os.lstat(os.path.join(base, name)).st_mtime_ns)
+                    for base, dirs, names in os.walk(self.tmp) for name in names}
+        before = snap()
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("the rule starts a process")):
+            first, second = answer(self.plans, self.jobs), answer(self.plans, self.jobs)
+        self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
+        self.assertEqual(snap(), before)
+
+    def test_l_a_check_that_cannot_load(self):
+        put(self.plans, A, plan_text(A))
+        import plan_state
+        with mock.patch.object(plan_state, "CHECK", os.path.join(self.tmp, "no-such-check.py")):
+            lines = states(self.plans, self.jobs)
+        self.assertEqual(sorted(lines), [A])
+        self.assertTrue(lines[A].startswith("unknown"))
+
+
+if __name__ == "__main__":
+    unittest.main()
