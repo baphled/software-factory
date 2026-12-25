@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """profile.py: read a project's factory.toml from the reviewed commit of its own repository, never from a worktree.
 
-Subcommands (exit 0; 4 for every refusal; 2 for a usage error):
+Subcommands (exit 0; 4 for every refusal; 75 when the fetch ran out of tries; 2 for a usage error):
   home      [--worktree DIR] [--home DIR]   print the home's path (needs neither a home nor a profile)
   env       [--worktree DIR] [--home DIR]   print shell assignments for `eval`: FACTORY_<SECTION>_<KEY>
   check     [--worktree DIR] [--home DIR]   print the commit id, the blob's sha256 and the resolved paths
@@ -23,7 +23,8 @@ How a profile is found:
   source    `<home>/source.toml`, two keys: `ref` (a 40-hex commit id, or `refs/remotes/<remote>/<branch>`) and
             `path` (the profile's path in the repository, `factory.toml` by default).
   fetch     for a branch ref, `git -C <common dir> fetch -q <remote> <branch>` before every read; a failed fetch
-            is a refusal, never a quiet read of the old ref. A commit id is a pinned base and is not fetched.
+            is a refusal, never a quiet read of the old ref (a network fault is fetched again, three tries at most,
+            waits of 5 s then 20 s; the third exits 75). A commit id is a pinned base and is not fetched.
   profile   `git ls-tree` and `git cat-file blob <commit>:<path>` in the common dir; those bytes are the profile.
 
 Refusals, each naming the fix: (a) no home: run install.sh --project; (b) no source.toml, a failed fetch or a ref
@@ -50,6 +51,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -61,6 +63,7 @@ SOURCE = 'source.toml'
 DEFAULT_PATH = 'factory.toml'
 FIXTURE = os.path.join('testdata', 'blank-profile.toml')
 REFUSED = 4
+GAVE_UP = 75  # a profile fetch that failed on a network fault three times in a row: the command is to be rerun
 MAX_PROFILE_BYTES = 1 << 20
 MAX_RUN_JSON = 60000  # an environment variable of more than 128 KiB would stop every program the scripts start
 COMMIT_ID = re.compile(r'[0-9a-f]{40}')
@@ -85,6 +88,10 @@ class Refusal(Exception):
 class WrongProject(Refusal):
     """A home named for a working folder belongs to another repository: two projects, and one's keys must not sign
     for the other. The signer prints it as it is (runner/common.py), not as a home that is missing."""
+
+
+class NetworkGaveUp(Refusal):
+    """A profile fetch failed on a network fault three times in a row (FETCH_WAITS between the tries): exit 75, rerun."""
 
 
 @dataclass(frozen=True)
@@ -833,6 +840,12 @@ def keys_folder(setting, home, worktree_paths):
 
 # ---- source.toml, the fetch and the blob ---------------------------------------------------------
 
+FETCH_WAITS = (5, 20)  # seconds before the second and the third try of a fetch that failed on a network fault
+FETCH_FAULTS = ('Could not resolve host', 'Temporary failure in name resolution', 'Connection timed out',
+                'Operation timed out', 'Connection reset by peer', 'Network is unreachable', 'Failed to connect to')
+FETCH_DENIED = ('Permission denied', 'Authentication failed', 'Host key verification failed', 'Repository not found',
+                'does not appear to be a git repository', 'could not read Username')  # a denial wins: never retried
+
 def read_source(home):
     """(ref, path) from <home>/source.toml; the ref is a 40-hex commit id or refs/remotes/<remote>/<branch>."""
     path = os.path.join(home, SOURCE)
@@ -865,12 +878,25 @@ def read_source(home):
 
 
 def resolve_commit(common, ref):
-    """Fetch a branch ref every time, then resolve it; a commit id is pinned and is not fetched."""
+    """Fetch a branch ref every time, then resolve it; a commit id is pinned and is not fetched. A failed fetch whose
+    stderr holds a network fault text (FETCH_FAULTS) is tried again, three tries at most, waiting FETCH_WAITS between
+    them; the third raises NetworkGaveUp. A denial text, or no fault text, is today's Refusal, word for word."""
     remote = branch = ''
     if not COMMIT_ID.fullmatch(ref):
         remote, branch = ref.split('/')[2], ref.split('/', 3)[3]
-        fetched = git('fetch', '-q', remote, branch, cwd=common)
-        if fetched.returncode:
+        for tries in (1, 2, 3):
+            fetched = git('fetch', '-q', remote, branch, cwd=common)
+            if not fetched.returncode:
+                break
+            text = fetched.stderr.decode('utf-8', 'replace')
+            fault = next((line for line in text.splitlines() if any(f in line for f in FETCH_FAULTS)), '')
+            if fault and not any(d in text for d in FETCH_DENIED):
+                if tries > len(FETCH_WAITS):
+                    raise NetworkGaveUp('fetch of %s from %s failed in %s after %d tries on a network fault (%s): %s; '
+                                         'the profile was not read from the old ref; rerun the command'
+                                         % (ref, remote, common, tries, fault, last_line(fetched.stderr)))
+                time.sleep(FETCH_WAITS[tries - 1])
+                continue
             raise Refusal('fetch of %s from %s failed in %s: %s; the profile was not read from the old ref'
                           % (ref, remote, common, last_line(fetched.stderr)))
     resolved = git('rev-parse', '--verify', ref + '^{commit}', cwd=common)
@@ -1122,6 +1148,9 @@ def main(argv=None):
     try:
         return {'home': cmd_home, 'env': cmd_env, 'check': cmd_check, 'python': cmd_python,
                  'template': cmd_template}[args.command](args)
+    except NetworkGaveUp as error:
+        print('profile: %s' % error, file=sys.stderr)
+        return GAVE_UP
     except (Refusal, OSError) as error:
         print('profile: %s' % error, file=sys.stderr)
         return REFUSED

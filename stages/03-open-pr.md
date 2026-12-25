@@ -62,3 +62,7 @@ slow review is working, `STALLED?` (no activity for 5 minutes) or finished; `pi-
 review timed out (`REVIEW TIMED OUT ... See review-status.sh`). Exit 4: no profile.
 Another turn (re-review, planner): `pi-review.sh --turn [--slug K] [--role ROLE] AGENT WORKTREE PROMPT` refuses the
 wrong worktree (exit 2) or a stray session (exit 5), saves `$W/$K-ROLE.out` and `.session`, prints the next command.
+A try that fails on a network fault runs again on the same session, three tries at most (waits of 30 s, then 60 s); a
+try that already called a tool runs again only in the roles `review`, `rebase` and `plan-review`. Out of tries, or when
+the profile fetch ran out of its own three tries (5 s, then 20 s; every loader waits then, the Python `profile.load`
+too), the turn exits 75 and prints `next: rerun: ...`, the command that runs it again as printed.

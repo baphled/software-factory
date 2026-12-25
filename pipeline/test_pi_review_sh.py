@@ -19,6 +19,7 @@ harness: for that class alone the fixture worktree's HEAD holds the example prof
 policy, which the lint reads, and the plans are test_plan_lint's, under the evidence tree's `Knowledge/Plans`.
 """
 import datetime
+import glob
 import hashlib
 import json
 import os
@@ -31,7 +32,7 @@ import unittest
 import validate_plan
 from test_delivery_dir import store_profile
 from test_plan_lint import good_plan
-from test_support import PROFILE, UUID7, HarnessTest, Run, agent_body, fixture_text, logged, record, yaml_path
+from test_support import PROFILE, UUID7, HarnessTest, Run, agent_body, fixture_text, logged, record, write_executable, yaml_path
 from test_ship_sh import LOOKUP
 
 PROMPT = "Review the fixture PR. Answer APPROVE or REJECT first.\n"
@@ -88,6 +89,50 @@ python3 -c import uuid;print(uuid.uuid7())
 pi 14 args; exit 0
 """, LOOKUP="\n".join(LOOKUP), PARSE=PARSE,
     PI_CALL=pi_call(1500, "QA-Engineer", "router/smart", "read,grep,bash", sid="UUID"))
+
+TURN = "~/Projects/software-factory/pipeline/pi-review.sh --turn"
+ARGS = "QA-Engineer ~/Projects/example.git/wt-ship ~/prompt.txt"  # a normalised output shows the id GIVEN as UUID
+GAVE_UP = "pi-review --turn: gave up after 3 tries on a network fault (Request timed out.); no verdict"
+TIMED = "REVIEW TIMED OUT after 1500s without a verdict (session %s). See review-status.sh." % GIVEN
+# (what the stub does, pi's exit, the saved output after the id line): none is a network fault, so each runs once
+ONCE = [
+    ({"PI_REPLY": "VERDICT: REVISE", "PI_EXIT": "0"}, 0, ["VERDICT: REVISE"]),
+    ({"PI_REPLY": "REJECT\nRequest timed out.", "PI_EXIT": "1"}, 1, ["REJECT", "Request timed out."]),
+    ({"PI_FAIL_TIMES": "1", "PI_FAIL_TEXT": '401 {"error":"invalid api key"}'}, 1, ['401 {"error":"invalid api key"}']),
+    ({"PI_FAIL_TIMES": "1", "PI_FAIL_TEXT": "Request aborted"}, 1, ["Request aborted"]),
+    ({"PI_FAIL_TIMES": "1", "PI_FAIL_TEXT": "Response was truncated: x"}, 1, ["Response was truncated: x"]),
+    ({"PI_FAIL_TIMES": "1", "PI_FAIL_TEXT": ""}, 1, []),  # an empty text: no line; the output is the id line alone
+    ({"PI_FAIL_TIMES": "1", "PI_FAIL_EXIT": "2"}, 2, ["Request timed out."]),
+    ({"PI_FAIL_TIMES": "1", "PI_FAIL_EXIT": "127"}, 127, ["Request timed out."]),
+    ({"PI_FAIL_TIMES": "1", "PI_FAIL_EXIT": "124"}, 124, ["Request timed out.", TIMED]),
+    ({"PI_FAIL_TIMES": "1", "PI_FAIL_EXIT": "137"}, 137, ["Request timed out.", TIMED]),
+]
+# (role, PI_SESSION, the turn's exit, pi runs, sleeps): a fault that left a tool call is tried again only in the roles
+# whose agent reads and reports; elsewhere the turn gives up at once, also when there is no session file to read
+ROLES = [("sign", "here", 75, 1, []), ("sign", "none", 75, 1, []), ("rebase", "here", 0, 2, ["sleep 30"]),
+         ("review", "here", 0, 2, ["sleep 30"])]
+
+
+def runs(run):
+    """The trace lines of the pi stub's runs, one a try (the raw trace: a CI prompt names SHAs the harness cannot)."""
+    return [line for line in run.raw_trace.splitlines() if line.startswith("pi ")]
+
+
+def waits(run):
+    """The trace's sleep lines, in order."""
+    return [line for line in run.raw_trace.splitlines() if line.startswith("sleep ")]
+
+
+def state(harness, name):
+    """The lines of one file of the stub state (pi.tries, gh.fails, ssh.runs)."""
+    with open(os.path.join(harness.state, name)) as handle:
+        return handle.read().splitlines()
+
+
+def rerun(run):
+    """RUN's last stdout line: the rerun line."""
+    return run.stdout.splitlines()[-1]
+
 
 UNKNOWN_AGENT = record("""\
 exit 1
@@ -222,8 +267,7 @@ class TurnTest(HarnessTest):
     def turn(self, *args, **extra):
         extra.setdefault("PYTHONPATH", yaml_path())
         extra.setdefault("PI_REPLY", REPLY)
-        if extra.pop("PI_SESSION", "here") == "here":
-            extra.setdefault("PI_SESSION", "here")
+        extra.setdefault("PI_SESSION", "here")
         return self.h.run("pi-review.sh", "--turn", *args, **extra)
 
     def work(self, name):
@@ -250,6 +294,131 @@ class TurnTest(HarnessTest):
     def pi_argv(self):
         with open(os.path.join(self.h.state, "pi.argv"), "rb") as handle:
             return [arg.decode() for arg in handle.read().split(b"\0")[:-1]]
+
+    def session_files(self):
+        return glob.glob(os.path.join(self.h.home, ".pi", "agent", "sessions", "*", "*.jsonl"))
+
+    def fresh(self):
+        """Before a next turn of one test: an empty trace, none of the stub's fault counters, and no session
+        file: a row must not read the one the row before left."""
+        self.h.forget_trace()
+        for name in ("pi.tries", "gh.fails", "ssh.runs"):
+            if os.path.exists(os.path.join(self.h.state, name)):
+                os.remove(os.path.join(self.h.state, name))
+        shutil.rmtree(os.path.join(self.h.home, ".pi", "agent", "sessions"), ignore_errors=True)
+
+    def test_a_network_fault_is_tried_again_on_the_same_session(self):
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt, PI_FAIL_TIMES="2")
+        self.assertEqual((run.code, state(self.h, "pi.tries"), self.pi_argv_session(), waits(run),
+                          self.saved("x-review.out").splitlines(), len(self.session_files())),
+                         (0, [GIVEN, GIVEN], GIVEN, ["sleep 30", "sleep 60"], [GIVEN, REPLY], 1), run.pin())
+
+    def test_a_connect_timeout_and_a_429_are_tried_again_once(self):
+        for text in (": Connect Timeout Error (attempted address: api.z.ai:443, timeout: 10000ms) (UND_ERR_CONNECT_TIMEOUT)",
+                     '429 {"type":"error"}'):
+            with self.subTest(text=text):
+                self.fresh()
+                run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt,
+                                PI_FAIL_TIMES="1", PI_FAIL_TEXT=text)
+                self.assertEqual((run.code, len(runs(run)), waits(run)), (0, 2, ["sleep 30"]), run.pin())
+                self.assertEqual(run.stderr.splitlines(), ["pi-review --turn: try 1 of 3 failed on a network fault (%s); "
+                                                          "trying again in 30s with session UUID" % text])
+
+    def test_three_faults_give_up_with_exit_75_and_a_rerun_line(self):
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt, PI_FAIL_TIMES="3")
+        self.assertEqual((run.code, len(runs(run)), waits(run), os.path.exists(self.work("x-review.session")),
+                          "Request timed out." in self.saved("x-review.out").splitlines()),
+                         (75, 3, ["sleep 30", "sleep 60"], False, True), run.pin())
+        self.assertEqual(run.stderr.splitlines()[-1], GAVE_UP)
+        self.assertEqual(rerun(run), "next: rerun: cd ~ && " + TURN + " --slug x --session UUID " + ARGS)
+
+    def test_the_rerun_line_of_a_prompt_that_is_not_one_word_runs_and_saves_the_same_session(self):
+        prompt = self.h._write("p $x; 1.txt", PROMPT)
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, prompt, PI_FAIL_TIMES="3")
+        shown = "QA-Engineer ~/Projects/example.git/wt-ship ~/p\\ \\$x\\;\\ 1.txt"
+        self.assertEqual((run.code, rerun(run)), (75, "next: rerun: cd ~ && " + TURN + " --session UUID --slug x " + shown),
+                         run.pin())
+        command = run.process.stdout.splitlines()[-1].split(" ", 2)[2]  # after `next: rerun: `
+        sid = command.split("--session ")[1].split()[0]
+        again = subprocess.run(["bash", "-c", command], cwd=self.h.home, capture_output=True, text=True, timeout=60,
+                               env=self.h.env(PYTHONPATH=yaml_path(), PI_REPLY=REPLY, PI_SESSION="here"))
+        self.assertEqual((again.returncode, self.saved("x-review.session"), len(self.session_files())),
+                         (0, sid + "\n", 1), again.stdout + again.stderr)
+
+    def test_a_verdict_a_denial_another_exit_and_the_time_box_run_once(self):
+        """No network fault (ONCE): pi runs once, nothing waits, the turn ends with pi's own exit and output."""
+        for extra, code, lines in ONCE:
+            with self.subTest(**extra):
+                self.fresh()
+                run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt, **extra)
+                self.assertEqual((run.code, len(runs(run)), waits(run), self.saved("x-review.out").splitlines()),
+                                 (code, 1, [], [GIVEN, *lines]), run.pin())
+
+    def test_a_refusal_of_the_inner_run_ends_the_turn_once(self):
+        run = self.turn("--slug", "x", "--session", GIVEN, "nobody", self.h.wt, self.prompt, PI_FAIL_TIMES="1")
+        self.assertEqual((run.code, run.stdout.splitlines().count("unknown agent nobody"), runs(run), waits(run)),
+                         (1, 1, [], []), run.pin())
+
+    def test_a_cancel_in_the_wait_stops_the_turn_and_leaves_no_file(self):
+        """The sleep stub kills the turn, as a cancel does: no second try, and the turn's temporary file goes with it."""
+        empty = os.path.join(self.h.home, "empty")
+        os.mkdir(empty)
+        write_executable(os.path.join(self.h.home, "bin", "sleep"), '#!/bin/bash\nkill -TERM "$PPID"\n')
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt, PI_FAIL_TIMES="1",
+                        TMPDIR=empty)
+        self.assertEqual((run.code, len(runs(run)), os.listdir(empty)), (-15, 1, []), run.pin())
+
+    def test_in_store_mode_a_turn_out_of_tries_saves_exit_75(self):
+        store_profile(self.h)
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_FAIL_TIMES="3")
+        exit_file = os.path.join(os.path.realpath(self.h.tree), "Metadata", "attempts", "x", "work", "x-review.exit")
+        with open(exit_file) as handle:
+            saved = handle.read()
+        self.assertEqual((run.code, len(runs(run)), saved), (75, 3, "75\n"), run.pin())
+
+    def test_a_fault_after_a_tool_call_is_tried_again_only_where_the_agent_only_reads(self):
+        for role, session, code, count, sleeps in ROLES:
+            with self.subTest(role=role, session=session):
+                self.fresh()
+                run = self.turn("--slug", "x", "--role", role, "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt,
+                                PI_FAIL_TIMES="1", PI_FAIL_TOOLCALL="1", PI_SESSION=session)
+                self.assertEqual((run.code, len(runs(run)), waits(run)), (code, count, sleeps), run.pin())
+                if code == 75:
+                    self.assertEqual(rerun(run), "next: rerun: cd ~ && " + TURN + " --slug x --role %s --session UUID %s"
+                                     % (role, ARGS))
+                else:
+                    self.assertEqual(self.saved("x-%s.out" % role).splitlines(), [GIVEN, REPLY])
+
+    def ssh_fault(self, ok_runs):
+        """The profile as a branch ref of an ssh origin, reached by an ssh stub counting its runs in ssh.runs: the first
+        OK_RUNS reach the remote, the rest cannot resolve the name (a fault text in git's whole stderr). The turn's env."""
+        self.h.git(self.h.root, "push", "-q", "origin", "%s:refs/heads/profile" % self.h.profile_commit)
+        self.h.git(self.h.root, "remote", "set-url", "origin",
+                   "git@github.com:" + os.path.join(self.h.home, "Projects", "origin.git"))
+        self.h._write(os.path.relpath(os.path.join(self.h.factory, "source.toml"), self.h.home),
+                      'ref = "refs/remotes/origin/profile"\n')
+        ssh = self.h._write("ssh", '#!/bin/bash\necho run >> "$STUB_STATE/ssh.runs"\n'
+                            'if (( $(wc -l < "$STUB_STATE/ssh.runs") <= ${SSH_OK_RUNS:-0} )); then cmd=${@: -1}; eval "git ${cmd#git-}"; fi\n'
+                            'echo "ssh: Could not resolve hostname github.com: Temporary failure in name resolution" >&2; exit 255\n')
+        os.chmod(ssh, 0o755)
+        return {"GIT_SSH_COMMAND": ssh, "SSH_OK_RUNS": str(ok_runs)}
+
+    def test_a_profile_fetch_out_of_tries_before_any_id_gives_exit_75_and_a_rerun_line(self):
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, **self.ssh_fault(0))
+        saved = [name for name in os.listdir(self.h.pipeline) if name.startswith("x-")]
+        self.assertEqual((run.code, len(state(self.h, "ssh.runs")), runs(run), saved), (75, 3, [], []), run.pin())
+        self.assertIn("pi-review --turn: gave up: the profile fetch ran out of tries; no turn run", run.stderr.splitlines())
+        self.assertEqual(rerun(run), "next: rerun: cd ~ && " + TURN + " --slug x " + ARGS)
+
+    def test_a_try_whose_load_runs_out_gives_exit_75_the_rerun_line_and_the_fetch_s_text(self):
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_FAIL_TIMES="1", **self.ssh_fault(2))
+        out = self.saved("x-review.out")
+        self.assertEqual((run.code, len(runs(run)), waits(run), len(state(self.h, "ssh.runs")),
+                          os.path.exists(self.work("x-review.session"))), (75, 1, ["sleep 30"], 5, False), run.pin())
+        self.assertIn("gave up on try 2 of 3: the profile fetch ran out of tries; no verdict", run.stderr)
+        self.assertIn("after 3 tries on a network fault", out)
+        self.assertIn("the profile was not read from the old ref; rerun the command", out)
+        self.assertEqual(rerun(run), "next: rerun: cd ~ && " + TURN + " --session UUID --slug x " + ARGS)
 
     def test_the_delivery_status_sees_the_saved_review_and_a_saved_plan_turn(self):
         self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt)
@@ -456,6 +625,17 @@ class CiRunTest(HarnessTest):
         self.assertEqual((run.code, " api " in run.raw_trace, self.pi_argv()[-1].startswith("Scope: PR number 7")),
                          (0, False, True), run.process.stderr)
 
+    def test_a_turn_tries_an_unreadable_github_then_a_fault_again(self):
+        path = self.h._write("ci-prompt.txt", CI_PROMPT)
+        run = self.h.run("pi-review.sh", "--turn", "--slug", "x", "--role", "review", "--session", GIVEN, "QA-Engineer",
+                         self.h.wt, path, PYTHONPATH=yaml_path(), PI_REPLY=REPLY, PI_SESSION="here", GH_RUNS=ci_runs(),
+                         GH_JOBS=ci_jobs(), REVIEW_CI_WAIT="60", GH_FAIL_TIMES="1", PI_FAIL_TIMES="1")
+        lines = run.process.stdout.splitlines()  # raw: a CI prompt names fixture SHAs the harness cannot
+        gh = [line for line in run.raw_trace.splitlines() if line.startswith("gh api ")]
+        self.assertEqual((run.code, waits(run), lines.index("GitHub unreadable: HTTP 502: Bad Gateway") < lines.index(GIVEN),
+                          len(state(self.h, "gh.fails")), len(gh)), (0, ["sleep 30", "sleep 30"], True, 1, 5),
+                         run.process.stdout + run.process.stderr)
+
     def test_the_profile_rules_cite_the_ci_run_and_the_rebase_text_runs_no_suite(self):
         with open(os.path.join(os.path.dirname(__file__), "..", "factory.toml"), "rb") as handle:
             review = tomllib.load(handle)["review"]
@@ -558,6 +738,15 @@ class PlanReviewTurnTest(HarnessTest):
     def saved(self, name):
         with open(os.path.join(self.h.pipeline, name)) as handle:
             return handle.read()
+
+    def test_a_fault_is_tried_again_after_the_one_lint(self):
+        path = self.plan(CLEAN)
+        run = self.review(path, PI_FAIL_TIMES="1")
+        trace = self.shown(run.raw_trace).splitlines()
+        lints = [i for i, line in enumerate(trace) if line.startswith("python3 -I " + LINT)]
+        pis = [i for i, line in enumerate(trace) if line.startswith("pi ")]
+        self.assertEqual((run.code, len(lints), len(pis), lints[0] < min(pis), waits(run)),
+                         (0, 1, 2, True, ["sleep 30"]), run.pin())
 
     def test_a_plan_with_a_bare_code_is_refused_with_the_lint_s_line(self):
         path = self.plan(BARE)
