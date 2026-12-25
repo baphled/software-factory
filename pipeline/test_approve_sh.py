@@ -18,7 +18,7 @@ from unittest import mock
 
 import test_support
 from test_plan_installed import REFUSED, STATES, checks, plan_text, put, table
-from test_plans_install import validator_bytes, wide
+from test_plans_install import PACKET, VERDICT, standard_plan, validator_bytes, wide, write_session
 from test_support import HarnessTest, write_executable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,6 +35,7 @@ LIMIT = 4  # a plan of this many packets or fewer is signed as today
 # label fixture names a packet of it, so each is a plan of no packet to the check, as a plan of one packet is.
 COUNTING = test_support.VALIDATOR + ("import re\n\n\ndef packets(text):\n"
                                    "    return re.findall(r'(?m)^### ([a-z0-9]+) \\u2014 ', text)\n")
+SECTION, ITEM = "WEAKENS/STRENGTHENS:\n", "- a.py: neither: a fixture path; checked: read\n"  # a weighing section: its header, an item
 
 
 class ApproveTest(HarnessTest):
@@ -45,16 +46,16 @@ class ApproveTest(HarnessTest):
         self.put_plan("good-plan.md")
 
     def pin(self, name):
-        """The fixture plan NAME in the plans folder and its row in the index: its sha256."""
-        digest = put(self.plans, name, Path(FIXTURES, name).read_bytes())
+        """The fixture plan NAME in the plans folder, `created: 2026-01-02` added after its `id:` (before the cut of 2026-12-26: the weighing check passes it and reads no review), and its row in the index: its sha256."""
+        digest = put(self.plans, name, Path(FIXTURES, name).read_bytes().replace(b"\n---\n", b"\ncreated: 2026-01-02\n---\n", 1))
         table(self.plans, [(name, digest)])
         return digest
 
-    def record(self, name, digest, attempt=None):
+    def record(self, name, digest, attempt=None, paths=()):  # PATHS: the record's `allowed_paths`
         """A packet record naming the plan NAME with DIGEST as its plan_sha256, in this attempt (or ATTEMPT's folder)."""
         with open(os.path.join(attempt or self.h.attempt, "packet.json"), "w") as handle:
             json.dump({"packet_id": test_support.PACKET, "plan_ref": "local:/evidence/Knowledge/Plans/" + name,
-                       "plan_sha256": digest}, handle)
+                       "plan_sha256": digest, "allowed_paths": list(paths)}, handle)
 
     def put_plan(self, name):
         """The plan the packet record names (plan_ref) is a fixture plan in the evidence tree's plans folder, with its
@@ -97,6 +98,7 @@ class ApproveTest(HarnessTest):
         table(self.plans, [(name, digest)])
         put(self.plans, "validate_plan.py", validator_bytes().decode("utf-8"))
         self.record(name, digest, attempt)
+        return digest
 
     def approval(self, slug, session=SESSION_ID, name="plan-approval.json"):
         """An approval beside SLUG's record whose reviewer session is SESSION (the receipt key `reviewer.session`)."""
@@ -279,7 +281,7 @@ class ApproveTest(HarnessTest):
                     os.path.join(os.path.dirname(self.h.attempt), two))
         run = self.h.run("approve.sh", self.h.wt, os.path.join(self.h.attempt, "findings.json"), one, two)
         self.assertEqual((run.code, run.stdout, self.signed()), (1, "", []), run.pin())
-        self.assertIn("line 20: ", run.stderr)  # installed, so it is the label check that refuses it
+        self.assertIn("line 21: ", run.stderr)  # installed, so it is the label check that refuses it
 
     def approve(self):
         return self.h.run("approve.sh", self.h.wt, test_support.SLUG, os.path.join(self.h.attempt, "findings.json"))
@@ -295,7 +297,7 @@ class ApproveTest(HarnessTest):
         self.save_session()
         self.put_plan("later-bare-mention.md")
         run = self.approve()
-        self.refused_before_the_signer(run, "line 20: ")
+        self.refused_before_the_signer(run, "line 21: ")
         self.assertIn("PD1", run.stderr)
 
     def test_the_reviewed_commit_on_wins_over_a_worktree_profile_that_says_off(self):
@@ -304,7 +306,7 @@ class ApproveTest(HarnessTest):
         self.put_plan("later-bare-mention.md")
         with open(os.path.join(self.h.wt, "factory.toml"), "w") as handle:  # never read: the commit's profile is
             handle.write('[checks]\nplain_names = "off"\n')
-        self.refused_before_the_signer(self.approve(), "line 20: ")
+        self.refused_before_the_signer(self.approve(), "line 21: ")
 
     def test_the_reviewed_commit_off_or_a_higher_bare_code_limit_signs(self):
         self.install_stub_signer()
@@ -321,7 +323,7 @@ class ApproveTest(HarnessTest):
         self.save_session()
         shutil.copy(os.path.join(FIXTURES, "other-plan.md"), os.path.join(self.h.tree, "Knowledge", "Plans", "other-plan.md"))
         self.put_plan("packet-another-plan-uses.md")
-        self.refused_before_the_signer(self.approve(), "line 11: ")
+        self.refused_before_the_signer(self.approve(), "line 12: ")
 
     def test_not_codes_and_the_commit_policy_are_passed_to_the_check(self):
         self.install_stub_signer()
@@ -468,6 +470,8 @@ class ApproveTest(HarnessTest):
         body = Path(ROOT, "pipeline", "approve.sh").read_text(encoding="utf-8")
         self.assertLess(body.index("plan_check; done"), body.index('/checks/review_turns.py"'))  # not the header
         self.assertLess(body.index('/checks/review_turns.py"'), body.index('"$AT" plan-approval'))
+        self.assertLess(body.index('/checks/review_turns.py"'), body.index('/checks/review_weighs.py"'))  # the weighing check
+        self.assertLess(body.index('/checks/review_weighs.py"'), body.index('"$AT" plan-approval'))
         fenced = wide(LIMIT).replace("## 10. Verification and quality gates\n\nText.\n",
                                      "## 10. Verification and quality gates\n\n```text\n### W9 — in a fence\n```\n", 1)
         self.wide_plan(LIMIT, "fenced-plan.md", raw=fenced)
@@ -500,6 +504,44 @@ class ApproveTest(HarnessTest):
         run = self.approve()
         self.refused_before_the_signer(run, "nothing is signed")
         self.assertIn(test_support.SLUG + "-done", run.stderr)
+
+    def test_a_plan_review_that_weighs_no_path_signs_nothing_and_one_that_weighs_signs(self):
+        """REQ-WS-03. A plan created after the cut: the plan review's last message holds no WEAKENS/STRENGTHENS: section, so nothing is signed and the signer never runs; with a section on the packet's one path above the verdict, signed."""
+        self.profile_with(plain_names="off")  # a standard plan's headings carry no kind word
+        self.record("weighed-plan.md", self.wide_plan(1, "weighed-plan.md", raw=wide(1).replace("created: 2026-01-02", "created: 2026-12-26")), paths=["a.py"])
+        self.install_stub_signer()
+        self.save_session()
+        store, findings = os.path.join(self.h.home, "pi-sessions"), os.path.join(self.h.attempt, "findings.json")
+        for items, code in (("", 1), (SECTION + ITEM, 0)):
+            with self.subTest(section=bool(items)):
+                write_session(store, SESSION_ID, "plan-reviewer", ["review"], [items + VERDICT])
+                run = self.h.run("approve.sh", self.h.wt, test_support.SLUG, findings, FACTORY_SESSION_STORE_PI=store)
+                self.assertEqual((run.code, run.stdout, Path(self.h.state, "signer.argv").exists()),
+                                 (code, "" if code else "signed\n", code == 0), run.pin())
+                for word in ("review-weighs refused: ", "WEAKENS/STRENGTHENS: section", "nothing is signed") if code else ():
+                    self.assertIn(word, run.stderr)
+
+    def test_a_batch_is_weighed_on_the_union_of_its_packets(self):
+        """REQ-WS-03. Two slugs of one plan created after the cut, each record allowing its packet's path: a section on both paths signs both from the first slug's session; one on the first path alone signs nothing, naming the other."""
+        self.profile_with(plain_names="off")
+        one, two = self.second_attempt()
+        plan = standard_plan("PLAN-SF-001", "r1", [("WM1", "First", "none", PACKET[3]), ("WM2", "Second", "none", PACKET[3].replace("a.py", "b.py"))])  # dated after the cut
+        plan = plan.replace("created: 2026-01-02", "created: 2026-12-26")
+        digest = self.wide_plan(LIMIT, "two-packets.md", raw=plan)
+        self.record("two-packets.md", digest, paths=["a.py"])  # each packet's record allows its own path
+        self.record("two-packets.md", digest, os.path.join(os.path.dirname(self.h.attempt), two), ["b.py"])
+        self.batch_stub("nothing-matches")
+        self.save_session()
+        store, findings = os.path.join(self.h.home, "pi-sessions"), os.path.join(self.h.attempt, "findings.json")
+        for items, code in ((SECTION + ITEM, 1), (SECTION + ITEM + ITEM.replace("a.py", "b.py"), 0)):
+            with self.subTest(code=code):
+                write_session(store, SESSION_ID, "plan-reviewer", ["review"], [items + VERDICT])
+                before = len(self.signed())
+                run = self.h.run("approve.sh", self.h.wt, findings, one, two, FACTORY_SESSION_STORE_PI=store)
+                self.assertEqual((run.code, run.stdout, len(self.signed()) - before), (code, "" if code else "signed\nsigned\n", 0 if code else 2),
+                                 run.pin())
+                for word in ("b.py: it is not weighed", "nothing is signed") if code else ():
+                    self.assertIn(word, run.stderr)
 
 
 if __name__ == "__main__":
