@@ -27,6 +27,7 @@ as written with control characters made spaces; a second line, `the PR needs ope
 neither the heading words nor the label words fit the PR title limit measured with the longest allowed type, or
 `checks.commit_policy` (read from WORKTREE, pr_title.py) cannot be used: advice only, the record and the exit are the
 same. SLUG and PLAN_FILE carry no `/`, no `..` and no leading `-`. Exit 0 written, 1 refused, 2 usage, 4 no profile. Stdlib only.
+On exit 0 the one-packet form appends its line to the slug's job (stage_note.py); the batch form and a child write none.
 """
 import hashlib
 import importlib.util
@@ -34,6 +35,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # pipeline/: the profile loader
@@ -41,6 +43,7 @@ sys.path.insert(0, os.path.dirname(HERE))  # the repository root: runner.*
 
 import pr_title  # noqa: E402
 import profile  # noqa: E402
+import stage_note  # noqa: E402
 from runner.admission.reconcile.config import ReconcileError  # noqa: E402
 from runner.admission.reconcile.disposition import TOPICS  # noqa: E402
 from runner.admission.reconcile.gate import PlanLayout  # noqa: E402
@@ -253,6 +256,7 @@ def _plain(name):
 
 def main(argv):
     """Exit status: 0 written, 1 refused, 2 usage, 4 no profile."""
+    start = time.strftime("%H:%M")
     batch = len(argv) >= 3 and "=" not in argv[1] and all("=" in a for a in argv[2:])
     if len(argv) != 4 and not batch:
         sys.stderr.write(USAGE + "\n")
@@ -286,6 +290,8 @@ def main(argv):
         sys.stderr.write("new_packet: " + " ".join(str(error).split()) + "\n")
         return 1
     print("\n".join(lines))
+    if not batch:
+        stage_note.note(loaded.values, "new-packet", start, 0, slug=slug)
     return 0
 
 

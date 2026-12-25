@@ -4,7 +4,7 @@ This page lists the keys of the records that code writes. It documents them and 
 named under each heading is the authority, and a spec fails when a page and its writer differ. Nobody fills in
 these files by hand. Signed records carry an `attestation` key made by the signer, so they have no template.
 
-The first five records are pinned to their writers. The last two are listed but not pinned.
+The first five records are pinned to their writers. The last four are listed but not pinned.
 
 ## packet.json
 
@@ -121,3 +121,12 @@ Writer: `signers/plan_approval.py` (`cmd_activation`). Unpinned. Signed. Written
 | `exempt` | pairs of `pr_number` and `head_sha` the gate lets through |
 | `issued_at` | time of issue |
 | `attestation` | algorithm, key id and signature |
+
+## timing.md
+
+Writer: `pipeline/stage_note.py`. Unpinned. One line per outermost stage of the job's runs, `<stage> <HH:MM>-<HH:MM>
+`<ok|failed> exit <N>[ <key>=<value>]...`, and a finish line last for a run that merged, installed or stopped.
+
+## landed.md
+
+Writer: `pipeline/record_merge.py`. Unpinned. The job's merges: the landing record, then one line per later merge.

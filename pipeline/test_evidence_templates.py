@@ -38,7 +38,7 @@ PINNED = {
     'delivery.json': ('record_delivery', 'note', False),
 }
 # Listed on the page, not pinned to a writer here: named so that none is skipped silently.
-UNPINNED = ('queue-entry.json', 'activation record')
+UNPINNED = ('queue-entry.json', 'activation record', 'timing.md', 'landed.md')
 KINDS = plan_labels.parse_kinds('feature fix chore')
 RULES_PAGE = os.path.join(SHIPPED, 'documentation-rules.md')
 RULE_KINDS = ['Front matter', 'Status words', 'Dates', 'File names', 'Width', 'Links', 'Plain names', 'Store first']
@@ -263,7 +263,7 @@ class RulesPage(unittest.TestCase):
         self.assertIn('plan_labels.py --name', by_name['File names'])
         self.assertIn('plan validator', by_name['Dates'])
         self.assertNotIn('What the check asks', self.page)
-        self.assertIn('No check reads either folder yet', self.page.replace('\n', ' '))
+        self.assertIn('The store check reads each folder whose key is set', self.page.replace('\n', ' '))
         for path in ('pipeline/checks/plan_labels.py', 'pipeline/checks/research.py', 'pipeline/validate_plan.py'):
             self.assertTrue(os.path.isfile(os.path.join(ROOT, path)), path)
 

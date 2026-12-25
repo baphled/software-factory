@@ -30,6 +30,7 @@ fi
 K=$1; WT=$2; BUDGET=$3
 [[ $K =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $K != *..* ]] || { echo "the key $K is not a plain name: no PR opened" >&2; exit 2; }
 . "$HERE/profile.sh"; factory_load "$WT"
+. "$HERE/stage_note.sh"; stage_begin open-pr "$WT" "$K"; trap 'stage_end $? head=${H:-} pr=${N:-}' EXIT
 [[ $BUDGET =~ ^[0-9]+$ ]] || { echo "BUDGET_MINUTES must be a number, got $BUDGET: the title is now built from the packet record, so it is no longer an argument" >&2; exit 2; }
 AGENT=${4:-$FACTORY_REVIEW_DEFAULT_AGENT}  # the profile's review agent unless one is given
 L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this PR's files
@@ -90,7 +91,7 @@ git diff "$B" "$H" > "$D/$K.patch"
 CP="$D/$K-bot.txt"; GH_REPO=$FACTORY_REPOSITORY_SLUG BOT_REVIEWER=$FACTORY_REVIEW_BOT_REVIEWER "$L/bot_comments.sh" "$N" "$H" "${BOT_WAIT:-${COPILOT_WAIT:-120}}" > "$CP" 2>&1 || true
 intro=$(factory_fill "$FACTORY_REVIEW_INTRO" name="$FACTORY_NAME" pr="$N" title="$TITLE" budget="$BUDGET")
 out=$D/$K-review.txt  # with the key on the prompt is built in the scratch and moved whole: a failure leaves no empty file
-if (( store )); then out=$(mktemp "$FACTORY_PATHS_SCRATCH/review.XXXXXX"); trap 'rm -f -- "$out"' EXIT; fi
+if (( store )); then out=$(mktemp "$FACTORY_PATHS_SCRATCH/review.XXXXXX"); trap 'stage_rc=$?; rm -f -- "$out"; stage_end $stage_rc head=${H:-} pr=${N:-}' EXIT; fi
 { echo "$intro"; echo; echo "$FACTORY_REVIEW_RULES"; echo; echo "$FACTORY_REVIEW_BAR"; echo
   echo "Scope: PR number $N; worktree $WT; head SHA $H; base SHA $B ($FACTORY_DOCS_BASE_NAME); diff $D/$K.patch ($(git diff --name-only "$B" "$H" | wc -l) files)."; echo
   cat "$D/$K-task.txt"; echo; echo "$FACTORY_REVIEW_HUNT"; echo

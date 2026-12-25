@@ -7,9 +7,9 @@ For the records the pipeline makes, see [the records page](RECORDS.md).
 ## Scope
 
 The rules cover the Markdown pages a person writes in this tree and in the store's `jobs` folder beside it: plans,
-research notes, notes, reports and job files. They do not cover templates, machine-made records (`*.json`), files
-that are not Markdown, `PLAN-INDEX.md` or the delivery work folder (`Metadata/attempts/SLUG/work`), whose files are
-made by scripts and reviewers.
+research notes, notes, reports and job files. They do not cover templates, files that are not Markdown, `PLAN-INDEX.md`
+or the delivery work folder (`Metadata/attempts/SLUG/work`), whose files are made by scripts and reviewers. Only a
+structure run of the store check reads more: the names of the `*.json` records and of job files that are not Markdown.
 
 ## The kinds
 
@@ -21,12 +21,11 @@ made by scripts and reviewers.
 | report | the folder `evidence.reports` names, only when that key is set (for example `Knowledge/Reports/*.md`) | the same as a note |
 | job file | `jobs/*/*.md`, in the store's `jobs` folder beside this tree | no front matter is required; width, a date in figures is a valid `YYYY-MM-DD` date, and the file name rule (the fixed names `decide.md`, `change.md`, `check.md`, `landed.md`, `claim.md`, `scout-*`, `plan-*` pass) |
 | delivery work file | `Metadata/attempts/*/work/*` | nothing: the folder is skipped whole, its logs included |
-| skipped | templates, machine-made records (`*.json`), files that are not Markdown, `PLAN-INDEX.md` | nothing |
+| skipped | templates, machine-made records (`*.json`), files that are not Markdown, `PLAN-INDEX.md` | nothing; a structure run reads the names of records and of job files that are not Markdown |
 
 A tree has no default folder for notes or for reports. The note row applies only when `evidence.notes` is set,
 and the report row only when `evidence.reports` is set; the rule then covers the folder the key names. With a key
-unset, the rule covers no page of that kind. No check reads either folder yet: today only a plan and a research
-note have a check.
+unset, the rule covers no page of that kind. The store check reads each folder whose key is set.
 
 ## The rules
 
@@ -62,6 +61,36 @@ optional `YYYY-MM-DD-` date, then a kind word and two or more plain words (`fix-
 profile's `checks.label_kinds` lists the kind words.
 Every other name is lowercase letters and digits in words joined by hyphens, then its extension. Templates are exempt.
 No check reads a plan's or a file's name yet.
+
+## Store structure
+
+A structure run of the store check (`evidence_docs.py --structure`; precheck passes it and shows the lines as notices)
+adds four rules to the ones above, each fault one `path:line: fault` line.
+
+- **Job folders.** A job folder that is not finished (it holds none of `landed.md`, `stopped.md`, `superseded.md`) holds
+  `decide.md`, no folder, no link and only the names the job folder list matches. The top of the `jobs` folder holds
+  only its `CONTEXT.md` and job folders.
+- **Knowledge pages.** A `*.md` in a folder beside the plans folder, not the plans, research, notes or reports folder,
+  opens with a closed front-matter block holding `status` and `created` as `YYYY-MM-DD`; the status word is not judged.
+- **Records.** A `*.json` directly in an attempt folder has a `## ` heading of the [records page](RECORDS.md) for its
+  name. A heading is a glob: `agent-review-*.json` covers every review of a merge.
+- **Top folders.** A folder at the store's top that is not a dot-folder is named by `AGENTS.md` or `CONTEXT.md` there,
+  in a backticked span or a link target that begins with its name.
+
+In a structure run no `CONTEXT.md` or `INDEX.md` is judged as a note, a report or a knowledge page, and neither is a
+page of the script-written list. A missing list is one line on this page's path; with no job folder list the names of
+job files are not judged. The lists are this page's own to widen: add a name here, never a rule.
+
+### Job folder files
+
+- `decide.md`, `change.md`, `check.md`, `landed.md`, `claim.md`, `stopped.md`, `superseded.md`, `change-*.md`
+- `landed-*.md`, `timing.md`, `asked.md`, `pr-body.md`, `bug.md`, `plan-*`, `scout-*`, `check-*.md`
+- `*-prompt.md`, `*.out`, `*.start`, `*.end`, `*.sid`, `*.session`, `*.exit`, `*.sha`, `t-start`
+- `findings*.json`, `*.txt`
+
+### Script-written pages
+
+- `Knowledge/Decisions/register.md`
 
 ## Style
 

@@ -169,6 +169,17 @@ class PrecheckTest(HarnessTest):
         self.assertEqual(run.code, 0)
         self.assertIn("notice: store check cannot run", run.stdout)
 
+    def test_key_on_a_knowledge_page_without_front_matter_is_a_notice(self):
+        self.with_store_check()
+        self.h._write("evidence/example/documentation-rules.md", "### Job folder files\n\n- `decide.md`\n\n"
+                      "### Script-written pages\n\n- `Knowledge/Decisions/register.md`\n")  # both lists: no notice
+        self.h._write("evidence/example/Knowledge/Epics/an-epic.md", "# An epic\n")
+        run = self.precheck()
+        self.assertEqual(run.code, 0)
+        page = os.path.relpath(os.path.join(self.h.tree, "Knowledge", "Epics", "an-epic.md"), self.h.home)
+        self.assertIn("notice: ~/%s:1: no front matter: start with a --- block holding status and created" % page,
+                      run.stdout.splitlines())  # a run's stdout prints the temporary home as ~
+
     def test_key_off_prints_no_notice(self):
         self.put_plan()
         self.assertNotIn("notice:", self.precheck().stdout)

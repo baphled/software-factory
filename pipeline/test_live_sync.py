@@ -269,6 +269,37 @@ class RefusalTest(Fixture):
         self.assertEqual(code, 2, out)
         self.assertIn("linked worktree", self.only_notice())
 
+    def worktree_of(self, name, bare):
+        """A worktree NAME at v1.0.0 of a clone of the origin, bare or not. A bare clone gets the fetch rule of the
+        real bare repository: alone it makes no refs/remotes/origin/main, and without that ref the sync stops at
+        the tag check."""
+        clone = os.path.join(self.tmp, "clone.git" if bare else "clone")
+        self.git(self.tmp, "clone", "-q", *(["--bare"] if bare else []), self.origin, clone)
+        if bare:
+            self.git(clone, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+            self.git(clone, "fetch", "-q", "origin")
+        worktree = os.path.join(clone, name)
+        self.git(clone, "worktree", "add", "-q", "--detach", worktree, "v1.0.0")
+        return worktree
+
+    def test_the_live_worktree_of_a_bare_repository_moves_to_the_tag(self):
+        live = self.worktree_of("live", bare=True)
+        code, out = self.sync(live=live)
+        self.assertEqual((code, self.git(live, "describe", "--tags", "--always"), self.logged(), self.notices()), (
+            0, "v1.1.0", ["install.sh at v1.1.0", "factory.sh software install --force at v1.1.0"], []), out)
+
+    def test_a_worktree_of_the_bare_repository_that_is_not_named_live_is_refused(self):
+        feature = self.worktree_of("wt-feature", bare=True)
+        code, out = self.sync(live=feature)
+        self.refused(code, out, "linked worktree")
+        self.assertEqual(self.git(feature, "describe", "--tags", "--always"), "v1.0.0")
+
+    def test_a_worktree_named_live_of_a_repository_that_is_not_bare_is_refused(self):
+        live = self.worktree_of("live", bare=False)
+        code, out = self.sync(live=live)
+        self.refused(code, out, "linked worktree")
+        self.assertEqual(self.git(live, "describe", "--tags", "--always"), "v1.0.0")
+
     def test_an_origin_of_another_project_is_refused(self):
         self.git(self.live, "remote", "set-url", "origin", os.path.join(self.tmp, "other", "thing.git"))
         code, out = self.sync()

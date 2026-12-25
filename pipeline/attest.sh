@@ -15,6 +15,7 @@ set -euo pipefail
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "${1:-}"
 [[ $# -eq 9 ]] || { echo "usage: attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION FINDINGS SUMMARY ORACLE BODYFILE" >&2; exit 2; }
 wt=$1; slug=$2; pr=$3; rs=$4; is=$5; findings=$6; summary=$7; oracle=$8; body=$9
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stage_note.sh"; stage_begin attest "$wt" "$slug"; trap 'stage_end $? merge=${merged:-} head=${H:-} pr=${pr:-}' EXIT
 AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py  # the signer, beside the pipeline
 PY=$FACTORY_HOME/venv/bin/python  # the home's virtualenv
 L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this delivery's state

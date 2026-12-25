@@ -3,10 +3,11 @@
     live_sync.py [--worktree DIR] [--tag vX.Y.Z] [--wait SECONDS] [--report]
 
 Off (`live sync: off`, exit 0) while the profile's `release.live_checkout` is empty. Refuses (exit 2, a notice) a path
-that is not a checkout of its own, is a linked worktree, goes through a symlink or lies in the evidence root, an origin
-that is not the profile's repository, and a tag that is not `vN.N.N` or not on the release branch (default: its
-latest). Defers (exit 0, `sync pending` notice) while the release lock is held or a delivery script runs (waits up to
---wait seconds first). Else, holding the lock: `git fetch --tags`, `git checkout --detach TAG` WITHOUT --force (an
+that is not a checkout of its own, is a linked worktree (the `live` worktree of a bare repository excepted), goes
+through a symlink or lies in the evidence root, an origin that is not the profile's repository, and a tag that is not
+`vN.N.N` or not on the release branch (default: its latest). Defers (exit 0, `sync pending` notice) while the release
+lock is held or a delivery script runs (waits up to --wait seconds first). Else, holding the lock:
+`git fetch --tags`, `git checkout --detach TAG` WITHOUT --force (an
 edit git can carry stays; one it would overwrite makes git refuse, the notice names the files, nothing is stashed,
 reset or copied), then `pipeline/install.sh` and `pipeline/factory.sh software install --force` from the checkout, then the publisher:
 `python3 -I pipeline/publisher_install.py --release TAG --commit SHA` (the installer's own dry run) and, only when it
@@ -204,6 +205,15 @@ def slug_of(url):
     return found.group(1) if found else ""
 
 
+def live_worktree(live, common):
+    """True for the linked worktree named `live` of a bare repository: the rule of bundle.py's live_worktree and
+    install.sh, mirrored because bundle's git keeps FACTORY_*. A git that cannot say answers no."""
+    if os.path.basename(live) != "live":
+        return False
+    code, out, _ = git(live, "--git-dir=" + common, "rev-parse", "--is-bare-repository")
+    return code == 0 and out == "true"
+
+
 def check_checkout(run, tag):
     """The refusal (its text) for a live checkout that must not be moved, or ''."""
     cfg = run.cfg
@@ -217,7 +227,7 @@ def check_checkout(run, tag):
     parts = out.splitlines()
     if code or len(parts) != 3 or os.path.realpath(parts[0]) != live:
         return "%s is not a git checkout (of its own)" % live
-    if parts[1] != parts[2]:
+    if parts[1] != parts[2] and not live_worktree(live, parts[1]):
         return "%s is a linked worktree; the live checkout is the repository's own" % live
     code, url, _ = git(live, "remote", "get-url", cfg.remote)
     if code or slug_of(url) != cfg.slug:

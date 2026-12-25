@@ -61,6 +61,7 @@ if [[ -f $ARGV ]]; then
   QE=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug/queue-entry.json
   [[ -f $QE ]] && queued=1
 fi
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stage_note.sh"; stage_begin wait-merge "$wt" "${slug_arg:-${slug:-}}"; trap 'stage_end $? merge=${merged_sha:-} head=${H:-} pr=${pr:-}' EXIT
 # Returns 0 when the queue no longer holds this PR after a failure of this exit code (the caller exits), 1 when the PR
 # waits behind the head (only the head is ejected) or the queue cannot answer now.
 # An event the queue refuses (it takes its lock without waiting) is sent again, five tries in all, POLL seconds apart.
@@ -84,7 +85,7 @@ queue_merged() { [[ $queued != 1 ]] || queue_send merged "{\"kind\":\"merged\",\
 # Both merged paths end here, COMMIT the merge commit: the queue first (a record fault never holds it), then the writer
 # under the slug, the argument, else the second field of the saved attest arguments; none: no writer, one stderr line.
 merged() {
-  local out rc s; queue_merged "$1"
+  local out rc s; merged_sha=$1; queue_merged "$1"
   s=${slug_arg:-${slug:-}}
   if [[ -z $s ]]; then echo "wait-merge: PR $pr merged, no slug known, no record written" >&2; return 0; fi
   if [[ ! -e $L/record_merge.py ]]; then

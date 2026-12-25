@@ -83,6 +83,8 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
   and the entry's `queue-entry.json`.
 - The records of a merge at this head, by `record_merge.py`: the attempt's delivery note and the job's `landed.md`,
   each once; none when no slug is known.
+- The job's `timing.md`: run alone this stage appends its line, then its finish line; under stage 05 the attest stage
+  appends both.
 
 ## Check
 Exit 0 and the last line `MERGED <merge commit>`: stage 05 goes on to the delivery note. Exit 2: a real check
