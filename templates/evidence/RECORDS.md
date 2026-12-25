@@ -124,8 +124,12 @@ Writer: `signers/plan_approval.py` (`cmd_activation`). Unpinned. Signed. Written
 
 ## timing.md
 
-Writer: `pipeline/stage_note.py`. Unpinned. One line per outermost stage of the job's runs, `<stage> <HH:MM>-<HH:MM>
-`<ok|failed> exit <N>[ <key>=<value>]...`, and a finish line last for a run that merged, installed or stopped.
+Writer: `pipeline/stage_note.py`, run by `pipeline/stage_note.sh` from beside it in the same checkout. Unpinned.
+One line per outermost stage of the job's runs, `<stage> <HH:MM>-<HH:MM> <ok|failed> exit <N>[ <key>=<value>]...`, and
+a finish line last for a run that merged, installed or stopped. With a jobs folder in the profile, a writer that is
+missing or exits non-zero leaves the run without its line and fails the stage: one `stage_note:` line on stderr names
+the file and the fix, and the stage ends with exit 11, or keeps its own failing exit. A gap line of the writer's (no job
+folder, `timing.md` not written) changes no exit.
 
 ## landed.md
 
