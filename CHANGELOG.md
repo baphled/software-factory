@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.44.0](https://github.com/baphled/software-factory/compare/v1.43.0...v1.44.0) (2026-12-25)
+
+### Features
+
+* **pipeline:** add the owner inbox reader (PLAN-SF-076 OI1) ([#308](https://github.com/baphled/software-factory/issues/308)) ([e424131](https://github.com/baphled/software-factory/commit/e424131ed8e9335ac33f732ccf339cc762bd2e7e))
+
+### Bug Fixes
+
+* **pipeline:** blank profile audit skips bytecode caches (PLAN-SF-090 BP1) ([#309](https://github.com/baphled/software-factory/issues/309)) ([7756750](https://github.com/baphled/software-factory/commit/775675007309ac82c99be730c697807245eca4d4))
+* **pipeline:** the store check's open review findings (PLAN-SF-077 SR1) ([#310](https://github.com/baphled/software-factory/issues/310)) ([0f9cc2b](https://github.com/baphled/software-factory/commit/0f9cc2bee1e3a290b8da40f1a90ce0aecf602536))
+
 ## [1.43.0](https://github.com/baphled/software-factory/compare/v1.42.0...v1.43.0) (2026-12-25)
 
 ### Features
