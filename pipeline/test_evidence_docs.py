@@ -2,7 +2,8 @@
 
 Every case builds a store in a temporary folder, the profile text included, and runs the check as a program: exit 0 clean,
 1 faults (one `path:line: fault` line each), 2 unavailable (an unreadable profile or no evidence root). Nothing outside the
-temporary folder is read. Run as `PYTHONPATH=pipeline python3 -B -m unittest pipeline.test_evidence_docs`.
+temporary folder is read but the repository's `factory.toml` (StructureTest, case 14). Run as
+`PYTHONPATH=pipeline python3 -B -m unittest pipeline.test_evidence_docs`.
 """
 import hashlib
 import os
@@ -17,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, 'checks', 'evidence_docs.py')
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, 'checks'))
+import profile  # noqa: E402
 import research  # noqa: E402
 
 with open(os.path.join(HERE, 'testdata', 'blank-profile.toml'), encoding='utf-8') as _handle:
@@ -34,6 +36,11 @@ def plan(**changes):
 
 def page(status='draft', created='2026-12-01', body='A line.\n'):
     return '---\nstatus: %s\ncreated: %s\n---\n\n%s' % (status, created, body)
+
+
+NO_FRONT = 'no front matter: start with a --- block holding status and created'
+LISTS = ('### Job folder files\n\n- `decide.md`\n- `pr-body.md`\n- `bug.md`\n- `plan-*`\n',
+         '### Script-written pages\n\n- `Knowledge/Decisions/register.md`\n- `Knowledge/Notes/register.md`\n')
 
 
 class Case(unittest.TestCase):
@@ -61,6 +68,7 @@ class Case(unittest.TestCase):
     def put(self, folder, name, text, mode='w'):
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)  # a name may hold its folders
         with open(path, mode, **({} if 'b' in mode else {'encoding': 'utf-8'})) as handle:
             handle.write(text)
         return path
@@ -264,6 +272,163 @@ class NegativeTest(Case):
         self.toml(notes='Notes')
         before = self.snapshot()
         self.assertEqual(self.faults(notes='Notes')[0], 1)
+        self.assertEqual(self.snapshot(), before)
+
+
+class StructureTest(Case):
+    def store(self, lists=LISTS):
+        """A clean store for a structure run: the rules page with both lists, a record with its heading on the records
+        page, a job folder of listed names (`pr-body.md`, `bug.md` too) and a root page that names the tree."""
+        self.put(self.tree, 'documentation-rules.md', ''.join(lists))
+        self.put(self.tree, 'Metadata/attempts/a-slug/admission.json', '{}\n')
+        self.put(self.tree, 'RECORDS.md', '# Records\n\n## admission.json\n')
+        self.job = os.path.join(self.jobs, '2026-12-20-a')
+        for name in ('decide.md', 'pr-body.md', 'bug.md'):
+            self.put(self.job, name, 'Chosen on 2026-12-20.\n')
+        self.put(os.path.join(self.tmp, 'evidence'), 'AGENTS.md', 'The tree is `t/`.\n')
+
+    def seen(self, status, *lines, args=('--structure',), **keys):
+        """The run exits `status` and prints the line of each (path, fault), or (path, number, fault), in that order."""
+        want = [line if len(line) == 3 else (line[0], 1, line[1]) for line in lines]
+        code, out, err = self.run_check('--jobs', self.jobs, *args, **keys)
+        self.assertEqual((code, out), (status, ['%s:%d: %s' % line for line in want]), err)
+
+    def test_an_unlisted_job_file_is_one_line(self):
+        self.store()
+        self.seen(0)  # a clean store: `pr-body.md` and `bug.md` are listed, so neither is a line
+        stray = self.put(self.job, 'a-plan.md', 'Short.\n')  # a glob takes a whole name
+        self.seen(1, (stray, 'job file is not in the job folder list'))
+
+    def test_a_job_folder_without_decide_md_is_one_line(self):
+        self.store()
+        job = os.path.join(self.jobs, '2026-12-21-b')
+        self.put(job, 'plan-a.md', 'Short.\n')  # a listed name does not stand in for decide.md
+        self.seen(1, (job, 'job folder holds no decide.md'))
+
+    def test_a_folder_or_link_in_a_job_folder_is_one_line(self):
+        self.store()
+        folder = os.path.dirname(self.put(self.job, 'notes/plan-a.md', LONG + '\n'))  # a folder: its page is not read
+        link = os.path.join(self.job, 'link')
+        os.symlink(self.tmp, link)  # a link to a folder is never followed
+        self.seen(1, (link, 'job folder holds a link'), (folder, 'job folder holds a folder'))
+
+    def test_a_finished_job_folder_is_skipped(self):
+        self.store()
+        done = os.path.join(self.jobs, '2026-12-19-done')  # finished: its folder and unlisted names are not judged
+        for name, text in (('landed.md', ''), ('nested/x.md', ''), ('stray.md', LONG + '\n')):
+            self.put(done, name, text)
+        self.seen(1, (os.path.join(done, 'stray.md'), 'line is 150 columns, over 120'))  # its pages keep the rule
+
+    def test_only_context_md_sits_at_the_jobs_top(self):
+        self.store()
+        self.put(self.jobs, 'CONTEXT.md', '# Jobs\n')
+        brief = self.put(self.jobs, 'BUILD-BRIEF.md', '# Brief\n')
+        old = os.path.join(self.jobs, 'old-job')
+        os.symlink(os.path.join(self.jobs, '2026-12-20-a'), old)  # a link is never a job folder
+        fault = "the jobs folder's top holds only CONTEXT.md and job folders"
+        self.seen(1, (brief, fault), (old, fault))
+
+    def test_missing_lists_give_one_line_each(self):
+        self.store(LISTS[:1])  # both lists are read every time: a missing one is a line though no rule needs it
+        rules = os.path.join(self.tree, 'documentation-rules.md')
+        self.seen(1, (rules, 'the rules page has no ### Script-written pages list'))
+        self.put(self.tree, 'documentation-rules.md', b'\xff', mode='wb')  # a page it cannot decode: one line
+        self.seen(1, (rules, 'cannot decode the page: it is not UTF-8'))
+        self.put(self.job, 'stray.md', '')  # with no job folder list only the name test stops
+        folder = os.path.dirname(self.put(self.job, 'nested/x.md', ''))
+        self.store(LISTS[1:])
+        self.seen(1, (rules, 'the rules page has no ### Job folder files list'), (folder, 'job folder holds a folder'))
+
+    def test_a_knowledge_page_needs_status_and_created(self):
+        self.store()
+        folder = os.path.join(self.tree, 'Knowledge', 'Epics')
+        bare = self.put(folder, 'a-epic.md', '# An epic\n')
+        unclosed = self.put(folder, 'b-epic.md', '---\nstatus: proposed\n\n# Never closed\n')
+        keyless = self.put(folder, 'c-epic.md', '---\nstatus: proposed\n---\n')
+        soon = self.put(folder, 'd-epic.md', '---\nstatus: proposed\ncreated: soon\n---\n')
+        self.put(folder, 'e-epic.md', '---\nstatus: proposed\ncreated: 2026-12-01\nextra: yes\n---\n')  # any word
+        self.seen(1, (bare, NO_FRONT), (unclosed, NO_FRONT), (keyless, 'front matter: created is missing or empty'),
+                  (soon, 3, "front matter: created 'soon' is not a YYYY-MM-DD date"))
+
+    def test_context_and_index_are_skipped_with_the_option(self):
+        self.store()
+        for name in ('Notes', 'Reports', 'Epics'):
+            self.put(self.tree, 'Knowledge/%s/CONTEXT.md' % name, 'no front matter\n')
+        self.put(self.tree, 'Knowledge/Reports/INDEX.md', 'no front matter\n')
+        self.put(self.tree, 'Knowledge/Notes/a-note.md', page('final'))
+        self.seen(0, notes='Knowledge/Notes', reports='Knowledge/Reports')
+
+    def test_a_record_needs_a_heading_and_wildcards_match(self):
+        self.store()
+        first = self.put(self.tree, 'Metadata/attempts/a-slug/seal.json', '{}\n')
+        dry = self.put(self.tree, 'Metadata/attempts/b-slug/dry-run-put.json', '{}\n')
+        self.put(self.tree, 'Metadata/attempts/b-slug/seal.json', '{}\n')
+        self.put(self.tree, 'Metadata/attempts/b-slug/work/x.json', '{}\n')  # work/ holds no record
+        self.put(self.tree, 'Metadata/attempts/c-slug/agent-review-1f0e200.json', '{}\n')
+        page = '### seal.json\n\n## admission.json\n\n## agent-review-*.json\n'  # a level-3 heading names nothing
+        self.put(self.tree, 'RECORDS.md', '# Records\n\n' + page)
+        self.seen(1, (dry, 'no ## heading of the records page ends in dry-run-put.json (1 file)'),
+                  (first, 'no ## heading of the records page ends in seal.json (2 files)'))
+
+    def test_a_bad_records_page_is_one_line(self):
+        self.store()
+        top, records = os.path.join(self.tmp, 'evidence'), os.path.join(self.tree, 'RECORDS.md')
+        epic = self.put(self.tree, 'Knowledge/Epics/a-epic.md', '# An epic\n')
+        archive = os.path.dirname(self.put(top, 'z-archive/x.md', ''))  # a fault for the rule after records
+        before, after = (epic, NO_FRONT), (archive, 'top folder is named by no root page')
+        self.put(self.tree, 'RECORDS.md', b'\xff', mode='wb')  # undecodable: one line; the rule stops, the rest run
+        self.seen(1, before, (records, 'cannot decode the page: it is not UTF-8'), after)
+        os.remove(records)
+        self.seen(1, before, (records, 'cannot read the page: No such file or directory'), after)
+
+    def test_an_unnamed_top_folder_is_one_line(self):
+        self.store()
+        top = os.path.join(self.tmp, 'evidence')
+        self.put(top, 'AGENTS.md', 'The tree is `t/`; `widgets` holds the dashboards.\n')
+        self.put(top, 'CONTEXT.md', 'See [the schedules](./schedules/README.md).\n')
+        for name in ('_history', 'archive', 'schedules', 'widgets', '.obsidian'):
+            os.makedirs(os.path.join(top, name))
+        fault = 'top folder is named by no root page'
+        self.seen(1, (os.path.join(top, '_history'), fault), (os.path.join(top, 'archive'), fault))
+
+    def test_an_empty_store_gives_one_line(self):
+        top, rules = os.path.join(self.tmp, 'evidence'), self.put(self.tree, 'documentation-rules.md', ''.join(LISTS))
+        no_page = "no root page at the store's top: AGENTS.md or CONTEXT.md"
+        self.seen(1, (top, no_page))  # the empty store holds only the rules page, both lists on it
+        os.remove(rules)  # a wholly empty tree: both lists and the root page, none skipped
+        self.seen(1, (rules, 'the rules page has no ### Job folder files list'),
+                  (rules, 'the rules page has no ### Script-written pages list'), (top, no_page))
+
+    def test_a_script_written_page_is_not_judged(self):
+        self.store()
+        other = self.put(self.tree, 'Knowledge/Decisions/other.md', '# No keys\n')
+        self.put(self.tree, 'Knowledge/Decisions/register.md', '# Appended by a script\n')
+        self.put(self.tree, 'Knowledge/Notes/register.md', 'no front matter\n')  # listed: no note rule either
+        self.seen(1, (other, NO_FRONT), notes='Knowledge/Notes')
+
+    def test_the_factory_profile_sets_its_notes_folder(self):
+        with open(os.path.join(os.path.dirname(HERE), 'factory.toml'), 'rb') as handle:  # the read outside the folder
+            values = profile.validate(profile.parse(handle.read(), 'factory.toml', 'the file'), profile.SCHEMA)
+        self.assertEqual(values['evidence']['notes'], 'Knowledge/Notes')
+
+    def test_without_the_option_the_output_is_the_bases(self):
+        self.store()
+        notes = os.path.join(self.tree, 'Knowledge', 'Notes')
+        context = self.put(notes, 'CONTEXT.md', 'no front matter\n')  # its lines stay: the skip is behind the option
+        note = self.put(notes, 'a-note.md', page('open'))
+        self.put(self.tree, 'Knowledge/Epics/a-epic.md', '# An epic\n')
+        stray = self.put(self.job, 'stray.md', 'Short.\n' + LONG + '\n')
+        self.put(os.path.join(self.tmp, 'evidence'), 'z-archive/x.md', '')  # neither gives a line without the option
+        self.seen(1, (context, 1, 'file name is not lowercase words joined by hyphens, then .md'), (context, NO_FRONT),
+                  (note, 2, "front matter: status 'open' is not draft or final"),
+                  (stray, 2, 'line is 150 columns, over 120'), args=(), notes='Knowledge/Notes')
+
+    def test_a_structure_run_writes_nothing(self):
+        self.store()
+        self.put(self.job, 'stray.md', 'no front matter\n')
+        self.toml()  # the profile the run writes again is there before the snapshot
+        before = self.snapshot()
+        self.faults('--structure')  # no exit is asked: the base refuses the option, and the guard is green there
         self.assertEqual(self.snapshot(), before)
 
 

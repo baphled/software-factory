@@ -33,6 +33,7 @@ ref_prefix = "local:/evidence"         # a reference is ref_prefix + "/" + a pat
 ref_pattern = 'local:/evidence/.*\.json$'  # the references the admission runner accepts (a regex)
 plans = "Knowledge/Plans"               # under tree
 research = "Knowledge/Research"         # under tree: research notes (pipeline/checks/research.py judges them)
+notes = "Knowledge/Notes"  # under tree
 plan_validator = "validate_plan.py"     # under plans: the plan validator the signer runs (pinned by the index)
 plan_index = "PLAN-INDEX.md"            # under plans: the table that pins the validator's digest
 packets_heading = "## 9. "              # the plan heading whose section lists the packets

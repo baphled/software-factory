@@ -24,12 +24,12 @@ if [[ -z ${FACTORY_ICM_SKILL_DIR:-} ]]; then
   echo "== icm-architect skill (reported, not required)"
   echo "not set: set icm.skill_dir and track <folder>/icm-architect/SKILL.md"
 fi
-# Reported, never required: with docs.evidence_check on, the evidence store's page faults, one `notice:` line each. The
+# Reported, never required: with docs.evidence_check on, the store's page and structure faults, one `notice:` line each. The
 # store is outside the repository, so a fault or a check that cannot run never changes the exit status. The check reads
 # the profile as the loader read it (that commit's bytes), from the worktree, not from the throwaway copy.
 if [[ ${FACTORY_DOCS_EVIDENCE_CHECK:-false} == true ]]; then
   git -C "$wt" show "$FACTORY_PROFILE_COMMIT:$FACTORY_PROFILE_PATH" 2>&1 |
-    python3 -I "$FACTORY_LIB/checks/evidence_docs.py" --file /dev/stdin --worktree "$wt" 2>&1 |
+    python3 -I "$FACTORY_LIB/checks/evidence_docs.py" --file /dev/stdin --structure --worktree "$wt" 2>&1 |
     sed -e 's/^evidence_docs: unavailable: /store check cannot run: /' -e 's/^/notice: /'
 fi
 exit $rc
