@@ -39,6 +39,9 @@ printf 'git %s\n' "$*" >> "$GIT_CALLS"
 exec "$REAL_GIT" "$@"
 '''
 SOURCE_REF = 'refs/remotes/origin/trunk'
+FAULTS = ('Could not resolve host', 'Temporary failure in name resolution', 'Connection timed out', 'Operation timed out',
+          'Connection reset by peer', 'Network is unreachable', 'Failed to connect to')  # a fetch's network faults
+DENIED = 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n'
 REFUSED_REFS = ('HEAD', 'refs/heads/trunk', 'v1', 'refs/tags/v1', 'origin/trunk', 'refs/remotes/origin',
                 'refs/remotes/origin/', 'refs/remotes/origin/-x', 'refs/remotes/origin/a..b', '1234567', '',
                 'refs/remotes/origin/trunk ', 'refs/remotes/origin/trunk^{commit}')
@@ -266,10 +269,72 @@ class LoadTest(RepoTestCase):
         self.assertEqual(self.git(self.blank, 'rev-parse', SOURCE_REF), self.tip)
         self.assertEqual(loaded['name'], 'blank2')
 
+    def failing(self, times, stderr):
+        """Stand-in for profile.git: every fetch is counted in self.fetches; the first TIMES fail with STDERR, as git's,
+        or raise STDERR when it is an exception (a fetch that cannot start). Every other call runs for real."""
+        real, self.fetches = profile.git, []
+
+        def git(*args, **kwargs):
+            if args[:1] == ('fetch',):
+                self.fetches.append(args)
+                if len(self.fetches) <= times:
+                    if isinstance(stderr, BaseException):
+                        raise stderr
+                    return subprocess.CompletedProcess(['git', *args], 128, b'', stderr)
+            return real(*args, **kwargs)
+        return git
+
+    def test_a_fetch_network_fault_is_fetched_again_three_tries_at_most(self):
+        """Two faults, for every fault text: the tip is read on the third fetch, after waits of 5 s then 20 s."""
+        for text in FAULTS:
+            with self.subTest(text=text), mock.patch.object(profile, 'git', self.failing(2, ('ssh: ' + text).encode())), \
+                    mock.patch('time.sleep') as sleep:
+                loaded = self.load()
+            self.assertEqual((loaded.commit, len(self.fetches), [call.args for call in sleep.call_args_list]),
+                             (self.tip, 3, [(5,), (20,)]))
+
+    def test_three_fetch_faults_give_up_as_a_refusal_naming_the_ref_the_remote_and_the_fault(self):
+        with mock.patch.object(profile, 'git', self.failing(3, b'ssh: Could not resolve host github.com\n'
+                                                          b'fatal: Could not read from remote repository.')), \
+                mock.patch('time.sleep') as sleep, self.assertRaises(profile.Refusal) as refused:
+            self.load()
+        self.assertEqual(str(refused.exception), 'fetch of refs/remotes/origin/trunk from origin failed in %s after 3 tries '
+                         'on a network fault (ssh: Could not resolve host github.com): fatal: Could not read from remote '
+                         'repository.; the profile was not read from the old ref; rerun the command'
+                         % os.path.join(self.blank, '.git'))
+        self.assertIs(type(refused.exception), profile.NetworkGaveUp)
+        self.assertTrue(issubclass(profile.NetworkGaveUp, profile.Refusal))
+        self.assertEqual((len(self.fetches), sleep.call_args_list, [line for line in self.call_lines() if ' cat-file ' in line]),
+                         (3, [mock.call(5), mock.call(20)], []))
+
+    def test_a_denial_or_no_fault_text_is_todays_refusal_after_one_fetch(self):
+        """A denial text (with a fault text beside it too), empty stderr or bytes that are not text: one fetch, no wait."""
+        fatal = 'fatal: Could not read from remote repository.'
+        for stderr, last in ((DENIED.encode(), fatal), (b'Connection reset by peer\n' + DENIED.encode(), fatal), (b'', ''),
+                             (b'\xff\xfe', '\ufffd\ufffd')):
+            with self.subTest(stderr=stderr), mock.patch.object(profile, 'git', self.failing(1, stderr)), \
+                    mock.patch('time.sleep') as sleep, self.assertRaises(profile.Refusal) as refused:
+                self.load()
+            self.assertIs(type(refused.exception), profile.Refusal)
+            self.assertEqual(str(refused.exception), 'fetch of refs/remotes/origin/trunk from origin failed in %s: %s; '
+                             'the profile was not read from the old ref' % (os.path.join(self.blank, '.git'), last))
+            self.assertEqual((len(self.fetches), sleep.call_count), (1, 0))
+
+    def test_a_fetch_that_cannot_start_is_the_os_error_after_one_call(self):
+        """Only the fetch cannot start; every other git call runs: the fetch's own OSError comes out after that
+        one fetch, with no wait and no refusal."""
+        error = FileNotFoundError('git')
+        with mock.patch.object(profile, 'git', self.failing(1, error)), mock.patch('time.sleep') as sleep, \
+                self.assertRaises(OSError) as raised:
+            self.load()
+        self.assertIs(raised.exception, error)
+        self.assertEqual((len(self.fetches), sleep.call_args_list), (1, []))
+
     def test_a_failed_fetch_is_a_refusal_naming_the_ref_and_remote(self):
         self.git(self.blank, 'remote', 'set-url', 'origin', os.path.join(self.tmp, 'no-such-remote.git'))
         self.clear_calls()
         self.assertRefused(self.loader('check'), 'refs/remotes/origin/trunk', 'origin')
+        self.assertEqual(sum(' fetch ' in line for line in self.call_lines()), 1)  # once: a missing path is a denial text
         self.assertFalse([line for line in self.call_lines() if ' cat-file ' in line])  # never the old ref
 
     def test_a_commit_id_ref_is_pinned_and_not_fetched(self):

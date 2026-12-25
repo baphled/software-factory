@@ -16,6 +16,11 @@
 # delivery_dir.sh names, where a stopped turn also leaves SLUG-ROLE.exit; an unwritable folder stops the turn before pi
 # runs). It ends with the next command. A stopped turn keeps its
 # exit code (124) and saves no session. Without a SLUG (a planner's turn) nothing is saved.
+# A try of pi that fails on a network fault (exit 1 after the session id, a fault line and no verdict line) runs again
+# on the same session, three tries at most, waiting 30 s then 60 s. A try that left a tool call in the session, or whose
+# session file cannot be read, runs again only in the roles review, rebase and plan-review; in any other role the turn
+# gives up at once. Out of tries, or when a profile fetch ran out of its own three tries, the turn exits 75, says so on
+# stderr and prints `next: rerun: ...`: the command that runs it again on the same session, quoted as printed.
 # A --turn runs with PI_REVIEW_PLAN_LINT=1, which hands pi `-e` and templates/pi/extensions/plan-lint-turn.ts: each plan
 # file the turn writes comes back with the plan lint's lines in its own result. Without the hook the turn goes on.
 # A plan-review turn (--role plan-review) takes --plan PLAN_FILE, and no other role does. Before the store folder is
@@ -32,13 +37,37 @@
 set -euo pipefail
 HERE=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 turn_refuse() { echo "pi-review --turn: $1" >&2; exit "${2:-2}"; }
+# The rerun line: from the caller's folder, this script, the session it made (when the caller gave none), then the
+# caller's arguments, each quoted as bash prints it. A fault line is data and never runs.
+turn_rerun() {
+  local a; printf 'next: rerun: cd %q && %q --turn' "$PWD" "$HERE/pi-review.sh"
+  [[ -z $sid || -n ${passed:-} ]] || printf ' --session %q' "$sid"
+  for a in "${argv[@]}"; do printf ' %q' "$a"; done; echo
+}
+# Whether the session holds a tool call, as _pi_entries reads it (an assistant toolCall item, or a toolResult); no one
+# readable file counts as one: a role that acts is not tried again on a guess.
+tool_call() { python3 -I - "$HERE/../signers/session_observation.py" "$sid" << 'PY' 2>/dev/null
+import os, sys
+try:
+    sys.path.insert(0, os.path.dirname(sys.argv[1]))
+    import session_observation as so
+    for entry in so._pi_entries(sys.argv[2]):
+        message = entry.get("message") or {}
+        if message.get("role") == "toolResult" or (message.get("role") == "assistant" and any(
+                isinstance(item, dict) and item.get("type") == "toolCall" for item in message.get("content") or [])):
+            sys.exit(0)
+except Exception:  # no one readable file, or an entry of another shape
+    sys.exit(0)
+sys.exit(1)
+PY
+}
 turn() {
-  local slug= role=review branch= sid= plan=
+  local slug= role=review branch= sid= plan= passed= rc=0 argv=("$@")
   local usage="usage: pi-review.sh --turn [--slug SLUG] [--role ROLE] [--plan PLAN_FILE] [--branch BRANCH]"
   usage+=" [--session SID] AGENT CWD PROMPT_FILE"
   while [[ ${1:-} == --* ]]; do
     [[ $# -ge 2 ]] || turn_refuse "$1 needs a value"
-    case $1 in --slug) slug=$2;; --role) role=$2;; --plan) plan=$2;; --branch) branch=$2;; --session) sid=$2;; *) turn_refuse "unknown option $1";; esac
+    case $1 in --slug) slug=$2;; --role) role=$2;; --plan) plan=$2;; --branch) branch=$2;; --session) sid=${passed:=$2};; *) turn_refuse "unknown option $1";; esac
     shift 2
   done
   [[ $# -eq 3 ]] || turn_refuse "$usage"
@@ -53,7 +82,9 @@ turn() {
   local top gitdir common here_branch
   top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || turn_refuse "$cwd is not a git worktree"
   [[ $(cd "$top" && pwd -P) == "$cwd" ]] || turn_refuse "$cwd is not the root of a git worktree"
-  . "$HERE/profile.sh"; factory_load "$cwd"
+  . "$HERE/profile.sh"; factory_try_load "$cwd" || rc=$?
+  (( rc != 75 )) || { echo "pi-review --turn: gave up: the profile fetch ran out of tries; no turn run" >&2; turn_rerun; exit 75; }
+  (( rc == 0 )) || exit "$rc"
   gitdir=$(git -C "$cwd" rev-parse --path-format=absolute --git-dir)
   common=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir)
   [[ $gitdir != "$common" ]] || turn_refuse "$cwd is the main checkout, not a linked worktree of the project"
@@ -76,15 +107,31 @@ turn() {
     fi
   fi
   [[ -n $sid ]] || sid=$(python3 -c "import uuid;print(uuid.uuid7())")
-  local out rc=0 W=$FACTORY_PATHS_WORK store=0
+  local out W=$FACTORY_PATHS_WORK store=0 try line note=
+  local fault='^(Request timed out\.|Connection error\.|429 )|UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND'
+  local verdict='^[[:space:]*#>]*([Vv][Ee][Rr][Dd][Ii][Cc][Tt]:|(APPROVE|REJECT|ACCEPT|REVISE)([^[:alpha:]]|$))'
   if [[ -n $slug && ${FACTORY_EVIDENCE_DELIVERIES:-work} == store ]]; then
     store=1; W=$("$HERE/delivery_dir.sh" "$slug") || exit 1
     [[ -w $W ]] || turn_refuse "$W is not writable: no turn run" 1
   fi
   if (( store )); then out=$(mktemp "$FACTORY_PATHS_SCRATCH/turn.XXXXXX"); else out=$(mktemp); fi
   TURN_OUT=$out; trap 'rm -f -- "$TURN_OUT"' EXIT
-  PI_REVIEW_PLAN_LINT=1 "$HERE/pi-review.sh" "$agent" "$cwd" "$prompt" "$sid" 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
-  [[ $rc -eq 0 ]] || { [[ -z $slug ]] || { mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; (( ! store )) || printf '%s\n' "$rc" > "$W/$slug-$role.exit"; }; exit "$rc"; }
+  for (( try = 1; try <= 3; try++ )); do  # each try is today's whole run, on the one session
+    line=; rc=0; PI_REVIEW_PLAN_LINT=1 "$HERE/pi-review.sh" "$agent" "$cwd" "$prompt" "$sid" 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
+    if (( rc == 1 )) && grep -q -a -x -F -- "$sid" "$out" && ! grep -q -a -E "$verdict" "$out"; then
+      line=$(grep -a -m1 -E "$fault" "$out" || true)  # no fault line: grep's status must not end the turn here
+      if [[ -n $line ]] && { [[ $role =~ ^(review|rebase|plan-review)$ ]] || ! tool_call; }; then
+        (( try < 3 )) || break
+        echo "pi-review --turn: try $try of 3 failed on a network fault (${line:0:200}); trying again in $(( try * 30 ))s with session $sid" >&2
+        sleep $(( try * 30 )); continue
+      fi
+    fi
+    (( rc != 75 )) || note="gave up on try $try of 3: the profile fetch ran out of tries; no verdict"
+    break
+  done
+  (( rc != 1 )) || [[ -z $line ]] || note="gave up after $try tries on a network fault (${line:0:200}); no verdict"
+  [[ -z $note ]] || { rc=75; echo "pi-review --turn: $note" >&2; }
+  [[ $rc -eq 0 ]] || { [[ -z $slug ]] || { mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; (( ! store )) || printf '%s\n' "$rc" > "$W/$slug-$role.exit"; }; [[ $rc -ne 75 ]] || turn_rerun; exit "$rc"; }
   python3 -I - "$HERE/../signers/session_observation.py" "$sid" "$cwd" << 'PY' \
     || { echo "pi-review --turn: session $sid is not the one observed under $cwd" >&2; exit 5; }
 import glob, json, os, re, sys
