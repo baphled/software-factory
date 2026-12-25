@@ -28,6 +28,7 @@ Do NOT load: other jobs' folders, the delivering project's governance pack, its 
 
 ## Outputs
 - `jobs/<date>-<name>/`: `decide.md`, then `change.md`, then `check.md`, then `landed.md`
+- `jobs/<date>-<name>/timing.md`: one line per outermost stage of the job, appended by the pipeline, never by hand
 - a pull request merged into the tool's `next` (the live checkout, the `live` worktree of the bare repository),
   and a release on `main` when one is cut
   (`make release`); nothing kept aside as a backup

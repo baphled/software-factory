@@ -9,6 +9,7 @@ The file is JOBS/NAME/landed.md (lines of workflow/templates/landed.md); JOBS is
 the profile's evidence root, plus /jobs. A new file is linked into place from a temporary one under a lock on the job
 folder; one that holds the commit is `unchanged`; another merge adds one `Also merged:` line. Exits: 0 written or
 unchanged, 1 write failed or no lock in 30 seconds, 2 bad call or no job folder, 3 a symlink, 4 no profile.
+Run as a script, a job written on exit 0 gets the run's line and its finish line in its timing.md (stage_note.py).
 """
 import argparse
 import contextlib
@@ -26,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import next_packet  # noqa: E402
 import profile  # noqa: E402
 import record_delivery  # noqa: E402
+import stage_note  # noqa: E402
 
 CONTROL = r"[\x00-\x1f\x7f]"
 LOCK_WAIT = 30
@@ -195,7 +197,8 @@ def _job(jobs, slug, ident, values):
     return (hits[0], named.get(hits[0], [])) if hits else (None, [])
 
 
-def main(argv=None):
+def main(argv=None, stage=None):
+    start = time.strftime("%H:%M")  # the run's line (stage_note.py) is written under STAGE, the __main__ line's
     parser = argparse.ArgumentParser(prog="record_merge.py", allow_abbrev=False)
     for flag in ("--worktree", "--pr", "--commit", "--job", "--slug", "--jobs", "--date"):
         parser.add_argument(flag, required=flag == "--worktree")
@@ -238,6 +241,7 @@ def main(argv=None):
                 print("no record: %s names several packets, no landed file written" % job)
             elif job:
                 print(write(os.path.join(jobs, job), job, args.pr, commit, args.date or _date(args.worktree, commit)))
+                stage_note.note(loaded.values, stage, start, 0, slug=args.slug, pr=args.pr, merge=commit, finish="merged", folder=os.path.join(jobs, job))
             elif not ident:
                 print("no record: no packet record and no job for %s" % args.slug)
     except next_packet.Unreadable as error:
@@ -255,4 +259,4 @@ def _stop(code, message):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(stage="record-merge"))

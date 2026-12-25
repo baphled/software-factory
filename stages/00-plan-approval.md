@@ -251,6 +251,7 @@ which import those modules from the checkout. A profile naming neither is off.
 - `<attempts>/SLUG/<records.plan_approval_file>`: the signed receipt, written once; its bytes are the same on
   either path (`signers/test_record_pins.py`, `PLAN_APPROVAL_PIN`).
 - Nothing on any refusal.
+- The job's `timing.md`: this stage appends its line.
 
 ## Check
 Exit 0 and the receipt in place. A refusal names its reason and leaves no partial file. Re-run only after the fix it

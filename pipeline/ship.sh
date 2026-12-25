@@ -12,6 +12,7 @@
 set -euo pipefail
 wt=$1; slug=$2; msg=$3; source=$4; mode=${5:-}
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stage_note.sh"; stage_begin ship "$wt" "$slug"; trap 'stage_end $? head=${HEAD:-}' EXIT
 # The plain-name check of the commit subject (the message file's first line: a trailer is a later line), before the
 # disk guard, the fetch and the amend rebase, so a refusal changes nothing. It runs only when the reviewed profile
 # sets label kinds; the commit policy is the worktree's file, skipped when it is missing (as approve.sh does).
@@ -50,7 +51,7 @@ remote=$FACTORY_REPOSITORY_REMOTE; integ=$FACTORY_REPOSITORY_INTEGRATION_BRANCH 
 A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug  # this delivery's folder
 REF=$FACTORY_EVIDENCE_REF_PREFIX/$FACTORY_EVIDENCE_ATTEMPTS/$slug/$FACTORY_RECORDS_ADMISSION_FILE  # its reference
 export TMPDIR=$(mktemp -d "$S/ship.XXXXXX")
-(( ! store )) || trap 'rm -rf -- "$TMPDIR"' EXIT
+(( ! store )) || trap 'stage_rc=$?; rm -rf -- "$TMPDIR"; stage_end $stage_rc head=${HEAD:-}' EXIT
 cd "$wt"; branch=$(git branch --show-current)
 git fetch -q "$remote" "$integ"; BASE=$(git rev-parse "$remote/$integ")
 if [[ $mode == amend ]]; then

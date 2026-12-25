@@ -34,6 +34,7 @@ done
 wt=$(readlink -f "$wt")  # absolute: the plan check reads the policy files under it after the cd below
 [[ $findings == /* ]] || findings=$PWD/$findings  # resolved before the working folder changes
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stage_note.sh"; stage_begin approve "$wt" "${slugs[@]}"; trap 'stage_end $?' EXIT
 AT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/signers/attest.py  # the signer, beside the pipeline
 PY=$FACTORY_HOME/venv/bin/python  # the home's virtualenv
 W=$FACTORY_PATHS_WORK

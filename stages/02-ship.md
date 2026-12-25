@@ -58,6 +58,7 @@ Toolbox: start from `templates/`.
 - The commit, pushed; `<attempts>/SLUG/admission.json` (`records.admission_file`); the records map
   `$W/$slug-records.json` (`W` is `paths.work`), exported as `FACTORY_COMMANDS_RECORDS_ENV`; any gate's `log`
   file under `W`; in new mode with the integration branch red, the repair note `<attempts>/SLUG/<checks.repair_note>`.
+- The job's `timing.md`: this stage appends its line.
 
 ## Check
 Exit 0, the last line `HEAD=<sha> BASE=<sha>`, the remote branch at `HEAD`. Exit 1: not on the current
