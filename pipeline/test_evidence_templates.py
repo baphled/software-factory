@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 import evidence_tree  # noqa: E402
 import plans_install  # noqa: E402
 import validate_plan  # noqa: E402
-from checks import plan_labels, plan_method  # noqa: E402
+from checks import evidence_docs, plan_labels, plan_method  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 POLICY_PATH = os.path.join(ROOT, 'admission-policy.json')
@@ -262,8 +262,15 @@ class RulesPage(unittest.TestCase):
         by_name = {row[0]: row[2] for row in rules}
         self.assertIn('plan_labels.py --name', by_name['File names'])
         self.assertIn('plan validator', by_name['Dates'])
+        self.assertIn('the store check (`evidence_docs.py`, shown as notices by precheck)', by_name['Front matter'])
+        self.assertIn('the store check', by_name['Links'])  # a relative link that resolves; the wikilink half is not
+        self.assertIn('no check yet', by_name['Links'])  # the check reads no wikilink, so that half has no check
         self.assertNotIn('What the check asks', self.page)
+        self.assertNotIn('Note, report: no check yet', self.page)
         self.assertIn('The store check reads each folder whose key is set', self.page.replace('\n', ' '))
+        scope = self.page.split('## Scope\n')[1].split('\n## ')[0]  # the pages a structure run reads are named there
+        for name in ('RECORDS.md', 'AGENTS.md', 'CONTEXT.md'):
+            self.assertIn(name, scope)
         for path in ('pipeline/checks/plan_labels.py', 'pipeline/checks/research.py', 'pipeline/validate_plan.py'):
             self.assertTrue(os.path.isfile(os.path.join(ROOT, path)), path)
 
@@ -298,6 +305,16 @@ class RulesPage(unittest.TestCase):
 
     def test_u_the_readme_links_to_it(self):
         self.assertIn('](documentation-rules.md)', read(os.path.join(SHIPPED, 'README.md')))
+
+    def test_v_the_shipped_lists_are_read_by_the_store_check(self):
+        values = {'evidence': {'root': ROOT, 'tree': 'templates/evidence', 'attempts': 'Metadata/attempts'},
+                  'docs': {'columns': 120}}
+        check = evidence_docs.Check(values, ROOT, None)
+        lists = check.read_lists()
+        self.assertEqual([heading for heading, globs in lists.items() if globs], list(evidence_docs.LIST_HEADINGS))
+        self.assertIn('pr-body.md', lists['Job folder files'])
+        self.assertIn('bug.md', lists['Job folder files'])  # the structure tests' clean store holds it: it is listed
+        self.assertEqual(check.found, [])
 
 
 class InTheTree(unittest.TestCase):
