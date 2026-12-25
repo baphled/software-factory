@@ -297,13 +297,30 @@ class StructureTest(Case):
         self.store()
         self.seen(0)  # a clean store: `pr-body.md` and `bug.md` are listed, so neither is a line
         stray = self.put(self.job, 'a-plan.md', 'Short.\n')  # a glob takes a whole name
-        self.seen(1, (stray, 'job file is not in the job folder list'))
+        old = self.put(self.job, 'old-bug.md', 'Short.\n')  # the whole name only: `bug.md` is listed, this is not it
+        unlisted = 'job file is not in the job folder list'
+        self.seen(1, (stray, unlisted), (old, unlisted))
 
     def test_a_job_folder_without_decide_md_is_one_line(self):
         self.store()
         job = os.path.join(self.jobs, '2026-12-21-b')
         self.put(job, 'plan-a.md', 'Short.\n')  # a listed name does not stand in for decide.md
         self.seen(1, (job, 'job folder holds no decide.md'))
+
+    def test_an_empty_job_folder_still_holds_no_decide_md(self):
+        self.store()
+        empty = os.path.join(self.jobs, '2026-12-21-b')
+        os.makedirs(empty)  # listed to nothing, not a failed listing: the folder is still judged
+        self.seen(1, (empty, 'job folder holds no decide.md'))
+
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root reads every folder')
+    def test_an_unreadable_job_folder_gives_its_cannot_read_line_alone(self):
+        self.store()
+        shut = os.path.join(self.jobs, '2026-12-21-shut')
+        self.put(shut, 'decide.md', 'Short.\n')
+        os.chmod(shut, 0)  # a failed listing is not an empty one: decide.md is not reported missing
+        self.addCleanup(os.chmod, shut, stat.S_IRWXU)
+        self.seen(1, (shut, 'cannot read the folder: Permission denied'))
 
     def test_a_folder_or_link_in_a_job_folder_is_one_line(self):
         self.store()
@@ -321,12 +338,15 @@ class StructureTest(Case):
 
     def test_only_context_md_sits_at_the_jobs_top(self):
         self.store()
-        self.put(self.jobs, 'CONTEXT.md', '# Jobs\n')
+        context = self.put(self.jobs, 'CONTEXT.md', '# Jobs\n')
         brief = self.put(self.jobs, 'BUILD-BRIEF.md', '# Brief\n')
         old = os.path.join(self.jobs, 'old-job')
         os.symlink(os.path.join(self.jobs, '2026-12-20-a'), old)  # a link is never a job folder
         fault = "the jobs folder's top holds only CONTEXT.md and job folders"
-        self.seen(1, (brief, fault), (old, fault))
+        self.seen(1, (brief, fault), (old, fault))  # a plain CONTEXT.md is the jobs top's own page
+        os.remove(context)
+        os.symlink(brief, context)  # a linked one is not: sorted order puts it between the brief and old-job
+        self.seen(1, (brief, fault), (context, fault), (old, fault))
 
     def test_missing_lists_give_one_line_each(self):
         self.store(LISTS[:1])  # both lists are read every time: a missing one is a line though no rule needs it
@@ -338,6 +358,15 @@ class StructureTest(Case):
         folder = os.path.dirname(self.put(self.job, 'nested/x.md', ''))
         self.store(LISTS[1:])
         self.seen(1, (rules, 'the rules page has no ### Job folder files list'), (folder, 'job folder holds a folder'))
+
+    def test_a_plans_folder_whose_parent_leaves_the_tree_is_one_line(self):
+        self.store()
+        outside = os.path.join(self.tmp, 'outside')
+        self.put(os.path.join(outside, 'Epics'), 'a-epic.md', '# An epic\n')
+        os.makedirs(os.path.join(outside, 'Plans'))
+        os.rmdir(self.plans)
+        os.symlink(os.path.join(outside, 'Plans'), self.plans)  # the plans folder by a link: its parent is outside
+        self.seen(1, (self.plans, "the plans folder's parent leaves the tree (a link out of it)"))
 
     def test_a_knowledge_page_needs_status_and_created(self):
         self.store()
@@ -380,6 +409,20 @@ class StructureTest(Case):
         self.seen(1, before, (records, 'cannot decode the page: it is not UTF-8'), after)
         os.remove(records)
         self.seen(1, before, (records, 'cannot read the page: No such file or directory'), after)
+
+    def test_a_linked_rules_records_or_root_page_is_one_line_and_not_read(self):
+        self.store()
+        elsewhere = os.path.join(self.tmp, 'elsewhere')
+        os.makedirs(elsewhere)
+        rules, records = os.path.join(self.tree, 'documentation-rules.md'), os.path.join(self.tree, 'RECORDS.md')
+        agents = os.path.join(self.tmp, 'evidence', 'AGENTS.md')
+        for page, moved in ((rules, os.path.join(elsewhere, 'documentation-rules.md')),
+                            (records, os.path.join(self.tree, 'Metadata', 'records-page.md')),  # inside the tree
+                            (agents, os.path.join(elsewhere, 'AGENTS.md'))):
+            os.rename(page, moved)
+            os.symlink(moved, page)  # each is linked back, and read by no rule
+        fault = 'the page is a link: a link is never followed'
+        self.seen(1, (rules, fault), (records, fault), (agents, fault))
 
     def test_an_unnamed_top_folder_is_one_line(self):
         self.store()

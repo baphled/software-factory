@@ -9,7 +9,8 @@ For the records the pipeline makes, see [the records page](RECORDS.md).
 The rules cover the Markdown pages a person writes in this tree and in the store's `jobs` folder beside it: plans,
 research notes, notes, reports and job files. They do not cover templates, files that are not Markdown, `PLAN-INDEX.md`
 or the delivery work folder (`Metadata/attempts/SLUG/work`), whose files are made by scripts and reviewers. Only a
-structure run of the store check reads more: the names of the `*.json` records and of job files that are not Markdown.
+structure run of the store check reads more: the names of the `*.json` records and of job files that are not Markdown,
+this page's two lists, `RECORDS.md` in this tree, and `AGENTS.md` or `CONTEXT.md` at the store's top.
 
 ## The kinds
 
@@ -31,12 +32,12 @@ unset, the rule covers no page of that kind. The store check reads each folder w
 
 | Rule | What it says | The check that holds it |
 |---|---|---|
-| Front matter | A plan has valid one-line YAML front matter. A research note has the keys its template shows. A note and a report have `status` and `created`. A job file has none. | plan: the plan validator. Research note: the research gate. Note, report: no check yet |
-| Status words | See the status words below. | plan: the plan validator. Research note: the research gate. Note, report: no check yet |
-| Dates | Write a date in figures as `YYYY-MM-DD`. | plan: the plan validator reads `created`. Research note: the research gate. Every other kind: no check yet |
-| File names | See the file name rule below. | job and attempt folder names: the plain-name check (`plan_labels.py --name`), where the profile sets `checks.label_kinds`. Every other name: no check yet |
-| Width | Wrap a line at 120 columns. A table row, a fenced block and one long word are exempt. Never reflow a paragraph that holds list items or table rows. | the docs precheck reads staged repository files only; for this tree: no check yet |
-| Links | Link to another page by a relative path that resolves. Use no wikilink. | no check yet |
+| Front matter | A plan has valid one-line YAML front matter. A research note has the keys its template shows. A note and a report have `status` and `created`. A job file has none. | plan: the plan validator. Research note: the research gate. Note, report: the store check (`evidence_docs.py`, shown as notices by precheck) |
+| Status words | See the status words below. | plan: the plan validator. Research note: the research gate. Note, report: the store check (`evidence_docs.py`, shown as notices by precheck) |
+| Dates | Write a date in figures as `YYYY-MM-DD`. | plan: the plan validator reads `created`. Research note: the research gate. Note, report, job file: the store check (`evidence_docs.py`, shown as notices by precheck) |
+| File names | See the file name rule below. | job and attempt folder names: the plain-name check (`plan_labels.py --name`), where the profile sets `checks.label_kinds`. Note, report, job file: the store check (`evidence_docs.py`, shown as notices by precheck) |
+| Width | Wrap a line at 120 columns. A table row, a fenced block and one long word are exempt. Never reflow a paragraph that holds list items or table rows. | the docs precheck reads staged repository files only. Note, report, job file: the store check (`evidence_docs.py`, shown as notices by precheck) |
+| Links | Link to another page by a relative path that resolves. Use no wikilink. | a relative link that resolves inside the store, in a note, a report or a job file: the store check (`evidence_docs.py`, shown as notices by precheck). A wikilink: no check yet |
 | Plain names | Name work by what it does, in words. Write no bare packet, requirement or plan code and no bare severity code. | plan: the plan label check. Every other kind: no check yet |
 | Store first | Research, briefs, findings, review outputs and notes are written into this tree before they are used, and never to a scratch folder. | no check yet |
 
@@ -60,7 +61,8 @@ A plan is `PLAN-ID-rN-slug.md` (the project's plan id, the revision, a slug). A 
 optional `YYYY-MM-DD-` date, then a kind word and two or more plain words (`fix-slug-never-guessed`); the
 profile's `checks.label_kinds` lists the kind words.
 Every other name is lowercase letters and digits in words joined by hyphens, then its extension. Templates are exempt.
-No check reads a plan's or a file's name yet.
+The store check (`evidence_docs.py`, shown as notices by precheck) reads a note's, a report's and a job file's name;
+no check reads a plan's name yet.
 
 ## Store structure
 
