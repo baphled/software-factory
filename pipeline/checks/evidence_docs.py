@@ -22,7 +22,10 @@ job folder (no `landed.md`, `stopped.md` or `superseded.md`) holds `decide.md`, 
 job folder list matches, and the jobs top holds only `CONTEXT.md` and job folders; a knowledge page (`*.md` in a folder
 beside the plans folder) opens with a closed front-matter block holding `status` and `created`; a record (`*.json` in an
 attempt folder) has a `## ` heading of `RECORDS.md` for its name; a top folder is named by `AGENTS.md` or `CONTEXT.md`
-at the store's top. `CONTEXT.md`, `INDEX.md` and the script-written list are judged by no note rule.
+at the store's top. `CONTEXT.md`, `INDEX.md` and the script-written list are judged by no note rule. The rules page,
+`RECORDS.md` and a root page are refused when they are a link: one line, and not read, as for a page that cannot be
+read. A folder that cannot be listed is one line and its entries are not judged, an empty one's still are. A plans
+folder whose parent leaves the tree (a link out of it) is one line, and no knowledge page is read.
 
 Prints one line per fault, `path:line: fault`. Exits 0 clean (also with `docs.evidence_check` off, which prints one line
 and reads nothing), 1 faults, 2 unavailable (a profile that cannot be read, no evidence tree). A page it cannot decode or
@@ -234,7 +237,9 @@ class Check:
     # -- a structure run: four rules after the kinds, each fault one line ------------------------------------------
 
     def page_text(self, path):
-        """The text of a page, or None after its line when it cannot be read or decoded."""
+        """A page's text, or None after its line when it is a link, never followed, or cannot be read or decoded."""
+        if os.path.islink(path):
+            return self.add(path, 1, 'the page is a link: a link is never followed')
         try:
             with open(path, 'rb') as handle:
                 return handle.read().decode('utf-8')
@@ -244,17 +249,18 @@ class Check:
             self.add(path, 1, 'cannot decode the page: it is not UTF-8')
 
     def entries(self, folder):
-        """The sorted names in `folder`, folders and links included; a folder it cannot list is a fault."""
+        """The sorted names in `folder`, folders and links included: [] for a missing folder, None after its line for
+        one it cannot list."""
         if not folder or not os.path.lexists(folder):
             return []
         try:
             return sorted(os.listdir(folder))
         except OSError as error:
             self.add(folder, 1, 'cannot read the folder: %s' % (error.strerror or error))
-            return []
+            return None
 
     def read_lists(self):
-        """{heading: [globs]} of the tree's rules page, a missing list None; None when the page cannot be read, its own
+        """{heading: [globs]} of the tree's rules page, a missing list None; None when the page is not read, its own
         line saying why. Read in every structure run, whatever the rules will need."""
         path = os.path.join(self.top, 'documentation-rules.md')
         text = self.page_text(path) if os.path.lexists(path) else ''
@@ -292,14 +298,14 @@ class Check:
     def job_folders(self):
         """Each unfinished job folder holds decide.md, no folder, no link and only names the job folder list matches;
         the jobs top holds only CONTEXT.md and job folders. A link is never followed."""
-        for name in self.entries(self.jobs):
+        for name in self.entries(self.jobs) or ():
             path = os.path.join(self.jobs, name)
             folder = os.path.isdir(path) and not os.path.islink(path)
             if not folder and (name != 'CONTEXT.md' or os.path.islink(path)):
                 self.add(path, 1, "the jobs folder's top holds only CONTEXT.md and job folders")
             elif folder:
                 names = self.entries(path)
-                if not FINISHED.intersection(names):  # a finished job folder is a closed record
+                if names is not None and not FINISHED.intersection(names):  # a finished job folder is a closed record
                     self.job_folder(path, names)
 
     def job_folder(self, path, names):
@@ -318,12 +324,16 @@ class Check:
 
     def knowledge(self):
         """Each knowledge page, `*.md` in a folder beside the plans folder, not plans, research, notes or reports,
-        opens with a closed front-matter block holding status and created; the status word is not judged."""
+        opens with a closed front-matter block holding status and created; the status word is not judged. A plans folder
+        whose parent leaves the tree (a link out of it) is one line, and no page is read."""
         evidence = self.values['evidence']
-        parent = os.path.dirname(os.path.realpath(os.path.join(self.top, evidence['plans'])))
+        plans = os.path.join(self.top, evidence['plans'])
+        parent = os.path.dirname(os.path.realpath(plans))
+        if not profile.under(parent, self.top):
+            return self.add(plans, 1, "the plans folder's parent leaves the tree (a link out of it)")
         kinds = [evidence[key] and os.path.realpath(os.path.join(self.top, evidence[key]))
                  for key in ('plans', 'research', 'notes', 'reports')]
-        for name in self.entries(parent):
+        for name in self.entries(parent) or ():
             folder = os.path.join(parent, name)
             if os.path.isdir(folder) and not os.path.islink(folder) and os.path.realpath(folder) not in kinds:
                 self.pages(folder, self.note_page(folder), lambda path, raw, text: self.keys(path, text, None))
@@ -354,7 +364,7 @@ class Check:
             return  # its own line; the rule stops
         text = '\n'.join(texts)
         named = {part.removeprefix('./').split('/')[0] for part in SPAN.findall(text) + LINK.findall(text)}
-        for name in self.entries(root):
+        for name in self.entries(root) or ():
             if not name.startswith('.') and os.path.isdir(os.path.join(root, name)) and name not in named:
                 self.add(os.path.join(root, name), 1, 'top folder is named by no root page')
 
