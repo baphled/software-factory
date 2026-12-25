@@ -1,5 +1,29 @@
 # Software Factory Changelog
 
+## [1.42.0](https://github.com/baphled/software-factory/compare/v1.41.0...v1.42.0) (2026-12-25)
+
+### Features
+
+* **pipeline:** fill a one-packet fix plan from a bug's fields (PLAN-SF-052 BL1) ([#293](https://github.com/baphled/software-factory/issues/293)) ([a62e38e](https://github.com/baphled/software-factory/commit/a62e38e53c0bb820dcbb2d8c07310c22b8b0b144))
+* **pipeline:** no plan review starts on a plan the lint refuses (PLAN-SF-053 LR1) ([#292](https://github.com/baphled/software-factory/issues/292)) ([bc45f40](https://github.com/baphled/software-factory/commit/bc45f407ab7fc323b624d325e82f5b33d0c39604))
+* **pipeline:** record, look up and bet intake items (PLAN-SF-067 TI1) ([#302](https://github.com/baphled/software-factory/issues/302)) ([89b454e](https://github.com/baphled/software-factory/commit/89b454ef052688a7cdef373bc3d7590dbca19f06))
+* **pipeline:** refuse a plan past the revision cap (PLAN-SF-062 BX1) ([#301](https://github.com/baphled/software-factory/issues/301)) ([d7c640f](https://github.com/baphled/software-factory/commit/d7c640fe4bcf32bdf2d5a0d77d117313bdd45356))
+* **pipeline:** review a large plan one packet per turn (PLAN-SF-054 PT1) ([#295](https://github.com/baphled/software-factory/issues/295)) ([e71a7a3](https://github.com/baphled/software-factory/commit/e71a7a3d05f3914dfbf3de988bfc438f62fb7b0f))
+* **pipeline:** the next-packet answer holds back a new plan at the WIP limit (PLAN-SF-059 WP1) ([#303](https://github.com/baphled/software-factory/issues/303)) ([1f0e200](https://github.com/baphled/software-factory/commit/1f0e2006311f18d71d287458357e289504efc247))
+* **pipeline:** the next-packet answer reads the plan rows (PLAN-SF-025 DV4) ([#298](https://github.com/baphled/software-factory/issues/298)) ([5af3f96](https://github.com/baphled/software-factory/commit/5af3f966aa8820090a3801759b5ca3d1160c5803))
+* **pipeline:** the plan lint holds a plan to the profile's method and caps (PLAN-SF-055 PM1) ([#294](https://github.com/baphled/software-factory/issues/294)) ([e7601ba](https://github.com/baphled/software-factory/commit/e7601ba3c9612c5e5d39dabb56e14a3d99fbcb32))
+* **pipeline:** the plan template's pitch, checked on named fields (PLAN-SF-058 TP1) ([#300](https://github.com/baphled/software-factory/issues/300)) ([170c660](https://github.com/baphled/software-factory/commit/170c6604981190f25d59af229a9891734e1504ce))
+* **research:** add the last three research gates (PLAN-SF-020 RG1) ([#287](https://github.com/baphled/software-factory/issues/287)) ([0389d8a](https://github.com/baphled/software-factory/commit/0389d8a3b38a85b0e84a47e5f349664a421650e8))
+
+### Bug Fixes
+
+* **pipeline:** a packet is made and approved only from the newest installed revision (PLAN-SF-045 SG1) ([#288](https://github.com/baphled/software-factory/issues/288)) ([fd91c8c](https://github.com/baphled/software-factory/commit/fd91c8c3aa19d427364197e3542a7f73c7f6d874))
+* **pipeline:** lint each plan a pi-review turn writes (PLAN-SF-061 PH1) ([#296](https://github.com/baphled/software-factory/issues/296)) ([8dad177](https://github.com/baphled/software-factory/commit/8dad1772af083f59316e5d86f27529b73fcdb61e))
+* **pipeline:** the control character spec reaches exit 2 through a packet record (PLAN-SF-070 MRD1) ([#297](https://github.com/baphled/software-factory/issues/297)) ([425fc5d](https://github.com/baphled/software-factory/commit/425fc5d26582d3c253e04fedc33760c5b16258c7))
+* **pipeline:** the pi call in pi-review.sh reads /dev/null (PLAN-SF-050 SI1) ([#291](https://github.com/baphled/software-factory/issues/291)) ([7005baa](https://github.com/baphled/software-factory/commit/7005baa27569ca7013180401bc9c1300dfb1ccc9))
+* **pipeline:** the plan lint refuses a plan that names an ADR the project does not hold (PLAN-SF-045 SG2) ([#289](https://github.com/baphled/software-factory/issues/289)) ([f8aa086](https://github.com/baphled/software-factory/commit/f8aa0860e583dda15f646c0cb57ff493a2b5239b))
+* **pipeline:** write the merge record through the writer's link (PLAN-SF-063 MRL1) ([#299](https://github.com/baphled/software-factory/issues/299)) ([86e0fa8](https://github.com/baphled/software-factory/commit/86e0fa8a37adee672d2d53291ae9690f49835c57))
+
 ## [1.41.0](https://github.com/baphled/software-factory/compare/v1.40.0...v1.41.0) (2026-12-23)
 
 ### Features
