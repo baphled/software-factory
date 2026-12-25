@@ -24,7 +24,8 @@ Per run:
     full disk excepted).
   - no trace line, no output, no path written under HOME and no written file's bytes name the first project (in
     any case), a home under /home, or the account running the tests as a path part of a slug or a remote.
-  - nothing was refused by the seal, and every file written is under a folder the profile names, the project, or
+  - nothing was refused by the seal (a bytecode cache holds a source file's constants, so it is not read for
+    refusal words), and every file written is under a folder the profile names, the project, or
     the harness's own temporary files.
 
 After the chain: the records are where the profile puts them and carry its names (the admission record, the
@@ -47,6 +48,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -454,20 +456,74 @@ class Calls:
         self.matched.update(hits)
 
 
+REFUSALS = (b'Permission denied', b'Read-only file system')
+
+
+def compiled(where):
+    """True for a written path that is compiled bytecode: it ends `.pyc` and a parent part is `__pycache__`."""
+    parts = where.split(os.sep)
+    return parts[-1].endswith('.pyc') and '__pycache__' in parts[:-1]
+
+
+def scan(texts):
+    """(names, refusals) for a list of (where, bytes) texts, in the texts' order: the lines of the name scan, for
+    every text, and the lines of the refusal scan, for every text but compiled bytecode."""
+    names = ['%s: %s' % (where, found) for where, data in texts
+             for found in [forbidden_in(data) + forbidden_in(where)] if found]
+    refusals = ['%s: the seal refused a write' % where for where, data in texts
+                if not compiled(where) and any(word in data for word in REFUSALS)]
+    return names, refusals
+
+
 def audit(profile, harness, run, written, phases=()):
     """One run against the profile: every call classed (Calls.problems), and every text of the run (the raw trace,
     the output, each written path and its bytes) scanned for the first project's names and for a refusal by the
-    seal. Returns the Calls."""
+    seal; a bytecode cache is not read for refusal words, as it holds a source file's constants and is no outcome
+    of a write. Returns the Calls."""
     calls = Calls(profile, harness, run, phases)
     for line in run.trace:
         calls.place(line)
     texts = [('trace', run.raw_trace.encode()), ('stdout', run.process.stdout.encode()),
              ('stderr', run.process.stderr.encode())] + sorted(written.items())
-    calls.scandal = ['%s: %s' % (where, names) for where, data in texts
-                     for names in [forbidden_in(data) + forbidden_in(where)] if names]
-    calls.problems += ['%s: the seal refused a write' % where for where, data in texts
-                       if b'Permission denied' in data or b'Read-only file system' in data]
+    names, refusals = scan(texts)
+    calls.scandal = names
+    calls.problems += refusals
     return calls
+
+
+class ScanTest(unittest.TestCase):
+    """The audit's two scans on plain texts: no harness, no run."""
+
+    def test_a_bytecode_cache_holding_a_refusal_is_no_refusal(self):
+        for word in REFUSALS:
+            where = os.path.join('pipeline', '__pycache__', 'x.cpython-314.pyc')
+            self.assertEqual(scan([(where, b'\x00' + word + b'\x00')])[1], [], word)
+
+    def test_a_note_and_the_output_holding_a_refusal_are_still_refusals(self):
+        self.assertEqual(scan([]), ([], []))
+        for where in (os.path.join('work', 'note.md'), os.path.join('work', 'note.txt'), 'trace', 'stdout', 'stderr'):
+            for word in REFUSALS:
+                self.assertEqual(scan([(where, b'ls: ' + word)])[1], ['%s: the seal refused a write' % where], where)
+
+    def test_the_name_scan_still_reads_a_bytecode_cache(self):
+        where = os.path.join('pipeline', '__pycache__', 'x.cpython-314.pyc')
+        self.assertEqual(scan([(where, FIRST_PROJECT.encode())])[0], ['%s: %s' % (where, [FIRST_PROJECT])])
+
+    def test_only_a_pyc_inside_a_pycache_folder_is_left_out(self):
+        wheres = ['x.pyc', os.path.join('pipeline', 'x.pyc'), os.path.join('pipeline', '__pycache__', 'notes.txt'),
+                  os.path.join('pipeline', '__pycache__x', 'x.pyc')]
+        refusals = scan([(where, b'Permission denied') for where in wheres])[1]
+        self.assertEqual(refusals, ['%s: the seal refused a write' % where for where in wheres])
+
+    def test_written_since_still_lists_a_bytecode_cache(self):
+        with tempfile.TemporaryDirectory() as home:
+            before = files(home)
+            path = os.path.join(home, 'pipeline', '__pycache__', 'x.cpython-314.pyc')
+            os.makedirs(os.path.dirname(path))
+            with open(path, 'wb') as handle:
+                handle.write(b'Permission denied')
+            self.assertEqual(written_since(home, before),
+                             {os.path.join('pipeline', '__pycache__', 'x.cpython-314.pyc'): b'Permission denied'})
 
 
 class Case(unittest.TestCase):
