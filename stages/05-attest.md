@@ -70,12 +70,12 @@ Do NOT load: the runtime home `.factory` (keys, config, state: never read or lis
 7. `release_gate.sh WORKTREE` in the background (stage 07), its log in `$W/$slug-release.log`.
 
 ## Outputs
-- Signed, under `<attempts>/SLUG/`: the review record and the execution receipt, as `[records]` names them
-  (`{head}` filled in). The pull request body with its trailer; the merge; `delivery.json`; the release gate's
+- Signed under `<attempts>/SLUG/`: the review record and the execution receipt, as `[records]` names them. The PR
+  body with its trailer; the merge; `delivery.json`; this stage's line in the job's `timing.md`; the release gate's
   log `$W/$slug-release.log`.
 
 ## Check
-Exit 0: the pull request is merged, the note is written, the gate is started. Stops: exit 1 with review
+Exit 0: the PR is merged, the note is written, the gate is started. Stops: exit 1 with review
 conversations open (resolve them, run again); exit 1 naming the signer session (not a signer turn, or the
 reviewer's or the implementer's: run the attest turn above); stage 06's exit, as its page says; exit 2, eight
 arguments; exit 4, no profile.

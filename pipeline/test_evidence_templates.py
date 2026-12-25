@@ -38,7 +38,7 @@ PINNED = {
     'delivery.json': ('record_delivery', 'note', False),
 }
 # Listed on the page, not pinned to a writer here: named so that none is skipped silently.
-UNPINNED = ('queue-entry.json', 'activation record')
+UNPINNED = ('queue-entry.json', 'activation record', 'timing.md', 'landed.md')
 KINDS = plan_labels.parse_kinds('feature fix chore')
 RULES_PAGE = os.path.join(SHIPPED, 'documentation-rules.md')
 RULE_KINDS = ['Front matter', 'Status words', 'Dates', 'File names', 'Width', 'Links', 'Plain names', 'Store first']

@@ -43,6 +43,7 @@ validator's AS_WRITTEN and names it under the index table; the same bytes again 
 of the plans it is not asked to install: a plan of the index not of the run keeps its row, its `Installed by:` line and
 its `Accepted as written` name when its file still has its row's sha256 (and its digest stays in AS_WRITTEN), and a
 file missing or changed, or a row twice, refuses the run naming it. Exit 0 installed, 1 refused, 2 usage. Standard library only.
+Each plan's job gets the run's line (stage_note.py): `installed`, or `stopped:` when the circuit breaker refuses it.
 """
 import argparse
 import hashlib
@@ -53,16 +54,26 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import plan_list  # noqa: E402
 import plan_rows  # noqa: E402
 import profile  # noqa: E402
+import stage_note  # noqa: E402
 
 
 class Refused(Exception):
     """The installer writes nothing: the message names why."""
+
+
+class Breaker(Refused):
+    """A new plan past the circuit breaker (`plan`, its base name): the one refusal whose plan's job is told."""
+
+    def __init__(self, plan, message):
+        super().__init__(message)
+        self.plan = plan
 
 
 VALIDATOR_PATH = "pipeline/validate_plan.py"  # where a project's reviewed commit holds the validator it may acknowledge
@@ -308,7 +319,7 @@ def breaker(method, base, raw):
         raise Refused("%s: its name says r%s but its front matter says r%s: the circuit breaker cannot tell its "
                       "revision" % (base, found[2].lstrip("0") or "0", front))
     if len(front) > 6 or int(front) > cap:  # above 6 digits it is past every cap: int() never sees it
-        raise Refused("%s: revision r%s is past the circuit breaker ([method] breaker_revisions = %d): re-pitch it "
+        raise Breaker(base, "%s: revision r%s is past the circuit breaker ([method] breaker_revisions = %d): re-pitch it "
                       "as a new plan with a new number, or split it; do not revise it again" % (base, front, cap))
 
 
@@ -475,7 +486,7 @@ def install(loaded, args, out=sys.stdout):
     write(os.path.join(folder, evidence["plan_index"]), (text + "\n" + block + "\n" + listing).encode("utf-8"))
     print("installed %s and %s in %s (%d plan(s))"
           % (evidence["plan_validator"], evidence["plan_index"], folder, len(plans)), file=out)
-    return 0
+    return plans
 
 
 def main(argv):
@@ -491,11 +502,17 @@ def main(argv):
     parser.add_argument("--as-written", action="append", default=[], metavar="NAME",
                         help="accept the named plan of this run by its exact bytes, with the earlier checks only")
     args = parser.parse_args(argv)
+    start = time.strftime("%H:%M")  # the job of each plan gets the run's line: its id is its front matter's
+    ident = lambda base, raw: next((line[4:] for line in raw.decode("utf-8", "replace").split("\n") if line.startswith("id: ")), base)
     try:
-        install(profile.load(args.worktree), args)
+        plans = install(loaded := profile.load(args.worktree), args)
     except (profile.Refusal, Refused, OSError) as error:
         sys.stderr.write("plans_install: " + " ".join(str(error).split()) + "\n")
+        if isinstance(error, Breaker):
+            stage_note.note(loaded.values, "install", start, 1, plan=error.plan, finish="stopped: " + str(error))
         return 1
+    for base, raw, _ in plans:
+        stage_note.note(loaded.values, "install", start, 0, plan=base, finish="installed r%s %s (%s)" % (revision_of(raw), ident(base, raw), base))
     return 0
 
 

@@ -53,6 +53,7 @@ Toolbox: start from `templates/body.md`.
 
 ## Outputs
 - The pull request; in `W`: `$K.patch`, `$K-bot.txt`, `$K-review.txt`, `$K.sid`, `$K.num`, `$K-review.out`.
+- The job's `timing.md`: this stage appends its line.
 
 ## Check
 `$K-review.out` holds the reply: `APPROVE` or `REJECT` first, then findings with file:line and evidence. A REJECT
