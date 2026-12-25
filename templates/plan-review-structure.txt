@@ -1,0 +1,11 @@
+Whole-plan structure review: no packet is judged in this turn.
+Read the plan file named in this prompt, whole, and judge its structure alone:
+1. The sections: the twelve the validator reads are there, in order, and each holds what it must.
+2. The map between requirements and packets: every requirement row is delivered by a named packet, and every
+   packet names its requirements.
+3. The dependency order: each packet's dependencies name earlier packets, and no packet waits on a later one.
+4. The shared paths: which packets change the same file, so a later one is built on the earlier one.
+5. The ids: the plan, packet and requirement ids are the policy's, and none names another plan's item.
+No packet's steps, paths or oracle are judged in this turn: each packet gets its own plan-review turn.
+Report a fault with file:line evidence. Your last message ends with a line `VERDICT: ACCEPT` or `VERDICT: REVISE`,
+then a line that starts `FINDINGS:`.

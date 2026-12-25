@@ -18,12 +18,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)  # runner.*
 
+import new_packet  # noqa: E402
 import profile  # noqa: E402
+from test_plan_installed import REFUSED, STATES, checks, plan_text, put, table  # noqa: E402
 from test_plans_install import fixture_sessions, standard_plan  # noqa: E402
 from runner.admission.reconcile.disposition import MIN_STATEMENT, TOPICS  # noqa: E402
 from runner.admission.reconcile.gate import PlanLayout  # noqa: E402
@@ -309,8 +313,9 @@ class Packet(unittest.TestCase):
         self.assertFalse(os.path.exists(self.project.record_path("feature-att-h")))
 
     def test_i_a_plan_the_validator_refuses_is_refused(self):
-        with open(os.path.join(self.project.evidence_dir("plans"), "bad.md"), "w", encoding="utf-8") as handle:
-            handle.write(PLAN_TEXT.replace("revision: r1", "revision: 2"))
+        plans = self.project.evidence_dir("plans")
+        digest = put(plans, "bad.md", PLAN_TEXT.replace("revision: r1", "revision: 2"))
+        table(plans, [("bad.md", digest)])  # installed, so the installed check passes it and the validator refuses it
         run = self.project.run("feature-att-i", "WM1", plan="bad.md")
         self.assertEqual(run.returncode, 1)
         self.assertFalse(os.path.exists(self.project.record_path("feature-att-i")))
@@ -466,6 +471,81 @@ BLOCK = """```json
 {"allowed_paths": ["a.py"], "protected_paths": [], "deliverables_new": ["a.py"], "watched": [], "depends_on": []}
 ```
 """
+class InstalledGate(unittest.TestCase):
+    """The installed check runs in `make` before the validator is loaded (PLAN-SF-045, fix-installed-plan-gate)."""
+
+    def project(self, **evidence):
+        """A project whose store holds PLAN_TEXT installed; its profile's `[evidence]` holds each key given."""
+        text = blank_text()
+        for key, value in evidence.items():
+            text = set_key(text, "evidence", key, value)
+        with mock.patch(__name__ + ".blank_text", lambda: text):  # Project builds its profile through blank_text
+            project = Project()
+        self.addCleanup(project.remove)
+        plan = os.path.join(project.tmp, "plan.md")
+        put(project.tmp, "plan.md", PLAN_TEXT)
+        self.assertEqual(project.install(plan).returncode, 0)
+        return project
+
+    def draft(self, project):
+        """A plan the validator passes, in the plans folder and not in the index; its name."""
+        put(project.evidence_dir("plans"), "draft.md", PLAN_TEXT.replace("revision: r1", "revision: r3"))
+        return "draft.md"
+
+    def slug(self, *numbers):
+        """A plain label with NUMBERS spelled in letters (0 a, 1 b, 12 ab): a digit is no plain word."""
+        return "feature-gate-" + "-".join("".join(chr(97 + int(digit)) for digit in str(number)) for number in numbers)
+
+    def test_every_store_state_is_refused_or_passes_as_the_table_marks(self):
+        project = self.project()
+        plans, base = project.evidence_dir("plans"), os.path.join(project.tmp, "base-plans")
+        shutil.copytree(plans, base)
+        for number, state in enumerate(STATES):
+            shutil.rmtree(plans)
+            shutil.copytree(base, plans)
+            for at, (name, _, code, _) in enumerate(checks(state, plans, plan_text)):
+                with self.subTest(state=state[0], plan=name):
+                    slug = self.slug(number, at)
+                    run = project.run(slug, "WM1", plan=name)
+                    self.assertEqual(run.returncode, code, run.stderr)
+                    record = project.record_path(slug)
+                    self.assertEqual(os.path.isfile(record), code == 0, run.stderr)
+                    self.assertEqual(os.path.isdir(os.path.dirname(record)), code == 0, run.stderr)  # no attempt folder
+                    self.assertEqual(REFUSED in run.stderr, code == 1 and os.path.isfile(os.path.join(plans, name)),
+                                     run.stderr)  # the check's line is the refusal kept
+
+    def test_the_installed_check_refuses_before_the_validator_is_loaded(self):
+        project = self.project()
+        put(project.evidence_dir("plans"), "bad.md", PLAN_TEXT.replace("revision: r1", "revision: 2"))  # no row
+        run = project.run(self.slug(2, 1), "WM1", plan="bad.md")
+        self.assertEqual((run.returncode, REFUSED in run.stderr, "installed validator refuses" in run.stderr),
+                         (1, True, False), run.stderr)
+        make = Path(ROOT, "pipeline", "new_packet.py").read_text(encoding="utf-8").split("\ndef make(", 1)[1]
+        self.assertEqual(tuple(make.index(word) for word in ("_read(", "_installed(", "_validator(", "_labels(")),
+                         tuple(sorted(make.index(word) for word in ("_read(", "_installed(", "_validator(", "_labels("))))
+
+    def test_a_store_naming_another_index_and_validator_is_judged_by_them(self):
+        project = self.project(plan_index="INDEX-OTHER.md", plan_validator="check_plan.py")
+        run = project.run(self.slug(0, 1), "WM1")  # installed under the other two names
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stderr)
+        draft = self.draft(project)  # INDEX-OTHER.md holds no row of it
+        run = project.run(self.slug(0, 2), "WM1", plan=draft)
+        self.assertEqual((run.returncode, REFUSED in run.stderr), (1, True), run.stderr)
+        self.assertFalse(os.path.exists(project.record_path(self.slug(0, 2))))
+
+    def test_the_batch_form_on_a_plan_with_no_row_writes_no_record_in_a_write_or_a_dry_run(self):
+        project = self.project()
+        draft = self.draft(project)
+        run = project.run_batch(draft, self.slug(1, 1) + "=WM1", self.slug(1, 2) + "=WM1")
+        self.assertEqual((run.returncode, run.stdout, REFUSED in run.stderr), (1, "", True), run.stderr)
+        loaded = profile.load(project.worktree, project.home)
+        for write in (False, True):  # the check-only pass of a batch, then a write: the same refusal
+            with self.assertRaises(new_packet.Refused) as refused:
+                new_packet.make(loaded, project.worktree, self.slug(1, 3), "WM1", draft, SESSION_ID, write=write)
+            self.assertIn(REFUSED, str(refused.exception))
+        self.assertEqual([n for n in (1, 2, 3) if os.path.exists(project.record_path(self.slug(1, n)))], [])
+
+
 FIXTURES = os.path.join(ROOT, "specs", "plain-names", "fixtures")
 KEYS = ["allowed_paths", "author_session", "deliverables_new", "dependencies", "packet_id", "plan_ref", "plan_sha256",
         "protected_paths", "record_type", "release_disposition", "title", "watched"]

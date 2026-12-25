@@ -2,15 +2,23 @@
 and the session id the plan-review turn saved, and it refuses before the signer when that session file is missing
 or empty. Nothing reaches GitHub, the real ~/.cache, a real evidence folder or a key; the signer is a stub in the
 virtualenv path that records its argv and its environment.
+
+Since PLAN-SF-045 (fix-installed-plan-gate) the plan a packet record names is first judged by the installed check,
+pipeline/checks/plan_installed.py, against the plans folder's index; the cases that are approve.sh's own follow it.
+Since the review-turn gate (REQ-RG-03) pipeline/checks/review_turns.py then counts that plan's packets with the
+installed validator: a plan of more than four packets is signed one slug per plan-review turn, or nothing is signed.
 """
 import json
 import os
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import test_support
+from test_plan_installed import REFUSED, STATES, checks, plan_text, put, table
+from test_plans_install import validator_bytes, wide
 from test_support import HarnessTest, write_executable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,24 +30,40 @@ STUB = ('#!/bin/bash\n# Stub for the signer\'s Python: records the signer\'s arg
         'env | sort > "$STUB_STATE/signer.env"\n'
         'pwd -P > "$STUB_STATE/signer.cwd"\n'
         'echo "signed"\n')
+LIMIT = 4  # a plan of this many packets or fewer is signed as today
+# The plans folder's validator of these specs: the harness's, and the `packets` the review-turn check counts by. No
+# label fixture names a packet of it, so each is a plan of no packet to the check, as a plan of one packet is.
+COUNTING = test_support.VALIDATOR + ("import re\n\n\ndef packets(text):\n"
+                                   "    return re.findall(r'(?m)^### ([a-z0-9]+) \\u2014 ', text)\n")
 
 
 class ApproveTest(HarnessTest):
     def setUp(self):
         super().setUp()
         self.packet = os.path.join(self.h.attempt, "packet.json")
+        self.plans = os.path.join(self.h.tree, "Knowledge", "Plans")
         self.put_plan("good-plan.md")
 
+    def pin(self, name):
+        """The fixture plan NAME in the plans folder and its row in the index: its sha256."""
+        digest = put(self.plans, name, Path(FIXTURES, name).read_bytes())
+        table(self.plans, [(name, digest)])
+        return digest
+
+    def record(self, name, digest, attempt=None):
+        """A packet record naming the plan NAME with DIGEST as its plan_sha256, in this attempt (or ATTEMPT's folder)."""
+        with open(os.path.join(attempt or self.h.attempt, "packet.json"), "w") as handle:
+            json.dump({"packet_id": test_support.PACKET, "plan_ref": "local:/evidence/Knowledge/Plans/" + name,
+                       "plan_sha256": digest}, handle)
+
     def put_plan(self, name):
-        """The plan the packet record names (plan_ref) is a fixture plan in the evidence tree's plans folder; the
-        profile reads the plan policy from the worktree."""
-        plans = os.path.join(self.h.tree, "Knowledge", "Plans")
-        shutil.copy(os.path.join(FIXTURES, name), os.path.join(plans, name))
+        """The plan the packet record names (plan_ref) is a fixture plan in the evidence tree's plans folder, with its
+        row in the index; the profile reads the plan policy from the worktree."""
         policy = os.path.join(self.h.wt, "admission-policy.json")
         if not os.path.exists(policy):
             shutil.copy(os.path.join(ROOT, "admission-policy.json"), policy)
-        with open(self.packet, "w") as handle:
-            json.dump({"packet_id": test_support.PACKET, "plan_ref": "local:/evidence/Knowledge/Plans/" + name}, handle)
+        put(self.plans, "validate_plan.py", COUNTING)
+        self.record(name, self.pin(name))
 
     def profile_with(self, **settings):
         """The reviewed commit's profile with plain-name settings added under [checks]."""
@@ -60,11 +84,26 @@ class ApproveTest(HarnessTest):
     def install_stub_signer(self):
         write_executable(os.path.join(self.h.factory, "venv", "bin", "python"), STUB)
 
-    def save_session(self, text=SESSION_ID + "\n"):
-        path = os.path.join(self.h.pipeline, test_support.SLUG + "-plan-review.session")
+    def save_session(self, text=SESSION_ID + "\n", slug=test_support.SLUG):
+        path = os.path.join(self.h.pipeline, slug + "-plan-review.session")
         with open(path, "w") as handle:
             handle.write(text)
         return path
+
+    def wide_plan(self, count, name="wide-plan.md", attempt=None, raw=None):
+        """The plan NAME (RAW, or a plan of COUNT packets) in the plans folder, its row in the index and the
+        repository's real validator beside it; the record of ATTEMPT's folder (this attempt's) names it."""
+        digest = put(self.plans, name, raw or wide(count))
+        table(self.plans, [(name, digest)])
+        put(self.plans, "validate_plan.py", validator_bytes().decode("utf-8"))
+        self.record(name, digest, attempt)
+
+    def approval(self, slug, session=SESSION_ID, name="plan-approval.json"):
+        """An approval beside SLUG's record whose reviewer session is SESSION (the receipt key `reviewer.session`)."""
+        path = os.path.join(os.path.dirname(self.h.attempt), slug, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            json.dump({"reviewer": {"actor": "a", "session": session, "evidence": "e"}}, handle)
 
     def test_the_signer_runs_on_the_packet_with_the_session_id_and_no_source_worktree(self):
         """(a) The signer's argv: --packet is the attempt's packet.json under the profile's records name; the
@@ -236,11 +275,11 @@ class ApproveTest(HarnessTest):
         self.save_session()
         shutil.copy(os.path.join(FIXTURES, "later-bare-mention.md"),
                     os.path.join(self.h.tree, "Knowledge", "Plans", "later-bare-mention.md"))
-        with open(os.path.join(os.path.dirname(self.h.attempt), two, "packet.json"), "w") as handle:
-            json.dump({"packet_id": test_support.PACKET,
-                       "plan_ref": "local:/evidence/Knowledge/Plans/later-bare-mention.md"}, handle)
+        self.record("later-bare-mention.md", self.pin("later-bare-mention.md"),
+                    os.path.join(os.path.dirname(self.h.attempt), two))
         run = self.h.run("approve.sh", self.h.wt, os.path.join(self.h.attempt, "findings.json"), one, two)
         self.assertEqual((run.code, run.stdout, self.signed()), (1, "", []), run.pin())
+        self.assertIn("line 20: ", run.stderr)  # installed, so it is the label check that refuses it
 
     def approve(self):
         return self.h.run("approve.sh", self.h.wt, test_support.SLUG, os.path.join(self.h.attempt, "findings.json"))
@@ -308,7 +347,159 @@ class ApproveTest(HarnessTest):
         os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "good-plan.md"))
         self.put_plan("good-plan.md")
         os.remove(os.path.join(self.h.tree, "Knowledge", "Plans", "good-plan.md"))
-        self.refused_before_the_signer(self.approve(), "plain-name check")
+        self.refused_before_the_signer(self.approve(), REFUSED)  # the installed check reads the file before the label check
+
+    def test_every_store_state_refuses_or_signs_as_the_table_marks(self):
+        """PLAN-SF-045: each state of the shared table on this store, the signer run only where the table passes."""
+        self.install_stub_signer()
+        self.save_session()
+        self.profile_with(plain_names="off")  # no plan label check here: the installed check alone decides
+        base = os.path.join(self.h.home, "base-plans")
+        shutil.copytree(self.plans, base)
+        for state in STATES:
+            shutil.rmtree(self.plans)
+            shutil.copytree(base, self.plans)
+            for name, digest, code, words in checks(state, self.plans, plan_text):
+                with self.subTest(state=state[0], plan=name):
+                    self.record(name, digest)
+                    argv = Path(self.h.state, "signer.argv")
+                    argv.unlink(missing_ok=True)
+                    run = self.approve()
+                    self.assertEqual((run.code, argv.exists()), (code, code == 0), run.pin())
+                    for word in words if code else ():  # a pass prints the signer's line alone; the check's stdout is dropped
+                        self.assertIn(word, run.stderr, run.pin())
+
+    def test_a_record_whose_plan_sha256_is_not_the_row_s_is_refused_before_the_signer(self):
+        self.install_stub_signer()
+        self.save_session()
+        self.record("good-plan.md", "0" * 64)
+        self.refused_before_the_signer(self.approve(), REFUSED + "the row of good-plan.md holds")
+
+    def test_a_batch_whose_second_slug_names_a_plan_with_no_row_signs_nothing_not_even_the_first(self):
+        one, two = self.second_attempt()
+        self.batch_stub("nothing-matches")
+        self.save_session()
+        self.record("draft.md", put(self.plans, "draft.md", Path(FIXTURES, "good-plan.md").read_bytes()),
+                    os.path.join(os.path.dirname(self.h.attempt), two))  # in the folder, not in the index
+        run = self.h.run("approve.sh", self.h.wt, os.path.join(self.h.attempt, "findings.json"), one, two)
+        self.assertEqual((run.code, run.stdout, self.signed()), (1, "", []), run.pin())
+        self.assertIn(REFUSED + "draft.md", run.stderr)
+
+    def test_the_installed_check_runs_before_the_label_check_even_with_no_kinds(self):
+        """The loader refuses an empty `checks.label_kinds` and gives an absent one the default words, so no store
+        holds it empty: the call is proved to sit outside the label check's conditional, and before it."""
+        self.install_stub_signer()
+        self.save_session()
+        draft = put(self.plans, "later-bare-mention.md", Path(FIXTURES, "later-bare-mention.md").read_bytes())  # not in the index
+        self.record("later-bare-mention.md", draft)
+        run = self.approve()  # fails both checks: the installed one speaks, the label check is never reached
+        self.refused_before_the_signer(run, REFUSED + "later-bare-mention.md")
+        self.assertNotIn("line 20: ", run.stderr)
+        body = Path(ROOT, "pipeline", "approve.sh").read_text(encoding="utf-8").split("plan_check() {", 1)[1]
+        self.assertLess(body.index("checks/plan_installed.py"), body.index("if [[ -n ${FACTORY_CHECKS_LABEL_KINDS"))
+
+    def test_a_store_whose_profile_names_another_index_is_judged_by_it(self):
+        self.install_stub_signer()
+        self.save_session()
+        original = test_support.fixture_text
+        other = lambda name: original(name).replace('plan_index = "PLAN-INDEX.md"', 'plan_index = "INDEX-OTHER.md"').replace(
+            'plan_validator = "validate_plan.py"', 'plan_validator = "check_plan.py"')
+        with mock.patch.object(test_support, "fixture_text", other):
+            self.h.use_profile()
+        put(self.plans, "check_plan.py", COUNTING)  # the validator the profile now names, one the check can count by
+        digest = self.pin("good-plan.md")
+        self.record("good-plan.md", digest)
+        table(self.plans, [("good-plan.md", "0" * 64)], index="INDEX-OTHER.md")  # the other index: a wrong digest
+        run = self.approve()  # PLAN-INDEX.md holds the right row and is no longer the index: the other one's digest shows
+        self.refused_before_the_signer(run, REFUSED + "the row of good-plan.md holds " + "0" * 64)
+        self.record("check_plan.py", digest)  # a plan named as the other validator: refused by that name alone
+        self.refused_before_the_signer(self.approve(), REFUSED + "check_plan.py is the validator")
+        self.record("good-plan.md", digest)
+        table(self.plans, [("good-plan.md", digest)], index="INDEX-OTHER.md")
+        run = self.approve()
+        self.assertEqual((run.code, run.stdout), (0, "signed\n"), run.pin())
+
+    def test_a_large_plan_is_signed_one_slug_from_its_own_session_and_a_small_plan_in_a_batch(self):
+        """REQ-RG-03. Four packets: a batch signs as today. Five: a batch of two slugs, or one mixing in a small plan's
+        slug, signs nothing; one slug with its own session signs; a second slug on the first's session signs nothing."""
+        self.profile_with(plain_names="off")  # a standard plan's headings carry no kind word
+        self.wide_plan(LIMIT)
+        one, two = self.second_attempt()
+        self.batch_stub("nothing-matches")
+        self.save_session()
+        findings = os.path.join(self.h.attempt, "findings.json")
+        run = self.h.run("approve.sh", self.h.wt, findings, one, two)
+        self.assertEqual((run.code, run.stdout, len(self.signed())), (0, "signed\nsigned\n", 2), run.pin())
+        other = os.path.join(os.path.dirname(self.h.attempt), two)
+        large = put(self.plans, "wide-plan.md", wide(LIMIT + 1))
+        table(self.plans, [("wide-plan.md", large)])
+        self.record("wide-plan.md", large, other)
+        self.record("wide-plan.md", large)
+        run = self.h.run("approve.sh", self.h.wt, findings, one, two)
+        self.assertEqual((run.code, run.stdout, len(self.signed())), (1, "", 2), run.pin())
+        for word in ("5 packets", "2 slugs are given", "nothing is signed"):
+            self.assertIn(word, run.stderr)
+        run = self.h.run("approve.sh", self.h.wt, one, findings)  # ends with a line break; no other attempt
+        self.assertEqual((run.code, len(self.signed())), (0, 3), run.pin())
+        self.approval(one)
+        self.save_session(slug=two)  # the first slug's session, given to the second slug
+        run = self.h.run("approve.sh", self.h.wt, two, findings)
+        self.assertEqual((run.code, run.stdout, len(self.signed())), (1, "", 3), run.pin())
+        self.assertIn("already names session UUID as its reviewer", run.stderr)  # the id prints as UUID
+        self.assertIn("nothing is signed", run.stderr)
+        small = put(self.plans, "small-plan.md", wide(LIMIT))
+        table(self.plans, [("small-plan.md", small)])
+        self.record("small-plan.md", small, other)
+        run = self.h.run("approve.sh", self.h.wt, findings, one, two)
+        self.assertEqual((run.code, len(self.signed()), "2 slugs are given" in run.stderr), (1, 3, True), run.pin())
+
+    def test_the_review_turn_check_runs_after_the_plan_checks_and_before_the_signature(self):
+        """The order, read from the script and seen in a run: a large plan's slug is refused with nothing signed; a
+        plan whose code fence holds a packet heading is refused by the check; a session id is matched against
+        approve.sh's pattern, and a slug against its token, before any record is read."""
+        self.profile_with(plain_names="off")
+        self.wide_plan(LIMIT + 1)
+        self.install_stub_signer()
+        self.save_session()
+        self.approval("closed-attempt")  # another attempt's approval names the session: the slug is refused
+        run = self.approve()
+        self.refused_before_the_signer(run, "nothing is signed")
+        self.assertIn("5 packets", run.stderr)
+        body = Path(ROOT, "pipeline", "approve.sh").read_text(encoding="utf-8")
+        self.assertLess(body.index("plan_check; done"), body.index('/checks/review_turns.py"'))  # not the header
+        self.assertLess(body.index('/checks/review_turns.py"'), body.index('"$AT" plan-approval'))
+        fenced = wide(LIMIT).replace("## 10. Verification and quality gates\n\nText.\n",
+                                     "## 10. Verification and quality gates\n\n```text\n### W9 — in a fence\n```\n", 1)
+        self.wide_plan(LIMIT, "fenced-plan.md", raw=fenced)
+        run = self.approve()
+        self.refused_before_the_signer(run, "nothing is signed")
+        self.assertIn("code fence", run.stderr)
+        self.save_session("not-a-session-id\n")
+        self.h.forget_trace()  # each refusal's trace is its own: the two runs above did run the check
+        runs = [self.approve(), self.h.run("approve.sh", self.h.wt, "../outside",
+                                           os.path.join(self.h.attempt, "findings.json"))]
+        self.assertIn("no plan-review session id", runs[0].stderr)
+        self.assertEqual((runs[1].code, "slug" in runs[1].stderr), (2, True), runs[1].pin())
+        for run in runs:  # refused by approve.sh's own rules: the check never ran, so no record was read
+            self.assertFalse([line for line in run.trace if "review_turns" in line], run.trace)
+
+    def test_a_profile_that_names_another_approval_file_and_validator_is_judged_by_them(self):
+        original = test_support.fixture_text
+        other = lambda name: original(name).replace("[checks]\n", '[checks]\nplain_names = "off"\n', 1).replace(
+            'plan_approval_file = "plan-approval.json"', 'plan_approval_file = "receipt.json"').replace(
+            'plan_validator = "validate_plan.py"', 'plan_validator = "check_plan.py"')
+        with mock.patch.object(test_support, "fixture_text", other):
+            self.h.use_profile()
+        self.wide_plan(LIMIT + 1)
+        put(self.plans, "check_plan.py", validator_bytes().decode("utf-8"))
+        self.install_stub_signer()
+        self.save_session()
+        self.assertEqual(self.approve().code, 0, "no other attempt names the session")
+        os.remove(os.path.join(self.h.state, "signer.argv"))
+        self.approval(test_support.SLUG + "-done", name="receipt.json")
+        run = self.approve()
+        self.refused_before_the_signer(run, "nothing is signed")
+        self.assertIn(test_support.SLUG + "-done", run.stderr)
 
 
 if __name__ == "__main__":

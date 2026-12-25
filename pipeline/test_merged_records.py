@@ -19,7 +19,7 @@ import merged_records  # noqa: E402
 import next_packet  # noqa: E402
 import profile  # noqa: E402
 from test_new_packet import COMMIT, PLAN_TEXT, Project, git_env  # noqa: E402
-from test_plans_install import standard_plan  # noqa: E402
+from test_plans_install import LINE, fixture_sessions, standard_plan  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.path.join(HERE, "checks", "merged_records.py")
@@ -55,7 +55,9 @@ class Fixture(unittest.TestCase):
         self.addCleanup(self.project.remove)
         plan = pathlib.Path(self.project.tmp, "plan.md")
         plan.write_text(self.TEXT)
-        run = self.project.install(str(plan))
+        with mock.patch("test_new_packet.fixture_sessions",  # more than four packets: the reviewer must hold LINE
+                        lambda tmp, paths: fixture_sessions(tmp, paths, review_terms=[LINE])):
+            run = self.project.install(str(plan))
         self.assertEqual((run.returncode, run.stderr), (0, ""))
         self.enterContext(mock.patch.dict(os.environ, FACTORY_HOME=self.project.home))
         self.remote, self.branch = (profile.load(self.project.worktree).values["repository"][k] for k in ("remote", "integration_branch"))
@@ -176,8 +178,12 @@ class MergedRecords(Fixture):
         pathlib.Path(self.jobs, "bad\x1b[31mname", "decide.md").write_text("PLAN-SF-001 packet WM2: a job\n")
         self.assertEqual(self.check(), (1, [MISSING % ("PLAN-SF-001/WM1", "pull request 5 " + commit)], []))
         plans = self.project.evidence_dir("plans")
-        index = pathlib.Path(plans, "PLAN-INDEX.md")
-        index.write_text(index.read_text() + "| `bad\x07name.md` |\n")  # a plan the answer cannot read: its name reaches exit 2
+        # a packet record names the plan the answer cannot read: attempts_of() adds its plan_ref to the plans judged however
+        # the index is read (a bare backticked name needs its loose scan). \u0007 is six characters in the file: json.load
+        # refuses a raw control character, and attempts_of() then skips the record
+        attempt = pathlib.Path(self.project.evidence_dir("attempts"), "named")
+        attempt.mkdir(parents=True)
+        (attempt / "packet.json").write_text('{"packet_id": "PLAN-SF-001/WM2", "plan_ref": "bad\\u0007name.md"}')
         pathlib.Path(plans, "bad\x07name.md").write_text("")
         code, out, err = self.check()
         self.assertEqual((code, out, len(err), "badname.md" in err[0], CONTROL.search("".join(err))), (2, [], 1, True, None))

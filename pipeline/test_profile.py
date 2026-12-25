@@ -1114,6 +1114,112 @@ class ReleaseKeysTest(unittest.TestCase):
         self.assertEqual(self.load('\n[release]\nlive_checkout = "%s"\n' % near)['release']['live_checkout'], near)
 
 
+class MethodKeysTest(unittest.TestCase):
+    """The optional [method] table: `name` switches the plan lint's method check on (no line: off), both caps (0 means
+    no cap), the pitch field names and `applies_from` (empty, or a date). No method is named in the code."""
+
+    def load(self, table=''):
+        import tomllib
+        return profile.validate(tomllib.loads(fixture_text() + table), profile.SCHEMA)
+
+    def refusal(self, table):
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(table)
+        return '\n'.join(raised.exception.lines)
+
+    def test_a_profile_without_the_table_names_no_method_and_gets_the_defaults(self):
+        self.assertEqual(self.load()['method'], {'name': '', 'packets_max': 2, 'lines_max': 400,
+                                                 'pitch_fields': (), 'applies_from': '', 'breaker_revisions': 0,
+                                                 'wip_limit': 0})
+
+    def test_each_key_loads(self):
+        loaded = self.load('\n[method]\nname = "shaped-kanban"\npackets_max = 3\nlines_max = 0\npitch_fields = ["Why"]\n'
+                           'applies_from = "2026-12-24"\n')['method']
+        self.assertEqual(loaded, {'name': 'shaped-kanban', 'packets_max': 3, 'lines_max': 0, 'pitch_fields': ('Why',),
+                                  'breaker_revisions': 0,  # its text does not set it
+                                  'applies_from': '2026-12-24', 'wip_limit': 0})
+
+    def test_an_empty_pitch_fields_loads_as_no_field(self):
+        """`pitch_fields = []` loads, and is what no `pitch_fields` line gives: the lint asks for no pitch field."""
+        loaded = self.load('\n[method]\nname = "scrum"\npitch_fields = []\n')['method']
+        self.assertEqual(loaded, {**self.load()['method'], 'name': 'scrum'})
+
+    def test_every_bad_value_is_refused_naming_its_key(self):
+        for key, bad in (('name', '""'), ('name', '"shaped kanban"'), ('packets_max', '-1'),
+                         ('packets_max', 'true'), ('packets_max', '1000000'), ('pitch_fields', '["Problem", "oracle"]'),
+                         ('pitch_fields', '["Oracle.*"]'), ('lines_max', '1000000'), ('applies_from', '"2026-1-1"'),
+                         ('applies_from', '"2026-12-32"')):
+            with self.subTest(key=key, value=bad):
+                self.assertIn('method.' + key, self.refusal('\n[method]\n%s = %s\n' % (key, bad)))
+
+    def test_an_unknown_method_key_is_refused_by_name(self):
+        self.assertIn("unknown key 'method.cadence'", self.refusal('\n[method]\ncadence = 1\n'))
+
+    def test_the_name_and_the_pitch_fields_reach_the_shell_as_a_scalar_and_an_array(self):
+        import tomllib
+        for table, name in (('', "FACTORY_METHOD_NAME=''"), ('\n[method]\nname = "scrum"\n', 'FACTORY_METHOD_NAME=scrum')):
+            lines = profile.assignments(profile.Profile(
+                home='h', common='c', root='r', layout='l', ref='r', remote='o', branch='b', path='p', commit='x',
+                sha256='y', keys='k', values=profile.freeze(self.load(table))))
+            self.assertIn(name, lines)
+            self.assertIn("FACTORY_METHOD_PITCH_FIELDS=()", lines)
+
+    def test_no_wip_limit_line_gives_0_the_limit_off(self):
+        self.assertEqual(self.load('\n[method]\nname = "scrum"\n')['method']['wip_limit'], 0)
+
+    def test_a_wip_limit_line_loads(self):
+        self.assertEqual(self.load('\n[method]\nname = "scrum"\nwip_limit = 3\n')['method']['wip_limit'], 3)
+
+    def test_every_bad_wip_limit_is_refused_naming_the_key(self):
+        """Not the unknown-key line: each refusal names the key and what it expected."""
+        for bad in ('-1', 'true', '"3"', '1000000'):
+            with self.subTest(value=bad):
+                self.assertIn('method.wip_limit: expected', self.refusal('\n[method]\nwip_limit = %s\n' % bad))
+
+    def test_the_wip_limit_reaches_the_shell(self):
+        for table, line in (('', 'FACTORY_METHOD_WIP_LIMIT=0'),
+                            ('\n[method]\nname = "scrum"\nwip_limit = 3\n', 'FACTORY_METHOD_WIP_LIMIT=3')):
+            lines = profile.assignments(profile.Profile(
+                home='h', common='c', root='r', layout='l', ref='r', remote='o', branch='b', path='p', commit='x',
+                sha256='y', keys='k', values=profile.freeze(self.load(table))))
+            self.assertIn(line, lines)
+
+
+class BreakerKeyTest(unittest.TestCase):
+    """`[method] breaker_revisions`: the circuit breaker's revision cap, a size as the method's caps (0, the default:
+    no breaker; REQ-BX-01)."""
+
+    KEY = 'method.breaker_revisions'
+
+    def load(self, table=''):
+        import tomllib
+        return profile.validate(tomllib.loads(fixture_text() + table), profile.SCHEMA)['method']
+
+    def lines(self, table):
+        """The lines of the refusal a profile holding TABLE gets."""
+        with self.assertRaises(profile.Bad) as raised:
+            self.load(table)
+        return raised.exception.lines
+
+    def test_no_key_gives_0(self):
+        self.assertEqual(self.load('\n[method]\nname = "shaped-kanban"\n').get('breaker_revisions'), 0)
+
+    def test_2_loads_as_2(self):
+        self.assertEqual(self.load('\n[method]\nbreaker_revisions = 2\n')['breaker_revisions'], 2)
+
+    def test_a_negative_or_an_oversized_value_is_refused_with_the_size_line(self):
+        for bad in ('-1', '1000000'):
+            with self.subTest(value=bad):
+                self.assertIn(self.KEY + ': expected 0 (no budget) or a positive integer of at most 999999',
+                              self.lines('\n[method]\nbreaker_revisions = %s\n' % bad))
+
+    def test_a_boolean_or_a_string_is_refused_naming_its_kind(self):
+        for bad, kind in (('true', 'a boolean'), ('"2"', 'a string')):
+            with self.subTest(value=bad):
+                self.assertIn(self.KEY + ': expected an integer, got ' + kind,
+                              self.lines('\n[method]\nbreaker_revisions = %s\n' % bad))
+
+
 class EvidenceVaultTest(unittest.TestCase):
     """evidence.vault: optional, an absolute path (a leading ~ expanded) or empty, the default, which means
     evidence.root. It is the folder a person opens as a vault, so the plans folder's path inside it is what a

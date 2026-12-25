@@ -18,11 +18,17 @@ A plan's structure is the factory's, the same in every project (below); who writ
   Decisions and assumptions; Architecture and contracts; Quality and acceptance targets; Dependencies and
   sequencing; Delivery packets; Verification and quality gates; Risks and recovery; Admission and closeout.
   The project's `plan.section` pattern must match exactly section 9.
+- **Pitch:** optional, in section 1: a `### Pitch` heading and `- **Field.** text` lines. The plan lint checks it only
+  when the profile's method names `pitch_fields`; a project that names none is asked for no pitch.
 - **Packets:** in section 9, each `### <ID> — <title>`, a line of plain text, fifteen `- **Name:** value` fields in
   order (Kind, Readiness, Outcome, Owner, Requirements, Dependencies, Inputs, Allowed paths, Steps, Contract and
   failure behaviour, Test oracle, Required checks, Evidence, Budget, Stop and rollback), then one `json` block.
 - **One line:** `Kind`, `Readiness`, `Requirements`, `Dependencies` and `Budget` hold their whole value on the
   field's line; the other ten may continue on indented lines.
+- **The two lines:** a plan created on or after 2026-12-24 holds, in every packet of Kind `implementation`,
+  `Edge cases:` in its Test oracle field and `Doc impact:` in its Contract and failure behaviour field, outside a code
+  span (the template shows both); the validator refuses the packet without them, naming it and the line. A plan created
+  before that day is judged as before.
 - **Values:** no bare `TBD`, `TODO`, `N/A`, `unknown` or `none` (`Dependencies` may be `none`); a packet names every
   requirement; `Dependencies` names earlier packets and holds the block's `depends_on`.
 
@@ -60,11 +66,14 @@ One chain turns a review into a plan.
 1. Intake: `analyst.md` (read, grep, find, ls, graphify, write; `anthropic/claude-sonnet-5-5`) writes `ledger.md`.
 2. Plan: `planner.md` (same tools, no subagent; `anthropic/claude-fable-5-2`, no failover) writes one plan file.
 3. Checks: the coordinator (bash): `python3 -I pipeline/plan_lint.py [--ledger LEDGER]... PLAN [WORKTREE]` runs the
-   validator, the label check and the sources check (with each LEDGER) in one go and prints every fault (exit 1 for
-   a fault, 2 when it cannot read). Each one alone:
+   validator, the label check, the sources check (with each LEDGER) and the ADR check in one go and prints every
+   fault (exit 1 for a fault, 2 when it cannot read or run `git`). Each one alone:
    `python3 -I pipeline/validate_plan.py PLAN`,
    `python3 -I pipeline/checks/plan_labels.py --kinds WORDS --plan PLAN --plain-names on --policy POLICY`,
-   `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`, and each packet's write scope.
+   `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`,
+   `python3 -I pipeline/checks/plan_adrs.py --plan PLAN [--worktree WORKTREE]`, and each packet's write scope.
+   The ADR check: each ADR of the plan's `adrs:` line is a file of the project's ADR folder (its profile's `adr.dir`)
+   at the commit. A plan that needs an ADR not yet written says so and waits for the ADR route, or names `none`.
 4. Review: `plan-reviewer.md` (read-only; `anthropic-account-2/claude-sonnet-5-5`), its own persisted session.
 5. Decision: the owner, once, in `decide.md`.
 6. Packets: the coordinator, an author turn, a plan-review turn and one `approve.sh` loop each.
@@ -84,7 +93,7 @@ This tool approves its own work items the same way. A job's `decide.md` names on
 `pipeline/new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE` writes `packet.json` and prints the packet's and the
 plan's digests; the plan-review turn
 
-`pipeline/pi-review.sh --turn --slug SLUG --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE`
+`pipeline/pi-review.sh --turn --slug SLUG --role plan-review --plan PLAN_FILE PLAN_REVIEWER WORKTREE PROMPT_FILE`
 
 reads the plan and the packet, and saves the reviewer's session id as `W/SLUG-plan-review.session`; then the signer
 turn
@@ -100,6 +109,12 @@ line. The signer refuses, writing nothing, unless `PI_SESSION_ID` is a `review.s
 the packet's digest, neither the author's nor the reviewer's; `approve.sh` prints it, the receipt does not. No
 cryptographic proof.
 
+The plan-review turn takes `--plan PLAN_FILE`, and no other role does. Before the delivery's folder is read or
+anything is written, the turn asks `python3 -I pipeline/validate_plan.py --cut-applies PLAN_FILE` whether the plan
+was created on or after the validator's cut date; any answer but `no` runs `pipeline/plan_lint.py` on the plan
+first, and a plan with a lint fault ends the turn with exit 3 and the lint's lines, the reviewer not run. A plan
+created before 2026-12-24 is reviewed with no lint.
+
 A packet's `author_session` must be a persisted Pi session: run `new_packet.py` in a `pipeline/pi-review.sh
 --turn` whose prompt runs only that command, never in a subagent, whose session is not persisted. It is never the
 reviewer's.
@@ -111,13 +126,33 @@ turn with `--slug` the first slug holds every digest; one signer turn runs `appr
 stops at the first refusal naming its slug, keeps the receipts already signed and signs nothing after it; a packet
 whose digest the reviewer's transcript lacks is refused by the signer.
 
+That batch is for a plan of four packets or fewer. A plan of more than four packets (a large plan) is reviewed and
+signed one packet per turn: one plan-review turn with `--slug SLUG`, from its own session, then one signer turn
+running `pipeline/approve.sh WORKTREE SLUG FINDINGS` for that packet alone. After the installed and label checks of
+every slug, and before its first signature, `approve.sh` runs `pipeline/checks/review_turns.py`, which counts the
+packets of each slug's plan with the installed validator: a batch holding a slug of a large plan is refused, and so
+is a slug whose plan-review session the approval of another attempt (a closed attempt's counts) names as its
+reviewer; either way exit 1 and `nothing is signed`. The check proves which prompt the reviewer was given and that
+no session approved two packets of a large plan; what the reviewer judged stays the reviewer's. A receipt signed
+before this rule is not judged again.
+
+A packet is made, and approved, only from the newest installed revision of its plan (REQ-SG-01).
+`pipeline/checks/plan_installed.py` reads the plan's row in the index (`evidence.plan_index`), through the one reader
+of its pin table: the row holds the plan file's name and sha256, the file has those bytes now, and no row holds a
+later revision of the same plan. A draft nobody installed, an older revision under a newer one, a file changed after
+its install: each is refused before anything is written or signed, and the refusal names the revision that is
+installed. `new_packet.py` runs it before the plan validator; `approve.sh` runs it for every slug before the label
+check and the first signature. Only these two scripts refuse: a call of `signers/attest.py plan-approval` that goes
+round `approve.sh` is not refused, and no profile key turns the check off.
+
 ### Installing a plan
 
 An agent installs a plan with `plans_install.py`, in a signer turn (REQ-AS-01, REQ-AS-02).
 The author session (a persisted Pi session) writes the plan; a plan-review turn
-(`pi-review.sh --turn --role plan-review PLAN_REVIEWER WORKTREE PROMPT_FILE`, no `--slug`, so the session id is the
-`--session SID` you pass, or the one the turn prints) holds the plan's sha256 and ends `VERDICT: ACCEPT` then a
-`FINDINGS:` line. Then the coordinating session starts the signer turn
+(`pi-review.sh --turn --role plan-review --plan PLAN_FILE PLAN_REVIEWER WORKTREE PROMPT_FILE`, no `--slug`, so the
+session id is the `--session SID` you pass, or the one the turn prints) holds the plan's sha256 and ends
+`VERDICT: ACCEPT` then a `FINDINGS:` line. It lints the plan as the packet's turn does ("This repository"). Then the
+coordinating session starts the signer turn
 
 `pipeline/pi-review.sh --turn --role sign factory-signer WORKTREE PROMPT_FILE`
 
@@ -130,9 +165,17 @@ Name only the plans to install, each with `--review` and `--author` (PLAN is the
 other rows, refusing if a file changed. It refuses, writing nothing, unless the reviewer was launched as a
 `review.plan_reviewers` agent and `PI_SESSION_ID` as a `review.signers` one holding every sha256; the three
 sessions differ per plan.
+A plan of more than four packets (a large plan) installs only when its reviewer's session also holds the first line
+of `templates/plan-review-structure.txt`: its whole-plan review runs from a prompt that starts with that file and
+then names the plan file and its sha256. The installer reads the file's first line and searches the session for it
+as a literal, as it searches for the sha256. The count is made with the installed validator. A plan of four packets or
+fewer installs as today; the refusal, one line, comes before the first write.
 `--ack-validator` also needs `validate_plan.py` to equal the reviewed commit's `pipeline/validate_plan.py`;
 `--as-written NAME` needs a line `AS-WRITTEN: NAME` in that plan's review. The index gains an `Installed by:` line
 per plan; the signer's pin read is unchanged.
+
+A packet of a plan is made, and approved, only after the plan is installed: `new_packet.py` and `approve.sh` refuse
+a plan file the index does not hold at those bytes, or that has a later revision installed ("This repository").
 
 The index is a Dataview page: between those lines and the generated table the installer writes a `dataview` block
 of the plans folder's pages and their front matter, the folder as the vault (`evidence.vault`, else

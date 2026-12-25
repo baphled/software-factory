@@ -5,25 +5,32 @@ Runs the validator (validate_plan.py, its grammar taken from the policy's `plan`
 label check (checks/plan_labels.py, with the settings of the profile at WORKTREE's HEAD) and the sources check
 (checks/plan_sources.py, with the jobs folder beside the plan's `evidence/` store and every --ledger FILE, which may
 repeat, before PLAN). A plan that cites a ledger row id needs that ledger; a ledger row naming the plan must be cited.
-WORKTREE defaults to `.`. All three run even when one fails; each fault is one stdout line, `<check>: <fault>`. A
-profile with no label kinds, or with plain names off, skips the label check and says so in a `plan_lint: note:` line
-beside the verdict. PLAN is always a path, even when it starts with `-`.
+The fourth is the ADR check (checks/plan_adrs.py): each ADR of the plan's `adrs:` line is a file of the profile's
+`adr.dir` at WORKTREE's HEAD; a profile with no ADR folder skips it when a plan names an ADR, with a note line too.
+The fifth, last and only after a clean validator, is the method check (checks/plan_method.py): under the profile's
+`[method]` table, a plan that declares a pitch, or was created on or after `applies_from`, lacks a pitch field (only
+while the method names `pitch_fields`; with none named the plan lint checks no pitch), holds more packets than
+`packets_max` or states a packet over `lines_max`; with no method named it gives no line.
+WORKTREE defaults to `.`. The first four run even when one fails; each fault is one stdout line,
+`<check>: <fault>`. A profile with no label kinds, or with plain names off, skips the label check and says so in a
+`plan_lint: note:` line beside the verdict. PLAN is always a path, even when it starts with `-`.
 
-Exits: 0 (one OK line, plus a note line if the label check is skipped), 1 for any fault, 2 when a profile, policy,
-ledger or plan cannot be read (one stderr line). Writes no file. Standard library and `git` only; the profile and
+Exits: 0 (one OK line, plus a note line per skipped check), 1 for any fault, 2 when a profile, policy, ledger or plan
+cannot be read or `git` cannot run (one stderr line). Writes no file. Standard library and `git` only; the profile and
 policy come from the commit and worktree, never a home.
 """
 import json
 import os
 import re
-import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 for folder in (HERE, os.path.join(HERE, "checks")):
     sys.path.insert(0, folder)
 
+import plan_adrs  # noqa: E402
 import plan_labels  # noqa: E402
+import plan_method  # noqa: E402
 import plan_sources  # noqa: E402
 import plans_install  # noqa: E402
 import profile  # noqa: E402
@@ -31,14 +38,10 @@ import validate_plan  # noqa: E402
 
 
 def settings(worktree):
-    """(profile values, policy path, plan table): the profile at WORKTREE's HEAD and its admission policy's plan table;
-    ValueError when one cannot be read."""
-    head = subprocess.run(["git", "-C", worktree, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-                          capture_output=True, text=True, check=False)
-    if head.returncode:
-        raise ValueError("%s is not a repository with a commit" % worktree)
+    """(profile values, policy path, plan table, commit) of WORKTREE; ValueError when one cannot be read."""
+    head = plan_adrs.commit_of(worktree)
     try:
-        values = profile.load_at(worktree, head.stdout.strip())[0]
+        values = profile.load_at(worktree, head)[0]
     except (profile.Refusal, OSError) as error:
         raise ValueError("the profile cannot be read: %s" % error) from None
     name = values["admission"]["policy"]
@@ -52,7 +55,7 @@ def settings(worktree):
         re.compile(table["section"])
     except (OSError, ValueError, KeyError, TypeError, re.error, plans_install.Refused) as error:
         raise ValueError("the policy %s cannot be read: %s" % (path, error)) from None
-    return values, path, (plan_id, packet, table["section"])
+    return values, path, (plan_id, packet, table["section"]), head
 
 
 def validator(text, grammar):
@@ -109,10 +112,17 @@ def main(argv):
             text = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise ValueError("the plan %s cannot be read: %s" % (plan, error)) from None
-        values, policy, grammar = settings(worktree)
-        faults = validator(text, grammar) + labels(raw, values, policy, worktree, notes)
+        values, policy, grammar, commit = settings(worktree)
+        kept = validator(text, grammar)
+        faults = kept + labels(raw, values, policy, worktree, notes)
         try:
             faults += sources(plan, ledgers)
+            found, skipped = plan_adrs.check(text, worktree, commit, values["adr"]["dir"])
+            faults += found
+            if skipped:
+                notes.append("plan_lint: note: " + plan_adrs.NOTE)
+            if not kept:
+                faults += plan_method.check(text, values["method"], grammar)
         except SystemExit:  # plan_sources.py says why on stderr and exits 2
             return 2
     except ValueError as error:

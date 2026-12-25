@@ -139,6 +139,15 @@ class PlanLintTest(unittest.TestCase):
         self.project.reprofile(set_key(blank_text(), "checks", "label_kinds", "feature fix"))
         self.usage_fault(self.lint(self.plan(good_plan())))
 
+    def test_no_git_on_the_path_exits_2_with_one_line(self):
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty, True)
+        done = subprocess.run([sys.executable, "-I", "-B", LINT, self.plan(good_plan()),
+                               self.project.worktree], env=dict(git_env(self.project.user_home), PATH=empty),
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.stdout, "")
+        self.usage_fault(done)
+
     def test_a_folder_for_a_plan_exits_2(self):
         self.usage_fault(self.lint(self.folder))
 

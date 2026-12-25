@@ -1,7 +1,8 @@
 """Specs for the plan template in templates/evidence/: it follows the validator's own lists (META, SECTIONS, FIELDS),
-passes the strict validator and the label check once its id is filled in, is refused while the id holds a brace, and
-is copied to the top of a tree. The review, note and record templates are held to their own shapes below. The
-validator is this repository's, rendered with the policy's grammar."""
+passes the strict validator and the label check once its id is filled in (so it states the two lines its sample packet
+needs, created on the cut date), is refused while the id holds a brace, and is copied to the top of a tree. The review,
+note and record templates are held to their own shapes below. The validator is this repository's, rendered with the
+policy's grammar."""
 import io
 import ast
 import contextlib
@@ -20,7 +21,7 @@ sys.path.insert(0, HERE)
 import evidence_tree  # noqa: E402
 import plans_install  # noqa: E402
 import validate_plan  # noqa: E402
-from checks import plan_labels  # noqa: E402
+from checks import plan_labels, plan_method  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 POLICY_PATH = os.path.join(ROOT, 'admission-policy.json')
@@ -71,11 +72,43 @@ class PlanTemplate(unittest.TestCase):
         self.assertEqual(re.findall(r'^- \*\*([^*]+):\*\*', self.raw, re.M), validate_plan.FIELDS)
         self.assertEqual(self.raw.count('### AB1 \u2014 '), 1)
 
+    def test_a2_the_pitch_holds_seven_filled_fields_in_section_1_and_passes_the_check_under_any_fields(self):
+        """`### Pitch` holds plan 55's five and the owner's five as seven fields in plan 058's order, each with text.
+        A plan made from the template passes the method check under either five and when no field is named."""
+        section = self.raw.split('\n## 1. Objective\n')[1].split('\n## 2. ')[0]
+        self.assertIn('\n### Pitch\n', section)
+        found = re.findall(r'^- \*\*(.+?)\.\*\* (.+)$', section.split('\n### Pitch\n')[1], re.M)
+        self.assertEqual([name for name, _ in found], ['Problem', 'Appetite', 'Paths and turns', 'Solution sketch',
+                                                       'Rabbit holes', 'Oracle', 'No-gos'])
+        self.assertTrue(all(text.strip() for _, text in found), found)
+        with open(POLICY_PATH, encoding='utf-8') as handle:
+            policy = json.load(handle)['plan']
+        grammar = tuple(plans_install.grammar(policy)) + (policy['section'],)
+        filled = self.raw.replace('{plan id}', 'PLAN-SF-001')
+        for fields in (('Problem', 'Appetite', 'Paths and turns', 'Oracle', 'No-gos'),
+                       ('Problem', 'Appetite', 'Solution sketch', 'Rabbit holes', 'No-gos'), ()):
+            method = {'name': 'shaped-kanban', 'packets_max': 2, 'lines_max': 400, 'pitch_fields': fields,
+                      'applies_from': '2026-01-02'}  # on or before `created`: a missing pitch would be a fault
+            with self.subTest(fields=fields):
+                self.assertEqual(plan_method.check(filled, method, grammar), [])
+
     def test_b_with_a_real_id_the_validator_and_the_label_check_accept_it(self):
         filled = self.raw.replace('{plan id}', 'PLAN-SF-001')
         self.assertEqual(judged(filled), (0, ''))
         policy = os.path.join(ROOT, 'admission-policy.json')
         self.assertEqual(plan_labels.check_plan_bytes(filled.encode('utf-8'), KINDS, policy), [])
+
+    def test_b2_the_template_is_created_on_the_cut_date_and_its_sample_packet_states_the_two_lines(self):
+        """The two-line rule and the template agree: the validator reads TWO_LINES_FROM as the first day a plan must
+        state `Edge cases:` and `Doc impact:`, and the template is created on that day with both lines in place."""
+        self.assertEqual(re.findall(r'^created: (\S+)$', self.raw, re.M), [validate_plan.TWO_LINES_FROM])
+        for name, label in (('Test oracle', 'Edge cases:'), ('Contract and failure behaviour', 'Doc impact:')):
+            with self.subTest(field=name):
+                field = re.search(r'^- \*\*%s:\*\*(.*(?:\n  .*)*)' % name, self.raw, re.M)[0]  # its next lines too
+                self.assertIn(label, re.sub(r'`[^`]*`', '', field))
+                filled = read(TEMPLATE).replace('{plan id}', 'PLAN-SF-001').replace(label, 'Notes:')
+                status, message = judged(filled)
+                self.assertEqual((status, 'packet AB1' in message, label in message), (1, True, True), message)
 
     def test_c_the_raw_template_is_refused_because_its_id_holds_a_brace(self):
         self.assertIn('id: {plan id}\n', self.raw)
