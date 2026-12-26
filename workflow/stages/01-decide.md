@@ -18,6 +18,9 @@ Do NOT load: the tool's scripts (not yet), other jobs.
    `Assumed: <default>, <YYYY-MM-DD>, session <id>`), or, only for a kind below, `Owner-only: <kind>` (then ask and
    stop). When the answer comes, add `Owner's answer: <their words, verbatim, with the date>`; it wins, and is
    never a rewrite of the default.
+   Before an `Owner decision:` line, search the store: write a question file (`question:`, `job:`, `keywords:`,
+   `area:`, `scope:` lines) and run `python3 -I pipeline/ask_gate.py QUESTION_FILE`. Write the line only on
+   `next: ask: owner`; on `next: answered: <path>`, quote that answer as the `Owner's answer:` line and do not ask.
 
 Owner-only kinds: secret, login, physical, outward, scope, owner-reserved
 
@@ -34,5 +37,8 @@ Toolbox: start from `workflow/templates/decide.md`.
 
 ## Check
 `pipeline/checks/owner_decision.py JOB/decide.md --proceeding` exits 0 (JOB is the job folder in the workspace; every
-decision has a `Default:` or `Owner-only:` line, and an `Assumed:` line or an answer before you proceed).
+decision has a `Default:` or `Owner-only:` line, and an `Assumed:` line or an answer before you proceed; and, for a
+job dated after 2026-12-26, an entry for each question in `jobs/<date>-<name>/asked.md`).
+`python3 -I pipeline/checks/owner_decision.py --asked jobs/*/decide.md` is the lint, reported for the job at hand
+(its own decide.md): an unasked decision in another job does not block this check.
 The next stage reads whatever is here.
