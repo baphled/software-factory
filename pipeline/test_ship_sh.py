@@ -349,6 +349,33 @@ def work_model_profile(h):
     return path
 
 
+# A project with a spec file: the fixture with `tests/test_fixture.py` seeded on its branches, the change adding cases to it.
+FIXTURE_SPEC = '''import pathlib
+import unittest
+
+
+class FixtureTest(unittest.TestCase):
+    def test_the_old_page_is_there(self):
+        self.assertTrue(pathlib.Path("README.md").is_file())
+'''
+NEW_PAGE = '''    def test_the_new_page_is_there(self):
+        self.assertTrue(pathlib.Path("docs/NEW.md").is_file())
+'''
+ALREADY_TRUE = '''    def test_already_true(self):
+        self.assertTrue(pathlib.Path("docs/RULES.md").is_file())
+'''
+RED_ON_BASE = "python3 ~/Projects/software-factory/pipeline/red_on_base.py NEXT HEAD"  # the call ship.sh makes
+REFUSAL = ("red-on-base: tests/test_fixture.py: FixtureTest.test_already_true passed on the base\n"
+           "red-on-base: refused: 1 of 2 new or changed cases\n"
+           "ship: the red-on-base check did not pass; not pushing\n")
+
+
+class SpecHarness(test_support.Harness):
+    """The fixture with a spec file on its branches: the base of a change that adds cases to it."""
+
+    SEED = {"tests/test_fixture.py": FIXTURE_SPEC}
+
+
 class ShipTest(HarnessTest):
     def ship(self, **extra):
         return self.h.run("ship.sh", self.h.wt, test_support.SLUG, self.h.message, "Pi", **extra)
@@ -473,6 +500,39 @@ output = "quiet"
         self.ship()
         with open(os.path.join(self.h.state, "gate.records")) as handle:
             self.assertEqual(handle.read(), os.path.join(self.h.pipeline, test_support.SLUG + "-records.json") + "\n")
+
+    def with_spec(self, *cases):
+        """The fixture with its spec file, and the change adding `cases` to it: the harness anew (the seed is the first commit's)."""
+        self.h.cleanup()
+        self.h = SpecHarness()
+        self.addCleanup(self.h.cleanup)
+        self.h._write("Projects/example.git/wt-ship/tests/test_fixture.py", FIXTURE_SPEC + "".join(cases))
+
+    def pushed(self):
+        """Whether the remote's feature/x is at the worktree's HEAD."""
+        origin = os.path.join(self.h.home, "Projects", "origin.git")
+        return self.h.git(origin, "rev-parse", "refs/heads/feature/x") == self.h.git(self.h.wt, "rev-parse", "HEAD")
+
+    def test_a_spec_case_green_on_the_base_stops_ship_and_an_all_red_change_ships(self):
+        self.with_spec(NEW_PAGE, ALREADY_TRUE)
+        run = self.ship()
+        self.assertEqual((run.code, run.stderr), (1, REFUSAL), run.pin())
+        origin = os.path.join(self.h.home, "Projects", "origin.git")
+        self.assertEqual(self.h.git(origin, "branch", "--list", "feature/x"), "")  # nothing was pushed
+        self.h._write("Projects/example.git/wt-ship/tests/test_fixture.py", FIXTURE_SPEC + NEW_PAGE)
+        run = self.h.run("ship.sh", self.h.wt, test_support.SLUG, self.h.message, "Pi", "amend")
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertIn("red-on-base: ok: 1 new or changed cases, none passed on the base, all passed on the head\n", run.stdout)
+        self.assertTrue(self.pushed())
+
+    def test_the_checker_is_found_beside_ship_and_not_in_the_links_folder(self):
+        self.with_spec(NEW_PAGE)
+        links = os.path.join(self.h.pipeline, "red_on_base.py")
+        self.assertTrue(os.path.exists(links), links)  # the harness links every *.py of pipeline/ there
+        os.remove(links)  # a links folder before a release installs the file
+        run = self.ship()
+        self.assertEqual((run.code, [line for line in run.trace if "red_on_base.py" in line]), (0, [RED_ON_BASE]), run.pin())
+        self.assertTrue(self.pushed())
 
 
 class NoProfileTest(HarnessTest):
