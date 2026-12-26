@@ -14,13 +14,24 @@ tab-separated line per item in key order,
 `key<TAB>kind<TAB>stage<TAB>age<TAB>why<TAB>next command<TAB>last line`, then the settings line. The age is whole
 minutes since the newest file; the last line is the last non-empty line of the newest `*.out` of the item (the
 later name breaks a tie), read from its last 256 KiB with control characters as spaces and cut to 120 columns, `-`
-for none or a file that cannot be read. Without /proc the why ends `live=unknown`. A key that is not one plain
-word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
+for none or a file that cannot be read. A stalled delivery whose work folder holds a rerun record that counts lists
+instead `turn stopped: exit N: <line>` for its why and the command that runs the turn again for its next command;
+the record is pipeline/pi-review.sh's `SLUG-ROLE.rerun` for a stopped turn (the exit, its flags and values, the
+agent, the worktree and the prompt, one a line). A record counts when it parses, its name is exactly
+`<slug>-<role>.rerun` for the slug and role written inside it (never a split of its name), and its reply
+`<slug>-<role>.out` beside it is missing or not newer than it; of a key's records the newest counts. `<line>` is the
+first line of that reply holding `error`, else its last line, `-` for a reply that is missing, empty or unreadable.
+The command names this folder's pi-review.sh and the record's lines after the exit, control characters as spaces,
+shown whole and never cut, and is `-` for a role of `sign`, `attest` or `merge` or an agent in `review.signers`.
+One that cannot be read, does not parse or is not its name is skipped with one stderr line,
+`dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
+one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
 written, anywhere. Standard library only, beside the pipeline's modules.
 """
 import importlib.util
 import os
 import re
+import shlex
 import stat
 import sys
 import time
@@ -38,6 +49,7 @@ PROC = "/proc"  # the process table
 TAIL = 256 * 1024  # bytes at the end of a reply that are read
 WIDTH = 120  # columns of the last line that is shown
 KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")  # one plain word, as pipeline/pi-review.sh accepts a slug
+EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun record's first line holds it: 1 to 255
 USAGE = "usage: dispatcher.py list [--worktree DIR]"
 
 
@@ -59,18 +71,60 @@ def tail(path, size):
         return handle.read(size).decode("utf-8", "replace")
 
 
+def shown(path, word=""):
+    """The first line of the last TAIL bytes of PATH holding WORD in any case, else its last non-empty line; each line
+    stripped, control characters as spaces and cut to WIDTH; `-` for a file that is empty or cannot be read."""
+    try:
+        lines = [line.strip() for line in tail(path, TAIL).split("\n")]
+    except OSError:
+        return "-"
+    order = [line for line in lines if word and word in line.lower()] or list(reversed(lines))
+    return pr_title.plain(next((line for line in order if line), "-"))[:WIDTH]
+
+
 def last_line(files, folder):
     """The last non-empty line of the newest `*.out` of FILES ({name: time}) in FOLDER, control characters as
     spaces and cut to WIDTH; `-` for none or a file that cannot be read."""
     replies = sorted((files[name], name) for name in files if name.endswith(".out"))
-    if not replies:
-        return "-"
-    try:
-        text = tail(os.path.join(folder, replies[-1][1]), TAIL)
-    except OSError:
-        return "-"
-    lines = [line.strip() for line in text.split("\n")]
-    return pr_title.plain(next((line for line in reversed(lines) if line), "-"))[:WIDTH]
+    return shown(os.path.join(folder, replies[-1][1])) if replies else "-"
+
+
+def parsed(text):
+    """The lines of a rerun record's text, or None when it is not one: the exit, `--slug` and `--role` each with a
+    value, `--plan` and `--branch` likewise in that order when given, then exactly three lines; no line stripped."""
+    lines = text[:-1].split("\n") if text.endswith("\n") and not text.endswith("\n\n") else []
+    names = lines[1:-3:2]
+    if (len(lines) < 8 or len(lines) % 2 or not EXIT.fullmatch(lines[0]) or int(lines[0]) > 255
+            or names != ["--slug", "--role"] + [flag for flag in ("--plan", "--branch") if flag in names]):
+        return None
+    return lines
+
+
+def records(files, folder):
+    """{slug: (time, name, lines)} of the newest record that counts for each key among the `*.rerun` of FILES in FOLDER;
+    one that cannot be read, does not parse or is not its name is skipped with one stderr line."""
+    found = {}
+    for name in sorted(name for name in files if name.endswith(".rerun")):
+        path = os.path.join(folder, name)
+        try:
+            lines = parsed(tail(path, TAIL))
+        except OSError:
+            lines = None
+        if not lines or name != "%s-%s.rerun" % (lines[2], lines[4]):
+            print("dispatcher: %s: rerun record unreadable: skipped" % path, file=sys.stderr)
+        elif not files.get(name[:-len(".rerun")] + ".out", 0) > files[name]:
+            found.setdefault(lines[2], []).append((files[name], name, lines))
+    return {slug: max(held) for slug, held in found.items()}
+
+
+def stopped(lines, folder, signers):
+    """(why, next command) of a counting record's LINES: the first line of its reply holding `error`, else its last
+    line; and the command that runs the turn again, `-` for a signing or merging turn."""
+    why = "turn stopped: exit %s: %s" % (lines[0], shown(os.path.join(folder, "%s-%s.out" % (lines[2], lines[4])),
+                                                                "error"))
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pi-review.sh")
+    signing = lines[4] in ("sign", "attest", "merge") or lines[-3] in signers
+    return why, "-" if signing else pr_title.plain(shlex.join([tool, "--turn", *lines[1:]]))
 
 
 def ancestors(proc):
@@ -147,8 +201,10 @@ def jobs(status, folder, now):
 
 
 def items(loaded, worktree, status, proc=PROC):
-    """The stalled items, in key order, each (key, kind, stage, age, why, next command, last line)."""
+    """The stalled items, in key order, each (key, kind, stage, age, why, next command, last line); a delivery's
+    rerun record that counts gives its why and its next command."""
     work, now, found = loaded["paths"]["work"], time.time(), []
+    held = records(stamps(work), work)  # read once a run, whatever rows list
     candidates = [(slug, "delivery", columns[1], columns[2], files, work, False)
                   for slug, columns, files in delivery_status.rows(loaded, worktree)[0]]
     folder = stage_note.jobs_folder(loaded.values)
@@ -162,7 +218,9 @@ def items(loaded, worktree, status, proc=PROC):
         minutes = int((now - max(files.values()) / 1e9) / 60) if files else 0
         running = claimed or live(key, proc, home)
         if minutes > loaded["dispatch"]["stall_minutes"] and running is not True:
-            found.append([key, kind, stage, "%dm" % minutes, stage + ("; live=unknown" if running is None else ""),
+            why, nxt = (stopped(held[key][2], work, loaded["review"]["signers"]) if kind == "delivery" and key in held
+                        else (stage, nxt))
+            found.append([key, kind, stage, "%dm" % minutes, why + ("; live=unknown" if running is None else ""),
                           nxt, last_line(files, home)])
     return found
 
