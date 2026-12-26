@@ -1,5 +1,29 @@
 # Software Factory Changelog
 
+## [1.45.0](https://github.com/baphled/software-factory/compare/v1.44.0...v1.45.0) (2026-12-26)
+
+### Features
+
+* **pipeline:** a stopped turn leaves a rerun record (PLAN-SF-105 RST1) ([#326](https://github.com/baphled/software-factory/issues/326)) ([6734aa1](https://github.com/baphled/software-factory/commit/6734aa11eefd5ef1f87d9d1ca70a9f579781b703))
+* **pipeline:** add the plan state rule module (PLAN-SF-078 ST1) ([#314](https://github.com/baphled/software-factory/issues/314)) ([d76b99c](https://github.com/baphled/software-factory/commit/d76b99cb9629b715c25f4436aebc45ad6c85cf53))
+* **pipeline:** add the widget rules check (PLAN-SF-086 WG1) ([#322](https://github.com/baphled/software-factory/issues/322)) ([04364ac](https://github.com/baphled/software-factory/commit/04364ac743242872338ac5dca8404dc3d863a587))
+* **pipeline:** keep a started plan frozen in flight (PLAN-SF-084 FP1) ([#317](https://github.com/baphled/software-factory/issues/317)) ([ba14fae](https://github.com/baphled/software-factory/commit/ba14fae6fadd49dae202f56dc25471ecab8e1453))
+* **pipeline:** list the work that has stalled (PLAN-SF-097 PICK1) ([#324](https://github.com/baphled/software-factory/issues/324)) ([9256ddd](https://github.com/baphled/software-factory/commit/9256ddd1596c18153127a3c3bdb4f53953c14aae))
+* **pipeline:** refuse a review that weighs no path (PLAN-SF-091 WS1) ([#313](https://github.com/baphled/software-factory/issues/313)) ([ff5eb23](https://github.com/baphled/software-factory/commit/ff5eb23f306d6f33317be29ddff4adfcbf9a86d9))
+* **pipeline:** refuse a spec case green on the base (PLAN-SF-080 RBS1) ([#318](https://github.com/baphled/software-factory/issues/318)) ([3ab0645](https://github.com/baphled/software-factory/commit/3ab0645300d7229c7c9a3edd3af12c6285a1ff80))
+* **pipeline:** refuse an unasked owner decision (PLAN-SF-095 EN1) ([#319](https://github.com/baphled/software-factory/issues/319)) ([01f2bee](https://github.com/baphled/software-factory/commit/01f2bee8ebb79a9741cee759e9da1f0f1690e363))
+* **pipeline:** the ask gate writes a register entry (PLAN-SF-095 DG1) ([#312](https://github.com/baphled/software-factory/issues/312)) ([e8a1b38](https://github.com/baphled/software-factory/commit/e8a1b383d10726bc80627a31c58a0889bca5527e))
+
+### Bug Fixes
+
+* **pipeline:** a stage step loads less of the profile (PLAN-SF-100 SB1) ([#316](https://github.com/baphled/software-factory/issues/316)) ([d67cb48](https://github.com/baphled/software-factory/commit/d67cb481b78d437672e2fa1b969ab54e49211b7e))
+* **pipeline:** list owed findings, mark installs (PLAN-SF-081 OW1) ([#320](https://github.com/baphled/software-factory/issues/320)) ([cf7db64](https://github.com/baphled/software-factory/commit/cf7db647adaa5237f750bf718264c639c99e7c1f))
+* **pipeline:** the stage writer is found beside stage_note.sh and a lost timing line fails the stage (PLAN-SF-092 WB1) ([#311](https://github.com/baphled/software-factory/issues/311)) ([2f4e8c8](https://github.com/baphled/software-factory/commit/2f4e8c827f742199b87eaa8822e5e89f88eb6502))
+* **pipeline:** try a network fault again, then stop (PLAN-SF-064 NR1) ([#315](https://github.com/baphled/software-factory/issues/315)) ([55b9f9a](https://github.com/baphled/software-factory/commit/55b9f9aa5d169e61a9c2be95da2d5ff534c41e59))
+* **signers:** add a git proof of a clean rebase (PLAN-SF-104 RBG1) ([#323](https://github.com/baphled/software-factory/issues/323)) ([f5509e8](https://github.com/baphled/software-factory/commit/f5509e8a26715f9e537b3b9e501839a8de1feae6))
+* **signers:** sign a clean queue rebase with no turn (PLAN-SF-101 RBG2) ([#325](https://github.com/baphled/software-factory/issues/325)) ([b527895](https://github.com/baphled/software-factory/commit/b527895cd2c79af2d28b86a33b028bc7aefd11b9))
+* **stages:** two stage pages state the timing line (PLAN-SF-092 WB2) ([#321](https://github.com/baphled/software-factory/issues/321)) ([501bf69](https://github.com/baphled/software-factory/commit/501bf6922f25e18865e0fb726c748035b548d221))
+
 ## [1.44.0](https://github.com/baphled/software-factory/compare/v1.43.0...v1.44.0) (2026-12-25)
 
 ### Features
