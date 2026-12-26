@@ -502,5 +502,216 @@ class ReportTest(Fixture):
         self.assertIn("new one", out.getvalue())
         self.assertNotIn("old one", out.getvalue())
 
+
+class IntegrationTest(Fixture):
+    """`--integration`: the live checkout at the tip of the integration branch for a test. The spec's branch is `trunk`,
+    so a hard-coded `next` cannot pass. One case calls live_sync.main, with the profile load and sync stubbed: no
+    case reads a profile or moves a checkout outside its own temp folder."""
+    publisher_changes = 2  # the fake publisher lists a changed file, so a publisher step that runs leaves a log line
+    MISSING = ("release sync: refused: the integration branch trunk is not on origin; "
+               "the live checkout is unchanged")  # the tool's own sentence when the branch is not on the origin
+
+    def setUp(self):
+        """One commit on `trunk` past v1.1.0, not pushed: option() pushes it unless the case says not to."""
+        super().setUp()
+        self.git(self.seed, "checkout", "-q", "-b", "trunk")
+        self.write(self.seed, "app.txt", "three\n")
+        self.git(self.seed, "add", "-A")
+        self.git(self.seed, "commit", "-q", "-m", "feat: work on the integration branch")
+        self.tip = self.git(self.seed, "rev-parse", "trunk")
+
+    def options(self):
+        """Every option of live_sync.parser() but the help option (-h, --help) and --worktree (factory.sh passes
+        --worktree itself)."""
+        return {option for action in live_sync.parser()._actions for option in action.option_strings} - {"-h", "--help",
+                "--worktree"}
+
+    def option(self, pushed=True, **changes):
+        """live_sync.sync with the option, on a config whose integration branch is `trunk` and any other field
+        changed: (exit code, the printed lines). It asserts first that the parser offers --integration, so the base
+        fails by assertion and not by a TypeError, and only then builds the `trunk` config, which the base's Config
+        refuses."""
+        self.assertIn("--integration", self.options())
+        if pushed:
+            self.git(self.seed, "push", "-q", "origin", "trunk")
+        cfg = self.cfg._replace(integration="trunk", **changes)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = live_sync.sync(cfg, None, wait=0, integration=True)
+        with release_cli.run_lock(cfg.work, SLUG):
+            pass  # raises LockError when the sync left the lock held
+        return code, out.getvalue()
+
+    def test_the_integration_option_moves_the_live_checkout_to_the_branch_tip_and_installs(self):
+        """Fails when the checkout stops short of the tip, when an install does not run there, or when the publisher
+        step runs or stops with exit 2."""
+        code, out = self.option()
+        self.assertEqual((code, self.git(self.live, "rev-parse", "HEAD"), self.notices()), (0, self.tip, []), out)
+        self.assertEqual(len(self.logged()), 2, self.logged())
+        for entry, script in zip(self.logged(), ("install.sh", "factory.sh software install --force")):
+            self.assertRegex(entry, r"\A%s at v1\.1\.0-1-g[0-9a-f]+\Z" % script)  # git describe one commit past the tag
+        self.assertRegex(out, r"(?m)^publisher: .*pin stays on the last release")
+        folder = [n for n in os.listdir(self.attempts) if n.endswith("-release-sync-integration")]
+        self.assertEqual(len(folder), 1, os.listdir(self.attempts))
+
+    def test_an_origin_without_the_integration_branch_is_refused_with_the_checkout_unchanged(self):
+        """Fails when the refusal goes: on a ref that is not there the checkout would move or an install would run."""
+        code, out = self.option(pushed=False)
+        self.assertEqual((code, self.head(), self.logged()), (2, "v1.0.0", []), out)
+        self.assertIn("trunk", self.only_notice())
+
+    def test_after_the_option_the_plain_command_returns_the_checkout_to_the_latest_tag_and_runs_the_publisher(self):
+        """Fails when the return needs a tag, or when the publisher step stays skipped for a tag."""
+        self.assertEqual(self.option()[0], 0)
+        self.assertNotEqual(self.head(), "v1.1.0")
+        code, out = self.sync(None)
+        self.assertEqual((code, self.head(), self.notices()), (0, "v1.1.0", []), out)
+        self.assertEqual([entry.split(" ")[0] for entry in self.logged()][2:],
+                         ["install.sh", "factory.sh", "publisher_install", "publisher_install"])
+        self.assertIn("--release v1.1.0 --commit", self.logged()[-2])
+
+    def test_from_profile_passes_the_profile_s_integration_branch_and_not_the_default(self):
+        """Fails when from_profile drops the field: the config would hold the default, the empty string. It takes a
+        plain dict, so no profile is loaded; a branch git cannot name is refused as the release branch is."""
+        self.assertIn("--integration", self.options())
+        loaded = {"repository": {"slug": SLUG, "remote": "origin", "release_branch": "main",
+                                 "integration_branch": "trunk"},
+                  "release": {"live_checkout": self.live}, "paths": {"work": self.cfg.work},
+                  "evidence": {"root": self.cfg.evidence_root, "tree": "tree", "attempts": "attempts"}}
+        self.assertEqual(live_sync.from_profile(loaded).integration, "trunk")
+        loaded["repository"]["integration_branch"] = "-next"  # would read as an option
+        with self.assertRaises(live_sync.due.Cannot):
+            live_sync.from_profile(loaded)
+
+    def test_a_tag_with_the_integration_option_is_a_usage_error(self):
+        """Calls live_sync.parser().parse_args and nothing else. It asserts argparse's own message, so the base
+        (unrecognized arguments) is red; it fails when both options are taken together."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stopped:
+            live_sync.parser().parse_args(["--tag", "v1.1.0", "--integration"])
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertIn("argument --integration: not allowed with argument --tag", err.getvalue())
+
+    def test_every_option_is_in_the_usage_line_and_in_the_stage_page_s_usage_text(self):
+        """Fails when an option of the parser is missing from the usage line of pipeline/factory.sh or from the
+        release-sync usage text of the Check paragraph of stages/07-release.md, read across its line wrap; red at
+        the base, whose usage line names neither --wait nor --report."""
+        with open(os.path.join(HERE, "factory.sh"), encoding="utf-8") as handle:
+            usage = next(text for text in handle if text.startswith("#   release-sync "))
+        with open(os.path.join(HERE, os.pardir, "stages", "07-release.md"), encoding="utf-8") as handle:
+            check = handle.read().split("## Check\n", 1)[1]
+        page = check.split("`factory software release-sync", 1)[1].split("`", 1)[0]
+        for option in sorted(self.options()):
+            self.assertIn(option, usage, "pipeline/factory.sh's release-sync line does not name %s" % option)
+            self.assertIn(option, page, "stages/07-release.md's Check paragraph does not name %s" % option)
+
+    def test_a_missing_integration_branch_is_refused_in_the_tool_s_own_words(self):
+        """Fails when the refusal's own sentence goes: the shared path would then refuse in git's words, and with
+        that path cut too, both installs would run at the old tag. The sentence is asserted first, on whatever
+        notices exist, so the case fails on it in both breaks."""
+        self.option(pushed=False)
+        self.assertIn(self.MISSING + "\n", "".join(text for _, text in self.notices()))
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual((self.head(), self.logged()), ("v1.0.0", []))
+
+    def test_main_hands_the_option_to_the_sync_and_nothing_else(self):
+        """Calls the real main with the profile load and sync stubbed: no profile is read and no checkout moves.
+        Fails when main drops args.integration, so the option gets the default, False, or hands a tag or the
+        option to the wrong command."""
+        self.assertIn("--integration", self.options())
+        calls = []
+
+        def load(worktree):
+            return {"repository": {"slug": SLUG, "remote": "origin", "release_branch": "main",
+                                   "integration_branch": "trunk"},
+                    "release": {"live_checkout": self.live}, "paths": {"work": self.cfg.work},
+                    "evidence": {"root": self.cfg.evidence_root, "tree": "tree", "attempts": "attempts"}}
+
+        def sync(cfg, tag=None, wait=live_sync.WAIT, integration=False):
+            calls.append((cfg.integration, tag, integration))
+            return 0
+
+        self.addCleanup(setattr, live_sync.profile, "load", live_sync.profile.load)
+        self.addCleanup(setattr, live_sync, "sync", live_sync.sync)
+        live_sync.profile.load, live_sync.sync = load, sync
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual([live_sync.main(argv) for argv in (["--integration"], [])], [0, 0])
+        self.assertEqual(calls, [("trunk", None, True), ("trunk", None, False)])
+
+    def test_the_report_shows_the_option_s_refusal_under_the_option_s_own_folder(self):
+        """Fails when the report cannot find the option's log folder, so a refusal of the option would not reach
+        the status lines, or when it shows another line of that notice."""
+        self.option(pushed=False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            live_sync.report(self.cfg)
+        lines = out.getvalue().splitlines()
+        self.assertRegex(lines[1], r"\Arelease notice \(.*-release-sync-integration\):\Z")
+        self.assertEqual(lines[2], "  " + self.MISSING)
+
+    def test_the_report_names_an_untagged_checkout_and_the_latest_tag(self):
+        """Fails when the report cannot describe a checkout on the branch tip, or when reading it moves
+        something."""
+        self.assertEqual(self.option()[0], 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            live_sync.report(self.cfg)
+        self.assertRegex(out.getvalue().splitlines()[0],
+                         r"\Alive checkout: [0-9a-f]+, no tag \(latest v1\.1\.0\)\Z")
+        self.assertEqual(self.git(self.live, "rev-parse", "HEAD"), self.tip)
+
+    def test_a_local_edit_git_can_carry_is_kept_and_does_not_stop_the_option(self):
+        """Fails when the option stops on a local edit, as a tag's sync does at its publisher step (exit 2), or
+        when the edit is lost or stashed: the option has no publisher step, so both installs run and the exit
+        is 0."""
+        self.write(self.live, "other.txt", "mine\n")
+        code, out = self.option()
+        self.assertEqual((code, self.git(self.live, "rev-parse", "HEAD"), self.notices()), (0, self.tip, []), out)
+        with open(os.path.join(self.live, "other.txt"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+        self.assertEqual([entry.split(" ")[0] for entry in self.logged()], ["install.sh", "factory.sh"])
+        self.assertEqual(self.git(self.live, "stash", "list"), "")
+
+    def test_a_failing_install_at_the_tip_writes_the_notice_with_the_old_tag_and_both_commands(self):
+        """Fails when a failed install on the branch tip leaves no notice, or one without the way back: the
+        previous tag and both commands. The checkout stays at the tip and the publisher is not reached."""
+        os.environ["LS_FAIL"] = "1"
+        self.addCleanup(os.environ.pop, "LS_FAIL", None)
+        self.write(self.seed, "pipeline/install.sh", INSTALL % '[[ -z ${LS_FAIL:-} ]] || exit 3\n')
+        self.git(self.seed, "commit", "-q", "-am", "fix: an install that fails on the branch")
+        code, out = self.option()
+        tip = self.git(self.seed, "rev-parse", "trunk")
+        self.assertEqual((code, self.git(self.live, "rev-parse", "HEAD")), (2, tip), out)
+        for word in ("moved from v1.0.0 to trunk", "previous tag: v1.0.0",
+                     "pipeline/install.sh; then pipeline/factory.sh software install --force", "exit 3",
+                     "nothing was rolled back"):
+            self.assertIn(word, self.only_notice())
+        self.assertEqual([entry.split(" ")[0] for entry in self.logged()], ["install.sh"])
+
+    def test_the_option_takes_no_value(self):
+        """Fails when the option takes a value: a branch named on the command line would move the live checkout
+        to unreviewed work (the plan's choice 1)."""
+        self.assertIn("--integration", self.options())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stopped:
+            live_sync.parser().parse_args(["--integration", "side"])
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertRegex(err.getvalue(), r"unrecognized arguments: side\s*$")
+
+    def test_the_tool_s_usage_line_names_the_option_as_the_other_choice(self):
+        """Fails when the module docstring's usage line drops the option or the either-or, so that --help would
+        disagree with the parser."""
+        self.assertIn("[--tag vX.Y.Z | --integration]", live_sync.__doc__.splitlines()[2])
+
+    def test_the_stage_page_gives_the_option_to_the_owner(self):
+        """Fails when step 6 of stages/07-release.md stops naming the option as the owner's act, or stops saying
+        that an agent runs it only on the owner's word (the plan's choice 7)."""
+        with open(os.path.join(HERE, os.pardir, "stages", "07-release.md"), encoding="utf-8") as handle:
+            text = " ".join(handle.read().split())
+        self.assertIn("By the owner's word only, `factory software release-sync --integration` moves the checkout",
+                      text)
+        self.assertIn("An agent runs it only when the owner asks.", text)
+
+
 if __name__ == "__main__":
     unittest.main()
