@@ -115,6 +115,46 @@ def load_json(path):
         return json.loads(handle.read())
 
 
+def reviewed_head(head, base, out):
+    """Return the reviewed head that the rebased `head` on `base` is the clean rebase of, or None when no entry asks.
+    Git proves it in the working folder: one parent each, the base descending from the reviewed one, equal raw diffs.
+    A refusal raises SystemExit naming the first fact that fails."""
+    try:
+        with open(os.path.join(os.path.dirname(out), "queue-entry.json"), "rb") as handle:
+            entry = json.loads(handle.read(RECORD_BOUND))
+        if not (isinstance(entry, dict) and entry.get("state") == "re-attesting" and entry.get("new") == head
+                and all(isinstance(x, str) and common.COMMIT.fullmatch(x) for x in (head, base, entry.get("head")))):
+            return None
+    except (OSError, ValueError, RecursionError):  # absent, unreadable, not JSON, cut by the bound or too deep
+        return None
+    reviewed = entry["head"]
+
+    def run(*args, ok=(0,)):  # one git call, bounded: git that cannot run or fails is the refusal, naming git
+        try:
+            done = common.profile.git(*args, cwd=os.getcwd(), timeout=120)
+        except (OSError, common.subprocess.TimeoutExpired):
+            raise SystemExit("not a clean rebase: git cannot run")
+        if done.returncode not in ok:
+            raise SystemExit("not a clean rebase: a git call failed: " + common.profile.last_line(done.stderr))
+        return done
+
+    def parents(commit_id):  # read from the raw commit bytes, which no replace ref or graft changes
+        header = run("cat-file", "commit", commit_id).stdout.split(b"\n\n")[0].decode("ascii", "replace")
+        return [line[7:] for line in header.split("\n") if line.startswith("parent ")]
+
+    reviewed_on, head_on = parents(reviewed), parents(head)
+    if len(reviewed_on) != 1 or not common.COMMIT.fullmatch(reviewed_on[0]):
+        raise SystemExit("not a clean rebase: the reviewed head is not one commit on one parent")
+    if head_on != [base]:
+        raise SystemExit("not a clean rebase: the head is not one commit on the base")
+    if run("merge-base", "--is-ancestor", reviewed_on[0], base, ok=(0, 1)).returncode:
+        raise SystemExit("not a clean rebase: the base does not descend from the reviewed parent")
+    raw = ("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none")
+    if run(*raw, reviewed_on[0], reviewed).stdout != run(*raw, base, head).stdout:
+        raise SystemExit("not a clean rebase: the changes differ")
+    return reviewed
+
+
 def cmd_review(args):
     now = int(time.time())
     pr_number = int(args.pr_number)
