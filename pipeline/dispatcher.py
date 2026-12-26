@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""List the work that has stalled and its next command, from the files of the work and jobs folders alone.
+"""List the work that has stalled and its next command, from the files of the work, store and jobs folders alone.
 Starts nothing.
 
     python3 -I pipeline/dispatcher.py list [--worktree DIR]
@@ -26,7 +26,11 @@ shown whole and never cut, and is `-` for a role of `sign`, `attest` or `merge` 
 One that cannot be read, does not parse or is not its name is skipped with one stderr line,
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
-written, anywhere. Standard library only, beside the pipeline's modules.
+written, anywhere. In store mode (`evidence.deliveries = "store"`) a delivery's records are read from its own store
+folder `<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as
+pipeline/delivery_dir.sh joins it and never made), not from paths.work: a missing folder gives no record, a record
+of another key is skipped as unreadable and a folder whose real path is outside the tree with one stderr line,
+`dispatcher: <path>: outside the evidence tree: skipped`. Standard library only, beside the pipeline's modules.
 """
 import importlib.util
 import os
@@ -100,9 +104,9 @@ def parsed(text):
     return lines
 
 
-def records(files, folder):
+def records(files, folder, key=None):
     """{slug: (time, name, lines)} of the newest record that counts for each key among the `*.rerun` of FILES in FOLDER;
-    one that cannot be read, does not parse or is not its name is skipped with one stderr line."""
+    one that cannot be read, does not parse, is not its name or, given KEY, of another key: one stderr line."""
     found = {}
     for name in sorted(name for name in files if name.endswith(".rerun")):
         path = os.path.join(folder, name)
@@ -110,7 +114,7 @@ def records(files, folder):
             lines = parsed(tail(path, TAIL))
         except OSError:
             lines = None
-        if not lines or name != "%s-%s.rerun" % (lines[2], lines[4]):
+        if not lines or key not in (None, lines[2]) or name != "%s-%s.rerun" % (lines[2], lines[4]):
             print("dispatcher: %s: rerun record unreadable: skipped" % path, file=sys.stderr)
         elif not files.get(name[:-len(".rerun")] + ".out", 0) > files[name]:
             found.setdefault(lines[2], []).append((files[name], name, lines))
@@ -200,11 +204,24 @@ def jobs(status, folder, now):
     return found
 
 
+def store_records(loaded, key):
+    """(folder, records()) of a stalled delivery KEY in store mode: its own store folder `<tree>/<attempts>/KEY/work`
+    (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as pipeline/delivery_dir.sh joins it and never
+    made); (None, {}) when its real path is outside the tree, after one stderr line."""
+    tree = os.path.realpath(os.path.join(loaded["evidence"]["root"], loaded["evidence"]["tree"]))
+    folder = os.path.join(tree, loaded["evidence"]["attempts"], key, "work")
+    if not profile.under(os.path.realpath(folder), tree):
+        print("dispatcher: %s: outside the evidence tree: skipped" % folder, file=sys.stderr)
+        return None, {}
+    return folder, records(stamps(folder), folder, key)
+
+
 def items(loaded, worktree, status, proc=PROC):
     """The stalled items, in key order, each (key, kind, stage, age, why, next command, last line); a delivery's
     rerun record that counts gives its why and its next command."""
     work, now, found = loaded["paths"]["work"], time.time(), []
-    held = records(stamps(work), work)  # read once a run, whatever rows list
+    store = loaded["evidence"]["deliveries"] == "store"
+    held = {} if store else records(stamps(work), work)  # work mode: read once a run, whatever rows list
     candidates = [(slug, "delivery", columns[1], columns[2], files, work, False)
                   for slug, columns, files in delivery_status.rows(loaded, worktree)[0]]
     folder = stage_note.jobs_folder(loaded.values)
@@ -218,7 +235,8 @@ def items(loaded, worktree, status, proc=PROC):
         minutes = int((now - max(files.values()) / 1e9) / 60) if files else 0
         running = claimed or live(key, proc, home)
         if minutes > loaded["dispatch"]["stall_minutes"] and running is not True:
-            why, nxt = (stopped(held[key][2], work, loaded["review"]["signers"]) if kind == "delivery" and key in held
+            at, mine = store_records(loaded, key) if store and kind == "delivery" else (work, held)
+            why, nxt = (stopped(mine[key][2], at, loaded["review"]["signers"]) if kind == "delivery" and key in mine
                         else (stage, nxt))
             found.append([key, kind, stage, "%dm" % minutes, why + ("; live=unknown" if running is None else ""),
                           nxt, last_line(files, home)])

@@ -279,6 +279,11 @@ class RecordTest(DispatcherTest):
                      ns=(os.stat(path).st_mtime_ns,) * 2)
         return path
 
+    def record_in(self, folder, *args, **kwargs):
+        """`record` with the record and its reply in FOLDER, else the work folder; the record's path."""
+        with mock.patch.object(self.h, "pipeline", folder):
+            return self.record(*args, **kwargs)
+
     def command(self, slug, role, *flags, prompt=None):
         """The rerun command the list shows for a record of SLUG: this tool's pi-review.sh and the turn's arguments."""
         return pr_title.plain(shlex.join([os.path.join(PIPELINE, "pi-review.sh"), "--turn", "--slug", slug,
@@ -359,6 +364,49 @@ class RecordTest(DispatcherTest):
         self.write(os.path.join(self.h.pipeline, key + "-rebase.out"), "thinking\nrebased\n", 31)
         self.assertEqual(self.lines()[0][3:6], ["31m", "turn stopped: exit 1: the last line",
                                                 self.command(key, "review")])
+
+    def store(self):
+        """The store profile and a stalled delivery of a random KEY (the store-mode reader, PLAN-SF-105 RST3), its only
+        work file `KEY-ship.log`, 61 minutes old: (KEY, its base columns; its store folder, not made here). The tree
+        is reached through a link, and the profile names a jobs folder."""
+        store_profile(self.h, 'deliveries = "store"\njobs = "jobs"')
+        os.rename(self.h.tree, self.h.tree + ".real")
+        os.symlink(self.h.tree + ".real", self.h.tree)
+        key = self.key()
+        self.write(os.path.join(self.h.pipeline, key + "-ship.log"), "shipped\n", 61)
+        stage = "shipped; body and task missing"
+        return key, [key, "delivery", stage, "61m", stage, "write %s-body.md and %s-task.txt" % (key, key), "-"], \
+            os.path.join(os.path.realpath(self.h.tree), "Metadata", "attempts", key, "work")
+
+    def listed(self, base, stderr=""):
+        """The list is BASE's row, the settings line and STDERR, exit 0."""
+        self.assertEqual(self.run_list("--worktree", self.h.wt), (0, ["\t".join(base), SETTINGS % (30, 3, 5)], stderr))
+
+    def test_in_store_mode_a_record_of_key_with_its_reply_beside_it_gives_key_s_row_the_turn_stopped_why_and_the_rerun_command(self):
+        key, base, folder = self.store()
+        self.record_in(folder, key, "review", minutes=61)
+        self.listed(base[:4] + ["turn stopped: exit 1: the last line", self.command(key, "review"), "-"])
+
+    def test_in_store_mode_a_record_of_another_key_in_key_s_folder_is_skipped_with_one_stderr_line_and_key_lists_with_the_base_columns(self):
+        _, base, folder = self.store()
+        record = self.record_in(folder, self.key(), "review", minutes=61, reply=None)
+        self.listed(base, "dispatcher: %s: rerun record unreadable: skipped\n" % record)
+
+    def test_in_store_mode_a_store_folder_whose_real_path_is_outside_the_tree_is_skipped_with_one_stderr_line_and_key_lists_with_the_base_columns(self):
+        key, base, folder = self.store()
+        os.symlink(os.path.join(self.h.home, "outside"), os.path.dirname(folder))  # the attempts entry KEY
+        self.record_in(os.path.realpath(folder), key, "review", minutes=61)  # where the link leads
+        self.job(key, 31)  # a stalled job of KEY: its row reads no store folder, so no second line
+        code, rows, err = self.run_list("--worktree", self.h.wt)
+        self.assertEqual((code, len(rows), err), (0, 3, f"dispatcher: {folder}: outside the evidence tree: skipped\n"))
+        self.assertIn("\t".join(base), rows)  # KEY's row has the base columns, the job's and the settings beside it
+
+    def test_in_store_mode_no_store_folder_for_key_lists_key_with_the_base_columns_nothing_on_stderr_and_no_folder_made(self):
+        key, base, folder = self.store()
+        self.record(key, "review", minutes=61, reply=None)  # in the work folder; store mode ignores it
+        self.write(os.path.join(self.h.pipeline, "x-review.rerun"), "junk\n", 61)  # unreadable, in the work folder
+        self.listed(base)
+        self.assertFalse(os.path.lexists(os.path.dirname(folder)))  # no folder made
 
 
 if __name__ == "__main__":
