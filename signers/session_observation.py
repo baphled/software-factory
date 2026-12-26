@@ -13,7 +13,8 @@ harnesses, each known by its own name -- the `flowstate` harness, the Pi coding-
   - two different roles are backed by two different session ids.
 
 A session that does not exist locally, or whose transcript never mentions the
-candidate, cannot be attested and nothing is signed.
+candidate, cannot be attested and nothing is signed; a queue's re-attest of a clean
+rebase is the signer's one exception (attest.py).
 
 Store dispatch is by session-id shape, never by configuration, so evidence
 always names the store it was observed in:
