@@ -176,6 +176,14 @@ per plan; the signer's pin read is unchanged.
 
 A packet of a plan is made, and approved, only after the plan is installed: `new_packet.py` and `approve.sh` refuse
 a plan file the index does not hold at those bytes, or that has a later revision installed ("This repository").
+An installed plan is frozen in flight. `pipeline/checks/live_deliveries.py [--worktree DIR]` lists the attempts of
+`evidence.attempts` that are open or live (`merged` with its delivery record, else `closed` with a `closed.md` beside
+its packet record, else `live` with its plan approval, else `open`), exit 1 when it prints any. Before its first write
+the installer refuses, in one line, a plan file that an approved attempt of any state cites at another sha256, and a
+new revision of a plan with a live delivery: it merges or is closed first, or the change becomes a new plan. A delivery
+stops being live by a record, never by age: merged, by the delivery record `record_merge.py --slug` writes for a merge
+that left none; closed unmerged, by the agent that closed the pull request writing `closed.md`, one line naming the
+pull request and why (no command writes it). A record that cannot be judged refuses every install naming it.
 
 The index is a Dataview page: between those lines and the generated table the installer writes a `dataview` block
 of the plans folder's pages and their front matter, the folder as the vault (`evidence.vault`, else
