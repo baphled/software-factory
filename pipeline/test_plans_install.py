@@ -1196,5 +1196,108 @@ class CircuitBreaker(unittest.TestCase):
         self.installs(self.project.install(self.third))
 
 
+class Frozen(unittest.TestCase):
+    """The plan frozen in flight (REQ-FP-02): before its first write the installer refuses a plan of the run that an
+    approved attempt, in any state, cites at other bytes, and a new revision of a plan with a live delivery; every
+    cause is named in one line and no plans folder is made. A merged or closed delivery, the same bytes again and no
+    attempts folder install as today; a record the listing cannot judge refuses the run naming it (live_deliveries.py)."""
+
+    R1, R2 = "PLAN-SF-001-r1-feature-x.md", "PLAN-SF-001-r2-feature-x.md"
+    OTHER = "b" * 64  # a digest no file has
+    DIGEST = hashlib.sha256(PLAN_TEXT.encode("utf-8")).hexdigest()  # of the r2 file a run installs
+    CITED = "%s is cited by the approved packet of %s at %s, not %s: a cited plan's bytes are never replaced"
+    LIVE = ("%s revises a plan with a live delivery: %s (PLAN-SF-001/WM1, from %s): it merges or is closed first, or "
+            "the change becomes a new plan")
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.folder = self.project.plans_dir()
+        evidence = profile.load(self.project.worktree, self.project.home)["evidence"]
+        self.attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
+        self.r2 = self.project.source(self.R2, PLAN_TEXT)
+
+    def attempt(self, slug, plan, sha, approval=True, delivery=False, closed=False, packet_id="PLAN-SF-001/WM1"):
+        """An attempt folder of SLUG under the project's attempts folder: a packet record citing PLAN at SHA for
+        PACKET_ID (its plan_ref is text, never a path) and, as asked, the approval, the delivery record, closed.md."""
+        folder = os.path.join(self.attempts, slug)
+        os.makedirs(folder)
+        record = {"packet_id": packet_id, "plan_ref": "local:/x/Knowledge/Plans/" + plan, "plan_sha256": sha}
+        files = {"packet.json": json.dumps(record).encode("utf-8"), "plan-approval.json": b"{}", "delivery.json": b"{}",
+                 "closed.md": b"pull request 7 closed: superseded\n"}
+        for name, on in zip(files, (True, approval, delivery, closed)):
+            if on:
+                with open(os.path.join(folder, name), "wb") as handle:
+                    handle.write(files[name])
+        return folder
+
+    def refused(self, run, line):
+        """The run exits 1 with LINE as its one stderr line; no plans folder is made."""
+        self.assertEqual((run.returncode, run.stderr), (1, "plans_install: " + line + "\n"), run.stdout)
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_a_file_an_approved_packet_cites_at_other_bytes_is_refused(self):
+        """Live, merged and closed: a merged delivery's citation is the record of what was built; an open attempt never
+        refuses. A control character of a cited sha256 or a packet id reaches no terminal raw."""
+        control = "b" * 63 + "\x1b"  # a cited sha256 holding ESC
+        for flags in ({"approval": True}, {"approval": True, "delivery": True}, {"approval": True, "closed": True}):
+            with self.subTest(flags=sorted(flags)):
+                shutil.rmtree(self.attempts, True)
+                self.attempt("cited", self.R2, control, packet_id="PLAN-SF-001/WM\x1b1", **flags)
+                self.refused(self.project.install(self.r2),
+                             self.CITED % (self.R2, "cited", "b" * 63 + "\\u001b", self.DIGEST))
+        shutil.rmtree(self.attempts, True)
+        self.attempt("cited", self.R2, self.OTHER, approval=False)  # open: never refuses
+        self.assertEqual(self.project.install(self.r2).returncode, 0)
+
+    def test_a_revision_of_a_plan_with_a_live_delivery_is_refused(self):
+        """With and without --ack-validator, and after the session checks: a run with no signer is refused for that
+        first; each refusal leaves no plans folder."""
+        self.attempt("live", self.R1, self.OTHER)
+        for ack in (False, True):
+            self.refused(self.project.install(self.r2, ack=ack), self.LIVE % (self.R2, "live", self.R1))
+        run = self.project.install(self.r2, signer=(None, ""))
+        self.assertEqual((run.returncode, run.stderr.startswith("plans_install: PI_SESSION_ID is unset")), (1, True),
+                         run.stderr)
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_merged_closed_or_same_bytes_install_as_today(self):
+        """A live attempt stops refusing once its delivery record, or closed.md, is there; a live attempt citing the
+        run's own file at its own bytes, and no attempts folder, install; a symlinked closed.md cannot be judged."""
+        for flags in ({"delivery": True}, {"closed": True}):
+            shutil.rmtree(self.attempts, True)
+            self.attempt("live", self.R1, self.OTHER, **flags)
+            self.assertEqual(self.project.install(self.r2).returncode, 0)
+        shutil.rmtree(self.attempts, True)
+        self.attempt("own", self.R2, self.DIGEST)  # live, citing the run's own file at its own bytes
+        self.assertEqual(self.project.install(self.r2).returncode, 0)  # the same bytes again
+        shutil.rmtree(self.attempts, True)  # no attempts folder
+        self.assertEqual(self.project.install(self.r2).returncode, 0)
+        shutil.rmtree(self.folder, True)
+        os.symlink(self.r2, os.path.join(self.attempt("linked", self.R1, self.OTHER), "closed.md"))
+        run = self.project.install(self.r2)
+        self.assertEqual((run.returncode, run.stderr.count("\n"), "linked" in run.stderr, "closed.md" in run.stderr),
+                         (1, 1, True, True), run.stderr)
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_an_attempts_folder_that_cannot_be_read_refuses_naming_it(self):
+        os.makedirs(os.path.dirname(self.attempts))
+        with open(self.attempts, "wb") as handle:  # a regular file in the attempts folder's place
+            handle.write(b"not a folder\n")
+        run = self.project.install(self.r2)
+        self.assertEqual((run.returncode, run.stderr.count("\n"), self.attempts in run.stderr), (1, 1, True), run.stderr)
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_every_frozen_attempt_and_plan_is_named_and_none_installs(self):
+        """Two live attempts and a run of a clean plan beside the frozen r2: one line names both slugs in slug order,
+        with and without the ack; neither file is installed."""
+        for slug in ("b-live", "a-live"):
+            self.attempt(slug, self.R1, self.OTHER)
+        clean = self.project.source("clean.md", standard_plan("PLAN-SF-002", "r1", [PACKET]))
+        line = "; ".join(self.LIVE % (self.R2, slug, self.R1) for slug in ("a-live", "b-live"))
+        for ack in (False, True):
+            self.refused(self.project.install(clean, self.r2, ack=ack), line)
+
+
 if __name__ == "__main__":
     unittest.main()
