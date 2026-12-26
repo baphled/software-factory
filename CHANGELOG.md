@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.46.0](https://github.com/baphled/software-factory/compare/v1.45.0...v1.46.0) (2026-12-26)
+
+### Features
+
+* **pipeline:** the list reads records in store mode (PLAN-SF-105 RST3) ([#330](https://github.com/baphled/software-factory/issues/330)) ([0300367](https://github.com/baphled/software-factory/commit/030036746b2c1999f1c9838bbc1bf7abe7f145bc))
+* **pipeline:** the list shows why a turn stopped (PLAN-SF-105 RST2) ([#328](https://github.com/baphled/software-factory/issues/328)) ([9a96502](https://github.com/baphled/software-factory/commit/9a96502ffe91e73c82e8ad4a5b279209224e4790))
+
+### Bug Fixes
+
+* **pipeline:** open pull requests block no release (PLAN-SF-108 RGP1) ([#327](https://github.com/baphled/software-factory/issues/327)) ([1a9f5b5](https://github.com/baphled/software-factory/commit/1a9f5b5f546709f4dd453872c9ede82e6e363fb8))
+* **release-sync:** add the integration option (PLAN-SF-107 RSN1) ([#329](https://github.com/baphled/software-factory/issues/329)) ([6bc124f](https://github.com/baphled/software-factory/commit/6bc124f6ee8acd845991745efbbe7cb2e48b2e17))
+
 ## [1.45.0](https://github.com/baphled/software-factory/compare/v1.44.0...v1.45.0) (2026-12-26)
 
 ### Features
