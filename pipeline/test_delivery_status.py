@@ -8,10 +8,12 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from test_support import HarnessTest
 import delivery_status
 import evidence_store
+import profile
 
 APPROVE = "01a200bb\nWarning: no model matches\n**Verdict: APPROVE.** Nothing to fix.\n"
 REJECT = "01a200bb\nREJECT\nP1 pipeline/x.sh:3 the guard is wrong.\n"
@@ -256,6 +258,28 @@ class StatusTest(HarnessTest):
         code, lines, err = self.status("--worktree", self.h.home)
         self.assertEqual((code, lines), (4, []))
         self.assertIn("delivery_status:", err)
+
+    def test_what_rows_returns_printed_as_main_prints_it_is_main_s_output(self):
+        """rows() gives main's lines as data, for pipeline/dispatcher.py: what it returns, printed as main prints it,
+        is main's output with and without --all; a row is (slug, columns, files), and no delivery gives its line."""
+        with mock.patch.dict(os.environ, {"HOME": self.h.home}):
+            loaded = profile.load(self.h.wt, self.h.factory)
+        self.assertEqual(delivery_status.rows(loaded, self.h.wt),
+                         ([], ["no deliveries in %s: start one with new-delivery.sh SLUG" % self.h.pipeline]))
+        self.put("a-review.out", APPROVE)
+        self.put("b-attest.log", "MERGED " + "b" * 40 + "\n")
+        self.put("c-body.md")
+        for show_all, slugs in ((False, ["a", "c"]), (True, ["a", "b", "c"])):
+            with self.subTest(show_all=show_all):
+                listed, closing = delivery_status.rows(loaded, self.h.wt, show_all, False)
+                printed = ("".join("\t".join(columns) + "\n" for _, columns, _ in listed)
+                           + "".join(line + "\n" for line in closing))
+                done = subprocess.run([sys.executable, "-B", "-I", os.path.join(self.h.tool, "pipeline", "delivery_status.py"),
+                                       "--worktree", self.h.wt] + (["--all"] if show_all else []), env=self.h.env(),
+                                      capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, printed, ""))
+            self.assertEqual([slug for slug, _, _ in listed], slugs)
+            self.assertEqual(listed[0][2], {"a-review.out": os.stat(os.path.join(self.h.pipeline, "a-review.out")).st_mtime_ns})
 
     # the fifth column, after the age: the packet's plain title from `<attempts>/<slug>/packet.json`, `-` when there is none
     def packet(self, slug, text):

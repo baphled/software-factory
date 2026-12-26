@@ -159,6 +159,7 @@ WORD_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 WORK_CODE = re.compile(r'PLAN-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|REQ-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+|[A-Z]+-[A-Z]+-[0-9]{3}',
                        re.IGNORECASE)
 QUEUE_DEPTH, QUEUE_TIMEOUT = 'queue depth', 'queue head timeout'
+DISPATCH_STALL, DISPATCH_RETRIES, DISPATCH_WAIT = 'dispatch stall minutes', 'dispatch retries', 'dispatch wait minutes'
 PITCH_FIELD, DAY = 'pitch field name', 'date'
 PITCH_FIELD_FORM = re.compile(r'[A-Z][A-Za-z]*(?:[ -][A-Za-z]+)*')  # compared as text: no pattern character
 DAY_FORM = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
@@ -229,6 +230,9 @@ SCHEMA = {
                'max_age_days': Opt(RELEASE_AGE, 14)}, {}),
     # The merge queue's settings (specs/merge-queue/, pipeline/merge_queue.py); the defaults are the queue's built-in.
     'queue': Opt({'speculative_depth': Opt(QUEUE_DEPTH, 0), 'head_timeout_minutes': Opt(QUEUE_TIMEOUT, 60)}, {}),
+    # The dispatcher's settings (pipeline/dispatcher.py); the defaults are its built-in.
+    'dispatch': Opt({'stall_minutes': Opt(DISPATCH_STALL, 30), 'retries': Opt(DISPATCH_RETRIES, 3),
+                     'wait_minutes': Opt(DISPATCH_WAIT, 5)}, {}),
     # Optional, so a project that does not declare it (and every older loader) is unchanged: the planning method the
     # plan lint holds a plan to (checks/plan_method.py). No line names a method, so the check is off by default.
     # `breaker_revisions` is the method's circuit breaker (plans_install.py): 0, the default, is none; above 0, with
@@ -341,7 +345,7 @@ def _check(value, kind, key):
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_BARE_CODE_LIMIT:
             fail('an integer from 0 to %d' % MAX_BARE_CODE_LIMIT)
         return value
-    if kind in (QUEUE_DEPTH, QUEUE_TIMEOUT):
+    if kind in (QUEUE_DEPTH, QUEUE_TIMEOUT, DISPATCH_STALL, DISPATCH_RETRIES, DISPATCH_WAIT):
         low = 0 if kind == QUEUE_DEPTH else 1
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= MAX_BUDGET:
             fail('an integer from %d to %d' % (low, MAX_BUDGET))

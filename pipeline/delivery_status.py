@@ -337,12 +337,24 @@ def main(argv):
     except (profile.Refusal, OSError) as error:
         print("delivery_status: %s" % error, file=sys.stderr)
         return profile.REFUSED
+    listed, closing = rows(loaded, worktree, show_all, ask_forge)
+    for _, columns, _ in listed:
+        print("\t".join(columns))
+    for line in closing:
+        print(line)
+    return 0
+
+
+def rows(loaded, worktree, show_all=False, ask_forge=False):
+    """What main prints, as data for a reader that starts nothing (pipeline/dispatcher.py): (listed, closing).
+    `listed` holds, in the order main prints them, one (slug, columns, files) per row: the cells of its line and
+    the delivery's {file name: modification time}; `closing` the lines printed after the rows, or the one line
+    that says no delivery was found."""
     work = loaded["paths"]["work"]
     evidence = loaded["evidence"]
     found = slugs(work, glue(loaded["gates"]))
     if not found:
-        print("no deliveries in %s: start one with new-delivery.sh SLUG" % work)
-        return 0
+        return [], ["no deliveries in %s: start one with new-delivery.sh SLUG" % work]
     project = loaded["repository"]["slug"]
     logs = {slug: logs_of(work, slug, found[slug]) for slug in found}
     pairs = {slug: pointers_of(logs[slug], evidence["attempts"]) for slug in found}
@@ -363,6 +375,7 @@ def main(argv):
     attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
     packet_file = loaded["records"]["packet_file"]
     finished, hidden, others, now = 0, 0, 0, time.time()
+    listed, closing = [], []
     for slug in sorted(found):
         state, nxt, notes, who, _ = examine(work, slug, found[slug], logs[slug], reading, worktree)
         if who == "other":
@@ -380,28 +393,28 @@ def main(argv):
             hidden += 1
             if not show_all:
                 continue
-        print("\t".join([slug, state, nxt, age(found[slug], now), title_of(attempts, packet_file, slug)]
-                       + ["; ".join(notes)] * bool(notes)))
+        listed.append((slug, [slug, state, nxt, age(found[slug], now), title_of(attempts, packet_file, slug)]
+                       + ["; ".join(notes)] * bool(notes), found[slug]))
     if finished and not show_all:
-        print("(%d finished deliveries not listed; --all lists them)" % finished)
+        closing.append("(%d finished deliveries not listed; --all lists them)" % finished)
     if hidden and not show_all:
-        print("(%d stale deliveries not listed; --all lists them)" % hidden)
+        closing.append("(%d stale deliveries not listed; --all lists them)" % hidden)
     if others and not show_all:
-        print("(%d deliveries of other projects not listed; --all lists them)" % others)
+        closing.append("(%d deliveries of other projects not listed; --all lists them)" % others)
     if not store.stores:
-        print("no evidence store (looked in %s)" % evidence_store.shown(os.path.join(
+        closing.append("no evidence store (looked in %s)" % evidence_store.shown(os.path.join(
             evidence["root"], evidence["tree"], evidence["attempts"])))
     elif len([one for one in store.stores if one.role != "stale duplicate"]) > 1:  # one root is in each row's column 6
-        print("evidence stores: %s" % ", ".join("%s (%s)" % (one.label, one.role) for one in store.stores
-                                                if one.role != "stale duplicate"))
+        closing.append("evidence stores: %s" % ", ".join("%s (%s)" % (one.label, one.role) for one in store.stores
+                                                         if one.role != "stale duplicate"))
     for one in (one for one in store.stores if one.role == "stale duplicate"):
         count = sum(1 for each in pairs.values() for base, _ in each if evidence_store.shown(base) == one.label)
-        print("stale duplicate store: %s (%d pointers; read-only, nothing deleted)" % (one.label, count))
+        closing.append("stale duplicate store: %s (%d pointers; read-only, nothing deleted)" % (one.label, count))
     if branch is None:
-        print("no local ref for the integration branch: merges are not checked against it")
+        closing.append("no local ref for the integration branch: merges are not checked against it")
     if problem:
-        print(problem)
-    return 0
+        closing.append(problem)
+    return listed, closing
 
 
 if __name__ == "__main__":
