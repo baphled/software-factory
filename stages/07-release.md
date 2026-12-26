@@ -75,6 +75,9 @@ what they check), other releases' records, `.factory`.
    checkout's owner does it by hand (an agent never edits the live checkout):
    `git fetch origin --tags && git checkout --detach vX.Y.Z`, then those two install commands. Until then the live
    pipeline runs the old tag and can refuse a profile key the new tag added (the cause of PR #148's second review).
+   By the owner's word only, `factory software release-sync --integration` moves the checkout to the integration
+   branch tip for a test: both installs run, the publisher is skipped. The plain command returns it to the
+   latest tag. An agent runs it only when the owner asks.
 
 A Release workflow that stopped after the merge to the release branch (cancelled or failed) leaves that branch with
 commits after the last tag and no release commit, and while `next` has not moved, every later release says "nothing to
@@ -122,5 +125,5 @@ line is `release due: yes|no (<bump>, <n> commits): <reasons>`. Online and witho
 `policy: <mode>: go|no (<why>)` and, under `plan`, a `waiting:` line per plan that waits, a `rides along:` line per
 finished plan whose commits earn nothing, and each `kind disagrees` or `kind unchecked` line, whatever the policy
 answered (`pipeline/release_explain.py`; read it before a release by hand). `factory software release-sync
-[--tag vX.Y.Z] [--wait SECONDS] [--report]`: exit 0 done, off (`live sync: off`), pending or already
+[--tag vX.Y.Z] [--integration] [--wait SECONDS] [--report]`: exit 0 done, off (`live sync: off`), pending or already
 there; exit 2 refused or failed; exit 4 no profile. The policy's exit 10 go, 0 no, 2 cannot tell, 4 no profile.

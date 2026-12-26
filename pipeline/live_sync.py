@@ -1,6 +1,6 @@
 """Move the live checkout to a release tag and reinstall, or say why not (the step stage 07 leaves to the owner).
 
-    live_sync.py [--worktree DIR] [--tag vX.Y.Z] [--wait SECONDS] [--report]
+    live_sync.py [--worktree DIR] [--tag vX.Y.Z | --integration] [--wait SECONDS] [--report]
 
 Off (`live sync: off`, exit 0) while the profile's `release.live_checkout` is empty. Refuses (exit 2, a notice) a path
 that is not a checkout of its own, is a linked worktree (the `live` worktree of a bare repository excepted), goes
@@ -14,6 +14,10 @@ reset or copied), then `pipeline/install.sh` and `pipeline/factory.sh software i
 lists changed files, the same with `--go`. A live checkout with local edits at that point stops there with a notice to
 land them by pull request (nothing is stashed or reset, the installer is not run); a tag without the installer skips it.
 A failure or a signal writes a notice with the previous tag and both commands, exit 2, no rollback.
+--integration (the owner's word only; not with --tag, exit 2) takes the tip of the profile's integration branch,
+`refs/remotes/<remote>/<branch>` after the fetch (a missing ref refuses with the checkout unchanged), through that
+same block: both installs, the publisher skipped with its pin on the last release; logged under
+`<attempts>/<day>-release-sync-integration/`.
 Every line is logged with its time to `<attempts>/<day>-release-sync-<tag>/sync.out`; `notice.txt` beside it is whole
 or absent and a success removes the earlier sync notices. --report prints, read-only, where the checkout stands and
 the newest notice no later release has outdated. Commands are argv lists with GIT_*, FACTORY_* removed.
@@ -59,6 +63,7 @@ class Config(NamedTuple):
     work: str
     attempts: str
     evidence_root: str
+    integration: str = ""  # the profile's integration branch; a default, so a spec's Config builds as before
 
 
 class Terminated(Exception):
@@ -118,9 +123,12 @@ def delivery_running(proc=None):
 class Run:
     """One sync: its log, its notices and its signal state."""
 
-    def __init__(self, cfg, tag):
+    def __init__(self, cfg, tag, integration=False):
         self.cfg = cfg
-        name = tag if tag and TAG.fullmatch(tag) else ("latest" if not tag else "unknown")
+        if integration:
+            name = "integration"  # fixed: a branch name may hold a slash
+        else:
+            name = tag if tag and TAG.fullmatch(tag) else ("latest" if not tag else "unknown")
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self.folder = os.path.join(cfg.attempts, "%s-release-sync-%s" % (day, name))
         self.phase = "before"   # before the checkout, checkout, after it
@@ -285,7 +293,7 @@ def publisher(run, tag, commit, previous):
     return 0
 
 
-def moved(run, tag, previous, commit):
+def moved(run, tag, previous, commit, integration=False):
     """After the checkout: both install commands, then the publisher; 0 when all pass, else the notice and 2."""
     live = run.cfg.live
     commands = "pipeline/install.sh; then pipeline/factory.sh software install --force (in %s)" % live
@@ -303,32 +311,43 @@ def moved(run, tag, previous, commit):
         if code:
             run.notice(head + "%s failed (exit %s%s)" % (" ".join(argv), code, ": " + why if why else ""), *tail)
             return 2
-    if publisher(run, tag, commit, previous):
+    if integration:  # the publisher's installer refuses a commit that is not on the release branch
+        run.say("publisher: skipped at %s; its pin stays on the last release" % tag)
+    elif publisher(run, tag, commit, previous):
         return 2
     run.clear_notices()
     run.say("live checkout: moved %s -> %s and reinstalled" % (previous, tag))
     return 0
 
 
-def locked(run, tag):
+def locked(run, tag, integration=False):
     cfg, live = run.cfg, run.cfg.live
     code, _, err = git(live, "fetch", "-q", "--tags", cfg.remote)
     if code:
         return run.refuse("git fetch failed: " + line(err))
-    ref = "refs/remotes/%s/%s" % (cfg.remote, cfg.release_branch)
-    if not tag:
-        code, tag, err = git(live, "describe", "--tags", "--abbrev=0", ref)
+    if integration:  # the branch's tip, inside this one block: the phase, the checkout and a refusal are a tag's lines
+        where = "refs/remotes/%s/%s" % (cfg.remote, cfg.integration)
+        tag = cfg.integration
+        code, commit, _ = git(live, "rev-parse", "-q", "--verify", where + "^{commit}")
         if code:
-            return run.refuse("no release tag on %s: %s" % (ref, line(err)))
-        if not TAG.fullmatch(tag):
-            return run.refuse("the latest tag %r does not match vN.N.N" % line(tag, 60))
-    code, commit, _ = git(live, "rev-parse", "-q", "--verify", "refs/tags/%s^{commit}" % tag)
-    if code:
-        return run.refuse("the tag %s does not exist in %s" % (tag, live))
-    code, _, err = git(live, "merge-base", "--is-ancestor", commit, ref)
-    if code:
-        return run.refuse("the tag %s is not on %s" % (tag, cfg.release_branch) if code == 1
-                          else "cannot tell whether %s is on %s: %s" % (tag, cfg.release_branch, line(err)))
+            return run.refuse("the integration branch %s is not on %s; the live checkout is unchanged"
+                              % (tag, cfg.remote))
+    else:
+        ref = "refs/remotes/%s/%s" % (cfg.remote, cfg.release_branch)
+        if not tag:
+            code, tag, err = git(live, "describe", "--tags", "--abbrev=0", ref)
+            if code:
+                return run.refuse("no release tag on %s: %s" % (ref, line(err)))
+            if not TAG.fullmatch(tag):
+                return run.refuse("the latest tag %r does not match vN.N.N" % line(tag, 60))
+        where = "refs/tags/" + tag
+        code, commit, _ = git(live, "rev-parse", "-q", "--verify", where + "^{commit}")
+        if code:
+            return run.refuse("the tag %s does not exist in %s" % (tag, live))
+        code, _, err = git(live, "merge-base", "--is-ancestor", commit, ref)
+        if code:
+            return run.refuse("the tag %s is not on %s" % (tag, cfg.release_branch) if code == 1
+                              else "cannot tell whether %s is on %s: %s" % (tag, cfg.release_branch, line(err)))
     _, head, _ = git(live, "rev-parse", "-q", "--verify", "HEAD^{commit}")
     code, previous, _ = git(live, "describe", "--tags", "--exact-match", "HEAD")
     if code:
@@ -338,7 +357,7 @@ def locked(run, tag):
         run.say("live checkout: at " + tag)
         return 0
     run.phase = "checkout"
-    code, _, err = git(live, "checkout", "--detach", "refs/tags/" + tag)
+    code, _, err = git(live, "checkout", "--detach", where)
     _, now, _ = git(live, "rev-parse", "-q", "--verify", "HEAD^{commit}")
     if code and now != commit:  # a failing hook can fail git after it has moved HEAD: only an unmoved HEAD is "unchanged"
         run.phase = "before"
@@ -349,15 +368,15 @@ def locked(run, tag):
     run.say("checked out %s (was %s)%s" % (tag, previous, "; git exited %d after moving" % code if code else ""))
     if run.pending:
         raise Terminated
-    return moved(run, tag, previous, commit)
+    return moved(run, tag, previous, commit, integration)
 
 
-def sync(cfg, tag=None, wait=WAIT):
+def sync(cfg, tag=None, wait=WAIT, integration=False):
     """The whole sync as an exit code (see the module docstring)."""
     if not cfg.live:
         print("live sync: off")
         return 0
-    run = Run(cfg, tag)
+    run = Run(cfg, tag, integration)
     previous = {}
 
     def on_term(_number, _frame):
@@ -378,7 +397,7 @@ def sync(cfg, tag=None, wait=WAIT):
             return pending(run, "a delivery script is still running after %d seconds" % wait)
         try:
             with release_cli.run_lock(cfg.work, cfg.slug):
-                return locked(run, tag)
+                return locked(run, tag, integration)
         except release_cli.LockError as error:
             return pending(run, line(error)) if error.held else run.refuse(line(error))
     except Terminated:
@@ -446,19 +465,22 @@ def report(cfg):
 
 def from_profile(loaded):
     repository, evidence = loaded["repository"], loaded["evidence"]
-    for name in (repository["release_branch"], repository["remote"]):
+    for name in (repository["release_branch"], repository["remote"], repository["integration_branch"]):
         if not profile.safe_branch(name):
             raise due.Cannot("%r is not a safe branch or remote name" % name)
     return Config(slug=repository["slug"], live=loaded["release"]["live_checkout"], remote=repository["remote"],
                   release_branch=repository["release_branch"], work=loaded["paths"]["work"],
                   attempts=os.path.join(evidence["root"], evidence["tree"], evidence["attempts"]),
-                  evidence_root=evidence["root"])
+                  evidence_root=evidence["root"], integration=repository["integration_branch"])
 
 
 def parser():
     parse = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parse.add_argument("--worktree", help="the project worktree (or bare repository); default the working directory")
-    parse.add_argument("--tag", help="the release tag to move to; default the latest on the release branch")
+    either = parse.add_mutually_exclusive_group()  # a tag, or the integration branch for a test
+    either.add_argument("--tag", help="the release tag to move to; default the latest on the release branch")
+    either.add_argument("--integration", action="store_true",
+                        help="move to the tip of the integration branch for a test; the publisher is not installed")
     parse.add_argument("--wait", type=int, default=WAIT, help="seconds to wait for a running delivery")
     parse.add_argument("--report", action="store_true", help="print where the live checkout stands; change nothing")
     return parse
@@ -478,7 +500,7 @@ def main(argv=None):
     if args.report:
         report(cfg)
         return 0
-    return sync(cfg, args.tag, max(args.wait, 0))
+    return sync(cfg, args.tag, max(args.wait, 0), args.integration)
 
 
 if __name__ == "__main__":
