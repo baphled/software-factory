@@ -110,6 +110,13 @@ factory_command commit --worktree . "${vars[@]}" || true  # whether it committed
 HEAD=$(git rev-parse HEAD); [[ $HEAD != "$BASE" ]] || { echo "commit failed" >&2; exit 1; }
 python3 "$L/build_record.py" "$wt" "$HEAD" "$BASE" "$REF" "$A" "$source" "$D/$slug-records.json"
 export "$FACTORY_COMMANDS_RECORDS_ENV=$D/$slug-records.json"  # the profile's variable names the records file for the pre-push gates and the push
+# A change holding a spec file (a records-map path ending test_*.py; grep starts no logged process) has its new or
+# changed spec cases run on BASE and on HEAD: one not red on BASE or not green on HEAD stops here. The checker is
+# beside this script, as profile.sh is, never in $L: the links folder has none until a release installs it.
+if grep -q 'test_[^/]*\.py"' -- "$D/$slug-records.json"; then
+  python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/red_on_base.py" "$BASE" "$HEAD" || {
+    echo "ship: the red-on-base check did not pass; not pushing" >&2; exit 1; }
+fi
 # The profile's pre-push gates, in order: the blocking ones stop here, the advisory ones (the security scan, the
 # dependency audit) are reported. CI enforces the repository's own policy on pull requests.
 gates_rc=0

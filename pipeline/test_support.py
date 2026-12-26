@@ -63,6 +63,10 @@ GH = r'''#!/bin/bash
 # and the trace pins it), from the harness's inputs; a call it has no answer for fails.
 NAME=gh
 ''' + LOG + r'''log "$@"
+# GH_FAIL_TIMES=N: the first N `gh api` runs fail as GitHub unreadable (one line a run in $STUB_STATE/gh.fails).
+if [[ $1 == api && -n ${GH_FAIL_TIMES:-} ]] && (( $(wc -l 2>/dev/null < "$STUB_STATE/gh.fails" || echo 0) < GH_FAIL_TIMES )); then
+  echo "$2" >> "$STUB_STATE/gh.fails"; echo "HTTP 502: Bad Gateway" >&2; exit 1
+fi
 case "$1 $2" in
   "api graphql") printf '%s' "$GH_THREADS";;
   "api repos/"*"/actions/runs?"*)
@@ -199,22 +203,32 @@ echo merged
 PI = r'''#!/bin/bash
 # Stub pi: records its exact argv, NUL-separated, in $STUB_STATE/pi.argv (the prompt is the last argument), and
 # the text of the file named after --append-system-prompt, when there is one, in $STUB_STATE/pi.system-prompt; the
-# trace gets only the count. Prints PI_REPLY; exits with PI_EXIT (default 0).
+# trace gets only the count. Prints PI_REPLY; exits with PI_EXIT (default 0). PI_FAIL_TIMES=N: the first N runs are a network
+# fault instead: the session file, PI_FAIL_TEXT (default `Request timed out.`; empty: no line) on stderr, PI_FAIL_EXIT
+# (default 1), no reply; PI_FAIL_TOOLCALL=1 leaves a tool call in the file. One id a line in $STUB_STATE/pi.tries.
 printf '%s\0' "$@" > "$STUB_STATE/pi.argv"
 args=("$@")
 for ((i = 1; i < ${#args[@]}; i++)); do
   [[ ${args[i]} == --append-system-prompt && -f ${args[i + 1]} ]] && cp -- "${args[i + 1]}" "$STUB_STATE/pi.system-prompt"
 done
-printf 'pi %d args; exit %s\n' "$#" "${PI_EXIT:-0}" >> "$STUB_LOG"
-# Like the real pi, a session file under ~/.pi/agent/sessions/<cwd folder>/ with the header (id, cwd) and one assistant
-# turn: only when PI_SESSION=here (the cwd it ran in) or PI_SESSION_CWD names another cwd (a stray session).
 for ((i = 0; i < ${#args[@]} - 1; i++)); do [[ ${args[i]} == --session-id ]] && sid=${args[i + 1]}; done
-if [[ -n ${sid:-} && (${PI_SESSION:-} == here || -n ${PI_SESSION_CWD:-}) ]]; then
+tries=$STUB_STATE/pi.tries; fail=0
+if (( ${PI_FAIL_TIMES:-0} > $(wc -l 2>/dev/null < "$tries" || echo 0) )); then
+  fail=1; echo "$sid" >> "$tries"; code=${PI_FAIL_EXIT:-1}; text=${PI_FAIL_TEXT-Request timed out.}
+  [[ -n $text ]] && printf '%s\n' "$text" >&2
+fi
+printf 'pi %d args; exit %s\n' "$#" "${code:-${PI_EXIT:-0}}" >> "$STUB_LOG"
+# Like the real pi, a session file under ~/.pi/agent/sessions/<cwd folder>/ with the header (id, cwd) and one assistant
+# turn: when PI_SESSION=here (the cwd it ran in), PI_SESSION_CWD names another cwd (a stray session), or it is a fault
+# and PI_SESSION is not `none`.
+if [[ -n ${sid:-} && ( $fail == 1 && ${PI_SESSION:-} != none || ${PI_SESSION:-} == here || -n ${PI_SESSION_CWD:-}) ]]; then
   there=${PI_SESSION_CWD:-$PWD}; dir=$HOME/.pi/agent/sessions/--${there//\//-}--; mkdir -p "$dir"
   printf '{"type":"session","version":3,"id":"%s","cwd":"%s"}\n' "$sid" "$there" > "$dir/2026-12-08T00-00-00-000Z_$sid.jsonl"
+  [[ $fail == 1 && ${PI_FAIL_TOOLCALL:-} == 1 ]] && printf '{"type":"message","message":{"role":"assistant","provider":"router","model":"smart","content":[{"type":"toolCall","id":"call_1","name":"read","arguments":{}}]}}\n' >> "$dir/2026-12-08T00-00-00-000Z_$sid.jsonl"
   [[ ${PI_SESSION_TURN:-} == none ]] || printf '{"type":"message","message":{"role":"assistant","provider":"router","model":"smart"}}\n' \
     >> "$dir/2026-12-08T00-00-00-000Z_$sid.jsonl"
 fi
+[[ $fail == 1 ]] && exit "$code"
 [[ -n ${PI_REPLY:-} ]] && printf '%s\n' "$PI_REPLY"
 exit "${PI_EXIT:-0}"
 '''

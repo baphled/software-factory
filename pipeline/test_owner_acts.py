@@ -1,4 +1,4 @@
-"""Specs for owner_acts.py: one read-only list of every act only a person can do, from fixture folders."""
+"""Specs for owner_acts.py: one read-only list, the owner's acts then the agent's, from fixture folders."""
 import hashlib
 import json
 import os
@@ -50,6 +50,16 @@ class Scratch(unittest.TestCase):
     def lines(self):
         return owner_acts.acts(self.plans, self.attempts, self.jobs, source())
 
+    def tree(self):
+        """Every file under the scratch folder: its path from it and its bytes."""
+        found = {}
+        for base, _, names in os.walk(self.tmp):
+            for name in names:
+                path = os.path.join(base, name)
+                with open(path, "rb") as handle:
+                    found[os.path.relpath(path, self.tmp)] = handle.read()
+        return found
+
 
 class ListTest(Scratch):
     def test_no_acts_prints_nothing_for_the_owner(self):
@@ -58,7 +68,7 @@ class ListTest(Scratch):
     def test_an_accepted_plan_with_no_index_row_is_listed_and_an_indexed_one_is_not(self):
         self.plan()
         self.plan("PLAN-SF-002-r1-feature-y.md", indexed=True)
-        self.assertEqual(self.lines(), ["plan: " + NAME])
+        self.assertEqual(self.lines(), ["agent: plan: " + NAME])
 
     def test_a_malformed_record_does_not_abort_the_list(self):
         self.plan()
@@ -66,7 +76,7 @@ class ListTest(Scratch):
                     '{"plan_ref":"a\\u0000b.md","plan_sha256":"0","verdict":"ACCEPT"}'):
             self.put(self.plans, "x.md", "x\n")
             self.put(self.attempts, "bad/plan-approval.json", bad)
-            self.assertEqual(self.lines(), ["plan: " + NAME])
+            self.assertEqual(self.lines(), ["agent: plan: " + NAME])
 
     def test_control_characters_in_a_question_are_not_printed(self):
         self.put(self.jobs, "job-1/decide.md", DECISION % ("ok\x1b[31m red", "release"))
@@ -84,7 +94,7 @@ class ListTest(Scratch):
         self.put(self.plans, "validate_plan.py", source() + b"# changed\n")
         self.plan()
         self.plan("PLAN-SF-002-r1-feature-y.md")
-        found = [x for x in self.lines() if x.startswith("validator:")]
+        found = [x for x in self.lines() if x.startswith("agent: validator: ")]
         self.assertEqual(len(found), 1)
         for name in (NAME, "PLAN-SF-002-r1-feature-y.md"):
             self.assertIn(os.path.join(self.plans, name), found[0])
@@ -113,6 +123,19 @@ class ListTest(Scratch):
     def test_a_changed_validator_with_no_plan_names_the_placeholder(self):
         self.put(self.plans, "validate_plan.py", source() + b"# changed\n")
         self.assertIn("/PLAN --review PLAN=REVIEWER_SESSION --author PLAN=AUTHOR_SESSION --ack-validator", self.lines()[0])
+
+    def test_installs_are_agent_lines_after_the_owner_acts(self):
+        self.put(self.jobs, "j1/decide.md", DECISION % ("Which login to use?", "login"))
+        self.put(self.jobs, "j2/decide.md", DECISION % ("Set release.auto to true?", "owner-reserved"))
+        self.plan()
+        self.plan("PLAN-SF-002-r1-feature-y.md")
+        self.put(self.plans, "validate_plan.py", source() + b"# changed\n")
+        lines = self.lines()
+        self.assertEqual(lines[:4], ["job: j1: login: Which login to use?", "key: j2: Set release.auto to true?",
+                                     "agent: plan: " + NAME, "agent: plan: PLAN-SF-002-r1-feature-y.md"])
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(lines[4].startswith(
+            "agent: validator: this checkout's validate_plan.py differs from the installed one; run: "))
 
 
 class CommandTest(Scratch):
@@ -151,6 +174,26 @@ class CommandTest(Scratch):
         run = subprocess.run([sys.executable, "-I", "-B", TOOL, "--worktree", repo, "--jobs", self.jobs],
                              capture_output=True, text=True, check=False, env=env)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "nothing for the owner\n", ""))
+
+    def test_a_tab_or_newline_in_a_plan_name_prints_one_line(self):
+        self.plan("PLAN-SF-001\tr1-feature-x\n.md")
+        self.put(self.plans, "validate_plan.py", source() + b"# changed\n")
+        for line in self.lines():
+            self.assertNotIn("\t", line)
+            self.assertNotIn("\n", line)
+        run = self.run_tool(self.plans, self.attempts, self.jobs)
+        self.assertEqual((run.returncode, run.stdout.splitlines()[0], len(run.stdout.splitlines())),
+                         (0, "agent: plan: PLAN-SF-001 r1-feature-x .md", 2))
+        self.assertTrue(run.stdout.splitlines()[1].startswith("agent: validator: "))
+
+    def test_the_list_writes_nothing(self):
+        self.plan()
+        self.put(self.jobs, "j1/decide.md", DECISION % ("Which login to use?", "login"))
+        self.put(self.plans, "validate_plan.py", source() + b"# changed\n")
+        before = self.tree()
+        run = self.run_tool(self.plans, self.attempts, self.jobs)
+        self.assertEqual((run.returncode, len(run.stdout.splitlines())), (0, 3))
+        self.assertEqual(self.tree(), before)
 
 
 if __name__ == "__main__":

@@ -16,15 +16,21 @@ run in a signer turn (below). Eight arguments exit 2 naming the usage.
 - Files: a delivery's evidence folder, `<attempts>/SLUG/`, is `FACTORY_EVIDENCE_ROOT` / `FACTORY_EVIDENCE_TREE` /
   `FACTORY_EVIDENCE_ATTEMPTS` / SLUG; `<attempts>/SLUG/packet.json` (the delivery note's packet id); the three
   sessions' files under `~/.pi/agent/sessions/`, observed by the signer before anything is signed.
-- Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_HOME` (the signer's Python is its
+- Profile keys (the profile file, by `profile.sh`; braces expand): `FACTORY_HOME` (the signer's Python is its
   `venv`; its keys sign), `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`,
   `FACTORY_RECORDS_{AGENT_REVIEW_FILE,REVIEW_EXECUTION_FILE,REVIEW_TRAILER,DELIVERY_FILE}`, `FACTORY_REPOSITORY_SLUG`,
-  `FACTORY_PATHS_{LINKS,WORK}`; the signer and `record_delivery.py` read `[records]` again.
+  `FACTORY_PATHS_{LINKS,WORK}`; the tables: `[repository]`, `[evidence]`, `[records]` (the signer and
+  `record_delivery.py` read it again), `[checks]`, `[paths]`, `[review]` (the signers) and `[queue]` (the merge
+  queue's: unset here, so its defaults). Stages 06 and 07 name what `wait-merge.sh` and `release_gate.sh` read
+  (`[services]`, `[checks]`, `[release]` among them); `review_threads.sh` reads none: `attest.sh` hands it the pull
+  request number and the repository slug.
 - Environment: `PI_SESSION_ID`, the signer's session, a third one: persisted, launched as a `review.signers` agent
   (the profile names none: `factory-signer`), its transcript naming the head sha and the PR, and neither the
   reviewer's nor the implementer's (else exit 1, nothing written, no signing key read). Three sessions deliver: the
   implementer (IMPLEMENTER_SESSION) made the change, the reviewer (REVIEWER_SESSION) approved it, and the signer
-  runs `attest.sh` in the attest turn below.
+  runs `attest.sh` in the attest turn below. One exception, the queue's re-attest of a clean rebase (stage 06 runs
+  it, `FACTORY_REATTEST=1`): the implementer's and the signer's transcripts may name the reviewed head instead, which
+  git proves (the signer's `reviewed_head`) to be the head's clean rebase; the reviewer's names the head.
 
 ### The attest turn
 The signer is a turn `pipeline/pi-review.sh --turn` starts in the worktree (`--branch BRANCH` too, when the branch
@@ -70,12 +76,12 @@ Do NOT load: the runtime home `.factory` (keys, config, state: never read or lis
 7. `release_gate.sh WORKTREE` in the background (stage 07), its log in `$W/$slug-release.log`.
 
 ## Outputs
-- Signed under `<attempts>/SLUG/`: the review record and the execution receipt, as `[records]` names them. The PR
-  body with its trailer; the merge; `delivery.json`; this stage's line in the job's `timing.md`; the release gate's
-  log `$W/$slug-release.log`.
+- Signed, under `<attempts>/SLUG/`: the review record and the execution receipt, as `[records]` names them
+  (`{head}` filled in). The pull request body with its trailer; the merge; `delivery.json`; this stage's line in
+  the job's `timing.md`; the release gate's log `$W/$slug-release.log`.
 
 ## Check
-Exit 0: the PR is merged, the note is written, the gate is started. Stops: exit 1 with review
+Exit 0: the pull request is merged, the note is written, the gate is started. Stops: exit 1 with review
 conversations open (resolve them, run again); exit 1 naming the signer session (not a signer turn, or the
 reviewer's or the implementer's: run the attest turn above); stage 06's exit, as its page says; exit 2, eight
 arguments; exit 4, no profile.

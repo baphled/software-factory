@@ -21,6 +21,9 @@
 # After the installed and label checks of every slug, and before the first signature, pipeline/checks/review_turns.py
 # counts each slug's plan with the installed validator: a plan of more than four packets is signed one slug per turn,
 # so a batch holding such a slug is refused, and a slug whose plan-review session another attempt's approval names.
+# After that, once per run, pipeline/checks/review_weighs.py judges the plan review's last message in the same
+# session: every path of the slugs' records' `allowed_paths` must be weighed in a WEAKENS/STRENGTHENS: section, or
+# approve.sh stops with exit 1, the check's line and `nothing is signed`. A plan created before 2026-12-26 passes.
 set -euo pipefail
 (( $# >= 3 )) || { echo "usage: approve.sh WORKTREE SLUG FINDINGS | approve.sh WORKTREE FINDINGS SLUG SLUG..." >&2; exit 2; }
 wt=$1
@@ -60,15 +63,19 @@ print(record.get("plan_sha256") or "")' "$A/$FACTORY_RECORDS_PACKET_FILE" 2>/dev
     [[ -z $FACTORY_CHECKS_COMMIT_POLICY || ! -r $wt/$FACTORY_CHECKS_COMMIT_POLICY ]] || args+=(--commit-policy "$wt/$FACTORY_CHECKS_COMMIT_POLICY")
     python3 -I "$here/checks/plan_labels.py" "${args[@]}" >/dev/null || { echo "approve: the plan $planfile fails the plain-name check: nothing is signed" >&2; exit 1; }
   fi
+  weigh+=(--plan "$plans/$planfile" --packet "$A/$FACTORY_RECORDS_PACKET_FILE")  # kept for the weighing check: the next slug overwrites planfile
 }
 unset FACTORY_SOURCE_WORKTREE  # the commands run from trusted-src, not the delivering worktree
 # The signer reads the working folder's repository to find the project (runner/common.py): run it in the worktree.
 cd "$wt"
+weigh=()  # every slug's plan and record, for the weighing check
 for slug in "${slugs[@]}"; do A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug; plan_check; done
 python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/review_turns.py" \
     --plans "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS" --session "$sid" \
     --attempts "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS" "${slugs[@]}" >/dev/null || {
   echo "approve: nothing is signed: a large plan is signed one slug per plan-review turn" >&2; exit 1; }
+python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/review_weighs.py" --session "$sid" "${weigh[@]}" >/dev/null || {
+  echo "approve: the plan review does not weigh every path: nothing is signed" >&2; exit 1; }
 for slug in "${slugs[@]}"; do
   A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug
   "$PY" "$AT" plan-approval --packet "$A/$FACTORY_RECORDS_PACKET_FILE" --reviewer-session "$sid" \

@@ -20,8 +20,12 @@ exists) is owner-only by class; FACTORY_SETUP=owner-session is the owner's switc
 none when owner-only, which prints `owner-only: <reason>, always the owner's (pipeline/checks/owner_decision.py)`; one
 `next: answered: <first answer>` or `next: ask: owner`; `empty: <term>` per term no page holds. Record: asked.md in the
 job folder, one append before stdout: a blank line, ## ask <UTC time>, the question, kind, keywords, area, scope and
-option lines, then each stdout line folded at 120 columns; an empty line stays one; never rewritten or read. Exits: 0;
-1, one stderr line per fault; 2, one stderr line when it cannot run; 1 and 2 print nothing on stdout."""
+option lines, then each stdout line folded at 120 columns; an empty line stays one; never rewritten or read. An
+answered run (never owner-only) then writes one register entry through decision_register.py (REGISTER, loaded by path),
+prints, and appends to asked.md in a second append, one line: `register: wrote <id>`, `register: kept <id>`,
+`register: skipped, no Decisions folder` (exit 0) or `register: not written: <reason>` (exit 2: refused, busy,
+unreadable or not loadable). The printed outcome and the first entry stay, also when that second append fails (exit 2).
+Exits: 0; 1, one stderr line per fault; 2, one stderr line when it cannot run; 1 and 2 print nothing else on stdout."""
 import os, re, runpy, sys, textwrap, time, unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,6 +34,7 @@ sys.path.insert(0, HERE)  # pipeline/: the profile loader
 import profile  # noqa: E402
 
 OWNER_DECISION = os.path.join(HERE, 'checks', 'owner_decision.py')  # KINDS and RESERVED: the owner-only lists
+REGISTER = os.path.join(HERE, 'decision_register.py')  # loaded by path: an answered run's register entry
 REQUIRED, OTHER_KINDS = 'question job keywords area scope'.split(), 'security gate release irreversible none'.split()
 RULE = {'question': lambda v: 3 <= len(v) <= 300 and not any(unicodedata.category(c) == 'Cc' for c in v),
         'job': lambda v: re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9._-]+', v) and '..' not in v,
@@ -117,6 +122,15 @@ def covering(group, text, path, asking):
             and any(value(line) for line in lines[a:b] if line.startswith("Owner's answer:"))]
 
 
+def answer_of(group, text, path, part):  # a covering part's (decision, follows), the register entry's
+    lines = text.splitlines()
+    if group == 7:  # another job's decision: its Owner's answer: value, and its job folder
+        value = next(l[15:].strip() for l in part.splitlines() if l.startswith("Owner's answer:") and l[15:].strip())
+        return value, "owner's answer: %s" % os.path.basename(os.path.dirname(path))
+    at = next(n for n, l in enumerate(lines) if l.startswith('- ') and part.startswith(l))  # the bullet's own line
+    return part[2:], 'owner direction: ' + next(l[3:] for l in reversed(lines[:at]) if l.startswith('## '))
+
+
 def pages(store, plans, jobs, values):
     evidence, parent, found, read = values['evidence'], os.path.dirname(plans), [], set()
     tree, beside = os.path.join(store, evidence['tree']), lambda name: os.path.join(parent, name)
@@ -163,13 +177,13 @@ def run(fields, checker):
         held_any.update(hits)
         if hits:
             matches.append((group, -len(hits), shown))
-            if any(all(held(term, part) for term in terms) for part in covering(group, text, path, fields['job'])):
-                answers.append((group, -len(hits), shown))
+            answers += [(group, -len(hits), shown, answer_of(group, text, path, p)) for p in covering(
+                group, text, path, fields['job']) if all(held(term, p) for term in terms)][:1]
     matches, answers = sorted(matches), sorted(answers)
     lines = ['match: %d/%d %s' % (-count, len(terms), shown) for _, count, shown in matches[:20]]
     lines += ['match: %d more' % (len(matches) - 20)] * (len(matches) > 20)
     lines += ["owner-only: %s, always the owner's (pipeline/checks/owner_decision.py)" % reason] if reason else [
-        'answer: ' + shown for _, _, shown in answers]  # owner-only: never answered, its matches still printed
+        'answer: ' + a[2] for a in answers]  # owner-only: never answered, its matches still printed
     lines.append('next: answered: ' + answers[0][2] if answers and not reason else 'next: ask: owner')
     lines += ['empty: %s' % term for term in terms if term not in held_any]
     entry = ['', '## ask ' + time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime()), 'question: %s' % question,
@@ -179,7 +193,25 @@ def run(fields, checker):
     with open(os.path.join(job, 'asked.md'), 'a', encoding='utf-8') as handle:  # one append, before stdout
         handle.write('\n'.join([part for line in entry for part in fold(line)]) + '\n')
     print('\n'.join(lines))
-    return 0
+    if not answers or reason:  # an ask run, or an owner-only run: no register entry
+        return 0
+    try:  # an answered run: one entry; whatever the register does, the printed outcome and the first entry stand
+        code, said = runpy.run_path(REGISTER)['add'](dict(
+            date=time.strftime('%Y-%m-%d', time.gmtime()), area=fields['area'], scope=fields['scope'], overrulable='no',
+            decision=answers[0][3][0], follows=answers[0][3][1], source=answers[0][2], question=question))
+    except Exception as error:  # noqa: BLE001  a module loaded by path may raise anything: the outcome stands
+        code, said = 2, [error]
+    if said == ['no Decisions folder']:
+        code, said = 0, ['skipped, no Decisions folder']
+    elif code:  # refused (1), busy, unreadable or not loadable (2): exit 2
+        code, said = 2, ['not written: %s' % said[0]]
+    print(line := 'register: ' + said[0])
+    try:
+        with open(os.path.join(job, 'asked.md'), 'a', encoding='utf-8') as handle:  # the second append
+            handle.write('\n'.join(fold(line)) + '\n')  # folded as every line of the record
+    except OSError as error:
+        return tell(2, ['the register line was not appended to asked.md, %s (%s)' % (line, error)])
+    return code
 
 
 def main(argv):

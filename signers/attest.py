@@ -11,13 +11,15 @@ Subcommands:
 
 The signing itself runs in a third session, a signer turn (`pipeline/pi-review.sh --turn --role sign
 factory-signer`): `PI_SESSION_ID` must be a persisted Pi session launched as one of the profile's `review.signers`,
-holding the head sha and the PR number, and neither the reviewer's nor the implementer's. `review` and `execution`
+holding the head sha and the PR number, or on a queue's re-attest alone the reviewed head that git proves
+(`reviewed_head`) the head's clean rebase, and neither the reviewer's nor the implementer's. `review` and `execution`
 refuse otherwise, before a signing key is read; the signer's id is checked and never written into a record.
 
 Both identities are corroborated against a local harness session store (one of the
 three agent harnesses session_observation.py knows) before any key touches data: a
 claimed session that does not exist locally, or whose transcript never references the
-candidate head SHA / PR number, fails loudly and nothing is signed. Records are
+candidate head SHA / PR number, fails loudly and nothing is signed (a queue's re-attest of a clean
+rebase alone excepted: attest.py observes the reviewed head that git proves). Records are
 written into the attempts tree of the project's evidence root and must exist there
 before admission runs.
 
@@ -96,9 +98,10 @@ def write_record(record, out_path):
     print("wrote {0} ({1} bytes)".format(out_path, len(blob)))
 
 
-def observe_signer(head_sha, pr_number, others):
+def observe_signer(head_sha, pr_number, others, reviewed=None):
     """Refuse unless the running session (`PI_SESSION_ID`) is a signer turn: a persisted Pi session launched as one of
-    the profile's `review.signers` agents, whose transcript holds the head sha and the pull request number, and which
+    the profile's `review.signers` agents, whose transcript holds the head sha and the pull request number (or, on a
+    queue's re-attest alone, the reviewed head the implementer needed, REVIEWED, in its place), and which
     is neither of `others` (the reviewer and the implementer). Nothing it observes is written into a record."""
     session_id = os.environ.get("PI_SESSION_ID", "")
     if not session_id.strip():
@@ -107,12 +110,71 @@ def observe_signer(head_sha, pr_number, others):
     try:
         session_observation.observe_signer(session_id, SIGNER_AGENTS, [head_sha, str(pr_number)], others)
     except ValueError as error:
+        if reviewed is not None:  # the queue's re-attest: the signer turn ended before the rebase
+            try:
+                session_observation.observe_signer(session_id, SIGNER_AGENTS, [reviewed, str(pr_number)], others)
+                return
+            except ValueError:
+                pass
         raise SystemExit("signer session {0} cannot sign: {1}".format(session_id, error))
 
 
 def load_json(path):
     with open(path, "rb") as handle:
         return json.loads(handle.read())
+
+
+def reviewed_head(head, base, out):
+    """Return the reviewed head that the rebased `head` on `base` is the clean rebase of, or None when no entry asks.
+    Git proves it in the working folder: one parent each, the base descending from the reviewed one, equal raw diffs.
+    A refusal raises SystemExit naming the first fact that fails."""
+    try:
+        with open(os.path.join(os.path.dirname(out), "queue-entry.json"), "rb") as handle:
+            entry = json.loads(handle.read(RECORD_BOUND))
+        if not (isinstance(entry, dict) and entry.get("state") == "re-attesting" and entry.get("new") == head
+                and all(isinstance(x, str) and common.COMMIT.fullmatch(x) for x in (head, base, entry.get("head")))):
+            return None
+    except (OSError, ValueError, RecursionError):  # absent, unreadable, not JSON, cut by the bound or too deep
+        return None
+    reviewed = entry["head"]
+
+    def run(*args, ok=(0,)):  # one git call, bounded: git that cannot run or fails is the refusal, naming git
+        try:
+            done = common.profile.git(*args, cwd=os.getcwd(), timeout=120)
+        except (OSError, common.subprocess.TimeoutExpired):
+            raise SystemExit("not a clean rebase: git cannot run")
+        if done.returncode not in ok:
+            raise SystemExit("not a clean rebase: a git call failed: " + common.profile.last_line(done.stderr))
+        return done
+
+    def parents(commit_id):  # read from the raw commit bytes, which no replace ref or graft changes
+        header = run("cat-file", "commit", commit_id).stdout.split(b"\n\n")[0].decode("ascii", "replace")
+        return [line[7:] for line in header.split("\n") if line.startswith("parent ")]
+
+    reviewed_on, head_on = parents(reviewed), parents(head)
+    if len(reviewed_on) != 1 or not common.COMMIT.fullmatch(reviewed_on[0]):
+        raise SystemExit("not a clean rebase: the reviewed head is not one commit on one parent")
+    if head_on != [base]:
+        raise SystemExit("not a clean rebase: the head is not one commit on the base")
+    if run("merge-base", "--is-ancestor", reviewed_on[0], base, ok=(0, 1)).returncode:
+        raise SystemExit("not a clean rebase: the base does not descend from the reviewed parent")
+    raw = ("diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none")
+    if run(*raw, reviewed_on[0], reviewed).stdout != run(*raw, base, head).stdout:
+        raise SystemExit("not a clean rebase: the changes differ")
+    return reviewed
+
+
+def observe_implementer(session_id, head, base, out):
+    """The implementer observed with the head and None, or with the reviewed head git proves and that head."""
+    try:
+        return session_observation.observe("implementer", session_id, [head]), None
+    except ValueError:
+        reviewed = reviewed_head(head, base, out)
+        if reviewed is None:
+            raise
+    implementer = session_observation.observe("implementer", session_id, [reviewed])
+    implementer["identity_evidence"] += "; git proves {0} the clean rebase of reviewed head {1}".format(head, reviewed)
+    return implementer, reviewed
 
 
 def cmd_review(args):
@@ -122,11 +184,10 @@ def cmd_review(args):
         raise SystemExit("invalid PR number")
     reviewer = session_observation.observe(
         "verifier", args.reviewer_session, [args.head_sha, str(pr_number)])
-    implementer = session_observation.observe(
-        "implementer", args.implementer_session, [args.head_sha])
+    implementer, reviewed = observe_implementer(args.implementer_session, args.head_sha, args.base_sha, args.out)
     if reviewer["session_id"] == implementer["session_id"]:
         raise SystemExit("reviewer and implementer sessions must differ")
-    observe_signer(args.head_sha, pr_number, [reviewer["session_id"], implementer["session_id"]])
+    observe_signer(args.head_sha, pr_number, [reviewer["session_id"], implementer["session_id"]], reviewed)
     findings = load_json(args.findings)
     if not isinstance(findings, list):
         raise SystemExit("findings must be a JSON list")
@@ -158,10 +219,10 @@ def cmd_execution(args):
     session_observation.observe(
         "verifier", review["reviewer"]["session_id"],
         [review["head_sha"], str(review["pr_number"])])
-    session_observation.observe(
-        "implementer", review["implementer"]["session_id"], [review["head_sha"]])
+    implementer, reviewed = observe_implementer(
+        review["implementer"]["session_id"], review["head_sha"], review["base_sha"], args.out)
     observe_signer(review["head_sha"], review["pr_number"],
-                   [review["reviewer"]["session_id"], review["implementer"]["session_id"]])
+                   [review["reviewer"]["session_id"], review["implementer"]["session_id"]], reviewed)
     record = {
         "record_type": EXECUTION_TYPE,
         "metadata_ref": review["execution_ref"],

@@ -35,6 +35,10 @@ With a method named and its `[method] breaker_revisions` N above 0, a new plan o
 it) whose front-matter revision is past N is refused before the first write: it is re-pitched as a new plan with a new
 number, or split, and not revised again. A new plan whose name says one revision and whose front matter another is
 refused the same way, whatever the cap: the circuit breaker cannot tell its revision.
+Before the first write too, the attempts folder is read (pipeline/checks/live_deliveries.py): a plan of the run that an
+approved attempt, whatever its state, cites at other bytes is refused, and so is a new revision of a plan with a live
+delivery (approved, neither merged nor closed): it merges or is closed first, or the change becomes a new plan; a
+record that cannot be judged refuses the run naming it.
 The page is written whole, so an index that holds a block has it replaced and never gains a second.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
@@ -83,6 +87,11 @@ _SPEC = importlib.util.spec_from_file_location("review_turns", os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "checks", "review_turns.py"))
 review_turns = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(review_turns)  # the review-turn check, as approve.sh runs it: its LIMIT and `count`
+_SPEC = importlib.util.spec_from_file_location("live_deliveries", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "checks", "live_deliveries.py"))
+live_deliveries = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(live_deliveries)  # the states of the attempts folder, for the two refusals before the first write
+shown = live_deliveries.plan_installed.shown
 
 
 def observation():
@@ -296,13 +305,19 @@ def queried_folder(evidence, folder):
 def revision_of(raw):
     """The digits of the plan's front-matter revision, as the validator's `check` reads them: the first `revision:`
     line between the first two `---` lines, its leading zeros gone (no revision at all, or zeros alone, read `0`)."""
+    return front(raw).get("revision", "")[1:].lstrip("0") or "0"
+
+
+def front(raw):
+    """The plan's front-matter fields: the first `key: value` of each line between the first two `---` lines (none
+    when the text opens with no `---` line)."""
     lines = raw.decode("utf-8", "replace").split("\n")
-    front = lines[1:lines.index("---", 1)] if lines[:1] == ["---"] and "---" in lines[1:] else []
+    body = lines[1:lines.index("---", 1)] if lines[:1] == ["---"] and "---" in lines[1:] else []
     fields = {}
-    for line in front:
+    for line in body:
         if ": " in line:
             fields.setdefault(*line.split(": ", 1))
-    return fields.get("revision", "")[1:].lstrip("0") or "0"
+    return fields
 
 
 def breaker(method, base, raw):
@@ -313,14 +328,36 @@ def breaker(method, base, raw):
     cap = method["breaker_revisions"]
     if not method["name"] or not cap:
         return
-    front = revision_of(raw)
+    revision = revision_of(raw)
     found = plan_list.NAME.fullmatch(base)
-    if found and (found[2].lstrip("0") or "0") != front:
+    if found and (found[2].lstrip("0") or "0") != revision:
         raise Refused("%s: its name says r%s but its front matter says r%s: the circuit breaker cannot tell its "
-                      "revision" % (base, found[2].lstrip("0") or "0", front))
-    if len(front) > 6 or int(front) > cap:  # above 6 digits it is past every cap: int() never sees it
+                      "revision" % (base, found[2].lstrip("0") or "0", revision))
+    if len(revision) > 6 or int(revision) > cap:  # above 6 digits it is past every cap: int() never sees it
         raise Breaker(base, "%s: revision r%s is past the circuit breaker ([method] breaker_revisions = %d): re-pitch it "
-                      "as a new plan with a new number, or split it; do not revise it again" % (base, front, cap))
+                      "as a new plan with a new number, or split it; do not revise it again" % (base, revision, cap))
+
+
+def frozen(attempts, records, plans):
+    """Refuse, before the first write, the plans of the run an approved attempt cites at other bytes (a merged
+    delivery's citation is the record of what was built) and a new revision of a plan with a live delivery: one line
+    names every cause; a record checks/live_deliveries.py cannot judge refuses the run naming it."""
+    try:
+        found, _ = live_deliveries.states(attempts, records)
+    except live_deliveries.Cannot as error:
+        raise Refused(str(error)) from None
+    faults = []
+    for base, raw, _ in plans:
+        digest, ident = hashlib.sha256(raw).hexdigest(), front(raw).get("id")
+        for state, slug, packet_id, cited, sha, approved in found:
+            if approved and base == cited and digest != sha:
+                faults.append("%s is cited by the approved packet of %s at %s, not %s: a cited plan's bytes are never "
+                              "replaced" % (shown(base), shown(slug), shown(sha), digest))
+            if state == "live" and base != cited and packet_id.rpartition("/")[0] == ident:
+                faults.append("%s revises a plan with a live delivery: %s (%s, from %s): it merges or is closed first, or "
+                              "the change becomes a new plan" % (shown(base), shown(slug), shown(packet_id), shown(cited)))
+    if faults:
+        raise Refused("; ".join(faults))
 
 
 def kept_rows(folder, evidence, run):
@@ -458,6 +495,7 @@ def install(loaded, args, out=sys.stdout):
                               "of templates/plan-review-structure.txt: a large plan is reviewed one packet per turn"
                               % (base, review_turns.LIMIT, pairs[base][1])) from None
     attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
+    frozen(attempts, values["records"], plans)  # no revision over a live delivery, and no replaced citation: before any write
     listing = plan_list.table(folder, attempts, installed_raw, {base: raw for base, raw, _ in plans},
                               evidence["plan_validator"], values["records"]["plan_approval_file"])  # before any write
     held = {os.path.normpath("%s/%s" % (queried, base)): raw for base, raw, _ in plans}  # the plans as pages of the plans folder
