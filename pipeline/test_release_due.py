@@ -1,5 +1,5 @@
 """release_due.py on a temporary project: the bump from the commits between the release and integration refs, the four
-conditions beside it (CI, a pending record, open pull requests, half-merged release sets), the exit code of every path
+conditions beside it (CI, a pending record, half-merged release sets, an unreadable pull list), every path's exit code
 and what the program never does (fetch, write, call the forge offline, trust a commit message). The forge is a fake
 `gh` on PATH that records its calls; nothing here reaches GitHub or a real evidence folder."""
 import contextlib
@@ -214,8 +214,13 @@ class ChecksTest(DueCase):
     def test_red_ci_alone_is_not_due_and_names_the_check(self):
         self.assertIn("ci not green on [unit]", self.not_due("ci", FAKE_CI="failure"))
 
-    def test_an_open_pull_request_alone_is_not_due(self):
-        self.assertIn("pulls 2 open into trunk", self.not_due("pulls", FAKE_PULLS="2"))
+    def test_open_pull_requests_are_a_reported_line_and_an_unreadable_list_is_no_go(self):
+        code, out, err = self.run_due(FAKE_PULLS="2")
+        self.assertEqual((code, err), (10, ""), out)
+        self.assertIn("pulls: info - 2 open into trunk", out)
+        code, report, _ = self.report(FAKE_PULLS="x")
+        self.assertEqual((code, report["due"]), (0, False))
+        self.assertEqual([reason.split(":")[0] for reason in report["reasons"]], ["pulls"], report["reasons"])
 
     def test_a_pending_record_alone_is_not_due_and_is_named(self):
         os.makedirs(os.path.join(self.attempts, "2026-12-16-release-pending-abc"))

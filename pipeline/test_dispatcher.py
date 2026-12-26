@@ -1,10 +1,11 @@
 """dispatcher.py list on the stub harness (test_support.py): from the files of the work and jobs folders alone it
 prints, in key order, one tab-separated line per stalled delivery or job (key, kind, stage, age, why, next command,
 the reply's last line) and its settings line; it starts no turn and writes nothing. Every key is random, so the files
-other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097, the list)."""
+other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097; RecordTest's, PLAN-SF-105)."""
 import contextlib
 import io
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -13,12 +14,15 @@ import uuid
 from unittest import mock
 
 from test_delivery_dir import store_profile
-from test_support import HERE, HarnessTest
+from test_support import HERE, HarnessTest, yaml_path
 import dispatcher
+import pr_title
 import profile
 
 ROOT = os.path.dirname(HERE)
 TOOL = os.path.join(HERE, "dispatcher.py")  # the repository's own: workflow/tools/status.py is beside it
+PIPELINE = os.path.dirname(os.path.realpath(TOOL))  # its real folder: the pi-review.sh a rerun command names
+RUNNING = "%s\tdelivery\treview running\t31m\treview running\tpipeline/review-status.sh %s\tthe last line"
 REPLY = "01a200bb\nthinking\nthe last line\n"
 SETTINGS = "settings: stall_minutes=%d retries=%d wait_minutes=%d"
 
@@ -247,6 +251,162 @@ class DispatcherTest(HarnessTest):
         code, lines, err = self.run_list("--worktree", self.h.wt, tool=os.path.join(self.h.pipeline, "dispatcher.py"))
         self.assertEqual((code, [line.split("\t")[:2] for line in lines[:-1]]), (0, [[key, "delivery"]]))
         self.assertEqual((err.count("\n"), "status.py" in err), (1, True))
+
+
+class RecordTest(DispatcherTest):
+    """The rerun records of the work folder (PLAN-SF-105 RST2): a stalled delivery's row takes its why and next
+    command from its newest record that counts, its key and role read inside the record, never split from its name.
+    Records and replies are dated past the stall time, record and reply to one time unless a case says otherwise."""
+
+    def setUp(self):
+        super().setUp()
+        self.prompt = self.h._write("prompt.txt", "Review the fixture PR.\n")
+
+    def turn(self, key, prompt, **extra):
+        """A review turn for KEY through the harness's pi-review.sh in its worktree; pi's exit is the turn's."""
+        extra = {"PYTHONPATH": yaml_path(), "PI_SESSION": "here", "PI_EXIT": "1", **extra}
+        return self.h.run("pi-review.sh", "--turn", "--slug", key, "--role", "review", "--branch", "feature/x",
+                          "QA-Engineer", self.h.wt, prompt, **extra)
+
+    def record(self, slug, role, *flags, name=None, minutes=31, agent="QA-Engineer", reply=REPLY):
+        """A record NAME (else `SLUG-ROLE.rerun`) of exit 1: `--slug SLUG --role ROLE`, FLAGS each a line, then the
+        agent, the worktree and the prompt, MINUTES old; with REPLY, its reply `SLUG-ROLE.out` of that text."""
+        name = name or "%s-%s.rerun" % (slug, role)
+        lines = ["1", "--slug", slug, "--role", role, *flags, agent, os.path.realpath(self.h.wt), self.prompt]
+        path = self.write(os.path.join(self.h.pipeline, name), "\n".join(lines) + "\n", minutes)
+        if reply is not None:
+            os.utime(self.write(os.path.join(self.h.pipeline, "%s-%s.out" % (slug, role)), reply, minutes),
+                     ns=(os.stat(path).st_mtime_ns,) * 2)
+        return path
+
+    def record_in(self, folder, *args, **kwargs):
+        """`record` with the record and its reply in FOLDER, else the work folder; the record's path."""
+        with mock.patch.object(self.h, "pipeline", folder):
+            return self.record(*args, **kwargs)
+
+    def command(self, slug, role, *flags, prompt=None):
+        """The rerun command the list shows for a record of SLUG: this tool's pi-review.sh and the turn's arguments."""
+        return pr_title.plain(shlex.join([os.path.join(PIPELINE, "pi-review.sh"), "--turn", "--slug", slug,
+                                          "--role", role, *flags, "QA-Engineer", os.path.realpath(self.h.wt),
+                                          prompt or self.prompt]))
+
+    def skipped(self, key, record):
+        """KEY's delivery, RECORD beside it: the status tool's lines, exit 0, and one stderr line naming RECORD."""
+        self.delivery(key, 31)
+        self.assertEqual(self.run_list("--worktree", self.h.wt),
+                         (0, [RUNNING % (key, key), SETTINGS % (30, 3, 5)],
+                          "dispatcher: %s: rerun record unreadable: skipped\n" % record))
+
+    def test_a_stopped_turn_s_record_gives_its_row_the_reason_it_stopped_and_the_command_that_runs_it_again(self):
+        key, prompt = self.key(), self.h._write("a prompt\twith a tab.txt", "Review the fixture PR.\n")
+        run = self.turn(key, prompt, PI_REPLY="01a200bb\nthinking\nError: the fixture failed\nand a last line\n")
+        self.assertEqual(run.code, 1)
+        at = time.time() - 31 * 60 - 5  # past the stall time, the record and its reply at one time
+        for name in ("rerun", "out"):
+            os.utime(os.path.join(self.h.pipeline, "%s-review.%s" % (key, name)), (at, at))
+        self.assertEqual(self.lines(), [[key, "delivery", "review running", "31m",
+                                         "turn stopped: exit 1: Error: the fixture failed",
+                                         self.command(key, "review", "--branch", "feature/x", prompt=prompt),
+                                         "and a last line"]])
+
+    def test_the_key_and_the_role_are_read_inside_the_record_and_never_split_from_its_name(self):
+        key, plan = self.key(), os.path.join(self.h.home, "plan.md")
+        self.record(key, "plan-review", "--plan", plan, reply="thinking\nthe plan is sound\n")
+        first = [key, "delivery", "plan turn saved", "31m", "turn stopped: exit 1: the plan is sound",
+                 self.command(key, "plan-review", "--plan", plan), "the plan is sound"]
+        self.assertEqual(self.lines(), [first])
+        other = key + "-b"  # beside it: a review record of another key, whose name has KEY's as a prefix
+        self.record(other, "review", reply="thinking\nits own last line\n")
+        self.assertEqual(self.lines(), [first, [other, "delivery", "review running", "31m",
+                                                "turn stopped: exit 1: its own last line",
+                                                self.command(other, "review"), "its own last line"]])
+
+    def test_a_record_whose_role_is_not_its_name_s_is_skipped_with_one_stderr_line_and_the_row_is_as_on_the_base(self):
+        key = self.key()
+        self.skipped(key, self.record(key, "rebase", name=key + "-review.rerun", reply=None))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file of mode 0")
+    def test_a_record_that_cannot_be_read_is_skipped_with_one_stderr_line_and_the_list_ends_as_usual(self):
+        key = self.key()
+        os.chmod(self.record(key, "review"), 0)  # root reads a file of mode 0: skipped for root
+        self.skipped(key, os.path.join(self.h.pipeline, key + "-review.rerun"))
+
+    def test_a_counting_record_with_no_reply_beside_it_gives_the_dash_and_nothing_on_stderr(self):
+        key = self.key()
+        self.record(key, "review", reply=None)
+        self.write(os.path.join(self.h.pipeline, key + "-msg.txt"), "feat: a message\n", 31)
+        self.assertEqual(self.lines(), [[key, "delivery", "message written", "31m", "turn stopped: exit 1: -",
+                                         self.command(key, "review"), "-"]])
+
+    def test_the_newer_of_two_counting_records_of_one_key_gives_the_why_and_the_command(self):
+        key = self.key()
+        self.record(key, "review", minutes=32)
+        self.record(key, "rebase", minutes=31, reply="thinking\nthe rebase stopped here\n")
+        self.assertEqual(self.lines()[0][3:6], ["31m", "turn stopped: exit 1: the rebase stopped here",
+                                                self.command(key, "rebase")])
+
+    def test_a_record_of_a_signing_attesting_or_merging_role_gives_the_why_and_no_command(self):
+        keys = sorted(self.key() for _ in range(3))
+        for key, role in zip(keys, ("sign", "attest", "merge")):
+            self.record(key, role, reply=None)  # no reply of that role: `KEY-sign.out` is no delivery file
+            self.delivery(key, 31)
+        self.assertEqual([row[4:6] for row in self.lines()], [["turn stopped: exit 1: -", "-"]] * 3)
+
+    def test_a_record_whose_agent_is_a_signer_gives_the_why_and_no_command(self):
+        key = self.key()
+        self.record(key, "review", agent="factory-signer")
+        self.assertEqual(self.lines()[0][4:6], ["turn stopped: exit 1: the last line", "-"])
+
+    def test_a_record_older_than_its_reply_is_passed_over_with_nothing_on_stderr(self):
+        key = self.key()
+        self.record(key, "review", minutes=33)
+        self.record(key, "rebase", minutes=32, reply=None)
+        self.write(os.path.join(self.h.pipeline, key + "-rebase.out"), "thinking\nrebased\n", 31)
+        self.assertEqual(self.lines()[0][3:6], ["31m", "turn stopped: exit 1: the last line",
+                                                self.command(key, "review")])
+
+    def store(self):
+        """The store profile and a stalled delivery of a random KEY (the store-mode reader, PLAN-SF-105 RST3), its only
+        work file `KEY-ship.log`, 61 minutes old: (KEY, its base columns; its store folder, not made here). The tree
+        is reached through a link, and the profile names a jobs folder."""
+        store_profile(self.h, 'deliveries = "store"\njobs = "jobs"')
+        os.rename(self.h.tree, self.h.tree + ".real")
+        os.symlink(self.h.tree + ".real", self.h.tree)
+        key = self.key()
+        self.write(os.path.join(self.h.pipeline, key + "-ship.log"), "shipped\n", 61)
+        stage = "shipped; body and task missing"
+        return key, [key, "delivery", stage, "61m", stage, "write %s-body.md and %s-task.txt" % (key, key), "-"], \
+            os.path.join(os.path.realpath(self.h.tree), "Metadata", "attempts", key, "work")
+
+    def listed(self, base, stderr=""):
+        """The list is BASE's row, the settings line and STDERR, exit 0."""
+        self.assertEqual(self.run_list("--worktree", self.h.wt), (0, ["\t".join(base), SETTINGS % (30, 3, 5)], stderr))
+
+    def test_in_store_mode_a_record_of_key_with_its_reply_beside_it_gives_key_s_row_the_turn_stopped_why_and_the_rerun_command(self):
+        key, base, folder = self.store()
+        self.record_in(folder, key, "review", minutes=61)
+        self.listed(base[:4] + ["turn stopped: exit 1: the last line", self.command(key, "review"), "-"])
+
+    def test_in_store_mode_a_record_of_another_key_in_key_s_folder_is_skipped_with_one_stderr_line_and_key_lists_with_the_base_columns(self):
+        _, base, folder = self.store()
+        record = self.record_in(folder, self.key(), "review", minutes=61, reply=None)
+        self.listed(base, "dispatcher: %s: rerun record unreadable: skipped\n" % record)
+
+    def test_in_store_mode_a_store_folder_whose_real_path_is_outside_the_tree_is_skipped_with_one_stderr_line_and_key_lists_with_the_base_columns(self):
+        key, base, folder = self.store()
+        os.symlink(os.path.join(self.h.home, "outside"), os.path.dirname(folder))  # the attempts entry KEY
+        self.record_in(os.path.realpath(folder), key, "review", minutes=61)  # where the link leads
+        self.job(key, 31)  # a stalled job of KEY: its row reads no store folder, so no second line
+        code, rows, err = self.run_list("--worktree", self.h.wt)
+        self.assertEqual((code, len(rows), err), (0, 3, f"dispatcher: {folder}: outside the evidence tree: skipped\n"))
+        self.assertIn("\t".join(base), rows)  # KEY's row has the base columns, the job's and the settings beside it
+
+    def test_in_store_mode_no_store_folder_for_key_lists_key_with_the_base_columns_nothing_on_stderr_and_no_folder_made(self):
+        key, base, folder = self.store()
+        self.record(key, "review", minutes=61, reply=None)  # in the work folder; store mode ignores it
+        self.write(os.path.join(self.h.pipeline, "x-review.rerun"), "junk\n", 61)  # unreadable, in the work folder
+        self.listed(base)
+        self.assertFalse(os.path.lexists(os.path.dirname(folder)))  # no folder made
 
 
 if __name__ == "__main__":

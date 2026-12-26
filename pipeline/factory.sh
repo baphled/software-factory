@@ -8,7 +8,7 @@
 #   plans               print each plan's title, kind and status, with its receipt count (plan_list.py; read-only)
 #   index [--format md] print the rows of the plan index's Dataview block (plan_rows.py; read-only)
 #   release-due [--json] [--offline]  is a release due, and how big (release_explain.py over release_due.py; reads, never fetches)
-#   release-sync [--tag vX.Y.Z]  move the live checkout to a release tag and reinstall (live_sync.py)
+#   release-sync [--tag vX.Y.Z] [--integration] [--wait SECONDS] [--report]  move the live checkout to a release tag, or to the integration branch for a test, and reinstall (live_sync.py)
 #   jobs                where each planned job stands (the plan folder's _tools/status.py, else workflow/tools/status.py)
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
 #   project ARGS...     make or check a project (new-project.sh)

@@ -8,11 +8,12 @@ of major, minor and patch they earn under the ``releaseRules`` of ``.releaserc.j
 (the release tool's ``RELEASABLE`` types when the file names none; a ``!`` or ``BREAKING CHANGE:`` is major), ``none``
 when nothing is releasable; (3) ci: green on the required checks at the integration tip, by the release tool's own
 ``required_contexts`` and ``ci_green`` (GET); (4) pending: no pending release record under the attempts folder
-(``release_record.pending``); (5) pulls: no open pull request into the integration branch (GET); (6) sets: no
-half-merged release set, one with a packet delivered on the integration branch and unreleased while another is not
-delivered there (an absent sets file is "no sets"); (7) latest: the newest release record, reported and no
-condition. Due means (2) is not ``none`` and (3) to (6) pass; a check that is unknown means not due, and its reason
-is printed. ``--offline`` makes no forge call and marks (3) and (5) unknown.
+(``release_record.pending``); (5) pulls: the open pull requests into the integration branch (GET), reported and no
+condition (only a pull request mid-merge blocks a release); (6) sets: no half-merged release set, one with a packet
+delivered on the integration branch and unreleased while another is not delivered there (an absent sets file is "no
+sets"); (7) latest: the newest release record, reported and no condition. Due means (2) is not ``none`` and (3), (4)
+and (6) pass; a check that is unknown means not due, and its reason is printed. ``--offline`` makes no forge call and
+marks (3) and (5) unknown.
 
 The program never fetches (not even the profile's reviewed ref) and writes nothing. It runs argv lists with no shell, validates branch names with
 ``profile.safe_branch`` before any argv, treats commit messages as data, and bounds every ``gh`` call by
@@ -215,7 +216,8 @@ def pending_check(attempts):
 
 
 def pulls_check(run, repo, branch):
-    """No open pull request into the integration branch (GET)."""
+    """The open pull requests into the integration branch (GET): a reported line and no condition (only a pull request
+    mid-merge blocks a release)."""
     try:
         found = json.loads(run(["api", "repos/%s/pulls?state=open&per_page=100&base=%s"
                                 % (repo, urllib.parse.quote(branch, safe="/"))]))
@@ -223,7 +225,7 @@ def pulls_check(run, repo, branch):
         return Check("pulls", "unknown", line(error))
     if not isinstance(found, list):
         return Check("pulls", "unknown", "gh returned no list")
-    return Check("pulls", "fail", "%d open into %s" % (len(found), branch)) if found else Check("pulls", "pass", "none")
+    return Check("pulls", "info", "%d open into %s" % (len(found), branch)) if found else Check("pulls", "pass", "none")
 
 
 def sets_check(loaded, where, attempts, integration_ref, release_ref):

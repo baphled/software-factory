@@ -391,6 +391,12 @@ class ReleaseGateTest(HarnessTest):
         self.assertIn("release gate: no automatic release (release not due: ci ", run.stdout)
         self.assertEqual(self.h.git(self.h.main_wt, "log", "-1", "--format=%s"), "base")
 
+    def test_an_open_pull_request_does_not_hold_an_automatic_release(self):
+        self.auto("on-merge")
+        run = self.gate(self.h.wt, GH_PULLS='[{"number": 1}]')
+        self.assertEqual((run.code, self.tags()), (0, "v0.1.0"), run.stdout)
+        self.assertIn("RELEASED: v0.1.0", run.stdout)
+
     def test_batch_waits_for_n_releasable_commits(self):
         self.auto("batch(3)")  # the tool's own commit and this one: two releasable commits
         run = self.gate(self.h.wt)
