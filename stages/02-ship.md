@@ -46,6 +46,10 @@ Do NOT load: the last delivery's files in `paths.work` (copy no glue file from t
    MSGFILE, the pending admission record and its reference: the built-in commit ends its message with the profile's
    trailer naming that record (a project's own commit command gets the same two variables and adds it itself);
    then `build_record.py` writes the committed record and the records map.
+   When the map names a spec file (a path whose last part matches `test_*.py`), the `red_on_base.py` beside
+   `ship.sh` runs each new or changed spec case in two throwaway worktrees, on `BASE` with the head's spec file
+   and on `HEAD`; a case that does not fail on `BASE`, or does not pass on `HEAD`, stops ship here (not pushing).
+   No spec file: nothing runs.
 6. The `pre-push` gates in the profile's order (a blocking failure stops: not pushing; a gate with `blocking =
    false` is reported), then `commands.push`, the records map exported for the pre-push hook under
    `FACTORY_COMMANDS_RECORDS_ENV`.
@@ -65,3 +69,5 @@ Exit 0, the last line `HEAD=<sha> BASE=<sha>`, the remote branch at `HEAD`. Exit
 integration branch; it is red; a packet delivery without its packet record or plan approval (above); a docs
 line over the limit; the commit, a blocking gate or the push failed (its log is named). The remote and the
 branch are the profile's `repository.remote` and `repository.integration_branch`.
+Exit 1 too when a new or changed spec case passed on the base or failed on the head, or that run could not finish
+(the `red-on-base:` lines name each case).
