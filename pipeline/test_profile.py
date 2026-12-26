@@ -601,6 +601,10 @@ class SchemaTest(RepoTestCase):
         self.refused(drop_line(fixture_text(), 'publisher = '), "missing key 'services.publisher'")
         self.refused(drop_line(fixture_text(), 'plan_validator = '), "missing key 'evidence.plan_validator'")
 
+    def test_a_bad_dispatch_key_is_refused_by_name(self):
+        self.refused(fixture_text() + '\n[dispatch]\nstall_minutes = "soon"\n', 'dispatch.stall_minutes')
+        self.refused(fixture_text() + '\n[dispatch]\nretries = 0\n', 'dispatch.retries')
+
     def test_the_keys_a_full_profile_sets_beyond_the_blanks_are_required_and_typed(self):
         """plan_validator, plan_index and packets_heading (evidence); push and release_dry_run (commands); thinking,
         bot_reviewer and bot_intro (review): each is required, and a wrong type is refused naming it."""
@@ -1390,6 +1394,23 @@ class QueueKeysTest(unittest.TestCase):
             with self.subTest(key=key, value=bad), self.assertRaises(profile.Bad) as raised:
                 self.load('\n[queue]\n%s = %s\n' % (key, bad))
             self.assertIn('queue.' + key, '\n'.join(raised.exception.lines))
+
+
+class DispatchKeysTest(unittest.TestCase):
+    """The optional [dispatch] table (pipeline/dispatcher.py): defaults when left out, bad values refused."""
+
+    def load(self, extra=''):
+        import tomllib
+        return profile.validate(tomllib.loads(fixture_text() + extra), profile.SCHEMA)
+
+    def test_defaults_set_values_and_bad_values(self):
+        self.assertEqual(self.load()['dispatch'], {'stall_minutes': 30, 'retries': 3, 'wait_minutes': 5})
+        self.assertEqual(self.load('\n[dispatch]\nstall_minutes = 5\nretries = 2\nwait_minutes = 9\n')['dispatch'],
+                         {'stall_minutes': 5, 'retries': 2, 'wait_minutes': 9})
+        for key, bad in (('stall_minutes', '"soon"'), ('retries', '0'), ('wait_minutes', '-1'), ('retries', 'true')):
+            with self.subTest(key=key, value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('\n[dispatch]\n%s = %s\n' % (key, bad))
+            self.assertIn('dispatch.' + key, '\n'.join(raised.exception.lines))
 
 
 class SignersTest(unittest.TestCase):
