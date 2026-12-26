@@ -16,10 +16,14 @@ run in a signer turn (below). Eight arguments exit 2 naming the usage.
 - Files: a delivery's evidence folder, `<attempts>/SLUG/`, is `FACTORY_EVIDENCE_ROOT` / `FACTORY_EVIDENCE_TREE` /
   `FACTORY_EVIDENCE_ATTEMPTS` / SLUG; `<attempts>/SLUG/packet.json` (the delivery note's packet id); the three
   sessions' files under `~/.pi/agent/sessions/`, observed by the signer before anything is signed.
-- Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_HOME` (the signer's Python is its
+- Profile keys (the profile file, by `profile.sh`; braces expand): `FACTORY_HOME` (the signer's Python is its
   `venv`; its keys sign), `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`,
   `FACTORY_RECORDS_{AGENT_REVIEW_FILE,REVIEW_EXECUTION_FILE,REVIEW_TRAILER,DELIVERY_FILE}`, `FACTORY_REPOSITORY_SLUG`,
-  `FACTORY_PATHS_{LINKS,WORK}`; the signer and `record_delivery.py` read `[records]` again.
+  `FACTORY_PATHS_{LINKS,WORK}`; the tables: `[repository]`, `[evidence]`, `[records]` (the signer and
+  `record_delivery.py` read it again), `[checks]`, `[paths]`, `[review]` (the signers) and `[queue]` (the merge
+  queue's: unset here, so its defaults). Stages 06 and 07 name what `wait-merge.sh` and `release_gate.sh` read
+  (`[services]`, `[checks]`, `[release]` among them); `review_threads.sh` reads none: `attest.sh` hands it the pull
+  request number and the repository slug.
 - Environment: `PI_SESSION_ID`, the signer's session, a third one: persisted, launched as a `review.signers` agent
   (the profile names none: `factory-signer`), its transcript naming the head sha and the PR, and neither the
   reviewer's nor the implementer's (else exit 1, nothing written, no signing key read). Three sessions deliver: the
