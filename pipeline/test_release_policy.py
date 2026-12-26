@@ -114,13 +114,15 @@ class OnMergeTest(PolicyCase):
     def test_each_failed_condition_alone_is_no_go_and_names_the_reason(self):
         self.commit("fix: something")
         for name, env, word in (("red CI", {"FAKE_CI": "failure"}, "ci not green"),
-                                ("open pull", {"FAKE_PULLS": "2"}, "pulls 2 open"),
+                                ("pull list unreadable", {"FAKE_PULLS": "x"}, "pulls"),
                                 ("gh failing", {"FAKE_GH": "fail"}, "ci: ")):
             with self.subTest(name):
                 code, answer, err = self.policy(**env)
                 self.assertEqual((code, err, answer["go"]), (0, "", False))
                 self.assertIn("release not due: ", answer["why"])
                 self.assertIn(word, answer["why"])
+        code, answer, err = self.policy(FAKE_PULLS="2")  # open pull requests alone do not hold the same commit
+        self.assertEqual((code, err, answer["go"]), (10, "", True), answer["why"])
 
     def test_nothing_releasable_is_no_go(self):
         self.commit("docs: a page")
@@ -386,6 +388,11 @@ class PlanTest(PolicyCase):
         self.assertEqual(answer["why"], "plan: PLAN-SF-001 finished (its commits earn minor), 2 packets delivered since "
                                         "the last release; minor release, 2 unreleased commits")
         self.assertEqual(answer["mode"], "plan")
+
+    def test_a_finished_plan_goes_with_another_pull_request_open(self):
+        self.finished_p()
+        code, answer, err = self.policy(FAKE_PULLS="2")
+        self.assertEqual((code, err, answer["go"]), (10, "", True), answer["why"])
 
     def test_a_finished_plan_earning_none_with_a_stray_fix_is_no_and_waits_for_none(self):
         self.install("PLAN-SF-002", ("docs-a: A", "docs-b: B"))
