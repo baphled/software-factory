@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""owner_acts.py PLANS_DIR ATTEMPTS_DIR JOBS_DIR | --worktree DIR [--jobs DIR]: print every act only a person can do.
+"""owner_acts.py PLANS_DIR ATTEMPTS_DIR JOBS_DIR | --worktree DIR [--jobs DIR]: print every act that waits.
 
-One read-only list, one line per act, from the plans, attempts and jobs folders:
-  - `plan: NAME` -- the latest revision of a plan file with a reviewer's ACCEPT (a plan-approval.json of any attempt, verdict ACCEPT, naming
-    the plan's file and its sha256) and no index row of that name and sha256;
-  - `validator: ... run: COMMAND` -- this checkout's validate_plan.py differs from the installed one, which the index
-    pins. COMMAND is one `plans_install.py --ack-validator` line naming every plan of the list (or the placeholder
-    PLAN when the list holds none), with a `--review` and an `--author` placeholder per plan;
+One read-only list, one line per act, from the plans, attempts and jobs folders: the owner's acts, then the agent's:
   - `key: JOB: QUESTION` -- a job's decide.md holds an unanswered `Owner-only:` decision that names a profile key
     of owner_decision.RESERVED (release.auto, release.live_checkout);
-  - `job: JOB: KIND: QUESTION` -- any other unanswered `Owner-only:` decision.
-No act prints `nothing for the owner`. The installed validator is compared after its PLAN, PACKET, SECTION and AS_WRITTEN reset.
+  - `job: JOB: KIND: QUESTION` -- any other unanswered `Owner-only:` decision;
+  - `agent: plan: NAME` -- the latest revision of a plan file with a reviewer's ACCEPT (a plan-approval.json of any
+    attempt, verdict ACCEPT, naming the plan's file and its sha256) and no index row of that name and sha256: an agent
+    installs it in a signer turn;
+  - `agent: validator: ... run: COMMAND` -- this checkout's validate_plan.py differs from the installed one, which the
+    index pins. COMMAND is one `plans_install.py --ack-validator` line naming every plan above (or the placeholder
+    PLAN when none waits), with a `--review` and an `--author` placeholder per plan; an agent runs it in a signer turn.
+No act at all prints `nothing for the owner`, alone. The installed validator is compared after its PLAN, PACKET,
+SECTION and AS_WRITTEN reset.
 It never installs, signs or runs the command it prints, and it never reads `.factory`: it opens only the three folders,
 the validator beside it and, for --worktree, the profile of the worktree's HEAD commit (profile.load_at: no project
 home, no fetch, no network). Exit 0 printed; 2 usage, an unreadable profile or an unlistable folder. Standard library only.
@@ -119,7 +121,7 @@ def acts(plans, attempts, jobs, validator_raw, worktree="WORKTREE"):
     """The list's lines; every folder is read first, so an unreadable one raises Unreadable before any line."""
     waiting = accepted(plans, attempts)
     held = held_jobs(jobs)
-    lines = ["plan: %s" % name for name in waiting]
+    agent = ["agent: plan: %s" % tidy(name) for name in waiting]
     installed = plans_install.read_or_none(os.path.join(plans, "validate_plan.py"))
     if installed is not None and bare(installed) != bare(validator_raw):
         names = waiting or ["PLAN"]
@@ -127,14 +129,16 @@ def acts(plans, attempts, jobs, validator_raw, worktree="WORKTREE"):
             shlex.quote(worktree), " ".join(shlex.quote(os.path.join(plans, n)) for n in names),
             " ".join("--review %s=REVIEWER_SESSION" % shlex.quote(n) for n in names),
             " ".join("--author %s=AUTHOR_SESSION" % shlex.quote(n) for n in names))
-        lines.append("validator: this checkout's validate_plan.py differs from the installed one; run: " + command)
+        agent.append(tidy("agent: validator: this checkout's validate_plan.py differs from the installed one; run: "
+                          + command))
     keys = set(re.findall(r"\b[a-z]+\.[a-z_]+\b", " ".join(checker().RESERVED)))
+    lines = []
     for folder, kind, question in held:
         if keys & set(re.findall(r"\b[a-z]+\.[a-z_]+\b", question)):
             lines.append("key: %s: %s" % (tidy(folder), tidy(question)))
         else:
             lines.append("job: %s: %s: %s" % (tidy(folder), tidy(kind), tidy(question)))
-    return lines or [NOTHING]
+    return lines + agent or [NOTHING]
 
 
 def home_less_profile(worktree):
