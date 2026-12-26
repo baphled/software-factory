@@ -14,8 +14,10 @@
 # saves the reply as W/SLUG-ROLE.out and the session id as W/SLUG-ROLE.session (ROLE: review by default; rebase for
 # the rebase confirmation; W is the profile's work folder, or with `evidence.deliveries = "store"` the folder
 # delivery_dir.sh names, where a stopped turn also leaves SLUG-ROLE.exit; an unwritable folder stops the turn before pi
-# runs). It ends with the next command. A stopped turn keeps its
-# exit code (124) and saves no session. Without a SLUG (a planner's turn) nothing is saved.
+# runs). It ends with the next command. A stopped turn keeps its exit code (124), saves no session and, with a SLUG,
+# leaves W/SLUG-ROLE.rerun, the record of its exit and its own arguments for a rerun (one a line, never --session); a
+# passing turn removes the record. A record that cannot be written or removed changes no exit: one stderr line says so.
+# Without a SLUG (a planner's turn) nothing is saved.
 # A try of pi that fails on a network fault (exit 1 after the session id, a fault line and no verdict line) runs again
 # on the same session, three tries at most, waiting 30 s then 60 s. A try that left a tool call in the session, or whose
 # session file cannot be read, runs again only in the roles review, rebase and plan-review; in any other role the turn
@@ -60,6 +62,25 @@ except Exception:  # no one readable file, or an entry of another shape
     sys.exit(0)
 sys.exit(1)
 PY
+}
+# The record of a stopped turn with a slug, `W/SLUG-ROLE.rerun`: the turn's exit, then its own arguments, each on a
+# line (--slug, --role, --plan for a plan review, --branch when given, the agent, the worktree, PROMPT_FILE), for
+# whatever runs the turn again; never --session. A relative --plan or PROMPT_FILE is made absolute: $PWD/ and the value
+# as given. Written through a temporary name in W and renamed into place, so nothing reads a half record. A value
+# holding a newline, or a W that cannot be written in, leaves no record and one stderr line; no exit changes here.
+absolute() { local -n to=$1; [[ $2 == /* ]] && to=$2 || to=$PWD/$2; }
+no_record() { echo "pi-review --turn: no rerun record: ${1:-$W/$slug-$role.rerun}" >&2; [[ -z ${RERUN_TMP:-} ]] || rm -f -- "$RERUN_TMP" 2>/dev/null; RERUN_TMP=; }
+rerun_record() {  # $1 the turn's exit
+  local plan_path prompt_path line tmp why
+  absolute plan_path "$plan"; absolute prompt_path "$prompt"
+  local -a lines=("$1" --slug "$slug" --role "$role")
+  [[ $role != plan-review ]] || lines+=(--plan "$plan_path")
+  [[ -z $branch ]] || lines+=(--branch "$branch")
+  lines+=("$agent" "$cwd" "$prompt_path")
+  for line in "${lines[@]}"; do [[ $line != *$'\n'* ]] || { no_record "a value holds a newline"; return; }; done
+  tmp=$(mktemp "$W/.$slug-$role.rerun.XXXXXX" 2>&1) || { no_record "${tmp%%$'\n'*}"; return; }
+  RERUN_TMP=$tmp; why=$(printf '%s\n' "${lines[@]}" 2>&1 > "$RERUN_TMP") \
+    && why=$(mv -f -- "$RERUN_TMP" "$W/$slug-$role.rerun" 2>&1) && RERUN_TMP= || no_record "$why"
 }
 turn() {
   local slug= role=review branch= sid= plan= passed= rc=0 argv=("$@")
@@ -115,7 +136,7 @@ turn() {
     [[ -w $W ]] || turn_refuse "$W is not writable: no turn run" 1
   fi
   if (( store )); then out=$(mktemp "$FACTORY_PATHS_SCRATCH/turn.XXXXXX"); else out=$(mktemp); fi
-  TURN_OUT=$out; trap 'rm -f -- "$TURN_OUT"' EXIT
+  TURN_OUT=$out; trap 'rm -f -- "$TURN_OUT" ${RERUN_TMP:+"$RERUN_TMP"}' EXIT
   for (( try = 1; try <= 3; try++ )); do  # each try is today's whole run, on the one session
     line=; rc=0; PI_REVIEW_PLAN_LINT=1 "$HERE/pi-review.sh" "$agent" "$cwd" "$prompt" "$sid" 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
     if (( rc == 1 )) && grep -q -a -x -F -- "$sid" "$out" && ! grep -q -a -E "$verdict" "$out"; then
@@ -131,7 +152,7 @@ turn() {
   done
   (( rc != 1 )) || [[ -z $line ]] || note="gave up after $try tries on a network fault (${line:0:200}); no verdict"
   [[ -z $note ]] || { rc=75; echo "pi-review --turn: $note" >&2; }
-  [[ $rc -eq 0 ]] || { [[ -z $slug ]] || { mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; (( ! store )) || printf '%s\n' "$rc" > "$W/$slug-$role.exit"; }; [[ $rc -ne 75 ]] || turn_rerun; exit "$rc"; }
+  [[ $rc -eq 0 ]] || { [[ -z $slug ]] || { mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; (( ! store )) || printf '%s\n' "$rc" > "$W/$slug-$role.exit"; rerun_record "$rc"; }; [[ $rc -ne 75 ]] || turn_rerun; exit "$rc"; }
   python3 -I - "$HERE/../signers/session_observation.py" "$sid" "$cwd" << 'PY' \
     || { echo "pi-review --turn: session $sid is not the one observed under $cwd" >&2; exit 5; }
 import glob, json, os, re, sys
@@ -153,6 +174,7 @@ if os.path.realpath(header.get("cwd") or "") != cwd:
 PY
   if [[ -n $slug ]]; then
     mkdir -p "$W"; cp -- "$out" "$W/$slug-$role.out"; printf '%s\n' "$sid" > "$W/$slug-$role.session"
+    rm -f -- "$W/$slug-$role.rerun" 2>/dev/null || echo "pi-review --turn: $W/$slug-$role.rerun is left: the pass could not remove it" >&2
     echo "saved $W/$slug-$role.out and $W/$slug-$role.session"
     echo "next: python3 -I $FACTORY_PATHS_LINKS/delivery_status.py --worktree $cwd"
   else

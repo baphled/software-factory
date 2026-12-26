@@ -111,6 +111,8 @@ ONCE = [
 # whose agent reads and reports; elsewhere the turn gives up at once, also when there is no session file to read
 ROLES = [("sign", "here", 75, 1, []), ("sign", "none", 75, 1, []), ("rebase", "here", 0, 2, ["sleep 30"]),
          ("review", "here", 0, 2, ["sleep 30"])]
+NOT_ROOT = unittest.skipIf(os.geteuid() == 0, "root ignores the mode bits")  # a case that stops on a mode bit
+OLDER = "1\n--slug\nx\n--role\nreview\n"  # an older record: what a stopped review turn before this one leaves
 
 
 def runs(run):
@@ -493,6 +495,78 @@ class TurnTest(HarnessTest):
         run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt, PI_EXIT="124")
         self.assertEqual((run.code, os.path.exists(self.work("x-review.session"))), (124, False), run.pin())
 
+    def older(self, folder=None):
+        """An older record, as a stopped review turn before this one leaves it, in FOLDER (else the work folder)."""
+        path = os.path.join(folder or self.h.pipeline, "x-review.rerun")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write(OLDER)
+        return path
+
+    def frozen(self):
+        """The work folder after a stop, as a user may leave it: a writable reply and session file, an older record,
+        then the folder itself 0555: nothing more can be made or removed there."""
+        self.older()
+        for name in ("x-review.out", "x-review.session"):
+            with open(self.work(name), "w") as handle:
+                handle.write("old\n")
+        os.chmod(self.h.pipeline, 0o555)
+        self.addCleanup(os.chmod, self.h.pipeline, 0o755)
+
+    def test_a_stopped_turn_leaves_a_record_of_its_exit_and_its_own_arguments(self):
+        """SLUG-ROLE.rerun beside the reply: line 1 the exit, then the turn's own arguments, one a line (a prompt made
+        absolute; it is absolute here), never the session; mode 0600, and no temporary name left beside it."""
+        prompt = self.h._write("a prompt\twith a tab.txt", PROMPT)
+        run = self.turn("--slug", "x", "--branch", "feature/x", "--session", GIVEN, "QA-Engineer", self.h.wt, prompt,
+                        PI_EXIT="1")
+        self.assertEqual((run.code, self.saved("x-review.rerun"), os.stat(self.work("x-review.rerun")).st_mode & 0o777),
+                         (1, "1\n--slug\nx\n--role\nreview\n--branch\nfeature/x\nQA-Engineer\n%s\n%s\n"
+                             % (os.path.realpath(self.h.wt), prompt), 0o600), run.pin())
+        self.assertEqual([n for n in os.listdir(self.h.pipeline) if "x-review.rerun." in n], [])
+
+    def test_a_turn_that_gives_up_on_three_network_faults_leaves_a_record_of_exit_75(self):
+        """The record holds the exit the turn ends with: 75, after the give-up rewrote pi's 1."""
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt, PI_FAIL_TIMES="3")
+        self.assertEqual((run.code, self.saved("x-review.rerun").splitlines()[0]), (75, "75"), run.pin())
+
+    def test_a_passing_turn_removes_an_older_record(self):
+        older = self.older()
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt)
+        self.assertEqual((run.code, os.path.exists(older)), (0, False), run.pin())
+
+    def test_a_stopped_turn_whose_prompt_name_holds_a_newline_leaves_no_record(self):
+        """One value a line: a value holding a newline is refused before anything is written, with one stderr line,
+        and no temporary name; the turn still ends with its own exit."""
+        prompt = self.h._write("a\nprompt.txt", PROMPT)
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, prompt, PI_EXIT="1")
+        self.assertEqual((run.code, [n for n in os.listdir(self.h.pipeline) if "x-review.rerun" in n], run.stderr.count("\n"),
+                          run.stderr.startswith("pi-review --turn: no rerun record:")), (1, [], 1, True), run.pin())
+
+    @NOT_ROOT
+    def test_a_stopped_turn_in_a_folder_it_cannot_write_in_saves_its_reply_and_keeps_the_older_record(self):
+        """The reply and the session file are writable, the folder is not: the turn saves its reply, ends with its
+        own exit, leaves the older record as it was, and says in one stderr line that no record was written."""
+        self.frozen()
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt, PI_EXIT="1")
+        self.assertEqual((run.code, self.saved("x-review.out").splitlines(), self.saved("x-review.rerun"),
+                          run.stderr.count("\n"), run.stderr.startswith("pi-review --turn: no rerun record:")),
+                         (1, [GIVEN, REPLY], OLDER, 1, True), run.pin())
+
+    @NOT_ROOT
+    def test_a_passing_turn_in_a_folder_it_cannot_write_in_names_the_record_it_could_not_remove(self):
+        """The same folder, a passing turn: it ends with 0, and one stderr line names the record left there."""
+        self.frozen()
+        run = self.turn("--slug", "x", "--session", GIVEN, "QA-Engineer", self.h.wt, self.prompt)
+        self.assertEqual((run.code, self.saved("x-review.rerun"), run.stderr.count("\n"),
+                          run.normalised(self.work("x-review.rerun")) in run.stderr), (0, OLDER, 1, True), run.pin())
+
+    def test_in_store_mode_a_passing_turn_removes_an_older_record_from_the_store_folder(self):
+        store_profile(self.h)
+        older = self.older(os.path.join(os.path.realpath(self.h.tree), "Metadata", "attempts", "x", "work"))
+        run = self.turn("--slug", "x", "QA-Engineer", self.h.wt, self.prompt)
+        self.assertEqual((run.code, os.path.exists(older), os.path.exists(self.work("x-review.rerun"))),
+                         (0, False, False), run.pin())
+
     def test_a_turn_started_with_a_caller_stdin_that_never_closes_reaches_pi_at_once(self):
         """pi reads a piped stdin to its end before it starts, so a turn whose caller keeps its stdin open (a
         coordinator's socket) waits for an end that never comes: pi-review.sh gives pi no stdin instead. The stub pi
@@ -772,6 +846,15 @@ class PlanReviewTurnTest(HarnessTest):
         run = self.review(path)
         self.assertEqual((run.code, self.pi_ran(), self.calls(run)), (0, True, ["cut " + self.shown(path)]),
                          run.pin())
+
+    def test_a_stopped_plan_review_turn_leaves_a_record_with_the_plan_made_absolute(self):
+        """A --plan relative to the folder the tool was started in (the temp HOME here): the record holds that
+        folder, `/` and the relative name, with no `..` or link resolved."""
+        self.h._write("plan.md", dated(good_plan(), "2026-12-01"))  # created before the cut: no lint runs
+        run = self.review("plan.md", PI_EXIT="1")
+        self.assertEqual((run.code, self.saved("x-plan-review.rerun")),
+                         (1, "1\n--slug\nx\n--role\nplan-review\n--plan\n%s\nQA-Engineer\n%s\n%s\n"
+                             % (self.h.home + "/plan.md", os.path.realpath(self.h.wt), self.prompt)), run.pin())
 
     def test_the_same_plan_created_on_the_cut_date_is_refused(self):
         path = self.plan(dated(NO_SOURCES, validate_plan.TWO_LINES_FROM))

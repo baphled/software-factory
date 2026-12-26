@@ -349,7 +349,7 @@ class StoreTest(HarnessTest):
         xstore = os.path.join(os.path.realpath(self.h.tree), "Metadata", "attempts", "x", "work")
         run = self.turn(PI_EXIT="143")
         self.assertEqual(run.code, 143, run.pin())
-        self.assertEqual(sorted(os.listdir(xstore)), ["x-review.exit", "x-review.out"])
+        self.assertEqual(sorted(os.listdir(xstore)), ["x-review.exit", "x-review.out", "x-review.rerun"])
         self.assertEqual(os.listdir(self.h.scratch), [])
 
     def test_review_status_reads_the_session_id_the_store_holds(self):
