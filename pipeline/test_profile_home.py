@@ -38,9 +38,10 @@ def blank_text():
 
 
 def set_key(text, table, key, value):
-    """The text with `key = ...` of `[table]` replaced by the value written as a TOML literal (JSON is one)."""
+    """The text with `key = ...` of `[table]` replaced by the value written as a TOML literal (JSON is one); the
+    table's line may carry a trailing `#` comment. No such table: ValueError; no such key: KeyError."""
     lines = text.split('\n')
-    start = lines.index('[%s]' % table)
+    start = [line.split('#')[0].strip() for line in lines].index('[%s]' % table)
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith('[')), len(lines))
     for i in range(start + 1, end):
         found = re.match(r'^%s\s*=\s*(.*?)(\s{2,}#.*)?$' % re.escape(key), lines[i])
@@ -208,6 +209,16 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(values_of(text)['records']['delivery_type'], 'blank-packet-delivery-v1')
         with self.assertRaises(KeyError):
             set_key(text, 'evidence', 'nosuchkey', 1)
+
+    def test_set_key_finds_a_table_whose_line_carries_a_comment(self):
+        before, after = blank_text().split('\n'), set_key(blank_text(), 'adr', 'dir', 'docs/adr').split('\n')
+        adr = next(n for n, line in enumerate(before) if line.startswith('[adr]'))
+        self.assertEqual((len(after), [n for n, (old, new) in enumerate(zip(before, after)) if old != new]), (len(before), [adr + 1]))
+        self.assertRegex(after[adr + 1], r'^dir = "docs/adr"\s+# a folder of the repository \(relative path\); empty means none$')
+        with self.assertRaises(ValueError):  # a table missing
+            set_key(blank_text(), 'nosuch', 'k', 1)
+        with self.assertRaises(KeyError):  # a key missing
+            set_key(blank_text(), 'adr', 'nosuchkey', 1)
 
     def test_a_project_without_a_profile_is_refused_by_the_loader_naming_the_fix(self):
         project = Project(with_profile=False)

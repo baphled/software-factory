@@ -258,7 +258,7 @@ which import those modules from the checkout. A profile naming neither is off.
 ## Outputs
 - `<attempts>/SLUG/<records.plan_approval_file>`: the signed receipt, written once; its bytes are the same on
   either path (`signers/test_record_pins.py`, `PLAN_APPROVAL_PIN`).
-- Nothing on any refusal.
+- No receipt on any refusal; the timing line is written either way.
 - The job's `timing.md`: this stage appends its line.
 
 ## Check

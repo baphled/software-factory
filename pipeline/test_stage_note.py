@@ -2,6 +2,8 @@
 the job's timing.md, its finish line last; a child and a run with no jobs key change nothing. The writer is the one beside
 stage_note.sh: missing or failing, it costs the line, and the stage ends with one `stage_note:` stderr line and exit 11 in
 place of a 0. The cases are the oracle's."""
+import contextlib
+import io
 import os
 import re
 import subprocess
@@ -92,6 +94,18 @@ class StageNoteTest(HarnessTest):
         self.assertIn("exit 11", section("timing.md"))
         self.assertIn("jobs/<date>-<name>/timing.md", page("workflow", "CONTEXT.md"))
 
+    def test_the_stage_pages_state_the_timing_line(self):
+        page = lambda name: open(os.path.join(HERE, "..", "stages", name), encoding="utf-8").read()
+        section = lambda name, heading: re.sub(r"\s+", " ", page(name).split("\n## %s\n" % heading, 1)[1].split("\n## ", 1)[0])
+        outputs = section("00-plan-approval.md", "Outputs")
+        self.assertIn("No receipt on any refusal; the timing line is written either way.", outputs)
+        self.assertNotIn("Nothing on any refusal.", outputs)
+        outputs, check = section("05-attest.md", "Outputs"), section("05-attest.md", "Check")
+        for words in ("Signed, under `<attempts>/SLUG/`", "(`{head}` filled in)", "The pull request body",
+                      "this stage's line in the job's `timing.md`"):
+            self.assertIn(words, outputs)
+        self.assertIn("the pull request is merged", check)
+
     def test_a_gap_is_one_stderr_line_and_the_exit_is_0(self):
         store_profile(self.h, 'jobs = "jobs"')
         jobs, outside = os.path.join(self.root, "jobs"), os.path.join(self.h.home, "outside")
@@ -179,9 +193,17 @@ class StageNoteTest(HarnessTest):
         args = ["--worktree", h.wt, "--pr", "7", "--commit", h.next_sha, "--slug", SLUG]
         run = lambda *tail: subprocess.run([sys.executable, "-I", os.path.join(h.pipeline, "record_merge.py"), *args, *tail], env=h.env(), capture_output=True, text=True, check=False)
         self.assertEqual((run().returncode, run().returncode, self.timing(folder)), (0, 0, self.merged("record-merge", "", h.next_sha[:12]) * 2))  # a run, then a rerun
-        self.assertEqual([run("--job", SLUG, "--check-title", "a title").returncode, record_merge.main(args)], [0, 0])  # the title mode; in process
+        self.assertEqual(run("--job", SLUG, "--check-title", "a title").returncode, 0)  # the title mode
+        written, kept = self.timing(folder), dict(os.environ)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, h.env(), clear=True), contextlib.redirect_stdout(out):  # in process, under the script's environment
+            code = record_merge.main(args)
+        self.assertEqual((code, self.timing(folder)), (0, written))  # the job found, no line: in process names no stage
+        self.assertIn("unchanged %s\n" % os.path.join(folder, "landed.md"), out.getvalue())
+        self.assertTrue(dict(os.environ) == kept)  # restored; not assertEqual: its message would print the environment
         h.use_profile()  # no jobs key now, though the folder is found
-        self.assertEqual((run().returncode, "unchanged" in run().stdout, self.timing(folder)), (0, True, self.merged("record-merge", "", h.next_sha[:12]) * 2))
+        last = run()
+        self.assertEqual((last.returncode, "unchanged" in last.stdout, self.notes(last), self.timing(folder)), (0, True, [], written))  # no line, no stderr line: note's return for no jobs folder
 
     def test_install_writes_installed_and_the_breaker_writes_stopped_within_120_columns(self):
         project = self.project()
