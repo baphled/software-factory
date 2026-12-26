@@ -28,7 +28,9 @@ run in a signer turn (below). Eight arguments exit 2 naming the usage.
   (the profile names none: `factory-signer`), its transcript naming the head sha and the PR, and neither the
   reviewer's nor the implementer's (else exit 1, nothing written, no signing key read). Three sessions deliver: the
   implementer (IMPLEMENTER_SESSION) made the change, the reviewer (REVIEWER_SESSION) approved it, and the signer
-  runs `attest.sh` in the attest turn below.
+  runs `attest.sh` in the attest turn below. One exception, the queue's re-attest of a clean rebase (stage 06 runs
+  it, `FACTORY_REATTEST=1`): the implementer's and the signer's transcripts may name the reviewed head instead, which
+  git proves (the signer's `reviewed_head`) to be the head's clean rebase; the reviewer's names the head.
 
 ### The attest turn
 The signer is a turn `pipeline/pi-review.sh --turn` starts in the worktree (`--branch BRANCH` too, when the branch
