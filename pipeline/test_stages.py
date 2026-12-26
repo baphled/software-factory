@@ -12,17 +12,20 @@ delivery's leftovers. Every `FACTORY_*` name and every upper-case variable on th
 Inputs is in that page's script (the page's step scripts, `release_cli.py` and the `Makefile` for page 07, the
 signer for 05), or, for a `FACTORY_*` key, in `profile.sh` or `profile.py`; so a page cannot hand the caller a
 variable the script sets itself or never reads. Every page that hands out a template carries one `Toolbox: start
-from` line outside ## Inputs, except stages/05-attest.md, which is exempt because the line would take that page's
-icm step over its 25,000-byte limit (test_check_icm.py). The line names the paths TOOLBOX lists (tracked, in the repository); a line inside
+from` line outside ## Inputs, except stages/05-attest.md, which is exempt: new-delivery.sh copies its findings template,
+from the `templates/` page 02's Toolbox line names. The line names the paths TOOLBOX lists (tracked, in the repository); a line inside
 ## Inputs fails. Exit codes are out of scope here: this spec does not compare them with the scripts. The entry file is
 under 60 lines (test_layout.py holds it shorter still), has the route and links every page; it links no page that is
-missing. Nothing here reaches beyond the repository.
+missing and names no step script: its page names it. Stage 05's step (the entry file, the page and the tracked files
+its Inputs name) leaves 1,500 bytes of room under the 25,000 bytes test_check_icm.py holds it to, and its Inputs name
+no whole profile file. Nothing here reaches beyond the repository.
 """
 
 import glob
 import os
 import re
 import subprocess
+import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -318,6 +321,31 @@ class StagesTest(unittest.TestCase):
         self.assertIn(ROUTE, entry)
         linked = set(re.findall(r"\]\(stages/([0-9]{2}-[a-z-]+)\.md\)", entry))
         self.assertEqual(linked, set(pages()), "the entry file links a missing page, or misses one")
+
+    def test_the_attest_step_loads_no_whole_profile_and_leaves_1500_bytes_of_room(self):
+        """Stage 05's step is sized as icm.py sizes it, the entry file, the page and the tracked files its Inputs name,
+        but from the folder, so an uncommitted edit counts: test_check_icm.py holds it under 25,000 bytes, and a page
+        that names the whole profile file loads every table of it, used or not."""
+        sys.path[:0] = [PIPELINE, os.path.join(PIPELINE, "checks")]
+        import icm
+        attest = "stages/05-attest.md"
+        names, regular = icm.index_files(ROOT)
+        files = {attest} | ({"AGENTS.md"} & set(regular))
+        for path in icm.input_paths(page("05-attest"), icm.load_links()):
+            files |= icm.resolve_input(attest, path, names, regular)
+        size = sum(os.path.getsize(os.path.join(ROOT, name)) for name in files)
+        with self.subTest(inputs="no whole profile file"):
+            self.assertNotIn("factory.toml", files, "stages/05-attest.md names factory.toml in its Inputs")
+        with self.subTest(step="1,500 bytes of room under 25,000"):
+            self.assertLessEqual(size, 25000 - 1500, "the stage 05 step, in bytes")
+
+    def test_the_entry_file_names_no_step_script_its_page_names(self):
+        """The entry file names no step script, in backticks or out: its page names it, and the entry file is part of
+        the size of every stage step (test_check_icm.py)."""
+        entry = read(ENTRY)
+        named = sorted(script for script in step_scripts()
+                       if re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(script), entry))
+        self.assertEqual(named, [], "AGENTS.md names step scripts that their pages name")
 
     def test_every_check_names_something_a_script_or_a_cold_agent_can_check(self):
         paths = sorted(glob.glob(os.path.join(STAGES, "*.md")) + glob.glob(os.path.join(WORKFLOW, "stages", "*.md")))
