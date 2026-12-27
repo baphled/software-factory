@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """new_packet.py WORKTREE SLUG PACKET_ID PLAN_FILE : make a delivery's work-packet record (packet.json).
 new_packet.py WORKTREE PLAN_FILE SLUG=PACKET_ID... : the batch form, one record per pair, one plan: every pair is
-checked first (a repeated slug, an existing record, a plan or packet fault refuses with nothing written), then all
+checked first (a repeated slug, an existing record that is not moved aside, a plan or packet fault refuses with nothing written), then all
 are written and each line printed. The batch form is the one whose arguments after the plan all hold `=`; no name holds `=` (a SLUG or PLAN_FILE
 with one is a usage error), so four arguments whose last one has no `=` are always the one-packet form, a PACKET_ID
 holding `=` then being refused as no packet of the plan, and a second plan file in a batch is a usage error.
@@ -20,7 +20,7 @@ statement. The bytes are checked through records.load_packet with the plan ids t
 the policy the profile's admission.policy names, read from the worktree) and written to
 `<attempts>/SLUG/packet.json`, mode 0600, whole or not at all (a temporary sibling linked into place): the SLUG
 folder is made when absent and must be a real folder directly inside the attempts folder (a symlink is refused), and
-an existing record is refused with its bytes kept. With `checks.label_kinds` set the slug and the plan must carry plain labels (pipeline/checks/plan_labels.py): the first
+an existing record is refused with its bytes kept, unless it is the never-delivered record of another packet that a landed job of `<evidence.root>/jobs` names: that folder is moved to `<attempts>/_archived/SLUG` with a MOVED.md first. With `checks.label_kinds` set the slug and the plan must carry plain labels (pipeline/checks/plan_labels.py): the first
 fault refuses, nothing written (the plan is read in full under checks.plain_names, bare_code_limit and not_codes of the
 reviewed commit; `off` skips the plan); empty, no check. One stdout line: `packet <title> (<id>) packet_sha256=<hex> plan_sha256=<hex>`, the title
 as written with control characters made spaces; a second line, `the PR needs open-pr.sh --title TEXT: <why>`, when
@@ -41,6 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # pipeline/: the profile loader
 sys.path.insert(0, os.path.dirname(HERE))  # the repository root: runner.*
 
+import next_packet  # noqa: E402
 import pr_title  # noqa: E402
 import profile  # noqa: E402
 import stage_note  # noqa: E402
@@ -154,6 +155,65 @@ def _check_folder(attempts, slug):
     return folder
 
 
+def _aside(root, attempts, slug, records, packet_id, validator):
+    """(the old packet id, the landed jobs that name it) when the record under SLUG may be moved aside, else None (an
+    existing record is then refused as before). It moves only when the record is a regular file holding an object with
+    a string packet_id other than PACKET_ID, has no delivery.json beside it and is named by a landed job of
+    `<root>/jobs`: an archived, never-built packet whose story was re-pitched under the same slug. A reader that
+    cannot be loaded, or an `_archived` that is no real folder or already holds SLUG, is a Refused, before anything
+    moves."""
+    folder = os.path.join(attempts, slug)
+    old = os.path.join(folder, records["packet_file"])
+    if not os.path.isfile(old) or os.path.islink(old) \
+            or os.path.lexists(os.path.join(folder, records["delivery_file"])):
+        return None
+    try:
+        old_id = json.loads(_read(old, "packet record").decode("utf-8")).get("packet_id")
+    except (Refused, ValueError, UnicodeDecodeError, AttributeError):
+        return None  # not JSON, no object: refused as now
+    if not isinstance(old_id, str) or old_id == packet_id:
+        return None
+    try:
+        jobs = [job for job, ids in next_packet.named_by_jobs(os.path.join(root, "jobs"), validator, True).items()
+                if old_id in ids]
+    except next_packet.Unreadable as error:
+        raise Refused(" ".join(str(error).split())) from None
+    if not jobs:
+        return None
+    _archive_slot(attempts, slug)
+    return old_id, jobs
+
+
+def _archive_slot(attempts, slug):
+    """`<attempts>/_archived/SLUG`: `_archived` is absent or a real folder, and SLUG is not in it, empty or not."""
+    archived = os.path.join(attempts, "_archived")
+    if os.path.lexists(archived) and (os.path.islink(archived) or not os.path.isdir(archived)):
+        raise Refused("%s is not a real folder: the old packet is not moved into it" % archived)
+    target = os.path.join(archived, slug)
+    if os.path.lexists(target):
+        raise Refused("%s exists: the old packet is not moved over it" % target)
+    return target
+
+
+def _move_aside(attempts, slug, old_id, new_id, jobs):
+    """Move the attempt folder of SLUG to `_archived/SLUG`, its MOVED.md written whole first, so a folder never sits
+    in `_archived` without its note; a fault leaves the folder in place or whole under `_archived`."""
+    folder = os.path.join(attempts, slug)
+    note = "moved %s\nfrom %s\nold packet %s\nnew packet %s\nlanded jobs that name the old packet:\n%s\n" % (
+        time.strftime("%Y-%m-%d"), folder, old_id, new_id, "".join("- %s\n" % job for job in jobs))
+    handle, temporary = tempfile.mkstemp(prefix=".MOVED.md.", dir=folder)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(note)
+        os.replace(temporary, os.path.join(folder, "MOVED.md"))
+    except BaseException:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+        raise
+    os.makedirs(os.path.join(attempts, "_archived"), mode=0o700, exist_ok=True)
+    os.rename(folder, _archive_slot(attempts, slug))
+
+
 def _write_new(attempts, slug, name, payload):
     """Write PAYLOAD as <attempts>/SLUG/NAME, a new file: the attempt folder must be a real folder inside the attempts
     folder (a symlink there is refused, so nothing lands outside the evidence tree), and the record appears whole or not
@@ -238,11 +298,14 @@ def make(loaded, worktree, slug, heading, plan_name, session, write=True):
     # worktree's, and one that cannot be used, or words that do not fit, only add the second line.
     commit_policy = values["checks"]["commit_policy"]
     advice = pr_title.advice(os.path.join(worktree, commit_policy) if commit_policy else "", title, packet_id)
+    _check_folder(attempts, slug)
+    moved = _aside(root, attempts, slug, records, packet_id, validator)
     if write:
+        if moved:
+            _move_aside(attempts, slug, moved[0], packet_id, moved[1])
         _write_new(attempts, slug, records["packet_file"], payload)
     else:
-        _check_folder(attempts, slug)
-        if os.path.lexists(os.path.join(attempts, slug, records["packet_file"])):
+        if not moved and os.path.lexists(os.path.join(attempts, slug, records["packet_file"])):
             raise Refused("%s exists: a packet record is never replaced" % os.path.join(attempts, slug))
     line = "packet %s (%s) packet_sha256=%s plan_sha256=%s" % (pr_title.plain(title), packet_id,
                                                                hashlib.sha256(payload).hexdigest(),
