@@ -21,18 +21,25 @@ front_matter = importlib.util.module_from_spec(_SPEC)  # the one reader, whose f
 _SPEC.loader.exec_module(front_matter)
 
 
-def check(path, *args, env=None):
+def check(path, *args, env=None, timeout=None):
     """The check run on PATH as a process, as open-pr.sh runs it."""
-    return subprocess.run([sys.executable, '-I', CHECK, '--file', path, *args], capture_output=True, text=True, env=env)
+    return subprocess.run([sys.executable, '-I', CHECK, '--file', path, *args], capture_output=True, text=True, env=env,
+                          timeout=timeout)
 
 
-def run(body, *args, env=None):
+def run3(body, *args, env=None, timeout=None):
+    """The exit code, stdout and stderr of the check on BODY."""
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, 'body.md')
         with open(path, 'w') as handle:
             handle.write(body)
-        done = check(path, *args, env=env)
-    return done.returncode, done.stderr
+        done = check(path, *args, env=env, timeout=timeout)
+    return done.returncode, done.stdout, done.stderr
+
+
+def run(body, *args, env=None):
+    code, _, err = run3(body, *args, env=env)
+    return code, err
 
 
 def listing(folder):
@@ -201,6 +208,63 @@ class FrontMatter(unittest.TestCase):
                 handle.write(BLOCK + GOOD)
             done = subprocess.run([sys.executable, '-I', copy, '--file', body], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr.count('\n'), 'Traceback' in done.stderr), (2, 1, False))
+
+
+SHA = '9a96502ffe91e73c82e8ad4a5b279209224e4790'
+PASSED = (0, 'PASS: the pull request body follows the template\n', '')
+
+
+def how(text):
+    """GOOD with TEXT as its How it is checked section."""
+    return GOOD.replace('\nz\n', '\n' + text + '\n')
+
+
+def stale(name):
+    return 'base: the body names the base commit %s, not %s\n' % (name, SHA)
+
+
+class NamedBase(unittest.TestCase):
+    """--base SHA: a body naming another base commit is refused (PLAN-SF-111 BASE1)."""
+
+    def test_a_body_naming_another_base_commit_is_refused_with_one_fixed_line(self):
+        body = how('The diff is against the base commit 1a9f5b5.')
+        self.assertEqual(run3(body, '--base', SHA), (1, '', stale('1a9f5b5')))
+        self.assertEqual(run3(body), PASSED)
+        for bad in (SHA[:39], SHA.upper(), '', SHA + '\n'):
+            self.assertEqual(run3(body, '--base', bad), (2, '', 'pr_body: --base must be 40 lower-case hex digits\n'), bad)
+
+    def test_a_name_after_a_line_break_or_in_upper_case_is_a_name(self):
+        for text in ('base commit\n  1a9f5b5', 'the base\n  commit 1a9f5b5', 'BASE  COMMIT WAS `1A9F5B5` here'):
+            self.assertEqual(run3(how(text), '--base', SHA), (1, '', stale('1a9f5b5')), text)
+
+    def test_a_name_is_one_line_however_often_or_in_whatever_case_it_is_mentioned(self):
+        text = 'base commit %s, base commit 1a9f5b5, base commit 1A9F5B5' % SHA[:7]
+        self.assertEqual(run3(how(text), '--base', SHA), (1, '', stale('1a9f5b5')))
+
+    def test_distinct_names_give_a_line_each_in_the_order_of_first_mention(self):
+        for names in (('7777777', '1a9f5b5', '7777777'), ('1a9f5b5', '7777777')):
+            text = ' '.join('base commit ' + name for name in names)
+            want = ''.join(stale(name) for name in dict.fromkeys(names))
+            self.assertEqual(run3(how(text), '--base', SHA), (1, '', want), names)
+
+    def test_the_base_lines_come_after_every_other_line(self):
+        text = 'base commit 1a9f5b5'
+        self.assertEqual(run3(BLOCK + SWAPPED.replace('\nz\n', '\n' + text + '\n'), '--base', SHA)[2],
+                         FRONT + '\n' + ORDER + '\n' + stale('1a9f5b5'))
+        self.assertEqual(run3(how(text).replace('\ny\n', '\n\n'), '--base', SHA)[2], 'empty: ## Why\n' + stale('1a9f5b5'))
+
+    def test_the_commit_itself_or_a_prefix_of_it_or_no_name_passes(self):
+        for text in ('base commit ' + SHA, 'base commit ' + SHA[:7].upper(), 'base commit is ' + SHA[:12], 'nothing named'):
+            self.assertEqual(run3(how(text), '--base', SHA), PASSED, text)
+
+    def test_what_is_no_name_passes(self):
+        for text in ('base commit defaced', 'base commit1a9f5b5', 'base commit x1a9f5b5', 'base commit 1a9f5b5z',
+                     'base commit ' + '1' * 41, 'base commit 1a9f5b', 'base commit, 1a9f5b5', 'x <!-- base commit 1a9f5b5 -->',
+                     '1a9f5b5 base commit'):
+            self.assertEqual(run3(how(text), '--base', SHA), PASSED, text)
+
+    def test_half_a_megabyte_of_spaces_after_the_words_is_no_name_and_is_read_in_time(self):
+        self.assertEqual(run3(how('base commit' + ' ' * 500000 + 'x'), '--base', SHA, timeout=30), PASSED)
 
 
 if __name__ == '__main__':
