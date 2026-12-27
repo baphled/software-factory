@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.47.0](https://github.com/baphled/software-factory/compare/v1.46.0...v1.47.0) (2026-12-27)
+
+### Features
+
+* **pipeline:** age a stalled row by its record (PLAN-SF-106 RUN1) ([#331](https://github.com/baphled/software-factory/issues/331)) ([231b8f3](https://github.com/baphled/software-factory/commit/231b8f301bccb09e26db8b64cfc348b55a26037e))
+
+### Bug Fixes
+
+* **packet:** move an archived packet on slug reuse (PLAN-SF-098 RPS1) ([#332](https://github.com/baphled/software-factory/issues/332)) ([4741119](https://github.com/baphled/software-factory/commit/47411191ded2807cf07d9a3e1f6cf10f1bc61998))
+
 ## [1.46.0](https://github.com/baphled/software-factory/compare/v1.45.0...v1.46.0) (2026-12-26)
 
 ### Features
