@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.48.0](https://github.com/baphled/software-factory/compare/v1.47.0...v1.48.0) (2026-12-27)
+
+### Features
+
+* **pipeline:** bound a command to its session (PLAN-SF-106 RUN2) ([#333](https://github.com/baphled/software-factory/issues/333)) ([ce868ed](https://github.com/baphled/software-factory/commit/ce868edcc020d58084440cba4cede31ea5f3c60a))
+
+### Bug Fixes
+
+* **pipeline:** refuse a stale base in a body check (PLAN-SF-111 BASE1) ([#334](https://github.com/baphled/software-factory/issues/334)) ([0035f57](https://github.com/baphled/software-factory/commit/0035f57e1f462c78b4d7b7b37cd9532a6472b4bb))
+
 ## [1.47.0](https://github.com/baphled/software-factory/compare/v1.46.0...v1.47.0) (2026-12-27)
 
 ### Features
