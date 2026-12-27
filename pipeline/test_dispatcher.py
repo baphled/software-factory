@@ -5,9 +5,12 @@ other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097
 import contextlib
 import io
 import os
+import re
 import shlex
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import uuid
@@ -424,6 +427,123 @@ class RecordTest(DispatcherTest):
         self.record(key, "review", minutes=5, reply=None)
         self.write(os.path.join(self.h.pipeline, key + "-review.out"), REPLY, 61)
         self.assertEqual(self.keys(), [])
+
+
+class RunnerTest(unittest.TestCase):
+    """The runner (PLAN-SF-106/RUN2): a command in a new session, bounded, its whole session ended on expiry."""
+    GRAND = "import time; time.sleep(60)"  # leaves the child's group and ignores SIGTERM: only SIGKILL ends it
+    CHILD = ("import os, signal, subprocess, sys\n"  # writes its own pid and the grandchild's to the file it is given
+             "grand = subprocess.Popen([sys.executable, '-c', %r], preexec_fn=lambda: (os.setpgid(0, 0), "
+             "signal.signal(signal.SIGTERM, signal.SIG_IGN)))\n"
+             "open(sys.argv[1], 'w').write('%%d %%d' %% (os.getpid(), grand.pid))\n"
+             "grand.wait()\n") % GRAND
+    LATE = ("import os, signal, subprocess, sys, time\n"  # on SIGTERM it starts a process in its session and exits
+            "def join(*_):\n"
+            "    open(sys.argv[1], 'w').write(str(subprocess.Popen([sys.executable, '-c', %r]).pid))\n"
+            "    os._exit(0)\n"
+            "signal.signal(signal.SIGTERM, join)\ntime.sleep(60)\n") % GRAND
+
+    def alive(self, pid):
+        """True while PID is a process that is not a zombie; read from /proc, not by the runner's own `session`."""
+        try:
+            with open("/proc/%d/stat" % pid, "rb") as handle:
+                return handle.read().rpartition(b")")[2].split()[0] != b"Z"
+        except OSError:
+            return False
+
+    def test_bound_counts_the_tool_s_three_tries_and_its_constants_are_the_tool_s_figures(self):
+        for ci_wait, want in ((0, 5040), (1500, 9540)):
+            with self.subTest(ci_wait=ci_wait):
+                self.assertEqual(dispatcher.bound(1500, ci_wait), want)
+        with open(os.path.join(PIPELINE, "pi-review.sh")) as handle:
+            tool = handle.read()
+        for name, pattern in (("TRIES", r"try <= (\d+)"), ("WAIT", r"sleep \$\(\( try \* (\d+) \)\)"),
+                              ("KILL_AFTER", r"--kill-after=(\d+)")):
+            with self.subTest(name=name):
+                self.assertEqual(getattr(dispatcher, name), int(re.search(pattern, tool).group(1)))
+        self.assertEqual((dispatcher.LOADS, dispatcher.KILL_WAIT), (120, 30))  # the plan's own figures
+
+    def test_seconds_takes_unset_and_empty_as_the_default_and_refuses_what_is_not_whole_seconds_from_1(self):
+        for value, default, want in ((None, 1500, 1500), ("", 1500, 1500), ("60", 1500, 60), ("25m", 1500, None),
+                                     ("0", 1500, None), (None, "25m", None)):
+            with self.subTest(value=value, default=default), mock.patch.dict(os.environ):
+                os.environ.pop("REVIEW_TIMEOUT", None)
+                if value is not None:
+                    os.environ["REVIEW_TIMEOUT"] = value
+                if want is None:
+                    with self.assertRaisesRegex(ValueError, "^REVIEW_TIMEOUT is not whole seconds from 1$"):
+                        dispatcher.seconds("REVIEW_TIMEOUT", default)
+                else:
+                    self.assertEqual(dispatcher.seconds("REVIEW_TIMEOUT", default), want)
+
+    def test_run_bounded_ends_a_session_whose_process_left_its_group_and_ignored_sigterm_and_returns_124(self):
+        begin = time.monotonic()
+        with tempfile.TemporaryDirectory() as folder:
+            code = dispatcher.run_bounded([sys.executable, "-c", self.CHILD, os.path.join(folder, "grand")], 1, 1)
+            took = time.monotonic() - begin
+            with open(os.path.join(folder, "grand")) as handle:
+                child, grand = map(int, handle.read().split())
+        self.assertEqual(code, 124)
+        self.assertTrue(2 <= took < 4, took)  # the bound of 1 s, then the kill wait of 1 s; no further wait
+        while self.alive(grand) and time.monotonic() < begin + 10:  # init reaps it later
+            time.sleep(0.05)
+        self.assertFalse(self.alive(grand))  # found by its pid, not by the runner's reading of the session
+        self.assertEqual(dispatcher.session(child), [])
+
+    def test_run_bounded_gives_the_child_s_exit_or_128_plus_its_signal_and_starts_it_alone_in_a_new_session(self):
+        own = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+        for code, want in (("import sys; sys.exit(3)", 3), (own, 143), ("pass", 0)):
+            argv = [sys.executable, "-c", code]
+            with self.subTest(want=want), mock.patch.object(dispatcher.os, "kill") as kill, \
+                    mock.patch.object(dispatcher.subprocess, "Popen", wraps=subprocess.Popen) as popen:
+                self.assertEqual(dispatcher.run_bounded(argv, 30, 1), want)
+            kill.assert_not_called()  # a child that ends before the bound is never signalled
+            self.assertEqual((popen.call_args.args, popen.call_args.kwargs), ((argv,), {"start_new_session": True}))
+
+    def test_session_lists_the_pids_of_the_session_and_skips_zombies_and_unreadable_entries(self):
+        stats = {"11": "11 (a) S 2 3 7 0", "12": "12 (a) Z 2 3 7 0", "13": "13 (a) S 7 7 9 0",  # live, zombie, decoy
+                 "14": "14 (b) c) R 2 3 7 0", "15": "garbage", "17": "17 (a) S 2 3 x 0"}  # `)` in a name; junk
+        stats["+9"] = "9 (a) S 2 3 7 0"  # not a pid, though int() reads it as one
+        with tempfile.TemporaryDirectory() as proc:
+            for name, text in {**stats, "16": None}.items():  # 16 has no stat file
+                os.makedirs(os.path.join(proc, name))
+                if text:
+                    with open(os.path.join(proc, name, "stat"), "w") as handle:
+                        handle.write(text)
+            self.assertEqual(sorted(dispatcher.session(7, proc)), [11, 14])
+            self.assertEqual(dispatcher.session(7, os.path.join(proc, "missing")), [])
+
+    def test_run_bounded_carries_on_past_a_process_that_ended_or_refuses_a_signal_and_signals_in_order(self):
+        """`ghost` ends before its signal and `other` refuses it: each is passed over, and the session is listed anew
+        for each pass: SIGTERM, the kill wait, SIGKILL, then no more wait; the child is signalled in both passes."""
+        ghost, other, events, made, real = 2 ** 22 + 1, 2 ** 22 + 2, [], [], os.kill
+        popen = subprocess.Popen
+        def kill(pid, number):
+            events.append(number)
+            if pid in (ghost, other):
+                raise (ProcessLookupError if pid == ghost else PermissionError)(pid)
+            real(pid, number)
+        with mock.patch.object(dispatcher, "session", return_value=[ghost, other]) as listing, \
+                mock.patch.object(dispatcher.os, "kill", side_effect=kill), \
+                mock.patch.object(dispatcher, "time") as clock, mock.patch.object(
+                    dispatcher.subprocess, "Popen", side_effect=lambda *a, **k: made.append(popen(*a, **k)) or made[0]):
+            clock.sleep.side_effect = events.append
+            self.assertEqual(dispatcher.run_bounded([sys.executable, "-c", self.GRAND], 1, 4, "/fake"), 124)
+        self.assertEqual(events, [signal.SIGTERM] * 3 + [4] + [signal.SIGKILL] * 3 + [0])  # three pids a pass
+        self.assertEqual([call.args[1] for call in listing.call_args_list], ["/fake"] * 2)
+        self.assertIsNotNone(made[0].returncode)  # the child is reaped: its Popen is held, so no collection does it
+
+    def test_run_bounded_lists_the_session_again_after_sigterm_and_ends_a_process_that_joined_it_since(self):
+        """The first listing holds the child alone; the process the child starts on SIGTERM is in the second only."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "late")
+            self.assertEqual(dispatcher.run_bounded([sys.executable, "-c", self.LATE, path], 1, 1), 124)
+            with open(path) as handle:
+                late = int(handle.read())
+            end = time.monotonic() + 10
+            while self.alive(late) and time.monotonic() < end:  # init reaps it later
+                time.sleep(0.05)
+            self.assertFalse(self.alive(late))
 
 
 if __name__ == "__main__":
