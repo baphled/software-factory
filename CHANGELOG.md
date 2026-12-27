@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.49.1](https://github.com/baphled/software-factory/compare/v1.49.0...v1.49.1) (2026-12-27)
+
+### Bug Fixes
+
+* **admission:** import AdmissionError in publish.py (PLAN-SF-112 ADM1) ([#336](https://github.com/baphled/software-factory/issues/336)) ([ff282a7](https://github.com/baphled/software-factory/commit/ff282a7cd6b4df6392d57d510cad3f693d278025))
+
 ## [1.49.0](https://github.com/baphled/software-factory/compare/v1.48.0...v1.49.0) (2026-12-27)
 
 ### Features
