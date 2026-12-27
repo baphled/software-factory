@@ -66,3 +66,6 @@ A try that fails on a network fault runs again on the same session, three tries 
 try that already called a tool runs again only in the roles `review`, `rebase` and `plan-review`. Out of tries, or when
 the profile fetch ran out of its own three tries (5 s, then 20 s; every loader waits then, the Python `profile.load`
 too), the turn exits 75 and prints `next: rerun: ...`, the command that runs it again as printed.
+A stopped turn with a slug also leaves `$W/$K-ROLE.rerun`, its exit and arguments, which a passed turn removes;
+`python3 -I pipeline/dispatcher.py list` shows why it stopped, and `python3 -I pipeline/dispatcher.py run K` runs it
+again, once a call.
