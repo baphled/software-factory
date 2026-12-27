@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""List the work that has stalled and its next command, from the files of the work, store and jobs folders alone.
-Starts nothing.
+"""List the work that has stalled and its next command, from the files of the work, store and jobs folders alone, and
+restart one stopped turn. `list` starts nothing.
 
     python3 -I pipeline/dispatcher.py list [--worktree DIR]
+    python3 -I pipeline/dispatcher.py run KEY [--worktree DIR]
 
 DIR is the worktree whose profile is read, the current folder by default. An item is a delivery the status tool
 lists (pipeline/delivery_status.py: not finished, stale or of another project) or a job folder of the profile's
@@ -28,14 +29,22 @@ shown whole and never cut, and is `-` for a role of `sign`, `attest` or `merge` 
 One that cannot be read, does not parse or is not its name is skipped with one stderr line,
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
-written, anywhere. In store mode (`evidence.deliveries = "store"`) a delivery's records are read from its own store
-folder `<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as
+written, anywhere (`run` writes its lock file). In store mode (`evidence.deliveries = "store"`) a delivery's records
+are read from its own store folder
+`<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as
 pipeline/delivery_dir.sh joins it and never made), not from paths.work: a missing folder gives no record, a record
 of another key is skipped as unreadable and a folder whose real path is outside the tree with one stderr line,
 `dispatcher: <path>: outside the evidence tree: skipped`. Standard library only, beside the pipeline's modules.
 `run_bounded` (not called by `list`) runs a command with no shell in a new session under a bound over the turn tool's
 tries and waits, and on expiry ends every process of that session; 124 on expiry, else its exit or 128 plus a signal.
+`run KEY` restarts a stalled turn once: under a lock `<paths.scratch>/dispatch-KEY.lock` it takes KEY's line as `list`
+prints it, and when its why is `turn stopped: ...` and its next command is this folder's `pi-review.sh --turn ...` it
+runs that command, no shell, adding no argument or variable, through `run_bounded`, then prints `run KEY: exit N` and
+exits 0 when N is 0, else 1. Any other KEY runs nothing: exit 2 (usage, bad REVIEW_TIMEOUT or REVIEW_CI_WAIT, no /proc,
+no lock, lock held, not stalled, a signing turn, a turn that did not start), 3 (no counting record, next command not a
+turn, prompt unreadable) or 4 (the profile), and its line `dispatcher: ...` is the last on stderr.
 """
+import fcntl
 import importlib.util
 import os
 import re
@@ -63,7 +72,7 @@ EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun recor
 WHOLE = re.compile(r"[1-9][0-9]*")  # whole seconds from 1
 TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the try) between them, the inner kill wait
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
-USAGE = "usage: dispatcher.py list [--worktree DIR]"
+USAGE = "usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR]"
 
 
 def job_reader():
@@ -307,6 +316,75 @@ def items(loaded, worktree, status, proc=PROC):
     return found
 
 
+def read(loaded, worktree):
+    """The stalled items of `items`, after one stderr line when the job reader is not beside pipeline/."""
+    status = job_reader()
+    if status is None:
+        print("dispatcher: workflow/tools/status.py is not beside pipeline/: no job is listed", file=sys.stderr)
+    return items(loaded, worktree, status, PROC)
+
+
+def refuse(code, message):
+    """CODE, after the line `dispatcher: MESSAGE` on stderr."""
+    print("dispatcher: %s" % message, file=sys.stderr)
+    return code
+
+
+def restart(key, loaded, worktree, timeout, ci_wait):
+    """Run KEY's next command, as `list` prints it, when it is a stopped turn's `pi-review.sh --turn`."""
+    row = next((row for row in read(loaded, worktree) if row[0] == key), None)  # a delivery's line before a job's
+    if row is None:
+        return refuse(2, "%s is not stalled" % key)
+    if not row[4].startswith("turn stopped: "):
+        return refuse(3, "%s has no counting rerun record; see list" % key)
+    if row[5] == "-":
+        return refuse(2, "%s's turn is a signing turn" % key)
+    try:
+        argv = shlex.split(row[5])
+    except ValueError:
+        argv = []
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pi-review.sh")
+    if len(argv) < 3 or argv[:2] != [tool, "--turn"]:
+        return refuse(3, "%s's next command is not a turn; see list" % key)
+    try:
+        with open(argv[-1], encoding="utf-8", errors="replace") as handle:
+            prompt = handle.read()
+    except OSError:
+        return refuse(3, "%s's prompt cannot be read; see list" % key)
+    try:
+        code = run_bounded(argv, bound(timeout, ci_wait if "@CI_RUN@" in prompt else 0), KILL_WAIT)
+    except OSError as error:
+        return refuse(2, "%s: pi-review.sh did not start: %s" % (key, error))
+    print("run %s: exit %d" % (key, code))
+    return 0 if code == 0 else 1
+
+
+def run(key, loaded, worktree):
+    """Restart KEY's stopped turn once, one run a key at a time (a lock held for the call); the checks in the order
+    of the header, the first that fails stops it with nothing run."""
+    try:
+        timeout = seconds("REVIEW_TIMEOUT", loaded["review"]["review_timeout"])
+        ci_wait = seconds("REVIEW_CI_WAIT", 1500)
+    except ValueError as error:
+        return refuse(2, error)
+    try:
+        os.listdir(PROC)
+    except OSError:
+        return refuse(2, "no /proc: nothing run")
+    try:
+        lock = os.open(os.path.join(loaded["paths"]["scratch"], "dispatch-%s.lock" % key),
+                       os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        return refuse(2, "%s: no lock: %s" % (key, error))
+    try:  # flock holds per open file; closing it frees it, and the file stays
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return restart(key, loaded, worktree, timeout, ci_wait)
+    except BlockingIOError:
+        return refuse(2, "%s is being run" % key)
+    finally:
+        os.close(lock)
+
+
 def main(argv):
     args = list(argv[1:])
     worktree = ""
@@ -317,7 +395,7 @@ def main(argv):
             return 2
         worktree = args[at + 1]
         del args[at:at + 2]
-    if args != ["list"]:
+    if args != ["list"] and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
         print(USAGE, file=sys.stderr)
         return 2
     worktree = worktree or "."  # the current folder, as the plan's contract defaults it
@@ -326,10 +404,9 @@ def main(argv):
     except (profile.Refusal, OSError) as error:
         print("dispatcher: %s" % error, file=sys.stderr)
         return profile.REFUSED
-    status = job_reader()
-    if status is None:
-        print("dispatcher: workflow/tools/status.py is not beside pipeline/: no job is listed", file=sys.stderr)
-    for line in items(loaded, worktree, status, PROC):
+    if args[0] == "run":
+        return run(args[1], loaded, worktree)
+    for line in read(loaded, worktree):
         print("\t".join(line))
     settings = loaded["dispatch"]
     print("settings: stall_minutes=%d retries=%d wait_minutes=%d"

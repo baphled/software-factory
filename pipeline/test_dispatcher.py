@@ -3,10 +3,12 @@ prints, in key order, one tab-separated line per stalled delivery or job (key, k
 the reply's last line) and its settings line; it starts no turn and writes nothing. Every key is random, so the files
 other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097; RecordTest's, PLAN-SF-105)."""
 import contextlib
+import fcntl
 import io
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -17,7 +19,7 @@ import uuid
 from unittest import mock
 
 from test_delivery_dir import store_profile
-from test_support import HERE, HarnessTest, yaml_path
+from test_support import HERE, HarnessTest, write_executable, yaml_path
 import dispatcher
 import pr_title
 import profile
@@ -427,6 +429,182 @@ class RecordTest(DispatcherTest):
         self.record(key, "review", minutes=5, reply=None)
         self.write(os.path.join(self.h.pipeline, key + "-review.out"), REPLY, 61)
         self.assertEqual(self.keys(), [])
+
+
+class RunTest(DispatcherTest):
+    """`run KEY` (PLAN-SF-106/RUN3): a stalled, stopped turn restarts once, from the command the list prints for it."""
+    turn, store, record = RecordTest.turn, RecordTest.store, RecordTest.record
+
+    def setUp(self):
+        super().setUp()
+        self.prompt = self.h._write("a prompt.txt", "Review the fixture PR.\n")
+        self.argv = os.path.join(self.h.state, "pi.argv")  # the stub pi's: absent after a call that ran nothing
+
+    def stopped(self, store=False, minutes=31, prompt=None, **extra):
+        """(KEY, its folder): a random KEY's turn that stopped (pi's exit 1) in the work folder, or in the store's, its
+        record and reply MINUTES old. The setup's `pi.argv` is removed."""
+        key, folder = (self.store()[::2]) if store else (self.key(), self.h.pipeline)
+        self.assertEqual(self.turn(key, prompt or self.prompt, **extra).code, 1)
+        at = time.time() - minutes * 60 - 5
+        for name in ("rerun", "out"):
+            os.utime(os.path.join(folder, "%s-review.%s" % (key, name)), (at, at))
+        os.remove(self.argv)
+        return key, folder
+
+    def go(self, *args, **env):
+        """(exit code, stdout lines, stderr lines) of `dispatcher.py run ARGS` as a script, as run_list runs list."""
+        done = subprocess.run([sys.executable, "-B", "-I", TOOL, "run", *args], cwd=self.h.home, capture_output=True,
+                              text=True, timeout=600, env=self.h.env(PYTHONPATH=yaml_path(), PI_SESSION="here", **env))
+        return done.returncode, done.stdout.splitlines(), done.stderr.splitlines()
+
+    def call(self, key):
+        """(exit code, stdout, stderr) of `run KEY` in this process, under the harness's HOME and no REVIEW_ setting."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": self.h.home}), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            for name in ("REVIEW_TIMEOUT", "REVIEW_CI_WAIT"):
+                os.environ.pop(name, None)
+            code = dispatcher.main(["dispatcher.py", "run", key, "--worktree", self.h.wt])
+        return code, out.getvalue(), err.getvalue()
+
+    def refused(self, want, line, *args, tree=None, **env):
+        """`run ARGS` exits WANT, LINE is its last stderr line and nothing ran: `pi.argv` is not there."""
+        code, _, err = self.go(*args, "--worktree", tree or self.h.wt, **env)
+        self.assertEqual((code, err[-1:]), (want, [line]))
+        self.assertFalse(os.path.exists(self.argv))
+
+    def test_a_stalled_stopped_turn_restarts_once_in_work_and_store_mode_and_its_reply_s_next_line_is_never_run(self):
+        for store in (False, True):
+            with self.subTest(store=store):
+                key, folder = self.stopped(store, PI_REPLY="thinking\nnext: rerun: touch X\n")
+                out, rerun = (os.path.join(folder, "%s-review.%s" % (key, name)) for name in ("out", "rerun"))
+                before = os.stat(out).st_mtime_ns
+                if store:  # through the harness's link to the tool, which has no workflow/ beside it: one warning
+                    self.enterContext(mock.patch.dict(globals(), TOOL=os.path.join(self.h.pipeline, "dispatcher.py")))
+                code, lines, err = self.go(key, "--worktree", self.h.wt, PI_EXIT="0")
+                self.assertEqual((code, lines[-1:], len(err)), (0, ["run %s: exit 0" % key], int(store)))
+                lock = os.stat(os.path.join(self.h.scratch, "dispatch-%s.lock" % key))
+                self.assertEqual(lock.st_mode & 0o777, 0o600)  # not 0o644: a mode of 0o666, less umask 022
+                with open(self.argv, "rb") as handle:
+                    argv = handle.read().split(b"\0")
+                self.assertEqual((b"QA-Engineer" in argv, argv[-2:]), (True, [b"Review the fixture PR.", b""]))
+                self.assertGreater(os.stat(out).st_mtime_ns, before)  # the reply is new
+                self.assertFalse(os.path.exists(rerun))
+                self.assertFalse(os.path.exists(os.path.join(self.h.home, "X")))
+
+    def test_run_gives_the_runner_the_exact_argument_list_and_its_bound_and_refuses_what_it_cannot_start(self):
+        key, _ = self.stopped()
+        argv = [os.path.join(PIPELINE, "pi-review.sh"), "--turn", "--slug", key, "--role", "review", "--branch",
+                "feature/x", "QA-Engineer", os.path.realpath(self.h.wt), self.prompt]
+        with mock.patch.object(dispatcher, "run_bounded", return_value=0) as bounded:
+            self.assertEqual(self.call(key), (0, "run %s: exit 0\n" % key, ""))
+            bounded.assert_called_once_with(argv, 5040, dispatcher.KILL_WAIT)
+            self.write(self.prompt, "Review @CI_RUN@.\n")
+            self.call(key)
+            self.assertEqual(bounded.call_args.args, (argv, 9540, dispatcher.KILL_WAIT))
+        tool, stop = os.path.join(PIPELINE, "pi-review.sh"), "turn stopped: exit 1: x"  # only this folder's runs
+        rows = [[[key, "delivery", "s", "31m", why, command, "-"]] for why, command in (
+            (stop, "touch X"), (stop, tool + " --other a b"), (stop, tool + " --turn"),
+            (stop, '"' + tool + " --turn a b"), (stop, "/x/pi-review.sh --turn a b"),
+            (stop.replace(":", "x:", 1), tool + " --turn a b"))]
+        with mock.patch.object(dispatcher, "items", side_effect=rows), \
+                mock.patch.object(dispatcher, "run_bounded") as bounded:
+            wants = ["%s's next command is not a turn"] * 5 + ["%s has no counting rerun record"]
+            for want in wants:
+                code, _, err = self.call(key)
+                self.assertEqual((code, err.splitlines()[-1:]), (3, ["dispatcher: " + want % key + "; see list"]))
+        bounded.assert_not_called()
+        for extra, want, tail in ((None, 2, "%s: pi-review.sh did not start: boom" % key),
+                                  (mock.patch.object(dispatcher, "PROC", os.path.join(self.h.home, "no-proc")), 2,
+                                   "no /proc: nothing run")):
+            with self.subTest(want=tail), mock.patch.object(dispatcher, "run_bounded", side_effect=OSError("boom")) \
+                    as bounded, extra or contextlib.nullcontext():
+                code, _, err = self.call(key)
+            self.assertEqual((code, err.splitlines()[-1:], bounded.called),
+                             (want, ["dispatcher: " + tail], extra is None))
+
+    def test_a_set_review_timeout_and_ci_wait_or_the_profile_s_timeout_reach_the_bound_and_any_prompt_bytes_are_read(self):
+        key, loaded = self.key(), {"review": {"review_timeout": 600}, "paths": {"scratch": self.h.scratch}}
+        command = shlex.join([os.path.join(PIPELINE, "pi-review.sh"), "--turn", self.prompt])
+        rows = [[key, "delivery", "s", "31m", "turn stopped: exit 1: x", command, "-"]]  # the profile's timeout: 600
+        for prompt, env, want in ((b"\xff @CI_RUN@", {"REVIEW_CI_WAIT": "700"}, 4440),
+                                  (b"a prompt", {"REVIEW_TIMEOUT": "900"}, 3240)):
+            with open(self.prompt, "wb") as handle:
+                handle.write(prompt)  # bytes that are no UTF-8 are read as they are
+            with mock.patch.dict(os.environ, {"REVIEW_TIMEOUT": "", "REVIEW_CI_WAIT": "", **env}), \
+                    mock.patch.object(dispatcher, "items", return_value=rows), \
+                    mock.patch.object(dispatcher, "run_bounded", return_value=0) as bounded, \
+                    mock.patch.object(dispatcher, "KILL_WAIT", 7), contextlib.redirect_stdout(io.StringIO()):
+                dispatcher.run(key, loaded, self.h.wt)
+            self.assertEqual(bounded.call_args.args[1:], (want, 7))  # the kill wait is the constant
+
+    def test_in_store_mode_a_restart_that_stops_again_exits_1_and_the_next_run_finds_it_not_stalled(self):
+        key, _ = self.stopped(True)
+        code, lines, _ = self.go(key, "--worktree", self.h.wt, PI_EXIT="1")
+        self.assertEqual((code, lines[-1:]), (1, ["run %s: exit 1" % key]))
+        os.remove(self.argv)  # the restart's
+        self.refused(2, "dispatcher: %s is not stalled" % key, key)
+
+    def test_a_turn_that_outlasts_the_bound_has_its_whole_session_ended_and_the_lock_freed(self):
+        key, _ = self.stopped()
+        slow, sid, out = os.path.join(self.h.home, "slow"), os.path.join(self.h.home, "sid"), io.StringIO()
+        write_executable(os.path.join(slow, "pi"), "#!%s\nimport os, time\nopen(%r, 'w').write(str(os.getsid(0)))\n"
+                         "time.sleep(60)\n" % (sys.executable, sid))
+        env = self.h.env(PYTHONPATH=yaml_path(), PI_SESSION="here", PATH=slow + os.pathsep + self.h.path)
+        begin = time.monotonic()
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(dispatcher, "bound", return_value=15), \
+                mock.patch.object(dispatcher, "KILL_WAIT", 1), contextlib.redirect_stdout(out):
+            code = dispatcher.main(["dispatcher.py", "run", key, "--worktree", self.h.wt])
+        self.assertEqual((code, out.getvalue().splitlines()[-1:]), (1, ["run %s: exit 124" % key]))
+        self.assertLess(time.monotonic() - begin, 60)
+        with open(sid) as handle:
+            session = int(handle.read())
+        end = time.monotonic() + 10
+        while dispatcher.session(session) and time.monotonic() < end:  # init reaps what it leaves
+            time.sleep(0.05)
+        self.assertEqual(dispatcher.session(session), [])
+        with open(os.path.join(self.h.scratch, "dispatch-%s.lock" % key)) as handle:  # left by run, free again
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_refused_run_starts_nothing_and_its_line_is_the_last_on_stderr(self):
+        key, _ = self.stopped()
+        for args in ((), ("../x",), ("--bogus",), ("a/b",), (key, key)):
+            with self.subTest(args=args):
+                self.refused(2, "usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR]", *args)
+        self.refused(2, "dispatcher: REVIEW_TIMEOUT is not whole seconds from 1", key, REVIEW_TIMEOUT="0")
+        self.refused(2, "dispatcher: REVIEW_CI_WAIT is not whole seconds from 1", key, REVIEW_CI_WAIT="25m")
+        with open(os.path.join(self.h.scratch, "dispatch-%s.lock" % key), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_SH)  # the lock comes before the key is looked up; EX is refused beside SH
+            self.refused(2, "dispatcher: %s is being run" % key, key)
+        live = self.key()
+        self.write(os.path.join(self.h.pipeline, live + "-review.out"), REPLY, 31)
+        carrier = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", live])
+        try:
+            self.refused(2, "dispatcher: %s is not stalled" % live, live)
+        finally:
+            carrier.kill()
+            carrier.wait()
+        for role in ("sign", "attest", "merge"):  # a signing turn, whatever its reply
+            signing = self.key()
+            self.record(signing, role, reply=None)
+            self.write(os.path.join(self.h.pipeline, signing + "-review.out"), REPLY, 31)
+            self.refused(2, "dispatcher: %s's turn is a signing turn" % signing, signing)
+        none = self.key()
+        self.write(os.path.join(self.h.pipeline, none + "-review.out"), REPLY, 31)
+        self.refused(3, "dispatcher: %s has no counting rerun record; see list" % none, none)
+        prompt = self.h._write("gone.txt", "A prompt.\n")
+        gone, _ = self.stopped(prompt=prompt)
+        os.remove(prompt)
+        self.refused(3, "dispatcher: %s's prompt cannot be read; see list" % gone, gone)
+        superseded, folder = self.stopped(True, minutes=32)  # a reply newer than the record, as open-pr.sh writes it
+        self.write(os.path.join(folder, superseded + "-review.out"), "legacy\n", 31)
+        self.refused(3, "dispatcher: %s has no counting rerun record; see list" % superseded, superseded)
+        want = self.run_list("--worktree", self.h.home)[2].splitlines()[-1]
+        self.refused(4, want, key, tree=self.h.home)
+        shutil.rmtree(self.h.scratch)
+        self.write(self.h.scratch, "")
+        lock = os.path.join(self.h.scratch, "dispatch-%s.lock" % key)
+        self.refused(2, "dispatcher: %s: no lock: [Errno 20] Not a directory: %r" % (key, lock), key)
 
 
 class RunnerTest(unittest.TestCase):
