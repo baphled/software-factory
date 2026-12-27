@@ -25,7 +25,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)  # runner.*
 
+import evidence_store  # noqa: E402
+import front_matter  # noqa: E402
 import new_packet  # noqa: E402
+import next_packet  # noqa: E402
 import profile  # noqa: E402
 from test_plan_installed import REFUSED, STATES, checks, plan_text, put, table  # noqa: E402
 from test_plans_install import fixture_sessions, standard_plan  # noqa: E402
@@ -639,6 +642,244 @@ class PrTitleAdvice(unittest.TestCase):
         self.assertEqual(len(run.stdout.splitlines()), 2, run.stdout)
         no_policy, run = self.packet("\u0130" + "a" * 29, slug="feature-att-r")
         self.assertEqual(len(run.stdout.splitlines()), 1, run.stdout)
+
+
+class RepitchedSlug(unittest.TestCase):
+    """A re-pitched story keeps its slug (PLAN-SF-098, fix-repitch-reuses-slug): an archived, never-built packet of
+    another id under the slug is moved to `attempts/_archived/SLUG` with a MOVED.md, then the new packet is written;
+    every other existing record is refused with its bytes kept. The old plan holds WM1 (PLAN-SF-001), the new plan
+    two packets (PLAN-SF-002); the archive job is a landed job of `<evidence.root>/jobs` naming PLAN-SF-001 WM1."""
+
+    SLUG, OLD, NEW = "feature-repitched-slug", "PLAN-SF-001/WM1", "PLAN-SF-002/WM1"
+    JOB = "2026-12-24-chore-archive-plan-001-first-pitch"
+    NEXT = standard_plan("PLAN-SF-002", "r1", [("WM1", "The re-pitched story", "none", BLOCK),
+                                               ("WM2", "A second story", "none", BLOCK)])
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        for name, text in (("plan.md", PLAN_TEXT), ("next.md", self.NEXT)):
+            put(self.project.tmp, name, text)
+            self.assertEqual(self.project.install(os.path.join(self.project.tmp, name)).returncode, 0)
+        self.attempts = self.project.evidence_dir("attempts")
+        self.folder = os.path.join(self.attempts, self.SLUG)
+        self.archived = os.path.join(self.attempts, "_archived")
+        self.jobs = os.path.join(self.project.tmp, "jobs")
+
+    def first(self):
+        """The first pitch's packet under the slug; its bytes."""
+        run = self.project.run(self.SLUG, "WM1")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        return Path(self.folder, "packet.json").read_bytes()
+
+    def job(self, name=None, landed=True, front=True, base=None):
+        folder = os.path.join(base or self.jobs, name or self.JOB)
+        os.makedirs(folder)
+        head = "---\ntags: [job]\nkind: decide\ncreated: 2026-12-24\n---\n" if front else ""
+        put(folder, "decide.md", head + "# PLAN-SF-001 packet WM1 archived (re-pitched)\n\nArchived.\n")
+        if landed:
+            put(folder, "landed.md", "landed 2026-12-24\n")
+
+    def again(self):
+        return self.project.run(self.SLUG, "WM1", plan="next.md")
+
+    def snapshot(self, path=None):
+        base = Path(path or self.attempts)
+        return {str(item.relative_to(base)): item.read_bytes() if item.is_file() else None
+                for item in sorted(base.rglob("*"))}
+
+    def refused(self, run, word="never replaced"):
+        self.assertEqual((run.returncode, run.stdout, word in run.stderr), (1, "", True), run.stderr)
+
+    def assert_kept(self, before):
+        self.assertEqual(self.snapshot(), before)  # the old record's bytes kept, nothing moved
+
+    def test_j_an_archived_packet_under_the_slug_is_moved_aside_and_the_new_one_is_written(self):
+        old = self.first()
+        self.job()
+        run = self.again()
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertTrue(re.fullmatch(r"packet The re-pitched story \(%s\) packet_sha256=[0-9a-f]{64} plan_sha256=[0-9a-f]{64}\n"
+                                     % self.NEW, run.stdout), run.stdout)
+        kept = os.path.join(self.archived, self.SLUG)
+        self.assertEqual(Path(kept, "packet.json").read_bytes(), old)
+        note = Path(kept, "MOVED.md").read_text(encoding="utf-8")
+        for word in (self.JOB, self.OLD, self.NEW, self.SLUG):
+            self.assertIn(word, note)
+        self.assertEqual(sorted(os.listdir(kept)), ["MOVED.md", "packet.json"])
+        self.assertEqual(os.listdir(self.folder), ["packet.json"])
+        self.assertEqual(json.loads(Path(self.folder, "packet.json").read_bytes())["packet_id"], self.NEW)
+        self.assertEqual(hashlib.sha256(Path(self.folder, "packet.json").read_bytes()).hexdigest(),
+                         re.search(r"packet_sha256=(\S+)", run.stdout)[1])
+        self.assertEqual((stat.S_IMODE(os.stat(os.path.join(kept, "MOVED.md")).st_mode),
+                          stat.S_IMODE(os.stat(self.archived).st_mode)), (0o600, 0o700))
+
+    def test_j_a_record_no_landed_job_names_is_refused_and_kept(self):  # (a)
+        self.first()
+        before = self.snapshot()
+        self.refused(self.again())
+        self.assert_kept(before)
+        self.refused(self.project.run(self.SLUG, "WM1"))  # the same packet made twice, as today
+        self.assert_kept(before)
+
+    def test_j_a_delivery_beside_the_record_refuses_a_job_naming_it_or_not(self):  # (b)
+        self.first()
+        put(self.folder, "delivery.json", "{}\n")
+        before = self.snapshot()
+        self.refused(self.again())
+        self.job()
+        self.refused(self.again())
+        self.assert_kept(before)
+
+    def test_j_the_same_id_archived_and_never_built_refuses(self):  # (c)
+        self.first()
+        self.job()
+        before = self.snapshot()
+        self.refused(self.project.run(self.SLUG, "WM1"))  # PLAN-SF-001/WM1 again, from the first plan
+        self.assert_kept(before)
+
+    def test_j_a_record_that_is_no_object_with_a_string_id_refuses_as_now(self):  # (d)
+        self.first()
+        self.job()
+        for text in ("not json", "[]", "null", '{"title": "x"}', '{"packet_id": 3}', '{"packet_id": ["%s"]}' % self.OLD):
+            with self.subTest(record=text):
+                put(self.folder, "packet.json", text)
+                before = self.snapshot()
+                self.refused(self.again())
+                self.assert_kept(before)
+
+    def test_j_a_record_that_is_a_symbolic_link_refuses_and_is_never_read(self):  # (e)
+        old = self.first()
+        self.job()
+        outside = tempfile.mkdtemp(prefix="new-packet-outside.")
+        self.addCleanup(shutil.rmtree, outside, True)
+        put(outside, "packet.json", old.decode("utf-8"))  # a record that would move, were the link followed
+        os.unlink(os.path.join(self.folder, "packet.json"))
+        os.symlink(os.path.join(outside, "packet.json"), os.path.join(self.folder, "packet.json"))
+        before = self.snapshot()
+        self.refused(self.again())
+        self.assertEqual((self.snapshot(), os.listdir(outside)), (before, ["packet.json"]))
+
+    def test_j_an_existing_archived_slug_refuses_before_anything_moves(self):  # (f)
+        self.first()
+        self.job()
+        for contents in ((), ("x.txt",)):
+            with self.subTest(contents=contents):
+                shutil.rmtree(self.archived, True)
+                os.makedirs(os.path.join(self.archived, self.SLUG))
+                for name in contents:
+                    put(os.path.join(self.archived, self.SLUG), name, "x")
+                before = self.snapshot()
+                self.refused(self.again(), "_archived")
+                self.assert_kept(before)
+
+    def test_j_an_archived_that_is_a_link_or_a_file_refuses_before_anything_moves(self):  # (g)
+        self.first()
+        self.job()
+        outside = tempfile.mkdtemp(prefix="new-packet-outside.")
+        self.addCleanup(shutil.rmtree, outside, True)
+        for kind in ("link", "file"):
+            with self.subTest(kind=kind):
+                if os.path.lexists(self.archived):
+                    os.unlink(self.archived)
+                if kind == "link":
+                    os.symlink(outside, self.archived)
+                else:
+                    put(self.attempts, "_archived", "x")
+                before = self.snapshot()
+                self.refused(self.again(), "_archived")
+                self.assertEqual((self.snapshot(), os.listdir(outside)), (before, []))
+
+    def test_j_a_reader_that_cannot_be_loaded_is_one_refused_line_and_nothing_moves(self):  # (h)
+        self.first()
+        self.job()  # its decide.md holds a front-matter block
+        before = self.snapshot()
+        loaded = profile.load(self.project.worktree, self.project.home)
+        for write in (False, True):
+            with self.subTest(write=write), mock.patch.object(front_matter, "first_line",
+                                                              side_effect=RuntimeError("the reader is gone")):
+                with self.assertRaises(new_packet.Refused) as refused:
+                    new_packet.make(loaded, self.project.worktree, self.SLUG, "WM1", "next.md", SESSION_ID, write=write)
+                self.assertIn("the reader is gone", str(refused.exception))
+                self.assertEqual(len(str(refused.exception).splitlines()), 1)
+                self.assert_kept(before)
+
+    def test_j_no_jobs_folder_refuses_as_now(self):  # (i)
+        self.first()
+        before = self.snapshot()
+        self.assertFalse(os.path.exists(self.jobs))
+        self.refused(self.again())
+        self.assert_kept(before)
+
+    def test_j_a_job_with_no_landed_note_refuses(self):  # (j)
+        self.first()
+        self.job(landed=False)
+        before = self.snapshot()
+        self.refused(self.again())
+        self.assert_kept(before)
+
+    def test_j_two_landed_jobs_are_both_named_in_folder_name_order(self):  # (k)
+        self.first()
+        self.job("2026-12-25-chore-archive-again")
+        self.job("2026-12-24-chore-archive-first")
+        self.assertEqual(self.again().returncode, 0)
+        note = Path(self.archived, self.SLUG, "MOVED.md").read_text(encoding="utf-8")
+        self.assertLess(note.index("2026-12-24-chore-archive-first"), note.index("2026-12-25-chore-archive-again"))
+
+    def test_j_a_batch_checks_every_pair_before_it_moves_and_then_moves_and_writes(self):  # (l)
+        self.first()
+        self.job()
+        self.project.deliver("feature-built-slug", "PLAN-SF-002/WM2")  # delivered: a second pair the check refuses
+        before = self.snapshot()
+        run = self.project.run_batch("next.md", self.SLUG + "=WM1", "feature-built-slug=WM2")
+        self.assertEqual((run.returncode, run.stdout, "never replaced" in run.stderr), (1, "", True), run.stderr)
+        self.assert_kept(before)
+        run = self.project.run_batch("next.md", self.SLUG + "=WM1", "feature-fresh-slug=WM2")
+        self.assertEqual((run.returncode, run.stderr, len(run.stdout.splitlines())), (0, "", 2))
+        self.assertEqual(json.loads(Path(self.archived, self.SLUG, "packet.json").read_bytes())["packet_id"], self.OLD)
+        self.assertEqual(json.loads(Path(self.folder, "packet.json").read_bytes())["packet_id"], self.NEW)
+        self.assertTrue(os.path.isfile(self.project.record_path("feature-fresh-slug")))
+
+    def test_j_a_fault_in_the_write_after_the_move_leaves_the_old_folder_whole_and_a_rerun_writes(self):  # (m)
+        old = self.first()
+        self.job()
+        loaded = profile.load(self.project.worktree, self.project.home)
+        with mock.patch.object(new_packet, "_write_new", side_effect=OSError("disk full")), \
+                self.assertRaises(OSError):
+            new_packet.make(loaded, self.project.worktree, self.SLUG, "WM1", "next.md", SESSION_ID)
+        kept = os.path.join(self.archived, self.SLUG)
+        self.assertEqual((sorted(os.listdir(kept)), Path(kept, "packet.json").read_bytes()), (["MOVED.md", "packet.json"], old))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, "packet.json")))
+        self.assertEqual(self.again().returncode, 0)  # no record under the slug: written as today
+        self.assertEqual(json.loads(Path(self.folder, "packet.json").read_bytes())["packet_id"], self.NEW)
+        self.assertEqual(Path(kept, "packet.json").read_bytes(), old)
+
+    def test_j_a_fault_writing_the_moved_note_moves_nothing(self):  # (m)
+        self.first()
+        self.job()
+        before = self.snapshot()
+        loaded = profile.load(self.project.worktree, self.project.home)
+        with mock.patch.object(new_packet.os, "replace", side_effect=OSError("no space")), self.assertRaises(OSError):
+            new_packet.make(loaded, self.project.worktree, self.SLUG, "WM1", "next.md", SESSION_ID)
+        self.assert_kept(before)  # no MOVED.md, no temporary file, no _archived
+
+    def test_j_after_the_move_the_readers_see_the_new_packet_and_no_archived_folder(self):  # (n)
+        self.first()
+        self.job()
+        self.assertEqual(self.again().returncode, 0)
+        states, _ = next_packet.attempts_of(self.attempts, self.project.values()["records"])
+        self.assertEqual(states, {self.NEW: (1, self.SLUG)})
+        found = evidence_store.Store(self.attempts, "root", "root").found
+        self.assertEqual([item.name for item in found], [self.SLUG])
+
+    def test_j_a_job_only_in_the_plan_home_is_not_read_by_the_move(self):  # (o)
+        self.first()
+        elsewhere = os.path.join(self.project.tmp, "elsewhere")
+        self.job(base=elsewhere)
+        before = self.snapshot()
+        with mock.patch.dict(os.environ, {"FACTORY_PLAN_HOME": elsewhere}):
+            self.refused(self.again())
+        self.assert_kept(before)
 
 
 if __name__ == "__main__":
