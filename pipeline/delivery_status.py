@@ -346,7 +346,7 @@ def main(argv):
 
 
 def rows(loaded, worktree, show_all=False, ask_forge=False):
-    """What main prints, as data for a reader that starts nothing (pipeline/dispatcher.py): (listed, closing).
+    """What main prints, as data for its reader, pipeline/dispatcher.py: (listed, closing).
     `listed` holds, in the order main prints them, one (slug, columns, files) per row: the cells of its line and
     the delivery's {file name: modification time}; `closing` the lines printed after the rows, or the one line
     that says no delivery was found."""
