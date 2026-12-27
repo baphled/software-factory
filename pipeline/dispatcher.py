@@ -19,8 +19,10 @@ instead `turn stopped: exit N: <line>` for its why and the command that runs the
 the record is pipeline/pi-review.sh's `SLUG-ROLE.rerun` for a stopped turn (the exit, its flags and values, the
 agent, the worktree and the prompt, one a line). A record counts when it parses, its name is exactly
 `<slug>-<role>.rerun` for the slug and role written inside it (never a split of its name), and its reply
-`<slug>-<role>.out` beside it is missing or not newer than it; of a key's records the newest counts. `<line>` is the
-first line of that reply holding `error`, else its last line, `-` for a reply that is missing, empty or unreadable.
+`<slug>-<role>.out` beside it is missing or not newer than it; of a key's records the newest counts. A row's age
+counts from the newer of its newest file and that record, and the row is listed only while that age passes the
+stall time. `<line>` is the first line of that reply holding `error`, else its last line, `-` for a reply that is
+missing, empty or unreadable.
 The command names this folder's pi-review.sh and the record's lines after the exit, control characters as spaces,
 shown whole and never cut, and is `-` for a role of `sign`, `attest` or `merge` or an agent in `review.signers`.
 One that cannot be read, does not parse or is not its name is skipped with one stderr line,
@@ -236,10 +238,13 @@ def items(loaded, worktree, status, proc=PROC):
         running = claimed or live(key, proc, home)
         if minutes > loaded["dispatch"]["stall_minutes"] and running is not True:
             at, mine = store_records(loaded, key) if store and kind == "delivery" else (work, held)
-            why, nxt = (stopped(mine[key][2], at, loaded["review"]["signers"]) if kind == "delivery" and key in mine
-                        else (stage, nxt))
-            found.append([key, kind, stage, "%dm" % minutes, why + ("; live=unknown" if running is None else ""),
-                          nxt, last_line(files, home)])
+            counted = kind == "delivery" and key in mine
+            if counted:  # the age counts from the newer of the newest file and the record
+                minutes = min(minutes, int((now - mine[key][0] / 1e9) / 60))
+            if minutes > loaded["dispatch"]["stall_minutes"]:
+                why, nxt = stopped(mine[key][2], at, loaded["review"]["signers"]) if counted else (stage, nxt)
+                found.append([key, kind, stage, "%dm" % minutes, why + ("; live=unknown" if running is None else ""),
+                              nxt, last_line(files, home)])
     return found
 
 

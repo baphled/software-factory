@@ -408,6 +408,23 @@ class RecordTest(DispatcherTest):
         self.listed(base)
         self.assertFalse(os.path.lexists(os.path.dirname(folder)))  # no folder made
 
+    def test_in_store_mode_a_row_s_age_counts_its_newest_counting_record_a_record_of_the_stall_time_or_less_is_not_listed(self):
+        key, base, folder = self.store()
+        for minutes in (5, 30):  # the stall time itself is not stalled, as a file of that age is not
+            with self.subTest(minutes=minutes):
+                self.record_in(folder, key, "review", minutes=minutes)
+                self.assertEqual(self.keys(), [])
+        self.record_in(folder, key, "review", minutes=40)
+        self.listed(base[:3] + ["40m", "turn stopped: exit 1: the last line", self.command(key, "review"), "-"])
+        self.record_in(folder, key, "rebase", minutes=5)  # the age is taken after the newest record is chosen
+        self.assertEqual(self.keys(), [])
+
+    def test_in_work_mode_a_record_newer_than_its_reply_moves_the_row_s_age_to_the_record_s(self):
+        key = self.key()
+        self.record(key, "review", minutes=5, reply=None)
+        self.write(os.path.join(self.h.pipeline, key + "-review.out"), REPLY, 61)
+        self.assertEqual(self.keys(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
