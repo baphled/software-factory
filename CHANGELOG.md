@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.49.0](https://github.com/baphled/software-factory/compare/v1.48.0...v1.49.0) (2026-12-27)
+
+### Features
+
+* **pipeline:** restart a stopped turn once with run (PLAN-SF-106 RUN3) ([#335](https://github.com/baphled/software-factory/issues/335)) ([ffd3b04](https://github.com/baphled/software-factory/commit/ffd3b049df377097fd74f5834cc87641226154a2))
+
 ## [1.48.0](https://github.com/baphled/software-factory/compare/v1.47.0...v1.48.0) (2026-12-27)
 
 ### Features
