@@ -2,7 +2,7 @@
 import time
 
 from runner.admission.budget import EXHAUSTED, STATUS_BUDGET, STATUS_LIMIT, UNCOUNTED, read_spent
-from runner.admission.metadata import IN_PROGRESS, WAITING_CHECK
+from runner.admission.metadata import IN_PROGRESS, WAITING_CHECK, AdmissionError
 
 # A record older than this is treated as absent, so the publisher re-asserts its status.
 RECORD_TTL = 600

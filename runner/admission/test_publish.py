@@ -68,6 +68,11 @@ class Fixture:
 
 class ChangedStatuses(Fixture, unittest.TestCase):
 
+    def test_a_missing_context_or_bot_login_is_refused_with_an_admission_error(self):
+        for context, login in ((str(), BOT_LOGIN), (STATUS_CONTEXT, str()), (str(), str())):
+            with self.subTest(context=context, bot_login=login), self.assertRaisesRegex(AdmissionError, 'are required'):
+                ChangedStatusPublisher(self.issuer, self.last, self.reader, context=context, bot_login=login)
+
     def test_first_in_progress_marker_is_published(self):
         self.publisher.status(HEAD, 'pending', IN_PROGRESS)
         self.assertEqual(self.issuer.posted, [(HEAD, 'pending', IN_PROGRESS)])
