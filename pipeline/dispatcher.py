@@ -33,12 +33,16 @@ folder `<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/
 pipeline/delivery_dir.sh joins it and never made), not from paths.work: a missing folder gives no record, a record
 of another key is skipped as unreadable and a folder whose real path is outside the tree with one stderr line,
 `dispatcher: <path>: outside the evidence tree: skipped`. Standard library only, beside the pipeline's modules.
+`run_bounded` (not called by `list`) runs a command with no shell in a new session under a bound over the turn tool's
+tries and waits, and on expiry ends every process of that session; 124 on expiry, else its exit or 128 plus a signal.
 """
 import importlib.util
 import os
 import re
 import shlex
+import signal
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -56,6 +60,9 @@ TAIL = 256 * 1024  # bytes at the end of a reply that are read
 WIDTH = 120  # columns of the last line that is shown
 KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")  # one plain word, as pipeline/pi-review.sh accepts a slug
 EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun record's first line holds it: 1 to 255
+WHOLE = re.compile(r"[1-9][0-9]*")  # whole seconds from 1
+TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the try) between them, the inner kill wait
+LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
 USAGE = "usage: dispatcher.py list [--worktree DIR]"
 
 
@@ -144,6 +151,58 @@ def ancestors(proc):
         except (OSError, ValueError, IndexError):
             return found
     return found
+
+
+def seconds(name, default):
+    """The environment variable NAME when set and not empty, else DEFAULT, as an int; ValueError when not whole seconds
+    from 1."""
+    value = str(os.environ.get(name) or default)
+    if not WHOLE.fullmatch(value):
+        raise ValueError("%s is not whole seconds from 1" % name)
+    return int(value)
+
+
+def bound(timeout, ci_wait):
+    """Seconds that cover the turn tool's TRIES tries, each its TIMEOUT, kill wait, CI_WAIT and loads, and its waits."""
+    return TRIES * (timeout + KILL_AFTER + ci_wait + LOADS) + WAIT * TRIES * (TRIES - 1) // 2
+
+
+def session(sid, proc=PROC):
+    """The pids under PROC whose session is SID and that are not zombies; one that cannot be read is skipped."""
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        try:
+            with open(os.path.join(proc, name, "stat"), "rb") as handle:
+                fields = handle.read().rpartition(b")")[2].split()  # state, ppid, pgrp, session
+            if name.isdigit() and fields[0] != b"Z" and int(fields[3]) == sid:
+                found.append(int(name))
+        except (OSError, ValueError, IndexError):
+            continue
+    return found
+
+
+def run_bounded(argv, seconds, kill_wait, proc=PROC):
+    """Run ARGV with no shell, in a new session and the caller's environment; its exit (128 plus N when ended by signal
+    N). After SECONDS, SIGTERM to its session and it, SIGKILL to what is left after KILL_WAIT; reaped, then 124."""
+    child = subprocess.Popen(argv, start_new_session=True)
+    try:
+        code = child.wait(timeout=seconds)
+        return 128 - code if code < 0 else code
+    except subprocess.TimeoutExpired:
+        pass
+    for number, wait in ((signal.SIGTERM, kill_wait), (signal.SIGKILL, 0)):
+        for pid in {child.pid, *session(child.pid, proc)}:
+            try:
+                os.kill(pid, number)
+            except (ProcessLookupError, PermissionError):  # it ended in between
+                pass
+        time.sleep(wait)
+    child.wait()
+    return 124
 
 
 def live(key, proc, folder):
