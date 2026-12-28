@@ -269,7 +269,9 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
 - This repository's CI base: the merge commit's first parent on a pull request (`HEAD^1`), the tip before the push on a
   push to `next` (`github.event.before`; all zeros fails, since `next` exists). The job `Test (gates)` runs
   `gates.py` from a worktree of that base. The factory has no hooks, and `workflow/tools/land-pr.sh` pushes
-  without `ship.sh`, so on that route CI is the only ADR control.
+  without `ship.sh`, so on that route CI is the only ADR control. The job also runs `gate-integrity`, whose
+  inventory of suspect lines is for the pull request's reviewer and never fails, and `profile-compat`, which on a
+  failure prints its output and `gate profile-compat: exit N (not blocking)`; neither stops the job.
 - Exit rule: 0 every blocking gate passed; 1 a blocking gate failed, timed out or could not start (a missing tool is
   exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
   profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
