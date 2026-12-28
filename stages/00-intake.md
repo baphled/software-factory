@@ -31,7 +31,8 @@ Do NOT load: the plans' bodies, a job folder's contents, a findings file, `.fact
 3. The bet: the owner picks the route, fix, research, plan or decision. An agent runs
    `python3 -I pipeline/intake.py bet ID ROUTE`, which prints `bet: <id> <day> <route>` and the route's `next:` line.
    A bug with evidence needs no sitting. `python3 -I pipeline/triage.py` lists each item awaiting a bet with the
-   route a settled decision gives it, or the reason the owner decides it.
+   route a settled decision gives it, or the reason the owner decides it; with `--bet` it bets those, and the owner
+   picks the route for the rest.
 4. The bug lane: the `next: the bug lane` line says an agent writes FIELDS from the item, then runs
    `python3 -I pipeline/fix_plan.py FIELDS [WORKTREE]`, which prints the plan and writes no file. The plan then takes
    `python3 -I pipeline/plan_lint.py [--ledger FILE]... PLAN [WORKTREE]` and the route of

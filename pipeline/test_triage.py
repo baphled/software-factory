@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import profile  # noqa: E402
 import test_intake  # noqa: E402
-from test_intake import ITEM  # noqa: E402
+from test_intake import ITEM, NEXT  # noqa: E402
 
 DECISION = {"bug": "a bug goes to the fix lane (the owner, 25 and 27 December)",
             "research": "research goes to the research route (the owner, 27 December)",
@@ -21,11 +21,15 @@ DECISION = {"bug": "a bug goes to the fix lane (the owner, 25 and 27 December)",
 HINT = "next: the owner bets one: python3 -I pipeline/intake.py bet ID ROUTE (fix, research, plan or decision)\n"
 ZERO = "triage: 0 to bet, 0 for the owner\n"
 BRANCH = "refs/remotes/origin/trunk"
+DAY = "2026-12-30"  # the bet day, fixed
+BODY = "body one\nbody two\n\nbody four\n"
+OWNER = "owner: %s %s -- %s: %s\n"
 
 
 class Triage(test_intake.Intake):
-    def write(self, ident, kind, title, status="awaiting-bet", more="", created=""):
-        return self.put(self.intake / (ident + ".md"), ITEM % (ident, kind, title, status, created or ident[:10], more))
+    def write(self, ident, kind, title, status="awaiting-bet", more="", created="", body=""):
+        return self.put(self.intake / (ident + ".md"),
+                        ITEM % (ident, kind, title, status, created or ident[:10], more) + body)
 
     def run_triage(self, code, argv=(), **env):
         """stdout for exit 10 or 0 (stderr empty); else one `triage:` stderr line and no stdout."""
@@ -51,7 +55,7 @@ class ReportTest(Triage):
         self.write("2026-12-01-zulu-item", "research", "zulu item")  # written out of order
         self.write("2026-12-04-alpha-item", "finding", "alpha item", created="2026-12-01")  # the created day rules
         self.write("2026-12-02-gamma-item", "feature", "g" * 100)  # a 100-character title is printed whole
-        self.write("2026-12-03-bravo-item", "bug", "bravo item", more="route: plan\nhold: later\n")  # the kind rules
+        self.write("2026-12-03-bravo-item", "bug", "bravo item", more="route: plan\nnote: later\n")  # the kind rules
         self.write("2026-12-01-bet-item", "bug", "bet item", "bet")
         before = self.snapshot()
         self.assertEqual(self.run_triage(10), "triage: 2 to bet, 2 for the owner\n"
@@ -138,6 +142,108 @@ class ReportTest(Triage):
             self.assertIn("the profile ref %s is missing: fetch it first" % BRANCH, self.run_triage(2))
         self.assertTrue(seen.call_args_list)
         self.assertNotIn("fetch", [call.args[0] for call in seen.call_args_list if call.args])
+
+
+class BetTest(Triage):
+    def bet_run(self, code):
+        """(stdout, stderr) of `--bet` with the bet day fixed."""
+        import triage
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, self.env(), clear=True), patch("sys.stdout", out), patch("sys.stderr", err), \
+                patch("intake.time.strftime", return_value=DAY):
+            self.assertEqual(triage.main(["--bet"]), code, err.getvalue())
+        return out.getvalue(), err.getvalue()
+
+    def test_c_a_hold_keeps_any_item_for_the_owner_printed_as_one_line(self):
+        for kind, title, more, why in (("research", "alpha item", "hold: waits for it\n", "waits for it"),
+                                       ("research", "alpha item", "hold: \n", "no reason written"),
+                                       ("research", "alpha\x1b item", "hold: wa\x1b[0m\n", "wa?[0m"),
+                                       ("feature", "alpha item", "hold: x\n", "x"),
+                                       ("finding", "alpha item", "hold: x\n", "x")):
+            with self.subTest(kind=kind, more=more):
+                self.write("2026-12-01-alpha-item", kind, title, more=more)
+                before = self.snapshot()
+                self.assertEqual(self.run_triage(0), "triage: 0 to bet, 1 for the owner\n" + HINT.join(
+                    [OWNER % ("2026-12-01-alpha-item", kind, title.replace("\x1b", "?"), "held: " + why), ""]))
+                self.assertEqual(self.snapshot(), before)
+                os.unlink(self.intake / "2026-12-01-alpha-item.md")
+
+    def test_h_bet_bets_the_covered_items_in_order_and_keeps_every_body(self):
+        for ident, kind, more in (("2026-12-02-bug-item", "bug", ""), ("2026-12-01-research-item", "research", ""),
+                                  ("2026-12-03-feature-item", "feature", ""),
+                                  ("2026-12-04-held-item", "bug", "hold: later\n")):
+            self.write(ident, kind, ident[11:].replace("-", " "), more=more, body=BODY)
+        before = self.snapshot()
+        tail = (OWNER % ("2026-12-03-feature-item", "feature", "feature item", DECISION["feature"])
+                + OWNER % ("2026-12-04-held-item", "bug", "held item", "held: later") + HINT)
+        bets = "bet: 2026-12-01-research-item %s research\n%s\nbet: 2026-12-02-bug-item %s fix\n%s\n"
+        self.assertEqual(self.bet_run(0), (bets % (DAY, NEXT["research"], DAY, NEXT["fix"])
+                                           + "triage: 2 bet, 2 for the owner\n" + tail, ""))
+        after = self.snapshot()
+        for name, route in (("2026-12-01-research-item.md", "research"), ("2026-12-02-bug-item.md", "fix")):
+            text = after[name].decode()
+            self.assertTrue(text.endswith("---\n" + BODY))
+            for line in ("status: bet", "bet: " + DAY, "route: " + route):
+                self.assertIn(line + "\n", text)
+        for name in ("2026-12-03-feature-item.md", "2026-12-04-held-item.md"):
+            self.assertEqual(after[name], before[name])
+        self.assertEqual(self.bet_run(0), ("triage: 0 bet, 2 for the owner\n" + tail, ""))
+        self.assertEqual(self.snapshot(), after)
+
+    def test_i_a_bet_intake_refuses_is_named_on_stderr_and_the_rest_go_on(self):
+        import intake
+        real, seen = intake.bet, []
+
+        def raced(ident, route, folder):
+            if not seen:
+                real(ident, route, folder)  # another run bets the first since the read
+            seen.append(ident)
+            return real(ident, route, folder)
+        for ident in ("2026-12-01-first-item", "2026-12-02-second-item"):
+            self.write(ident, "bug", ident[11:].replace("-", " "))
+        with patch.object(intake, "bet", raced):
+            out, err = self.bet_run(1)
+        self.assertEqual(err, "intake: refused: 2026-12-01-first-item is no id awaiting a bet: "
+                              "unknown, malformed or already bet\n")
+        self.assertEqual(out, "bet: 2026-12-02-second-item %s fix\n%s\ntriage: 1 bet, 0 for the owner\n"
+                         % (DAY, NEXT["fix"]))
+
+    def test_j_a_failed_write_stops_the_run_with_the_bets_made_on_stdout(self):
+        real, calls = os.replace, []
+
+        def failing(src, dst):
+            calls.append(src)
+            if len(calls) == 2:
+                raise OSError("disk full")
+            return real(src, dst)
+        for ident in ("2026-12-01-first-item", "2026-12-02-second-item"):
+            self.write(ident, "bug", ident[11:].replace("-", " "))
+        before = self.snapshot()
+        with patch("os.replace", failing):
+            out, err = self.bet_run(2)
+        self.assertEqual(out, "bet: 2026-12-01-first-item %s fix\n%s\n" % (DAY, NEXT["fix"]))
+        self.assertRegex(err, r"\Atriage: [^\n]*2026-12-02-second-item[^\n]*\n\Z")
+        self.assertEqual(sorted(os.listdir(self.intake)), sorted(before))  # no .tmp left
+        self.assertEqual(self.snapshot()["2026-12-02-second-item.md"], before["2026-12-02-second-item.md"])
+
+    def test_o_an_oserror_out_of_a_bet_stops_the_run_naming_the_item(self):
+        import intake
+        for ident in ("2026-12-01-first-item", "2026-12-02-second-item"):
+            self.write(ident, "bug", ident[11:].replace("-", " "))
+        before = self.snapshot()
+        with patch.object(intake, "bet", side_effect=OSError("vanished")):
+            self.assertEqual(self.bet_run(2), ("", "triage: 2026-12-01-first-item: vanished\n"))
+        self.assertEqual(self.snapshot(), before)  # the second item is not bet either
+
+    def test_n_a_read_fault_or_a_refused_profile_under_bet_stops_before_any_bet(self):
+        self.write("2026-12-01-alpha-item", "bug", "alpha item")
+        before = self.snapshot()
+        self.put(self.intake / "2026-12-02-broken.md", "no front matter\n")
+        self.assertIn("2026-12-02-broken.md", self.run_triage(2, ["--bet"]))
+        os.unlink(self.intake / "2026-12-02-broken.md")
+        with patch.object(profile, "load", side_effect=profile.Refusal("no profile here")):
+            self.assertEqual(self.run_triage(4, ["--bet"]), "triage: no profile here\n")
+        self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == "__main__":
