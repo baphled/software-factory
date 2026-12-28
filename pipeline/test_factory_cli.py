@@ -15,7 +15,8 @@ sys.path.insert(0, HERE)
 from plans_install import BLOCK  # noqa: E402
 from test_factory_project import SLUG, Scratch  # noqa: E402
 from test_plan_list import plan, validator_bytes  # noqa: E402
-from test_support import HarnessTest  # noqa: E402
+from test_intake import ITEM  # noqa: E402
+from test_support import HarnessTest, write_executable  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 SCRIPT = os.path.join(HERE, "factory.sh")
@@ -184,6 +185,38 @@ class FactoryCliTest(Scratch):
         direct = subprocess.run(["python3", "-I", os.path.join(HERE, "live_sync.py"), "--worktree", self.repo],
                                 capture_output=True, text=True, env=self.env(), cwd=self.nowhere())
         self.assertEqual((run.returncode, run.stdout, run.stderr), (direct.returncode, direct.stdout, direct.stderr))
+
+    def triage_home(self):
+        """The plans verb's home (a .factory folder pinned to the head) and one bug item in the intake folder."""
+        store, home = os.path.join(self.plan, "example", "Knowledge"), os.path.join(self.repo, ".factory")
+        write_executable(os.path.join(store, "Intake", "2026-12-01-bug-item.md"),
+                         ITEM % ("2026-12-01-bug-item", "bug", "bug item", "awaiting-bet", "2026-12-01", ""))
+        os.makedirs(os.path.join(store, "Plans"))
+        for name, text in ((".gitignore", "*\n"), ("source.toml", 'ref = "%s"\n' % self.git(self.repo, "rev-parse", "HEAD"))):
+            write_executable(os.path.join(home, name), text)
+        return home
+
+    def test_l_triage_is_in_the_usage_and_runs_the_report_for_the_project_worktree_with_every_argument(self):
+        self.assertIn("triage [--json] [--bet]", self.run_cli("software", "bogus").stderr)
+        home = self.triage_home()
+        run = self.run_cli("software", "triage", "--json", "--project", SLUG, cwd=self.nowhere(), FACTORY_HOME=home)
+        direct = subprocess.run(["python3", "-I", os.path.join(HERE, "triage.py"), "--json"], capture_output=True,
+                                text=True, env=self.env(FACTORY_HOME=home), cwd=self.repo)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (10, direct.stdout, direct.stderr))
+        self.assertIn('"id": "2026-12-01-bug-item"', run.stdout)  # the JSON report: the argument was passed
+        bogus = self.run_cli("software", "triage", "--bogus", "--project", SLUG, cwd=self.nowhere(), FACTORY_HOME=home)
+        self.assertEqual((bogus.returncode, "usage: triage.py" in bogus.stderr), (2, True))
+        bare = self.run_cli("software", "triage", cwd=self.nowhere(), FACTORY_HOME=home)
+        self.assertEqual((bare.returncode, len(bare.stderr.splitlines())), (2, 1))
+
+    def test_m_resume_prints_a_triage_section_between_release_and_this_worktree(self):
+        section = r"(?s)== release ==.*\n\n== triage ==\n%s\n\n== this worktree =="
+        self.assertRegex(self.run_cli("software", "resume").stdout, section % r"\(triage unavailable\)")
+        write_executable(os.path.join(self.tmp, "bin", "python3"),  # a count line and exit 10 for triage, else python
+                         '#!/bin/bash\nfor a; do [[ $a == *triage.py ]] && { echo "triage: 1 to bet, 0 for the owner"; '
+                         'echo "bet: x"; exit 10; }; done\nexec %s "$@"\n' % sys.executable)
+        out = self.run_cli("software", "resume", PATH=os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"])
+        self.assertRegex(out.stdout, section % "triage: 1 to bet, 0 for the owner")
 
     def test_resume_prints_a_release_section_and_status_adds_no_line_when_it_fails(self):
         resume = self.run_cli("software", "resume").stdout

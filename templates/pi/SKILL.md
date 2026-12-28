@@ -20,6 +20,7 @@ The verb is what follows `factory software`: `/factory VERB` takes the verb alon
 | `factory software project ...` | same | Arguments go to `new-project.sh`; read `stages/00-project-contract.md` first. |
 | `factory software check` | same | Run the factory's own tests; quote the output before claiming green. |
 | `factory software release-due [--json]` | same | Read-only: say whether a release is due, with the reasons. Never set `release.auto`; only the owner does. |
+| `factory software triage --bet` | same | Run after `resume` and after each new intake item: it bets the items a settled decision covers. Report only the owner lines. |
 | `factory software release-sync [--report]` | same, only when the owner asks | Moves the live checkout to the release tag and reinstalls; off while `release.live_checkout` is empty. `--report` only reads. |
 | `factory software install` | same | Links the command and every bundled Pi file (`templates/pi/bundle.json`: this skill, the `/factory` prompt, the signer agent) under `$HOME`. Run from the live checkout. Refuses a file that differs from the source (naming its `git status` line), writing nothing; `--force` replaces it. A file with the source's bytes becomes the link, tracked or not. |
 | `factory software bundle [--check]` | same | Read-only: one line per bundled file and runtime (`linked`, `same`, `differs <sha12>`, `missing`, `no runtime`), then the external entries. `--check` exits 1 on `differs` or `missing`. |

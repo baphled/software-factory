@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""triage.py [--bet]: the items awaiting a bet, judged against the settled decisions, in one report. Run in a
-worktree; takes no argument but -h and --bet (a usage fault is exit 2). Without --bet it writes no file.
+"""triage.py [--json | --bet]: the items awaiting a bet, judged against the settled decisions, in one report. Run in a
+worktree; takes no argument but -h, --json and --bet (not both; a usage fault is exit 2). Without --bet it writes no file.
 Rule. A `hold:` line keeps any item for the owner: `held: <the value>`, or `held: no reason written` when empty.
 Any other item awaiting a bet is judged by its kind alone, never by a `route:` or any other line in the item. A kind
 in COVERED is to bet: its route (bug fix, research research) and the decision that gives it. Every other kind is for
@@ -20,11 +20,14 @@ refusal line on stderr, and the rest go on. A bet that raises (a failed write) s
 made stay on stdout, one stderr line `triage: ...` names the item, and nothing more is printed or written. Then
 `triage: N bet, M for the owner`, the owner lines and the `next:` line. Exits 0 every bet made (none included), 1 one
 or more refused, 2 a failed write; a held, feature or finding item is never written.
+--json. One object, not the text, with the report's exit: {"bet": [{"created", "id", "kind", "route", "title", "why"}...],
+"owner": [{"created", "id", "kind", "title", "why"}...]}, for a board. Not with --bet (a usage fault).
 Exits. 10 one or more items to bet. 0 none to bet. 2 cannot run, one stderr line `triage: ...` and nothing on stdout:
 usage; the profile ref missing as last fetched; a missing plans folder; a malformed item file (named); any OSError (an
 item file that cannot be read, a folder named as an item, git missing, a folder that cannot be listed). 4 the profile
 is refused."""
 import argparse
+import json
 import os
 import sys
 
@@ -41,16 +44,25 @@ OWNER = {"feature": "a feature is shaped into a pitch and bet by the owner (the 
 HINT = "next: the owner bets one: python3 -I pipeline/intake.py bet ID ROUTE (fix, research, plan or decision)"
 
 
+def rows(found):
+    """The items awaiting a bet, by created day then id, each a dict; `route` only on an item to bet."""
+    out = []
+    for created, ident, kind, title, hold in sorted((f["created"], ident, f["kind"], release_due.line(f["title"]),
+                                                     f.get("hold")) for ident, f in found.items()
+                                                    if f["status"] == "awaiting-bet"):
+        row = {"created": created, "id": ident, "kind": kind, "title": title}
+        if kind in COVERED and hold is None:
+            row["route"], row["why"] = COVERED[kind]
+        else:
+            row["why"] = OWNER[kind] if hold is None else "held: " + (release_due.line(hold) or "no reason written")
+        out.append(row)
+    return out
+
+
 def judge(found):
     """(the (id, route, line) of the items to bet, the lines of the items for the owner), by created day then id."""
-    rows = sorted((f["created"], ident, f["kind"], release_due.line(f["title"]), f.get("hold"))
-                  for ident, f in found.items() if f["status"] == "awaiting-bet")
-    bets = [(ident, COVERED[kind][0], "bet: %s %s -- %s: %s" % (ident, COVERED[kind][0], title, COVERED[kind][1]))
-            for _, ident, kind, title, hold in rows if kind in COVERED and hold is None]
-    owner = ["owner: %s %s -- %s: %s" % (ident, kind, title, OWNER[kind] if hold is None else
-                                         "held: " + (release_due.line(hold) or "no reason written"))
-             for _, ident, kind, title, hold in rows if kind not in COVERED or hold is not None]
-    return bets, owner
+    bets = [(r["id"], r["route"], "bet: %(id)s %(route)s -- %(title)s: %(why)s" % r) for r in found if "route" in r]
+    return bets, ["owner: %(id)s %(kind)s -- %(title)s: %(why)s" % r for r in found if "route" not in r]
 
 
 def bet_all(bets, folder):
@@ -68,17 +80,21 @@ def bet_all(bets, folder):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):  # a usage fault is one `triage:` line and exit 2, as every other fault is
-        raise intake.CannotRun(message)
+        raise intake.CannotRun("%s: %s" % (" ".join(self.format_usage().split()), message))
 
 
 def main(argv=None):
     parser = Parser(prog="triage.py", description=__doc__.split(". ")[0] + ".", allow_abbrev=False)
     parser.add_argument("--bet", action="store_true")
+    parser.add_argument("--json", action="store_true")
     try:
         args = parser.parse_args(argv)
+        if args.json and args.bet:
+            parser.error("--json and --bet cannot be used together")
         with release_due.no_fetch():
             folder = intake.folders()[2]
-            bets, owner = judge(intake.items(folder))
+            found = rows(intake.items(folder))
+            bets, owner = judge(found)
         made, refused = bet_all(bets, folder) if args.bet else (0, 0)
     except profile.Refusal as error:
         sys.stderr.write("triage: %s\n" % release_due.line(error, 400))
@@ -86,6 +102,10 @@ def main(argv=None):
     except (release_due.Cannot, intake.CannotRun, OSError) as error:
         sys.stderr.write("triage: %s\n" % release_due.line(error, 400))
         return 2
+    if args.json:
+        report = {"bet": [r for r in found if "route" in r], "owner": [r for r in found if "route" not in r]}
+        sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")
+        return 10 * bool(bets)
     if args.bet:
         head, shown, code = "triage: %d bet, %d for the owner" % (made, len(owner)), [], int(bool(refused))
     else:

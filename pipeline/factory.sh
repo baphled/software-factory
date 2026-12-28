@@ -9,6 +9,7 @@
 #   index [--format md] print the rows of the plan index's Dataview block (plan_rows.py; read-only)
 #   release-due [--json] [--offline]  is a release due, and how big (release_explain.py over release_due.py; reads, never fetches)
 #   release-sync [--tag vX.Y.Z] [--integration] [--wait SECONDS] [--report]  move the live checkout to a release tag, or to the integration branch for a test, and reinstall (live_sync.py)
+#   triage [--json] [--bet]  bet the items a settled decision covers, list the rest for the owner (triage.py; no fetch, read-only without --bet)
 #   jobs                where each planned job stands (the plan folder's _tools/status.py, else workflow/tools/status.py)
 #   delivery SLUG [WT]  start a delivery's glue files (new-delivery.sh)
 #   project ARGS...     make or check a project (new-project.sh)
@@ -16,7 +17,7 @@
 #   install [--force]   link the command and every bundled Pi file in templates/pi/bundle.json under $HOME (bundle.py)
 #   bundle [--check]    read-only: each bundled file's state per runtime; --check exits 1 on drift
 #   export DIR [--runtime R] [--force]  copy R's bundled files (default pi) into DIR, with bundle.json and SHA256SUMS
-# resume, status, next, plans, index, jobs and release-due name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
+# resume, status, next, plans, index, jobs, release-due and triage name their project from git (factory_project.py); --project SLUG or FACTORY_PROJECT overrides.
 # Read-only except init, delivery, project, install, export (writes only DIR) and release-sync. Exit 1: install or init refused (install: a linked
 # worktree, a file that differs; nothing written, --force replaces it), bundle --check found drift or export was refused. Exit 2: bad arguments.
 # A leading repeated `software` (`factory software software VERB`, from the /factory prompt) is dropped once.
@@ -28,7 +29,7 @@ shift; if [[ ${1:-} == software ]]; then shift; fi
 verb=${1:-resume}; [[ $# -gt 0 ]] && shift
 proj=${FACTORY_PROJECT:-}; rest=()
 while [[ $# -gt 0 ]]; do  # --project SLUG is for the verbs that read the project
-  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|next|plans|index|jobs|release-due|release-sync)$ ]]; then proj=$2; shift 2
+  if [[ $1 == --project && $# -gt 1 && $verb =~ ^(resume|status|next|plans|index|jobs|release-due|release-sync|triage)$ ]]; then proj=$2; shift 2
   else rest+=("$1"); shift; fi
 done
 set -- ${rest[@]+"${rest[@]}"}
@@ -73,6 +74,8 @@ case $verb in
     echo; echo "== next packet =="
     python3 -I "$here/next_packet.py" --worktree "$work" --jobs "$plan/jobs" 2>&1 || echo "(next packet unavailable)"
     echo; echo "== release =="; release_lines "$work"
+    echo; echo "== triage =="  # the report's count line, kept on its exit 10; resume never bets
+    line=$(cd "$work" 2>/dev/null && python3 -B -I "$here/triage.py" 2>/dev/null | head -1 || true); echo "${line:-(triage unavailable)}"
     echo; echo "== this worktree =="
     git -C "$PWD" branch --show-current 2>/dev/null || true
     git -C "$PWD" status --short 2>/dev/null | head -10 || true ;;
@@ -95,6 +98,7 @@ case $verb in
     exec python3 -I "$here/live_sync.py" --worktree "$work" "$@" ;;
   release-due) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }
     exec python3 -B -I "$here/release_explain.py" --worktree "$work" "$@" ;;
+  triage) work=$(resolve worktree) || { echo "$work" >&2; exit 2; }; cd "$work" || exit 2; exec python3 -B -I "$here/triage.py" "$@" ;;
   jobs) plan=$(resolve plan) || { echo "$plan" >&2; exit 2; }
     plan_jobs "$@" ;;
   delivery) [[ $# -eq 1 ]] && set -- "$1" "$PWD"; exec "$here/new-delivery.sh" "$@" ;;
