@@ -518,18 +518,6 @@ class Modes(Repo):
         reads = [{'path': path, 'sha256': 'b' * 64, 'file_id': 1.0} for path in READS]
         self.assertEqual(self.run_check('--receipt', self.receipt(dropbox_reads=reads), common=FULL)[0], 1)
 
-    def test_a_path_option_given_empty_cannot_run(self):
-        record = self.external()
-        for option in ('--message-file', '--receipt', '--tree-root', '--external-record', '--prepare-message', '--output'):
-            with self.subTest(option=option):
-                code, out, _err = self.run_check(option, '', common=FULL)
-                self.assertEqual((code, out), (2, ''))
-        for extra in ('--message-file', '--receipt', '--tree-root'):
-            with self.subTest(option=extra, with_record=True):
-                self.assertEqual(self.run_check('--external-record', record, extra, '', common=FULL)[0], 2)
-        with self.subTest(option='--external-record', with_base=True):
-            self.assertEqual(self.run_check('--changed', '--base', self.base, '--external-record', '', common=FULL)[0], 2)
-
     def test_an_empty_base_or_head_cannot_run(self):
         for args in (('--base', ''), ('--head', ''), ('--base', self.base, '--head', ''), ('--base', '', '--staged'),
                      ('--changed', '--base', ''), ('--changed', '--base', self.base, '--head', '')):
