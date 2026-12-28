@@ -94,6 +94,9 @@ def test_commands():
 
 TEST_COMMANDS = test_commands()
 RUN_TESTS = 'python3 -B pipeline/run_tests.py --jobs 4 --all'
+LINT_FILE = '.github/lint-requirements.txt'
+LINT_RUNS = ['python3 -m pip install --no-deps --require-hashes -r ' + LINT_FILE,
+             'python3 -m ruff check --no-cache --isolated --select F821,F811,E9 --output-format concise .']
 # Every workflow that tests the pipeline runs it parallel: a serial run passed the ten minute job limit on 20 December.
 PARALLEL_WORKFLOWS = ('ci.yml', 'ci-next.yml', 'release.yml')
 # The only README commands ci.yml leaves to run_tests.py --all (pipeline and runner/admission); a new one must be run.
@@ -192,11 +195,31 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_pipeline_job_runs_the_suites_in_parallel_under_its_unchanged_name(self):
         wf = workflow('ci.yml')
-        self.assertEqual(job_names(wf), {'Test (signers)', 'Test (pipeline)', 'Test (gates)', 'Merge Admission Result'})
+        self.assertEqual(job_names(wf), {'Test (signers)', 'Test (pipeline)', 'Test (gates)', 'Lint', 'Merge Admission Result'})
         job = wf['jobs']['pipeline']
         self.assertEqual(job['name'], 'Test (pipeline)')
         runs = [step['run'] for step in job['steps'] if 'run' in step]
         self.assertEqual(runs, [RUN_TESTS])
+
+    def test_both_test_workflows_run_a_lint_job_that_installs_ruff_with_hashes_then_checks_the_three_rules(self):
+        for name in ('ci.yml', 'ci-next.yml'):
+            job = workflow(name)['jobs']['lint']
+            self.assertEqual(job['name'], 'Lint', name)
+            self.assertNotIn('if', job, name)
+            self.assertFalse([step for step in job['steps'] if 'if' in step], name)
+            checkout = next(step for step in job['steps'] if 'actions/checkout' in step.get('uses', ''))
+            self.assertIs(checkout['with']['persist-credentials'], False, name)
+            self.assertEqual([step['run'] for step in job['steps'] if 'run' in step], LINT_RUNS, name)
+
+    def test_the_lint_requirements_pin_ruff_by_version_and_hash_and_the_allowlist_admits_the_file(self):
+        lines = [line.split('#')[0] for line in read(os.path.join(ROOT, LINT_FILE)).replace('\\\n', ' ').splitlines()]
+        words = ' '.join(lines).split()
+        self.assertRegex(words[0], r'^ruff==\d+\.\d+\.\d+$')
+        self.assertTrue(words[1:])
+        for word in words[1:]:
+            self.assertRegex(word, r'^--hash=sha256:[0-9a-f]{64}$')
+        ignored = subprocess.run(['git', '-C', ROOT, 'check-ignore', '-q', '--no-index', LINT_FILE]).returncode
+        self.assertEqual(ignored, 1, LINT_FILE + ' is ignored: add it to .gitignore')
 
     def test_the_push_workflows_run_the_pipeline_suite_in_parallel_under_the_same_name(self):
         for name in ('ci-next.yml', 'release.yml'):

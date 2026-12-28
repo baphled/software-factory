@@ -1,0 +1,5 @@
+# ruff, pinned by version and by the sha256 of each Linux x86_64 wheel PyPI lists for it: the Lint job of ci.yml and ci-next.yml.
+# `pip --require-hashes` refuses any file that differs, so a changed or swapped wheel fails the job, never passes it.
+ruff==0.17.8 \
+    --hash=sha256:c7bd5ecaa7d7546b337e0219be60a935b1bb9ef390fa337c7879b691bc022824 \
+    --hash=sha256:7e7c2dfccb55165da4030be2bef959aaf5e5d80aa8b4e47c6d37089ef3fcf909

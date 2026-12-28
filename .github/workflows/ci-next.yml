@@ -1,7 +1,7 @@
 # A push to next runs the test commands of README.md on Python 3.14, as ci.yml does for a pull request.
 # A "Test (...)" job that fails here is a red next: next_red.sh stops new deliveries until it is repaired.
 # "PR body" and "PR policy" jobs answer the contexts `next` requires of a pushed tip; they never make a red next.
-# A test job keeps no token in its checkout.
+# A test job keeps no token in its checkout. `Lint` runs the same three ruff rules as ci.yml.
 name: ci-next
 on:
   push:
@@ -55,6 +55,19 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base" "$base"
           grep -q 'job = "gates"' "$RUNNER_TEMP/base/factory.toml" || exit 0
           python3 -I "$RUNNER_TEMP/base/pipeline/gates.py" run --phase ci --job gates --base "$base"
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python3 -m pip install --no-deps --require-hashes -r .github/lint-requirements.txt
+      - run: python3 -m ruff check --no-cache --isolated --select F821,F811,E9 --output-format concise .
   body:
     name: PR body
     runs-on: ubuntu-latest

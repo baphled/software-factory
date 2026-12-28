@@ -90,6 +90,7 @@
 !.github/actions/merge-admission-result/
 !.github/actions/merge-admission-result/action.yml
 !.github/pull_request_template.md
+!.github/lint-requirements.txt
 # The spec files under specs/, at any depth: markdown and json only.
 !specs/
 !specs/**/
