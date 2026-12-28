@@ -68,7 +68,7 @@ packet_type = "software-factory-work-packet-v1"  # the work packet's record type
 metadata_trailer = "Software-Factory-Metadata"  # the commit trailer that names the project metadata
 
 [checks]
-required = ["Test (signers)", "Test (pipeline)", "Test (gates)", "PR body", "PR policy"]  # the checks that gate a merge: the jobs of the workflows
+required = ["Test (signers)", "Test (pipeline)", "Test (gates)", "Lint", "PR body", "PR policy"]  # the checks that gate a merge: the jobs of the workflows
 admission_context = "merge-admission"           # the status the admission publisher writes: one name for every project
 admission_result = "Merge Admission Result"    # the check that mirrors it (never a real failure)
 admission_bot_logins = ["software-factory-merge-admission[bot]"]  # whose status counts: the result job fails while the bot is silent
