@@ -17,7 +17,8 @@ a-z and 0-9, letters only, three or more long, no stop word. A name matches a ti
 or more words with it, or every word of a side that has only one. The lookup reads these texts only: never a plan's
 or note's body, a job folder's contents, a findings file, the repository or the network.
 Item file. `---`, `id:`, `kind:`, `title:`, `status: awaiting-bet`, `created:`, `links: NAME NAME` when linked,
-`---`; a bet sets `status: bet` and adds `bet: YYYY-MM-DD` and `route: ROUTE`. Each write goes to `.<id>.md.tmp`, then
+`---`; a bet sets `status: bet` and adds `bet: YYYY-MM-DD` and `route: ROUTE`, keeping every other front-matter
+line and every line below the front matter. Each write goes to `.<id>.md.tmp`, then
 os.replace (a failed write removes it); only add and bet write.
 Output. add prints `added: <id> <kind> awaiting-bet`; bet prints `bet: <id> <day> <route>`, then the next step:
 fix, `next: the bug lane: an agent writes FIELDS from the item, then python3 -I pipeline/fix_plan.py FIELDS`;
@@ -119,12 +120,12 @@ def names(plans, index, intake, jobs):
     return found
 
 
-def write(folder, ident, fields):
+def write(folder, ident, fields, body=""):
     os.makedirs(folder, exist_ok=True)
     tmp = os.path.join(folder, ".%s.md.tmp" % ident)
     try:
         with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write("---\n" + "".join("%s: %s\n" % pair for pair in fields.items()) + "---\n")
+            handle.write("---\n" + "".join("%s: %s\n" % pair for pair in fields.items()) + "---\n" + body)
         os.replace(tmp, os.path.join(folder, ident + ".md"))
     except OSError as error:
         if os.path.exists(tmp):
@@ -165,8 +166,13 @@ def bet(ident, route, intake):
         return 1, ["intake: refused: %s is no id awaiting a bet: unknown, malformed or already bet" % ident]
     if route not in NEXT:
         return 1, ["intake: refused: route %s is not one of %s" % (route, ", ".join(NEXT))]
+    try:
+        with open(os.path.join(intake, ident + ".md"), encoding="utf-8") as handle:
+            body = handle.read().partition("\n---\n")[2]
+    except (OSError, ValueError) as error:
+        raise CannotRun("cannot read %s.md: %s" % (ident, error)) from None
     fields.update(status="bet", bet=time.strftime("%Y-%m-%d"), route=route)
-    write(intake, ident, fields)
+    write(intake, ident, fields, body)
     return 0, ["bet: %s %s %s" % (ident, fields["bet"], route), NEXT[route]]
 
 
