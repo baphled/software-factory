@@ -3,6 +3,7 @@
 # pr-policy.yml; both also run on `edited`: attest.sh edits the body, and an edit must not re-run or cancel the tests of an unchanged head); every
 # action is pinned to a commit id.
 # A test job keeps no token in its checkout.
+# `Lint` installs ruff from .github/lint-requirements.txt (pinned by hash) and fails on an undefined name, a redefined unused name or a syntax error.
 # "Merge Admission Result" only reports whether the admission publisher has reported (factory.toml: it passes with a
 # notice while the profile names no publisher logins); it is not a required check.
 name: ci
@@ -57,9 +58,22 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base" "$base"
           grep -q 'job = "gates"' "$RUNNER_TEMP/base/factory.toml" || exit 0
           python3 -I "$RUNNER_TEMP/base/pipeline/gates.py" run --phase ci --job gates --base "$base"
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python3 -m pip install --no-deps --require-hashes -r .github/lint-requirements.txt
+      - run: python3 -m ruff check --no-cache --isolated --select F821,F811,E9 --output-format concise .
   admission:
     name: Merge Admission Result
-    needs: [signers, pipeline, gates]
+    needs: [signers, pipeline, gates, lint]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 4

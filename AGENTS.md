@@ -14,7 +14,7 @@ Every change here is one job there, made and checked by the stages in [workflow/
 
 | If | Read |
 |---|---|
-| a delivery is to start, or where one stands, or a change sits uncommitted in a worktree | the decide named a packet: [00 plan approval](stages/00-plan-approval.md), "This repository" first; then [01 precheck](stages/01-precheck.md), then [02 ship](stages/02-ship.md); `next` red: its repair variable; `python3 -I pipeline/delivery_status.py [--all]` says its stage and next command |
+| an idea, a bug or a finding is found, or bet; a delivery is to start, or where one stands, or a change sits uncommitted in a worktree | found or bet: [00 the front of the line](stages/00-intake.md); the decide named a packet: [00 plan approval](stages/00-plan-approval.md), "This repository" first; then [01 precheck](stages/01-precheck.md), then [02 ship](stages/02-ship.md); `next` red: its repair variable; `python3 -I pipeline/delivery_status.py [--all]` says its stage and next command |
 | the branch is pushed; its pull request, review or a reviewer or planner turn is to run | [03 the pull request and its review](stages/03-open-pr.md) |
 | `next` moved under an approved pull request | [04 rebase confirmation](stages/04-rebase-confirm.md) |
 | the review said APPROVE | [05 attest](stages/05-attest.md) |

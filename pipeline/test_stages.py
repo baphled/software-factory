@@ -36,7 +36,8 @@ ENTRY = os.path.join(ROOT, "AGENTS.md")
 # The page (its file stem) and the step scripts it is the contract of; the first is the page's own.
 CONTRACT = "00-project-contract"  # what a project supplies: no step script (test_project_contract.py)
 PLAN_APPROVAL = "00-plan-approval"  # the steps before a delivery: signers/plan_approval.py, run by approve.sh
-UNNUMBERED = (PLAN_APPROVAL, CONTRACT)
+INTAKE = "00-intake"  # the front of the line: intake, the bet and the bug lane (pipeline/intake.py, fix_plan.py)
+UNNUMBERED = (PLAN_APPROVAL, CONTRACT, INTAKE)
 PAGES = {
     "00-plan-approval": ("approve.sh",),
     "01-precheck": ("precheck.sh",),
@@ -47,6 +48,22 @@ PAGES = {
     "06-wait-merge": ("wait-merge.sh",),
     "07-release": ("release_gate.sh",),
 }
+# What the intake page must say, and the opening of the entry file's first route row that links it.
+WANTED = (
+    "1. Intake:", "`python3 -I pipeline/intake.py add KIND TITLE [--link NAME]...`",
+    "`python3 -I pipeline/intake.py list`",
+    "2. Triage (no command):",
+    "3. The bet:", "`python3 -I pipeline/intake.py bet ID ROUTE`",
+    "4. The bug lane:", "`next: the bug lane`", "`python3 -I pipeline/fix_plan.py FIELDS [WORKTREE]`",
+    "`python3 -I pipeline/plan_lint.py [--ledger FILE]... PLAN [WORKTREE]`", "](00-plan-approval.md)",
+    "5. The small-job route (no command):", "](../workflow/stages/01-decide.md)",
+    "6. The pitch route (no command):", "`templates/evidence/PLAN-TEMPLATE.md`",
+    "7. The betting table (no command):",
+    "8. Held work (no command):",
+)
+FRONT_ROW = ("| an idea, a bug or a finding is found, or bet; a delivery is to start, or where one stands, or a change "
+             "sits uncommitted in a worktree | found or bet: [00 the front of the line](stages/00-intake.md); the "
+             "decide named a packet: [00 plan approval](stages/00-plan-approval.md)")
 HEADINGS = ("## Inputs", "## Process", "## Outputs", "## Check")
 ROUTE = "## Route by what just happened"
 NAMED = re.compile(r"`([A-Za-z0-9_./-]+\.(?:sh|py))(?=[ `])")  # a script a page names: a backticked span that opens with it
@@ -346,6 +363,15 @@ class StagesTest(unittest.TestCase):
         named = sorted(script for script in step_scripts()
                        if re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(script), entry))
         self.assertEqual(named, [], "AGENTS.md names step scripts that their pages name")
+
+    def test_the_intake_page_names_each_command_of_the_front_of_the_line(self):
+        text = page(INTAKE)
+        for wanted in WANTED:
+            self.assertIn(wanted, text, "stages/%s.md does not name %s" % (INTAKE, wanted))
+        self.assertIn("next: the bug lane", read(os.path.join(PIPELINE, "intake.py")))
+        for script in ("intake.py", "fix_plan.py", "plan_lint.py"):
+            self.assertTrue(os.path.isfile(os.path.join(PIPELINE, script)), "pipeline/%s is not a file" % script)
+        self.assertIn(FRONT_ROW, read(ENTRY), "the first route row of AGENTS.md lost its trigger or the intake link")
 
     def test_every_check_names_something_a_script_or_a_cold_agent_can_check(self):
         paths = sorted(glob.glob(os.path.join(STAGES, "*.md")) + glob.glob(os.path.join(WORKFLOW, "stages", "*.md")))

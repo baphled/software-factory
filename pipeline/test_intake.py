@@ -129,6 +129,33 @@ class BetTest(Intake):
                 before = path.read_text()
 
 
+    def test_bet_keeps_every_line_below_the_front_matter(self):
+        ident = "2026-12-01-alpha-item"
+        path, body = self.intake / (ident + ".md"), "first line\n---\nstatus: awaiting-bet\nlast line\n"
+        for sent, crlf in ((body, False), ("no end", False), ("", False), (body, True)):  # CRLF is read as LF
+            with self.subTest(body=sent, crlf=crlf):
+                text = ITEM % (ident, "bug", "alpha item", "awaiting-bet", ident[:10], "hold: later\n") + sent
+                self.put(path, text.replace("\n", "\r\n") if crlf else text)
+                self.call(0, "bet", ident, "fix")
+                head, _, kept = path.read_text().partition("\n---\n")  # the first marker ends the front matter
+                self.assertEqual(kept, sent)
+                self.assertTrue({"status: bet", "route: fix", "hold: later"} <= set(head.split("\n")), head)
+                self.assertEqual(len([line for line in head.split("\n") if line.startswith("bet: ")]), 1)
+
+    def test_bet_of_a_file_gone_before_the_read_exits_2(self):
+        import intake
+        ident, real = "2026-12-01-alpha-item", intake.items
+        path = self.item(ident, "alpha item")
+
+        def gone(folder):
+            found = real(folder)
+            path.unlink()
+            return found
+        with patch.object(intake, "items", gone):
+            self.assertTrue(self.call(2, "bet", ident, "fix").startswith("intake: "))
+        self.assertEqual(os.listdir(self.intake), [])  # no item file and no .tmp
+
+
 class ListTest(Intake):
     def test_list_prints_awaiting_items_by_created_then_id(self):
         os.mkdir(self.intake)
