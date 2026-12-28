@@ -25,6 +25,10 @@ Do NOT load: the plans' bodies, a job folder's contents, a findings file, `.fact
 1. Intake: `python3 -I pipeline/intake.py add KIND TITLE [--link NAME]...` records an item once and prints
    `added: <id> <kind> awaiting-bet`. A plan, job or item that matches is printed as an `intake: tracked:` line and
    refused until linked. `python3 -I pipeline/intake.py list` prints the items awaiting a bet.
+   An agent turns the owner's inbox page, in the intake folder, into commands with
+   `python3 -I pipeline/owner_inbox.py list`, which prints one `run:` line per waiting line, or
+   `inbox: nothing waiting`, and writes no file of the store; when the source ref is a branch, its profile load first
+   fetches it, so it needs the network and, offline, exits 2.
 2. Triage (no command): a change that only makes a landed feature do what its record promised is a bug and goes
    fix first, unless no command shows the fault at the base or the fix needs more than four paths or 200 lines.
    Anything else is a feature, for the pitch route. Source: delivery workflow decision 14, "The test at triage".

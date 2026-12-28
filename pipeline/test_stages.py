@@ -18,7 +18,8 @@ from the `templates/` page 02's Toolbox line names. The line names the paths TOO
 under 60 lines (test_layout.py holds it shorter still), has the route and links every page; it links no page that is
 missing and names no step script: its page names it. Stage 05's step (the entry file, the page and the tracked files
 its Inputs name) leaves 1,500 bytes of room under the 25,000 bytes test_check_icm.py holds it to, and its Inputs name
-no whole profile file. Nothing here reaches beyond the repository.
+no whole profile file. Every command the pipeline offers is named on a stage page, or UNPAGED lists it. Nothing here
+reaches beyond the repository.
 """
 
 import glob
@@ -64,6 +65,13 @@ WANTED = (
 FRONT_ROW = ("| an idea, a bug or a finding is found, or bet; a delivery is to start, or where one stands, or a change "
              "sits uncommitted in a worktree | found or bet: [00 the front of the line](stages/00-intake.md); the "
              "decide named a packet: [00 plan approval](stages/00-plan-approval.md)")
+# The commands the pipeline offers that no stage page names yet; a page that names one takes it out of this tuple.
+UNPAGED = (
+    "backfill_merge_records.py", "bundle.py", "decision_register.py", "evidence_imports.py", "evidence_migrate.py",
+    "factory.sh", "factory_detect.py", "factory_init.py", "merged_packets.py", "migrate_job_front_matter.py",
+    "new_project.py", "open_findings.py", "owner_acts.py", "plan_list.py", "plan_rows.py", "protection_compare.py",
+    "publisher_config.py", "release_due.py", "stage_note.py", "stage_note.sh",
+)
 HEADINGS = ("## Inputs", "## Process", "## Outputs", "## Check")
 ROUTE = "## Route by what just happened"
 NAMED = re.compile(r"`([A-Za-z0-9_./-]+\.(?:sh|py))(?=[ `])")  # a script a page names: a backticked span that opens with it
@@ -189,6 +197,18 @@ def step_scripts():
         if "factory_load" in text and "factory_load()" not in text:
             steps.add(name)
     return steps
+
+
+def commands():
+    """The commands the pipeline offers: a pipeline/*.sh, or a pipeline/*.py with a main block, not a test_* file."""
+    main = re.compile(r"(?m)^if __name__ == [\"']__main__[\"']:")
+    return sorted(name for name in os.listdir(PIPELINE) if not name.startswith("test_") and (
+        name.endswith(".sh") or name.endswith(".py") and main.search(read(os.path.join(PIPELINE, name)))))
+
+
+def names_command(command, text):
+    """True when text has the file name, after `pipeline/` or a character that is no word, `-` or `/`, then no word."""
+    return re.search(r"(?:(?<=pipeline/)|(?<![\w/-]))%s(?!\w)" % re.escape(command), text) is not None
 
 
 def expand(name):
@@ -372,6 +392,16 @@ class StagesTest(unittest.TestCase):
         for script in ("intake.py", "fix_plan.py", "plan_lint.py"):
             self.assertTrue(os.path.isfile(os.path.join(PIPELINE, script)), "pipeline/%s is not a file" % script)
         self.assertIn(FRONT_ROW, read(ENTRY), "the first route row of AGENTS.md lost its trigger or the intake link")
+
+    def test_every_command_the_pipeline_offers_is_named_on_a_stage_page(self):
+        self.assertFalse(names_command("bundle.py", "pipeline/checks/bundle.py"))
+        self.assertTrue(names_command("bundle.py", "pipeline/bundle.py"))
+        self.assertTrue(names_command("bundle.py", "bundle.py"))
+        self.assertFalse(names_command("profile.py", "test_profile.py"))
+        text = "\n".join(read(os.path.join(ROOT, name)) for name in stage_pages())
+        bare = {name for name in commands() if not names_command(name, text)}
+        self.assertEqual(sorted(bare - set(UNPAGED)), [], "commands on no stage page: name each on a page")
+        self.assertEqual(sorted(set(UNPAGED) - bare), [], "UNPAGED lists a command a page names, or none: drop it")
 
     def test_every_check_names_something_a_script_or_a_cold_agent_can_check(self):
         paths = sorted(glob.glob(os.path.join(STAGES, "*.md")) + glob.glob(os.path.join(WORKFLOW, "stages", "*.md")))
