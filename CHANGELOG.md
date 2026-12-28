@@ -1,5 +1,18 @@
 # Software Factory Changelog
 
+## [1.50.0](https://github.com/baphled/software-factory/compare/v1.49.1...v1.50.0) (2026-12-28)
+
+### Features
+
+* **triage:** add the triage verb and resume line (PLAN-SF-115 TRI4) ([#343](https://github.com/baphled/software-factory/issues/343)) ([b2f35f7](https://github.com/baphled/software-factory/commit/b2f35f79da9e115b0550ad11848285501c971abe))
+* **triage:** bet the items a decision covers (PLAN-SF-115 TRI3) ([#342](https://github.com/baphled/software-factory/issues/342)) ([f91479a](https://github.com/baphled/software-factory/commit/f91479a7efc66b783a285db8c55388839ba00dbc))
+* **triage:** report what the settled rules bet (PLAN-SF-115 TRI2) ([#340](https://github.com/baphled/software-factory/issues/340)) ([1254d85](https://github.com/baphled/software-factory/commit/1254d856ce52a70addc98f551428474cec04713c))
+
+### Bug Fixes
+
+* **intake:** keep the item body when it is bet (PLAN-SF-115 TRI1) ([#338](https://github.com/baphled/software-factory/issues/338)) ([399ee22](https://github.com/baphled/software-factory/commit/399ee22ec3cbd03806ebe36aee30818f495fac92))
+* **stages:** add the front-of-line stage page (PLAN-SF-099 FRONT1) ([#339](https://github.com/baphled/software-factory/issues/339)) ([25df677](https://github.com/baphled/software-factory/commit/25df677278dd57bbf4346a83a1560cbb8b05f029))
+
 ## [1.49.1](https://github.com/baphled/software-factory/compare/v1.49.0...v1.49.1) (2026-12-27)
 
 ### Bug Fixes
