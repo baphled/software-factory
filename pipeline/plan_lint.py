@@ -6,7 +6,7 @@ label check (checks/plan_labels.py, with the settings of the profile at WORKTREE
 (checks/plan_sources.py, with the jobs folder beside the plan's `evidence/` store and every --ledger FILE, which may
 repeat, before PLAN). A plan that cites a ledger row id needs that ledger; a ledger row naming the plan must be cited.
 The fourth is the ADR check (checks/plan_adrs.py): each ADR of the plan's `adrs:` line is a file of the profile's
-`adr.dir` at WORKTREE's HEAD; a profile with no ADR folder skips it when a plan names an ADR, with a note line too.
+`adr.dir` at WORKTREE's HEAD or one the store's `ADRs` folder holds as accepted; with no folder it skips, with a note.
 The fifth, last and only after a clean validator, is the method check (checks/plan_method.py): under the profile's
 `[method]` table, a plan that declares a pitch, or was created on or after `applies_from`, lacks a pitch field (only
 while the method names `pitch_fields`; with none named the plan lint checks no pitch), holds more packets than
@@ -117,7 +117,7 @@ def main(argv):
         faults = kept + labels(raw, values, policy, worktree, notes)
         try:
             faults += sources(plan, ledgers)
-            found, skipped = plan_adrs.check(text, worktree, commit, values["adr"]["dir"])
+            found, skipped = plan_adrs.check(text, worktree, commit, values["adr"]["dir"], plan_adrs.store_of(plan))
             faults += found
             if skipped:
                 notes.append("plan_lint: note: " + plan_adrs.NOTE)

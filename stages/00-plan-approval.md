@@ -72,8 +72,10 @@ One chain turns a review into a plan.
    `python3 -I pipeline/checks/plan_labels.py --kinds WORDS --plan PLAN --plain-names on --policy POLICY`,
    `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`,
    `python3 -I pipeline/checks/plan_adrs.py --plan PLAN [--worktree WORKTREE]`, and each packet's write scope.
-   The ADR check: each ADR of the plan's `adrs:` line is a file of the project's ADR folder (its profile's `adr.dir`)
-   at the commit. A plan that needs an ADR not yet written says so and waits for the ADR route, or names `none`.
+   The ADR check: each ADR of the plan's `adrs:` line is a file of the project's ADR folder (its profile's `adr.dir`) at
+   the commit, or one the evidence store's `ADRs` folder beside the plans folder holds as accepted in its front matter;
+   one the store holds otherwise is refused until a design review accepts it. A plan that needs an ADR not yet written
+   says so and waits for the ADR route, or names `none`.
 4. Review: `plan-reviewer.md` (read-only; `anthropic-account-2/claude-sonnet-5-5`), its own persisted session.
 5. Decision: the owner, once, in `decide.md`.
 6. Packets: the coordinator, an author turn, a plan-review turn and one `approve.sh` loop each.
