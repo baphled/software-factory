@@ -117,6 +117,9 @@ was created on or after the validator's cut date; any answer but `no` runs `pipe
 first, and a plan with a lint fault ends the turn with exit 3 and the lint's lines, the reviewer not run. A plan
 created before 2026-12-24 is reviewed with no lint.
 
+PLAN_FILE is a path; a bare plan name with no such path in the starting folder is read from the plans folder.
+A bare name found in neither place ends the turn as before, with the lint's own line naming it as given.
+
 A packet's `author_session` must be a persisted Pi session: run `new_packet.py` in a `pipeline/pi-review.sh
 --turn` whose prompt runs only that command, never in a subagent, whose session is not persisted. It is never the
 reviewer's.
