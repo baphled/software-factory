@@ -54,7 +54,8 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    `merge_queue.py enqueue`, and the saved arguments of that run are in `$W/pr-PR-attest.argv`. After each read of
    the checks the script gives the queue what it saw (`observe`) and does what the queue answers: it merges only when
    its entry is the head (the first entry its hold file does not hold), with the head pinned; the retry window
-   of step 5 runs only after the queue has said merge. Only the head's script sends `observe` (the queue's one
+   of step 5 runs for the head alone, and each success it reads is sent to the queue (`observe`) before the merge
+   command, which runs only when the queue has said merge. Only the head's script sends `observe` (the queue's one
    `rebase` order is for the head); the others read `merge_queue.py status` and wait.
    When the base moved, the queue asks for a rebase: the script runs
    `rebase-confirm.sh` (stage 04; its message file is `$W/SLUG-queue-msg.txt`, the head's own message), then

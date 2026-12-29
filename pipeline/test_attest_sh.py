@@ -60,6 +60,7 @@ CHECK = "python3 -I ~/.cache/example-pipeline/check_record.py ~/evidence/example
 LINES = dict(CHECK=CHECK, ATTEST_ARGV=ATTEST_ARGV, GRAPHQL=GRAPHQL, SIGN_REVIEW=SIGN_REVIEW, SIGN_EXECUTION=SIGN_EXECUTION,
              ADMISSION_STATE=ADMISSION_STATE, ADMISSION_DESCRIPTION=ADMISSION_DESCRIPTION,
              PUBLISHER_DOWN=PUBLISHER_DOWN, PR_STATE=PR_STATE, LOOKUP="\n".join(LOOKUP), ENQUEUE="\n".join([ENQUEUE] + LOADER), TURN=TURN,
+             WINDOW="\n".join(["sleep 1", ADMISSION_STATE] * 15),  # a queued head's poll: 15 one-second reads
              MERGED=QUEUE + " step\n" + "\n".join(LOADER), LOADER="\n".join(LOADER),
              RECORD="python3 -B ~/.cache/example-pipeline/record_merge.py --worktree ~/Projects/example.git/wt-ship --pr 7 "
                     "--commit NEXT --slug fixture-packet")  # the wait's writer call, slug from the saved arguments
@@ -145,7 +146,7 @@ gh pr checks 7
 review_threads.sh 7 example/project
 @GRAPHQL@
 systemctl --user is-active example-admission.service
-sleep 15
+@WINDOW@
 gh pr view 7 --json state,mergeCommit --jq "\\(.state) \\(.mergeCommit.oid)"
 """, **LINES)
 
