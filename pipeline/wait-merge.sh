@@ -105,7 +105,11 @@ exit_if_merged() {
   [[ $view == MERGED* ]] || return 0
   if [[ ${view#MERGED } != "$H" ]]; then
     echo "PR $pr is MERGED at head ${view#MERGED }, not at $H: not this delivery's merge" >&2
-    queue_failed 7 "merged at head ${view#MERGED }" || true; exit 7
+    # The failed event first; an entry it does not remove (behind the head, held, or refused) is removed by a merged event.
+    queue_failed 7 "merged at head ${view#MERGED }" || {
+      final=$(gh pr view "$pr" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"' 2>/dev/null) &&
+        [[ $final =~ ^MERGED\ [0-9a-f]{40}$ ]] && queue_merged "${final#MERGED }"; }
+    exit 7
   fi
   echo "PR $pr is already MERGED at $H" >&2
   echo "admission=$S"
