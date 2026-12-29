@@ -67,6 +67,7 @@ FRONT_ROW = ("| an idea, a bug or a finding is found, or bet; a delivery is to s
              "decide named a packet: [00 plan approval](stages/00-plan-approval.md)")
 # The commands the pipeline offers that no stage page names yet; a page that names one takes it out of this tuple.
 UNPAGED = (
+    "adr_accept.py",
     "backfill_merge_records.py", "bundle.py", "decision_register.py", "evidence_imports.py", "evidence_migrate.py",
     "factory.sh", "factory_detect.py", "factory_init.py", "merged_packets.py", "migrate_job_front_matter.py",
     "new_project.py", "open_findings.py", "owner_acts.py", "plan_list.py", "plan_rows.py", "protection_compare.py",
