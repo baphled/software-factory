@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.51.0](https://github.com/baphled/software-factory/compare/v1.50.1...v1.51.0) (2026-12-29)
+
+### Features
+
+* **checks:** read a saved design-review verdict (PLAN-SF-118 ADA1a) ([#346](https://github.com/baphled/software-factory/issues/346)) ([f57c5e6](https://github.com/baphled/software-factory/commit/f57c5e61723efc99bb6a7d041469bf1d05b9c838))
+* **pipeline:** add a dispatcher watch for stalls (PLAN-SF-119 WCH1) ([#348](https://github.com/baphled/software-factory/issues/348)) ([6b8e1fc](https://github.com/baphled/software-factory/commit/6b8e1fccfdb287628bfaff0953801202ffcbce7d))
+
+### Bug Fixes
+
+* **pipeline:** drop a PR merged at another head (PLAN-SF-120 QMG1) ([#347](https://github.com/baphled/software-factory/issues/347)) ([8c54c20](https://github.com/baphled/software-factory/commit/8c54c2022cc89cc8e2dfec94b31445c69989365c))
+* **pipeline:** merge a queued head between polls (PLAN-SF-121 AFW1) ([#349](https://github.com/baphled/software-factory/issues/349)) ([e50d0f0](https://github.com/baphled/software-factory/commit/e50d0f0ca1fcf1f1f018a266587c72d3f69791fe))
+
 ## [1.50.1](https://github.com/baphled/software-factory/compare/v1.50.0...v1.50.1) (2026-12-29)
 
 ### Bug Fixes
