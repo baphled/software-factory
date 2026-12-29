@@ -51,7 +51,7 @@ context=${FACTORY_CHECKS_ADMISSION_CONTEXT//\\/\\\\}; context=${context//\"/\\\"
 FACTORY_REQUIRED_LIST=$(printf '%s\n' ${FACTORY_CHECKS_REQUIRED[@]+"${FACTORY_CHECKS_REQUIRED[@]}"}); export FACTORY_REQUIRED_LIST
 cd "$wt"; H=$(git rev-parse HEAD)
 S=unknown
-W=$FACTORY_PATHS_WORK; ARGV=$W/pr-$pr-attest.argv; queued=0; may=1; moved=0
+W=$FACTORY_PATHS_WORK; ARGV=$W/pr-$pr-attest.argv; queued=0; may=1; head=0; moved=0
 mq() { python3 -B "$L/merge_queue.py" --worktree "$wt" "$@"; }
 # The queue's step on one event (JSON on stdin); prints its action lines. json_text quotes free text for an event.
 queue_step() { printf '%s' "$1" | mq step; }
@@ -105,7 +105,11 @@ exit_if_merged() {
   [[ $view == MERGED* ]] || return 0
   if [[ ${view#MERGED } != "$H" ]]; then
     echo "PR $pr is MERGED at head ${view#MERGED }, not at $H: not this delivery's merge" >&2
-    queue_failed 7 "merged at head ${view#MERGED }" || true; exit 7
+    # The failed event first; an entry it does not remove (behind the head, held, or refused) is removed by a merged event.
+    queue_failed 7 "merged at head ${view#MERGED }" || {
+      final=$(gh pr view "$pr" --json state,mergeCommit --jq '"\(.state) \(.mergeCommit.oid)"' 2>/dev/null) &&
+        [[ $final =~ ^MERGED\ [0-9a-f]{40}$ ]] && queue_merged "${final#MERGED }"; }
+    exit 7
   fi
   echo "PR $pr is already MERGED at $H" >&2
   echo "admission=$S"
@@ -205,8 +209,9 @@ queue_turn() {
   if [[ $entry == ejected ]]; then  # the record is json.dumps(indent=1): one key a line
     reason=$(sed -n 's/^ "reason": "\(.*\)",\{0,1\}$/\1/p' "$QE"); echo "EJECTED from the merge queue: $reason" >&2; exit 8
   fi
-  may=0
+  may=0; head=0
   [[ $(queue_head) == "$pr" ]] || return 0
+  head=1
   git fetch -q "$FACTORY_REPOSITORY_REMOTE" "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" 2>/dev/null
   tip=$(git rev-parse "$FACTORY_REPOSITORY_REMOTE/$FACTORY_REPOSITORY_INTEGRATION_BRANCH") || return 0
   pushed=$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null || true)
@@ -243,17 +248,26 @@ try_merge() {
   [[ $(gh pr view "$pr" --json state --jq .state) == MERGED ]]
 }
 # Sleep POLL seconds. With the checks green and the status pending, sleep RETRY at a time and read the status each
-# time (only its state), merging on a success: the poll interval alone can miss a short success. Only a PR the queue
-# has told to merge (may) uses the window. Returns 0 merged.
+# time (only its state), merging on a success: the poll interval alone can miss a short success. A PR with no queue
+# entry, or the queue's head (head), uses the window. A queued head sends each success it reads to the queue before the
+# merge and merges only when the queue answers merge (may); a rebase the queue orders there ends the window.
+# Returns 0 merged.
+# A new head (the queue rebased and re-attested): nothing read of the old one counts.
+new_head() { moved=0; H=$(git rev-parse HEAD); seen_success=0; admission_failures=0; rerun=0; stuck_reruns=0; stuck_since=0; }
 sleep_or_merge() {
   local steps=0 k state
   [[ $POLL =~ ^[0-9]+$ ]] && steps=$((POLL / RETRY))  # a fractional poll keeps the plain sleep
-  if [[ $P != 0 || $may != 1 || $SS != pending || $steps -lt 1 ]]; then sleep "$POLL"; return 1; fi
+  if [[ $P != 0 || ($may != 1 && $head != 1) || $SS != pending || $steps -lt 1 ]]; then sleep "$POLL"; return 1; fi
   for ((k = 0; k < steps; k++)); do
     sleep "$RETRY"
     state=$(admission_state)
     [[ $state == success ]] || continue
     seen_success=1
+    if [[ $queued == 1 ]]; then
+      queue_turn
+      if [[ $moved == 1 ]]; then new_head; return 1; fi
+      [[ $may == 1 ]] || continue
+    fi
     if try_merge; then S="success $SD"; return 0; fi
   done
   return 1
@@ -277,9 +291,7 @@ for i in $(seq "$ITERS"); do
   S="$SS $SD"
   if [[ $queued == 1 ]]; then
     queue_turn
-    if [[ $moved == 1 ]]; then  # a new head: nothing read of the old one counts
-      moved=0; H=$(git rev-parse HEAD); seen_success=0; admission_failures=0; rerun=0; stuck_reruns=0; stuck_since=0; continue
-    fi
+    if [[ $moved == 1 ]]; then new_head; continue; fi
   fi
   # FAIL FAST (owner rule 2026-11-30): a failed check is read at once, never waited on or blindly rerun.
   # A real failure (a failing spec, a panic, a compile or lint error) stops here with the failing lines so it is fixed
