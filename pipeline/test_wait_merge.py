@@ -880,6 +880,31 @@ class MergeQueueTest(WaitMergeTest):
         self.assertEqual(code, 7, text)
         self.assert_five_tries('failed', 1)
 
+    def test_a_pr_merged_at_another_head_leaves_the_queue_from_behind_the_head(self):
+        self.qualify(); stub_writer(self.links)
+        wt, _ = self.pull_request(7, 1); self.pull_request(8, 2)
+        open(os.path.join(self.tmp, 'merged-8'), 'w').close()
+        with open(os.path.join(self.tmp, 'head-8'), 'w') as handle:
+            handle.write('f' * 40 + '\n')  # merged at a head that is not the worktree's
+        gh = os.path.join(self.bindir, 'gh')
+
+        def run_8(extra):  # the stub is QUEUE_GH with `extra` after its first line
+            write_executable(gh, QUEUE_GH.replace('#!/bin/bash\n', '#!/bin/bash\n' + extra, 1))
+            out, err = (child := self.start(8)).communicate(timeout=120)
+            self.assertEqual((child.returncode, out, self.log('writer.log')), (7, '', []), err)
+            return {line.split()[0] for line in self.queue('--worktree', wt, 'status').splitlines()[1:]}
+
+        for extra in ('[[ "$*" == *state,mergeCommit* ]] && exit 1\n',  # the merge commit cannot be read
+                      '[[ "$*" == *state,mergeCommit* ]] && { echo "MERGED null"; exit 0; }\n'):
+            self.assertEqual((run_8(extra), self.record(8)['state']), ({'7', '8'}, 'queued'))
+        self.assertEqual((run_8(''), self.record(8)['state']), ({'7'}, 'merged'))
+        open(os.path.join(self.tmp, 'merged-7'), 'w').close()
+        with open(os.path.join(self.tmp, 'head-7'), 'w') as handle:
+            handle.write('e' * 40 + '\n')
+        out, err = (child := self.start(7)).communicate(timeout=120)
+        self.assertEqual((child.returncode, out, self.log('writer.log'), self.record(7)['state']), (7, '', [], 'ejected'), err)
+        self.assertIn('wait-merge exit 7', self.record(7)['reason'])
+
     def test_a_red_head_is_ejected_and_the_next_one_is_rebased_and_merged(self):
         self.qualify()
         self.pull_request(7, 1)
