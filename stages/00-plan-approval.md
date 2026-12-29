@@ -72,8 +72,10 @@ One chain turns a review into a plan.
    `python3 -I pipeline/checks/plan_labels.py --kinds WORDS --plan PLAN --plain-names on --policy POLICY`,
    `python3 -I pipeline/checks/plan_sources.py --plan PLAN --ledger LEDGER`,
    `python3 -I pipeline/checks/plan_adrs.py --plan PLAN [--worktree WORKTREE]`, and each packet's write scope.
-   The ADR check: each ADR of the plan's `adrs:` line is a file of the project's ADR folder (its profile's `adr.dir`)
-   at the commit. A plan that needs an ADR not yet written says so and waits for the ADR route, or names `none`.
+   The ADR check: each ADR of the plan's `adrs:` line is a file of the project's ADR folder (its profile's `adr.dir`) at
+   the commit, or one the evidence store's `ADRs` folder beside the plans folder holds as accepted in its front matter;
+   one the store holds otherwise is refused until a design review accepts it. A plan that needs an ADR not yet written
+   says so and waits for the ADR route, or names `none`.
 4. Review: `plan-reviewer.md` (read-only; `anthropic-account-2/claude-sonnet-5-5`), its own persisted session.
 5. Decision: the owner, once, in `decide.md`.
 6. Packets: the coordinator, an author turn, a plan-review turn and one `approve.sh` loop each.
@@ -114,6 +116,9 @@ anything is written, the turn asks `python3 -I pipeline/validate_plan.py --cut-a
 was created on or after the validator's cut date; any answer but `no` runs `pipeline/plan_lint.py` on the plan
 first, and a plan with a lint fault ends the turn with exit 3 and the lint's lines, the reviewer not run. A plan
 created before 2026-12-24 is reviewed with no lint.
+
+PLAN_FILE is a path; a bare plan name with no such path in the starting folder is read from the plans folder.
+A bare name found in neither place ends the turn as before, with the lint's own line naming it as given.
 
 A packet's `author_session` must be a persisted Pi session: run `new_packet.py` in a `pipeline/pi-review.sh
 --turn` whose prompt runs only that command, never in a subagent, whose session is not persisted. It is never the

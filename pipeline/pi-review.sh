@@ -31,6 +31,7 @@
 # Any other answer runs plan_lint.py -- PLAN_FILE CWD first: a lint exit of 1 or 2 ends the turn with exit 3, the
 # lint's lines on stderr after `pi-review --turn: plan lint refused PLAN_FILE`, pi not run and no file saved. The
 # inner CI wait's value 3 is not this one: it still ends the turn with exit 1.
+# PLAN_FILE is a path; a bare plan name with no such path in the starting folder is read from the plans folder.
 # A prompt that holds the token @CI_RUN@ (review.rules does) is a review that trusts CI's full run: the token becomes the
 # finished, green run of every required test job (checks.required, named with checks.red_job_prefix) on the head SHA the
 # prompt's scope line names, read from GitHub; no such run on that exact head (none, another head's, red, or one still
@@ -118,7 +119,8 @@ turn() {
     turn_refuse "$cwd is on branch $here_branch, not the branch of delivery $slug (pass --branch if it is)"
   fi
   if [[ $role == plan-review ]]; then  # no plan review starts on a plan the lint refuses
-    local answer
+    local answer plans=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS
+    [[ $plan == */* || -e $plan || ! -f $plans/$plan ]] || plan=$plans/$plan  # a bare name of the plans folder
     answer=$(python3 -I "$HERE/validate_plan.py" --cut-applies "$plan" 2>/dev/null) || answer=
     if [[ $answer != no ]]; then  # `no`: created before the validator's cut date, reviewed as today
       [[ -f $HERE/plan_lint.py ]] || turn_refuse "no plan_lint.py beside this script: no turn run" 3
