@@ -190,3 +190,15 @@ def answer(plans, index, validator, jobs):
 
     return {"schema": "plan-state-v1",
             "plans": [{"file": name, "state": word, "line": line} for name in names for word, line in (line_of(name),)]}
+
+
+def jobs_of(values):
+    """The jobs folder, as next_packet.main takes it: FACTORY_PLAN_HOME, else the profile's evidence.root with `~`
+    expanded, plus the literal folder name `jobs` (never the optional evidence.jobs key)."""
+    return os.path.join(os.environ.get("FACTORY_PLAN_HOME") or os.path.expanduser(values["evidence"]["root"]), "jobs")
+
+
+def of(values):
+    """answer for a project's already loaded profile VALUES: its plans folder, index, validator and jobs_of(VALUES)."""
+    evidence = values["evidence"]
+    return answer(plan_rows.places(values)[1], evidence["plan_index"], evidence["plan_validator"], jobs_of(values))
