@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.50.1](https://github.com/baphled/software-factory/compare/v1.50.0...v1.50.1) (2026-12-29)
+
+### Bug Fixes
+
+* **pipeline:** give plan state its two helpers (PLAN-SF-102 PSH1) ([#345](https://github.com/baphled/software-factory/issues/345)) ([729bf1d](https://github.com/baphled/software-factory/commit/729bf1d0de2958ceb38c97c2e107de4ef71a1ad8))
+
 ## [1.50.0](https://github.com/baphled/software-factory/compare/v1.49.1...v1.50.0) (2026-12-28)
 
 ### Features
