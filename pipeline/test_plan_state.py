@@ -18,6 +18,7 @@ import plan_rows  # noqa: E402
 from test_plan_installed import A, B, C, D, INDEX, OTHER, VALIDATOR, plan_text, put, table  # noqa: E402
 
 REVIEW_TAIL = "jobs/j1/r1-whole-plan-review.out"
+OTHER_PLAN = "PLAN-SF-010-r1-second-plan.md"
 
 
 def answer(plans, jobs, index=INDEX, validator=VALIDATOR):
@@ -193,6 +194,42 @@ class Scratch(unittest.TestCase):
             first, second = answer(self.plans, self.jobs), answer(self.plans, self.jobs)
         self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
         self.assertEqual(snap(), before)
+
+    def test_k_jobs_of_and_of(self):
+        import plan_state
+        home = os.path.join(self.tmp, "home")
+        a = put(self.plans, A, plan_text(A))
+        put(self.plans, OTHER_PLAN, plan_text(OTHER_PLAN))  # a second plan, no review: its own entry
+        review(os.path.join(home, "jobs", "j1"), "r1-whole-plan-review.out", a)  # the home's jobs hold the review
+        evidence = {"root": self.tmp, "vault": self.tmp, "tree": "", "plans": "plans", "plan_index": INDEX,
+                    "plan_validator": VALIDATOR, "jobs": "never-read"}
+        values = {"evidence": evidence}
+        with mock.patch.dict(os.environ, {"FACTORY_PLAN_HOME": home, "HOME": self.tmp}):
+            self.assertEqual(plan_state.jobs_of(values), os.path.join(home, "jobs"))
+            for unset in ("", None):  # empty or removed: the profile's root, `~` expanded, plus the literal `jobs`
+                if unset is None:
+                    del os.environ["FACTORY_PLAN_HOME"]
+                else:
+                    os.environ["FACTORY_PLAN_HOME"] = unset
+                self.assertEqual(plan_state.jobs_of({"evidence": dict(evidence, root="~/store")}),
+                                 os.path.join(self.tmp, "store", "jobs"))
+            os.environ["FACTORY_PLAN_HOME"] = home
+
+            def snap():
+                """Every file under the temporary folder, its bytes and its mtime."""
+                return {os.path.join(base, name): (Path(base, name).read_bytes(),
+                                                   os.lstat(os.path.join(base, name)).st_mtime_ns)
+                        for base, dirs, names in os.walk(self.tmp) for name in names}
+            before = snap()
+            with mock.patch("subprocess.Popen", side_effect=AssertionError("the rule starts a process")):
+                got = plan_state.of(values)
+            self.assertEqual(snap(), before)  # no file written, none touched
+            self.assertEqual(got, plan_state.answer(self.plans, INDEX, VALIDATOR, os.path.join(home, "jobs")))
+            self.assertEqual([(item["file"], item["line"]) for item in got["plans"]],
+                             [(A, "reviewed, waiting for signing: " + REVIEW_TAIL), (OTHER_PLAN, "waiting for review")])
+            self.assertEqual(states(self.plans, self.jobs)[A], "waiting for review")  # root + jobs would read this
+            os.environ["FACTORY_PLAN_HOME"] = os.path.join(self.tmp, "no-such-home")
+            self.assertEqual({item["line"] for item in plan_state.of(values)["plans"]}, {"waiting for review"})
 
     def test_l_a_check_that_cannot_load(self):
         put(self.plans, A, plan_text(A))
