@@ -607,7 +607,9 @@ echo "gh $*" >> "$STUB_DIR/calls.log"
 case "$1 $2" in
   "api graphql") ;;
   "pr checks") printf 'unit\t%s\n' "$(cat "$STUB_DIR/ci-$pr" 2>/dev/null || echo pass)";;
-  "pr merge") echo "merge $pr $head $*" >> "$STUB_DIR/merges.log"; git -C "$ROOT" push -q -f origin "$head:refs/heads/trunk"
+  "pr merge") if [[ -e $STUB_DIR/between ]]; then echo merge >> "$STUB_DIR/events.log"  # the forge merges only on a success
+      [[ $(cat "$STUB_DIR/last-read") == success ]] || exit 1; fi
+    echo "merge $pr $head $*" >> "$STUB_DIR/merges.log"; git -C "$ROOT" push -q -f origin "$head:refs/heads/trunk"
     touch "$STUB_DIR/merged-$pr";;
   "run list") ;;
   "pr view")
@@ -623,6 +625,9 @@ case "$1 $2" in
     if [[ $first == move ]]; then echo x > "$STUB_DIR/seed/landed2"; git -C "$STUB_DIR/seed" add -A
       git -C "$STUB_DIR/seed" -c user.name=t -c user.email=t@t commit -q -m moved
       git -C "$STUB_DIR/seed" push -q "$STUB_DIR/origin.git" trunk; first=pending; fi
+    if [[ -e $STUB_DIR/between ]]; then  # a success only to the read that follows a sleep 1
+      [[ $(tail -n 1 "$STUB_DIR/events.log" 2>/dev/null) == "sleep 1" ]] && first=success || first=pending
+      echo "$first" > "$STUB_DIR/last-read"; fi
     echo "${first:-success}";; esac;;
   *) echo "gh stub: no answer for: $*" >&2; exit 1;;
 esac
@@ -961,6 +966,14 @@ class MergeQueueTest(WaitMergeTest):
         code, text = self.finish(self.start(7, WAIT_MERGE_ITERS='4', WAIT_MERGE_POLL='3'))
         self.assertEqual((code, self.merged_prs()), (4, []), text)
 
+    def test_a_queued_head_merges_between_polls_after_the_queue_says_merge(self):
+        self.pull_request(7, 1)
+        open(os.path.join(self.tmp, 'between'), 'w').close()
+        self.refuse_events(2, 'observe')  # the poll's observe and the window's first: a held lock
+        code, text = self.finish(self.start(7, WAIT_MERGE_ITERS='4', WAIT_MERGE_POLL='3'))
+        self.assertEqual((code, self.merged_prs(), self.record(7)['state']), (0, ['7'], 'merged'), text)
+        self.assertEqual(self.log('events.log'), ['observe', 'sleep 1', 'observe', 'sleep 1', 'observe', 'merge'], text)
+
     def test_a_tip_that_moves_in_the_retry_window_is_not_merged_at_the_old_base(self):
         _, head = self.pull_request(7, 1)
         with open(os.path.join(self.tmp, 'admission-seq'), 'w') as handle:
@@ -968,6 +981,7 @@ class MergeQueueTest(WaitMergeTest):
         code, text = self.finish(self.start(7, WAIT_MERGE_POLL='3'))
         self.assertEqual((code, self.log('stages.log')[:1]), (0, ['rebase-confirm 7 fx7']), text)
         self.assertNotIn(head, self.log('merges.log')[0])
+        self.assertEqual(self.log('events.log'), ['sleep 1', 'sleep 1'], text)  # the rebase ends the window: no third read
 
     def test_a_waiter_behind_the_head_leaves_the_heads_rebase_to_the_head(self):
         self.qualify()
