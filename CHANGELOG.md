@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.52.0](https://github.com/baphled/software-factory/compare/v1.51.0...v1.52.0) (2026-12-29)
+
+### Features
+
+* **adr:** accept an ADR from a design review (PLAN-SF-118 ADA1b) ([#351](https://github.com/baphled/software-factory/issues/351)) ([3183633](https://github.com/baphled/software-factory/commit/3183633e385bf1c369c4d23dbf7ecfdd4d2f4174))
+* **plan-lint:** count store ADRs as accepted (PLAN-SF-118 ADA3) ([#352](https://github.com/baphled/software-factory/issues/352)) ([ec59eb6](https://github.com/baphled/software-factory/commit/ec59eb63229456b67f4d57c31ea8eb2e7ba9dc5f))
+
+### Bug Fixes
+
+* **pipeline:** read a bare plan name in plan review (PLAN-SF-122 BARE1) ([#350](https://github.com/baphled/software-factory/issues/350)) ([33c7948](https://github.com/baphled/software-factory/commit/33c7948152895121bbf99d509b6b0968eed266f3))
+
 ## [1.51.0](https://github.com/baphled/software-factory/compare/v1.50.1...v1.51.0) (2026-12-29)
 
 ### Features
