@@ -935,6 +935,56 @@ class PlanReviewTurnTest(HarnessTest):
         self.assertEqual(run.stderr.splitlines()[0], "pi-review --turn: plan lint refused -x.md")
         self.assertEqual(self.calls(run), ["cut -x.md", "lint -- -x.md ~/Projects/example.git/wt-ship"])
 
+    def test_a_bare_plan_name_is_the_plan_of_that_name_in_the_plans_folder(self):
+        path, lint = self.plan(CLEAN), " ~/Projects/example.git/wt-ship"
+        plans, name = os.path.dirname(path), os.path.basename(path)
+
+        def run(bare, **extra):
+            self.h.forget_trace()
+            return self.review(bare, **extra)
+
+        def read(plan, bare):  # read from PLAN: pi not run, the cut and lint calls name PLAN
+            result = run(bare)
+            self.assertEqual((result.code, self.pi_ran(), self.calls(result)), (0, True, ["cut " + self.shown(plan),
+                             "lint -- " + self.shown(plan) + lint]), result.pin())
+            self.assertEqual(result.stderr, "")
+
+        def nowhere(bare):  # exit 3, pi not run, the lint's own line naming BARE as given
+            result = run(bare)
+            self.refused(result, bare)
+            self.assertTrue(result.stderr.splitlines()[1].startswith("plan_lint: the plan %s cannot be read" % bare))
+
+        with self.subTest("a clean plan"):
+            read(path, name)
+        with self.subTest("a bare code"):
+            bare = self.plan(BARE, name="PLAN-SF-002-r1-bare.md")
+            self.refused(run(os.path.basename(bare)), bare)
+        with self.subTest("a stopped turn's rerun record"):
+            old = self.plan(dated(good_plan(), "2026-12-01"), name="PLAN-SF-003-r1-old.md")
+            self.assertEqual(run(os.path.basename(old), PI_EXIT="1").code, 1)
+            self.assertIn("\n--plan\n%s\n" % old, self.saved("x-plan-review.rerun"))
+        with self.subTest("a dangling link in the starting folder"):
+            linked = self.plan(CLEAN, name="PLAN-SF-004-r1-linked.md")
+            os.symlink(os.path.join(self.h.home, "none"), os.path.join(self.h.home, "PLAN-SF-004-r1-linked.md"))
+            read(linked, "PLAN-SF-004-r1-linked.md")
+        with self.subTest("a file of that name in the starting folder wins"):
+            both = "PLAN-SF-005-r1-both.md"
+            self.plan(CLEAN, name=both), self.h._write(both, BARE)
+            result = run(both)
+            self.refused(result, both)
+            self.assertEqual(self.calls(result), ["cut " + both, "lint -- " + both + lint])
+        with self.subTest("a name found nowhere"):
+            nowhere("PLAN-SF-006-r1-nowhere.md")
+        with self.subTest("a name with a slash"):
+            self.plan(CLEAN, folder=os.path.join(plans, "Plans"))
+            nowhere("Plans/" + name)
+        with self.subTest("a folder of that name in the plans folder"):
+            os.makedirs(os.path.join(plans, "PLAN-SF-007-r1-folder.md"))
+            nowhere("PLAN-SF-007-r1-folder.md")
+        for odd in ("-x.md", "..", "a..md"):
+            with self.subTest(odd):
+                nowhere(odd)
+
     def test_no_plan_lint_beside_the_script_is_exit_3_with_one_line(self):
         os.remove(os.path.join(self.h.tool, "pipeline", "plan_lint.py"))
         run = self.review(self.plan(BARE))
