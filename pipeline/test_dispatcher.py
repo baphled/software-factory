@@ -1,7 +1,9 @@
 """dispatcher.py list on the stub harness (test_support.py): from the files of the work and jobs folders alone it
 prints, in key order, one tab-separated line per stalled delivery or job (key, kind, stage, age, why, next command,
 the reply's last line) and its settings line; it starts no turn and writes nothing. Every key is random, so the files
-other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097; RecordTest's, PLAN-SF-105)."""
+other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097; RecordTest's, PLAN-SF-105).
+WatchTest's are the watch's stall report (PLAN-SF-119): `watch` prints a start line, each new stall, each item that
+moves again and a stop line, each flushed at once."""
 import contextlib
 import fcntl
 import io
@@ -10,6 +12,7 @@ import re
 import shlex
 import shutil
 import signal
+import select
 import subprocess
 import sys
 import tempfile
@@ -29,6 +32,8 @@ TOOL = os.path.join(HERE, "dispatcher.py")  # the repository's own: workflow/too
 PIPELINE = os.path.dirname(os.path.realpath(TOOL))  # its real folder: the pi-review.sh a rerun command names
 RUNNING = "%s\tdelivery\treview running\t31m\treview running\tpipeline/review-status.sh %s\tthe last line"
 REPLY = "01a200bb\nthinking\nthe last line\n"
+WATCH_USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
+               "watch [--every SECONDS] [--worktree DIR]")
 SETTINGS = "settings: stall_minutes=%d retries=%d wait_minutes=%d"
 
 
@@ -570,7 +575,7 @@ class RunTest(DispatcherTest):
         key, _ = self.stopped()
         for args in ((), ("../x",), ("--bogus",), ("a/b",), (key, key)):
             with self.subTest(args=args):
-                self.refused(2, "usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR]", *args)
+                self.refused(2, WATCH_USAGE, *args)
         self.refused(2, "dispatcher: REVIEW_TIMEOUT is not whole seconds from 1", key, REVIEW_TIMEOUT="0")
         self.refused(2, "dispatcher: REVIEW_CI_WAIT is not whole seconds from 1", key, REVIEW_CI_WAIT="25m")
         with open(os.path.join(self.h.scratch, "dispatch-%s.lock" % key), "w") as held:
@@ -605,6 +610,119 @@ class RunTest(DispatcherTest):
         self.write(self.h.scratch, "")
         lock = os.path.join(self.h.scratch, "dispatch-%s.lock" % key)
         self.refused(2, "dispatcher: %s: no lock: [Errno 20] Not a directory: %r" % (key, lock), key)
+
+
+class WatchTest(DispatcherTest):
+    """The stall report (PLAN-SF-119/WCH1): `watch` prints what stalls and what moves again, each line at once."""
+    STARTED = "watch\tstarted\tevery=1 stall_minutes=30"
+    STOPPED = "watch\tstopped"
+    ARGS = ["watch", "--every", "1", "--worktree"]
+
+    def watched(self, rounds, between=None):
+        """(exit, stdout lines, stderr) of `dispatcher.watch` in this process; BETWEEN(n) runs before round n > 1."""
+        out, err, slept = io.StringIO(), io.StringIO(), []
+        def sleep(_):
+            slept.append(1)
+            if between:
+                between(len(slept) + 1)
+        with mock.patch.dict(os.environ, {"HOME": self.h.home}), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = dispatcher.watch(profile.load(self.h.wt), self.h.wt, 1, rounds, sleep)
+        return code, out.getvalue().splitlines(), err.getvalue()
+
+    def stalled(self):
+        """The `stalled` lines for the items `list` prints now."""
+        return ["stalled\t" + "\t".join(row) for row in self.lines()]
+
+    def run_watch(self, *args):
+        """(exit code, stdout, last stderr line) of `dispatcher.py watch ARGS` run as a script."""
+        done = subprocess.run([sys.executable, "-B", "-I", TOOL, *args], env=self.h.env(), capture_output=True,
+                              text=True, timeout=60)
+        return done.returncode, done.stdout, (done.stderr.splitlines() or [""])[-1]
+
+    def test_a_delivery_31_minutes_old_is_reported_stalled_once_and_one_at_29_is_not(self):
+        self.delivery(self.key(), 31)
+        self.delivery(self.key(), 29)
+        self.assertEqual(self.watched(2), (0, [self.STARTED, *self.stalled(), self.STOPPED], ""))
+        self.assertEqual(len(self.stalled()), 1)
+
+    def test_a_stalled_delivery_that_is_touched_is_reported_moving_and_stalled_again_when_aged(self):
+        key = self.key()
+        self.delivery(key, 31)
+        stalled = self.stalled()
+        again = {2: lambda: self.delivery(key, 0), 4: lambda: self.delivery(key, 31)}
+        self.assertEqual(self.watched(4, lambda n: again.get(n, bool)()),
+                         (0, [self.STARTED, *stalled, "moving\t%s\tdelivery" % key, *stalled, self.STOPPED], ""))
+
+    def test_a_round_reports_new_stalls_then_moving_items_in_sorted_order_and_not_a_job_that_stays_stalled(self):
+        self.jobs()
+        key, x, y, z = self.key(), self.key(), self.key(), self.key()
+        self.delivery(key, 31)
+        self.job(key, 31)
+        for other in (x, y):
+            self.delivery(other, 31)
+        self.delivery(z, 29)
+        first = self.stalled()
+        self.assertEqual(len(first), 4)
+        def change(_):
+            self.delivery(key, 0)
+            self.delivery(x, 0)
+            self.delivery(z, 31)
+        code, out, err = self.watched(2, change)
+        late = [line for line in self.stalled() if line.split("\t")[1] == z]
+        moving = sorted("moving\t%s\tdelivery" % name for name in (key, x))
+        self.assertEqual((code, err, out), (0, "", [self.STARTED, *first, *late, *moving, self.STOPPED]))
+
+    def line(self, child):
+        """The next stdout line of CHILD, read within 30 seconds once `select` says the pipe is readable."""
+        self.assertTrue(select.select([child.stdout], [], [], 30)[0])
+        self.assertIsNone(child.poll())
+        return child.stdout.readline().decode().rstrip("\n")
+
+    def test_a_watch_run_as_a_script_flushes_its_start_line_and_each_stall_at_once(self):
+        child = subprocess.Popen([sys.executable, "-B", "-I", TOOL, *self.ARGS, self.h.wt], env=self.h.env(), bufsize=0,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.addCleanup(child.stderr.close)
+        self.addCleanup(child.stdout.close)
+        self.assertEqual(self.line(child), self.STARTED)
+        self.delivery(self.key(), 31)
+        self.assertEqual(self.line(child), self.stalled()[0])
+
+    def test_a_bad_every_value_or_argument_is_a_usage_fault_with_nothing_on_stdout(self):
+        for args in (["watch", "--every", "0"], ["watch", "--every", "1.5"], ["watch", "--every", "3601"],
+                     ["watch", "--every", "01"], ["watch", "--every", "9" * 5000], ["watch", "--every"],
+                     ["watch", "x"], ["list", "--every", "5"]):
+            with self.subTest(args=[arg[:9] for arg in args]):
+                self.assertEqual(self.run_watch(*args, "--worktree", self.h.wt), (2, "", WATCH_USAGE))
+
+    def test_a_folder_with_no_profile_exits_4_with_the_loader_s_line_wherever_every_is_given(self):
+        want = self.run_list("--worktree", self.h.home)[2].splitlines()[-1]
+        for args in (["watch", "--worktree", self.h.home, "--every", "1"], self.ARGS + [self.h.home]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_watch(*args), (4, "", want))
+
+    def test_a_missing_job_reader_is_one_stderr_line_and_the_deliveries_are_still_watched(self):
+        self.jobs()
+        self.delivery(self.key(), 31)
+        with mock.patch.object(dispatcher, "STATUS", os.path.join(self.h.home, "missing.py")):
+            code, out, err = self.watched(2)
+        self.assertEqual((code, out, err), (0, [self.STARTED, *self.stalled(), self.STOPPED],
+                         "dispatcher: workflow/tools/status.py is not beside pipeline/: no job is listed\n"))
+
+    def test_a_fault_in_a_round_ends_the_watch_with_its_stop_line_exit_1_and_its_reason_last_on_stderr(self):
+        self.delivery(self.key(), 31)
+        calls, real = [], dispatcher.changes
+        def changes(*args):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("the read went wrong")
+            return real(*args)
+        with mock.patch.object(dispatcher, "changes", changes):
+            code, out, err = self.watched(5)
+        self.assertEqual((code, out, err), (1, [self.STARTED, *self.stalled(), self.STOPPED],
+                                            "dispatcher: watch: the read went wrong\n"))
 
 
 class RunnerTest(unittest.TestCase):
