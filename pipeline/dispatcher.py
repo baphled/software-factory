@@ -4,6 +4,7 @@ restart one stopped turn. `list` starts nothing.
 
     python3 -I pipeline/dispatcher.py list [--worktree DIR]
     python3 -I pipeline/dispatcher.py run KEY [--worktree DIR]
+    python3 -I pipeline/dispatcher.py watch [--every SECONDS] [--worktree DIR]
 
 DIR is the worktree whose profile is read, the current folder by default. An item is a delivery the status tool
 lists (pipeline/delivery_status.py: not finished, stale or of another project) or a job folder of the profile's
@@ -43,6 +44,14 @@ runs that command, no shell, adding no argument or variable, through `run_bounde
 exits 0 when N is 0, else 1. Any other KEY runs nothing: exit 2 (usage, bad REVIEW_TIMEOUT or REVIEW_CI_WAIT, no /proc,
 no lock, lock held, not stalled, a signing turn, a turn that did not start), 3 (no counting record, next command not a
 turn, prompt unreadable) or 4 (the profile), and its line `dispatcher: ...` is the last on stderr.
+`watch` reports what stalls, as `list` decides it, and acts on nothing: run it once a project at each session start, its
+stdout a pipe read by whatever wakes the session on a line. It loads the profile once and prints, each line flushed at
+once and each of tab-separated cells: `watch<TAB>started<TAB>every=N stall_minutes=M`; then each round, N seconds
+(`--every`, 1 to 3600, default 30) after the last one ended, `stalled<TAB>` and the seven cells `list` prints for each
+item new to the stalled list, in its order, and `moving<TAB>key<TAB>kind` for each item that has left it, in sorted
+order; and `watch<TAB>stopped`. The first round prints every item stalled then. A round starts only the `git log` that
+`list` starts. Exit 0 after the stop line; 1 after it when a round raises, `dispatcher: watch: <the fault>` last on
+stderr; 2 for a usage error; 4 for the profile's refusal.
 """
 import fcntl
 import importlib.util
@@ -72,7 +81,8 @@ EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun recor
 WHOLE = re.compile(r"[1-9][0-9]*")  # whole seconds from 1
 TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the try) between them, the inner kill wait
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
-USAGE = "usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR]"
+USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
+         "watch [--every SECONDS] [--worktree DIR]")
 
 
 def job_reader():
@@ -316,12 +326,50 @@ def items(loaded, worktree, status, proc=PROC):
     return found
 
 
-def read(loaded, worktree):
-    """The stalled items of `items`, after one stderr line when the job reader is not beside pipeline/."""
+def reader():
+    """The job reader, after one stderr line when it is not beside pipeline/."""
     status = job_reader()
     if status is None:
         print("dispatcher: workflow/tools/status.py is not beside pipeline/: no job is listed", file=sys.stderr)
-    return items(loaded, worktree, status, PROC)
+    return status
+
+
+def read(loaded, worktree):
+    """The stalled items of `items`, after one stderr line when the job reader is not beside pipeline/."""
+    return items(loaded, worktree, reader(), PROC)
+
+
+def changes(seen, rows):
+    """(lines, pairs) for ROWS against SEEN, the (key, kind) pairs of the last round: `stalled` and the row's cells for
+    each row whose pair SEEN lacks, in the rows' order, then `moving`, the key and the kind for each pair of SEEN no
+    row holds, sorted; PAIRS are the rows' own."""
+    pairs = {(row[0], row[1]) for row in rows}
+    return (["stalled\t" + "\t".join(row) for row in rows if (row[0], row[1]) not in seen]
+            + ["moving\t%s\t%s" % pair for pair in sorted(seen - pairs)], pairs)
+
+
+def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
+    """Print the start line, then each round's changes (EVERY seconds after the last round, ROUNDS rounds, for ever when
+    None), each line flushed, and the stop line; 0, or 1 after `dispatcher: watch: <fault>` when a round raises."""
+    status, seen, code, done = reader(), set(), 0, 0
+    print("watch\tstarted\tevery=%d stall_minutes=%d" % (every, loaded["dispatch"]["stall_minutes"]), flush=True)
+    try:
+        while rounds is None or done < rounds:
+            if done:
+                sleep(every)
+            done += 1
+            lines, seen = changes(seen, items(loaded, worktree, status, PROC))
+            for line in lines:
+                print(line, flush=True)
+    except Exception as error:
+        print("dispatcher: watch: %s" % error, file=sys.stderr)
+        code = 1
+    finally:
+        try:
+            print("watch\tstopped", flush=True)
+        except OSError:
+            pass
+    return code
 
 
 def refuse(code, message):
@@ -387,7 +435,7 @@ def run(key, loaded, worktree):
 
 def main(argv):
     args = list(argv[1:])
-    worktree = ""
+    worktree, every = "", 30
     if "--worktree" in args:
         at = args.index("--worktree")
         if at + 1 >= len(args):
@@ -395,7 +443,15 @@ def main(argv):
             return 2
         worktree = args[at + 1]
         del args[at:at + 2]
-    if args != ["list"] and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
+    if args[:1] == ["watch"] and "--every" in args:
+        at = args.index("--every")
+        value = args[at + 1] if at + 1 < len(args) else ""
+        if not (WHOLE.fullmatch(value) and len(value) < 5 and int(value) <= 3600):
+            print(USAGE, file=sys.stderr)
+            return 2
+        every = int(value)
+        del args[at:at + 2]
+    if args not in (["list"], ["watch"]) and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
         print(USAGE, file=sys.stderr)
         return 2
     worktree = worktree or "."  # the current folder, as the plan's contract defaults it
@@ -406,6 +462,8 @@ def main(argv):
         return profile.REFUSED
     if args[0] == "run":
         return run(args[1], loaded, worktree)
+    if args[0] == "watch":
+        return watch(loaded, worktree, every)
     for line in read(loaded, worktree):
         print("\t".join(line))
     settings = loaded["dispatch"]
