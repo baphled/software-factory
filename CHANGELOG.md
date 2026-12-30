@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.53.0](https://github.com/baphled/software-factory/compare/v1.52.1...v1.53.0) (2026-12-30)
+
+### Features
+
+* **adr:** number an accepted draft ADR (PLAN-SF-118 ADA2) ([#353](https://github.com/baphled/software-factory/issues/353)) ([2a7ee38](https://github.com/baphled/software-factory/commit/2a7ee38a47f173fbe7e4f0b76cae58c0e95542ea))
+* **dispatcher:** stop the watch cleanly (PLAN-SF-119 WCH2) ([#354](https://github.com/baphled/software-factory/issues/354)) ([3c53b96](https://github.com/baphled/software-factory/commit/3c53b96945d4190c9cbeccd99fcdf943d1f53ad2))
+
 ## [1.52.1](https://github.com/baphled/software-factory/compare/v1.52.0...v1.52.1) (2026-12-30)
 
 ### Bug Fixes
