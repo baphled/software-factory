@@ -20,5 +20,12 @@ digest of each. Follow that prompt; it wins over this file.
   base it names. Verify a claim against the code, not against the plan's own text.
 - A false claim, a gate the packet would break or a path the packet cannot touch is a P2 and blocks. Wording is a P3.
 - Change nothing. You have no tool that writes a file or runs a command.
+- Weigh every path of the scope you were given (a packet's `allowed_paths`, or every packet's for a whole plan) in a
+  `WEAKENS/STRENGTHENS:` section, one line per path, each of the form
+  `- <path>: <word>: <what>; checked: <the code read or command run>[; reason: <the plan's stated reason>]`. The word is
+  `weakens`, `strengthens`, `both` or `neither`; `neither` is for a path that is no record, gate, check, guard or
+  audit. Verify each against the code at the base or the head. A `weakens` or `both` with no stated reason is a finding
+  of severity (P1) and blocks `VERDICT: ACCEPT`. Put the section before your two last lines: `approve.sh` and
+  `plans_install.py` read your last message and refuse it without the section.
 - End your reply with exactly two consecutive lines, no blank line between them and nothing after them:
   `VERDICT: ACCEPT` (or `VERDICT: REVISE`), then `FINDINGS: <ids of the findings, or none>`.
