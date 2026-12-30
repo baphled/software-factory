@@ -168,7 +168,9 @@ class RebaseConfirmTest(HarnessTest):
     def patch_id(self, base, head):
         """What `git diff base head | git patch-id --stable` prints, as the script computes it."""
         git = self.h.real["git"]
-        diff = subprocess.run([git, "-C", self.h.wt, "diff", base, head], capture_output=True, check=True).stdout
+        env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")  # the real change, whatever refs/replace holds
+        diff = subprocess.run([git, "-C", self.h.wt, "diff", base, head], capture_output=True, check=True,
+                              env=env).stdout
         return subprocess.run([git, "-C", self.h.wt, "patch-id", "--stable"], input=diff, capture_output=True,
                               check=True).stdout.decode().split()[0]
 
@@ -220,6 +222,35 @@ class RebaseConfirmTest(HarnessTest):
         self.assertEqual((self.read("fx-ship.log").splitlines()[-2:],
                           self.h.git(self.h.wt, "status", "--porcelain"), self.artefacts()),
                          (["ai-commit: FAIL (stub)", "commit failed"], "M  docs/RULES.md", ["fx-ship.log", "fx.sid"]))
+
+    def test_a_replace_ref_on_the_approved_commit_does_not_change_the_patch_read(self):
+        self.approved(MOVED_NEXT)
+        real = self.patch_id(self.ob, self.old)  # before the ref: a plain git diff reads the swapped change after
+        self.h.git(self.h.wt, "checkout", "-q", "-b", "forged", self.ob)
+        with open(os.path.join(self.h.wt, "docs", "FORGED.md"), "w") as handle:
+            handle.write("a different change on the same parent\n")
+        self.h.git(self.h.wt, "add", "-A")
+        self.h.git(self.h.wt, "commit", "-q", "-m", "fixture: a different change")
+        forged = self.h.git(self.h.wt, "rev-parse", "HEAD")
+        self.h.git(self.h.wt, "checkout", "-q", "feature/x")
+        self.h.git(self.h.wt, "replace", self.old, forged)
+        run = self.confirm()
+        self.assertEqual((run.code, run.stdout), (0, "confirmed: HEAD\n"), run.stdout + run.stderr)
+        self.assertEqual(self.h.names["PATCHID"], real)
+        prompt = self.h.normalise(self.read("fx-rebase.txt"), self.h.table())
+        self.assertEqual(prompt, REBASE_PROMPT)  # both ids of its line are the real one
+
+    def test_a_replace_ref_cannot_make_the_head_look_already_on_next(self):
+        self.approved(MOVED_NEXT)
+        self.h.git(self.h.wt, "fetch", "-q", "origin", "next")
+        self.h.git(self.h.wt, "checkout", "-q", "-b", "forged", "origin/next")
+        self.h.git(self.h.wt, "commit", "-q", "--allow-empty", "-m", "fixture: a forged head on next's tip")
+        forged = self.h.git(self.h.wt, "rev-parse", "HEAD")
+        self.h.git(self.h.wt, "checkout", "-q", "feature/x")
+        self.h.git(self.h.wt, "replace", self.old, forged)
+        run = self.confirm()
+        self.assertEqual((run.code, run.stdout), (0, "confirmed: HEAD\n"), run.stdout + run.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.p, "fx-rebase.out")))  # the reviewer was asked
 
     def test_a_head_already_on_next_is_confirmed_with_nothing_run(self):
         self.approved()

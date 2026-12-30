@@ -117,6 +117,20 @@ class CheckRecordTest(unittest.TestCase):
         head = git(self.repo, "rev-parse", "HEAD")
         self.refused(self.run_gate(head=head), "patch changed")
 
+    def test_a_replace_ref_does_not_change_the_patch_id_read(self):
+        """A ref that swaps the head for another change on the base must not change which patch the gate reads."""
+        real = self.patch_id(self.base, self.head)  # before the ref: a plain git diff reads the swapped change after
+        git(self.repo, "checkout", "-q", "-b", "other", self.base)
+        self.commit("forged.txt", "forged\n")
+        forged = self.patch_id(self.base, git(self.repo, "rev-parse", "HEAD"))
+        git(self.repo, "replace", self.head, git(self.repo, "rev-parse", "HEAD"))
+        self.assertNotEqual(real, forged)
+        self.record("pass\nPatch-id: %s\n" % real)
+        run = self.run_gate()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.record("pass\nPatch-id: %s\n" % forged)
+        self.refused(self.run_gate(), "patch changed")
+
     def test_no_variable_changes_the_result(self):
         self.record("fail: no\nHead: %s\n" % self.head)
         for env in ({"FACTORY_REATTEST": "1"}, {"FACTORY_SKIP_CHECK": "1"}, {"SKIP_CHECK_RECORD": "1"}, {"CI": "1"}):
