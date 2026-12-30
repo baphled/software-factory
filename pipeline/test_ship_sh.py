@@ -689,5 +689,71 @@ class PlainNamesTest(HarnessTest):
         self.assertFalse([line for line in run.trace if line.startswith(("git add", "git fetch"))])
 
 
+class MergedDeliveryTest(HarnessTest):
+    """ship.sh stops, after the profile load and the plain-name check and before its own fetch, when its attempt
+    folder holds a delivery note that names a merge commit or cannot be read."""
+
+    def ship(self, *mode):
+        return self.h.run("ship.sh", self.h.wt, test_support.SLUG, self.h.message, "Pi", *mode)
+
+    def note(self):
+        return os.path.join(self.h.attempt, "delivery.json")
+
+    def line(self):
+        return ("ship: %s has a delivery note (%s) that names a merge commit or cannot be read: a merged delivery's "
+                "records are never rewritten; ship follow-up work under a new slug (nothing staged or written)\n"
+                % (test_support.SLUG, self.note().replace(self.h.home, "~")))  # a run's text shows the home as ~
+
+    def seed_merged(self):
+        os.makedirs(self.h.attempt, exist_ok=True)
+        self.h.deliver("ab" * 20)
+        with open(os.path.join(self.h.attempt, "admission.json"), "w") as handle:
+            handle.write("MERGED\n")
+
+    def folder(self):
+        """The attempt folder as it is: each name with its bytes (a link or a FIFO by its kind, never read)."""
+        out = {}
+        for name in sorted(os.listdir(self.h.attempt)):
+            path = os.path.join(self.h.attempt, name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                with open(path, "rb") as handle:
+                    out[name] = handle.read()
+            else:
+                out[name] = "link" if os.path.islink(path) else "other"
+        return out
+
+    def stopped(self, run, seeded):
+        self.assertEqual((run.code, run.stderr), (1, self.line()), run.pin())
+        self.assertEqual(self.h.git(self.h.wt, "rev-parse", "HEAD"), self.h.next_sha)
+        for line in run.trace:
+            self.assertFalse(line.startswith(("git fetch", "git add", "git rebase", "git reset", "git -c ")), line)
+            self.assertNotIn("build_record.py", line)
+            self.assertNotIn("docs_precheck.py", line)
+        self.assertEqual(self.folder(), seeded)
+
+    def test_a_merged_delivery_stops_ship_before_its_fetch_and_writes_nothing(self):
+        self.seed_merged()
+        seeded = self.folder()
+        self.stopped(self.ship(), seeded)
+
+    def test_an_amend_of_a_merged_delivery_stops_before_any_fetch_or_rebase(self):
+        self.seed_merged()
+        seeded = self.folder()
+        self.stopped(self.ship("amend"), seeded)
+
+    def test_an_unreadable_note_stops_ship_and_an_empty_one_ships_as_before(self):
+        os.makedirs(self.h.attempt, exist_ok=True)
+        os.symlink("nowhere", self.note())  # dangling
+        self.stopped(self.ship(), self.folder())
+        os.unlink(self.note())
+        os.mkfifo(self.note())  # opening it would block: it is never opened
+        self.stopped(self.ship(), self.folder())
+        os.unlink(self.note())
+        with open(self.note(), "w") as handle:
+            handle.write('{"commit": ""}')
+        self.h.forget_trace()
+        self.assertEqual(self.ship().pin(), NORMAL)
+
+
 if __name__ == "__main__":
     unittest.main()
