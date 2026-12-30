@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.58.0](https://github.com/baphled/software-factory/compare/v1.57.0...v1.58.0) (2026-12-30)
+
+### Features
+
+* **dispatcher:** watch restarts a stopped turn (PLAN-SF-133 WRS1) ([#368](https://github.com/baphled/software-factory/issues/368)) ([7ce3e8c](https://github.com/baphled/software-factory/commit/7ce3e8c5b2057ef293f1b9a603e10fe56329034b))
+
+### Bug Fixes
+
+* **reconcile:** publish a refusal's fixed reason (PLAN-SF-130 RES1) ([#365](https://github.com/baphled/software-factory/issues/365)) ([d3fcc1a](https://github.com/baphled/software-factory/commit/d3fcc1aadb00c699d51671402c5312832bc572a1))
+
 ## [1.57.0](https://github.com/baphled/software-factory/compare/v1.56.0...v1.57.0) (2026-12-30)
 
 ### Features
