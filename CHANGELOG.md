@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.63.0](https://github.com/baphled/software-factory/compare/v1.62.1...v1.63.0) (2026-12-30)
+
+### Features
+
+* **next:** an archived packet holds its dependants (PLAN-SF-138 TR3) ([#382](https://github.com/baphled/software-factory/issues/382)) ([ba20a88](https://github.com/baphled/software-factory/commit/ba20a8861d55b08fd2b4fd9505b864611350763c))
+
+### Bug Fixes
+
+* **pipeline:** sync ignores a stray delivery script (PLAN-SF-143 RSB1) ([#383](https://github.com/baphled/software-factory/issues/383)) ([cd05eba](https://github.com/baphled/software-factory/commit/cd05eba69047bb6fe7fbd7a5b117505822314bec))
+
 ## [1.62.1](https://github.com/baphled/software-factory/compare/v1.62.0...v1.62.1) (2026-12-30)
 
 ### Bug Fixes
