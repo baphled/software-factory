@@ -24,7 +24,8 @@ How a profile is found:
             `path` (the profile's path in the repository, `factory.toml` by default).
   fetch     for a branch ref, `git -C <common dir> fetch -q <remote> <branch>` before every read; a failed fetch
             is a refusal, never a quiet read of the old ref (a network fault is fetched again, three tries at most,
-            waits of 5 s then 20 s; the third exits 75). A commit id is a pinned base and is not fetched.
+            waits of 5 s then 20 s; the third exits 75; a lost ref lock race is fetched once more at once, on top of
+            them). A commit id is a pinned base and is not fetched.
   profile   `git ls-tree` and `git cat-file blob <commit>:<path>` in the common dir; those bytes are the profile.
 
 Refusals, each naming the fix: (a) no home: run install.sh --project; (b) no source.toml, a failed fetch or a ref
@@ -884,15 +885,24 @@ def read_source(home):
 def resolve_commit(common, ref):
     """Fetch a branch ref every time, then resolve it; a commit id is pinned and is not fetched. A failed fetch whose
     stderr holds a network fault text (FETCH_FAULTS) is tried again, three tries at most, waiting FETCH_WAITS between
-    them; the third raises NetworkGaveUp. A denial text, or no fault text, is today's Refusal, word for word."""
+    them; the third raises NetworkGaveUp. A fetch that loses the ref lock race (cannot lock ref, but expected, no denial
+    text) is fetched once more at once, on top of the three tries. A denial text, or no fault text, is today's Refusal,
+    word for word."""
     remote = branch = ''
     if not COMMIT_ID.fullmatch(ref):
         remote, branch = ref.split('/')[2], ref.split('/', 3)[3]
+        raced = False
         for tries in (1, 2, 3):
             fetched = git('fetch', '-q', remote, branch, cwd=common)
             if not fetched.returncode:
                 break
             text = fetched.stderr.decode('utf-8', 'replace')
+            if not raced and 'cannot lock ref' in text and 'but expected' in text \
+                    and not any(d in text for d in FETCH_DENIED):
+                raced, fetched = True, git('fetch', '-q', remote, branch, cwd=common)
+                if not fetched.returncode:
+                    break
+                text = fetched.stderr.decode('utf-8', 'replace')
             fault = next((line for line in text.splitlines() if any(f in line for f in FETCH_FAULTS)), '')
             if fault and not any(d in text for d in FETCH_DENIED):
                 if tries > len(FETCH_WAITS):
