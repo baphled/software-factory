@@ -70,9 +70,9 @@ if [[ -f $ARGV ]]; then
   [[ -f $QE ]] && queued=1
 fi
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/stage_note.sh"; stage_begin wait-merge "$wt" "${slug_arg:-${slug:-}}"; trap 'stage_end $? merge=${merged_sha:-} head=${H:-} pr=${pr:-}' EXIT
-# Returns 0 when the queue no longer holds this PR after a failure of this exit code (the caller exits), 1 when the PR
-# waits behind the head (only the head is ejected) or the queue cannot answer now.
 # An event the queue refuses (it takes its lock without waiting) is sent again, five tries in all, POLL seconds apart.
+# Every event but observe is sent through it (failed, merged and rebased); a refused observe waits for the next poll,
+# which sends a new one.
 queue_send() {
   local k out why; for k in 1 2 3 4 5; do
     out=$(queue_step "$2" 2>&1) && { printf '%s' "$out"; return 0; }
@@ -84,6 +84,8 @@ queue_send() {
   done
   echo "the queue refused the $1 event for PR $pr five times (see retries.log)" >&2; return 1
 }
+# Returns 0 when the queue no longer holds this PR after a failure of this exit code (the caller exits), 1 when the PR
+# waits behind the head (only the head is ejected) or the queue cannot answer now.
 queue_failed() {
   local out; [[ $queued == 1 ]] || return 0
   out=$(queue_send failed "{\"kind\":\"failed\",\"pr\":$pr,\"exit\":$1,\"line\":\"$(json_text "$2")\"}") || return 1

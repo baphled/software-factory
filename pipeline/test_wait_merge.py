@@ -858,6 +858,52 @@ class MergeQueueTest(WaitMergeTest):
         self.assertEqual((code, self.merged_prs(), self.record(7)['state']), (0, ['7'], 'merged'), text)
         self.assertEqual([line[:3] for line in self.retries()], [['rebased', '7', '1']])
 
+    def comment_above(self, name):
+        """The `# ` lines directly above the line `NAME() {` of wait-merge.sh, joined by spaces."""
+        with open(SCRIPT) as handle:
+            lines = handle.read().splitlines()
+        at = lines.index(name + '() {')
+        above = []
+        while lines[at - 1 - len(above)].startswith('# '):
+            above.insert(0, lines[at - 1 - len(above)][2:])
+        return ' '.join(above)
+
+    def test_the_comment_above_queue_send_names_the_rebased_event_and_the_returns_comment_sits_above_queue_failed(self):
+        self.assertIn('Every event but observe is sent through it (failed, merged and rebased)', self.comment_above('queue_send'))
+        self.assertNotIn('Returns 0 when', self.comment_above('queue_send'))
+        self.assertIn('Returns 0 when', self.comment_above('queue_failed'))
+        with open(SCRIPT) as handle:
+            text = handle.read()
+        self.assertIn('out=$(queue_send rebased ', text)
+        self.assertNotIn('queue_step "{\\"kind\\":\\"rebased\\"', text)
+
+    def test_a_rebased_event_refused_five_times_is_named_and_the_entry_waits(self):
+        self.assertIn('rebased', self.comment_above('queue_send'))
+        self.pull_request(7, 1)
+        self.trunk_moves()  # the head is behind: the queue orders the rebase
+        self.refuse_events(99, 'rebased')  # the lock is held for every try
+        with open(os.path.join(self.tmp, 'rebase-exit-7'), 'w') as handle:
+            handle.write('7\n')
+        code, text = self.finish(self.start(7, WAIT_MERGE_ITERS='6', WAIT_MERGE_POLL='3'))
+        self.assertEqual((code, self.merged_prs(), self.record(7)['state']), (4, [], 'rebasing'), text)
+        self.assertIn('the queue refused the rebased event for PR 7 five times', text)
+        self.assertEqual([line[:3] for line in self.retries()], [['rebased', '7', str(k)] for k in range(1, 6)])
+        self.assert_five_tries('rebased', 3)
+        self.assertEqual(self.log('stages.log'), ['rebase-confirm 7 fx7'])  # stage 04 ran once
+
+    def test_a_failed_rebase_behind_a_refused_rebased_event_still_ejects(self):
+        self.assertIn('rebased', self.comment_above('queue_send'))
+        self.pull_request(7, 1)
+        self.trunk_moves()
+        self.refuse_events(1, 'rebased')
+        with open(os.path.join(self.tmp, 'rebase-exit-7'), 'w') as handle:
+            handle.write('1\n')
+        code, text = self.finish(self.start(7, WAIT_MERGE_ITERS='6', WAIT_MERGE_POLL='3'))
+        self.assertEqual((code, self.merged_prs(), self.record(7)['state']), (8, [], 'ejected'), text)
+        self.assertIn('rebase-confirm exit 1: stage 04 said 1', text)
+        self.assertEqual(self.log('stages.log'), ['rebase-confirm 7 fx7'])
+        self.assertEqual([line[:3] for line in self.retries()], [['rebased', '7', '1']])
+
     def test_a_merged_event_refused_five_times_is_named_and_the_wait_ends(self):
         self.pull_request(7, 1)
         self.refuse_events(99)
