@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.60.0](https://github.com/baphled/software-factory/compare/v1.59.0...v1.60.0) (2026-12-30)
+
+### Features
+
+* **pipeline:** read decision pages into entries (PLAN-SF-139 DMB1) ([#371](https://github.com/baphled/software-factory/issues/371)) ([229d776](https://github.com/baphled/software-factory/commit/229d7766313e9ef724bad7fa40ee2180b6f1308a))
+
+### Bug Fixes
+
+* **profile:** refetch a ref that lost the lock race (PLAN-SF-141 FTR1) ([#372](https://github.com/baphled/software-factory/issues/372)) ([d3e4476](https://github.com/baphled/software-factory/commit/d3e4476489e066126cc99ca3626acccd82505cc6))
+
 ## [1.59.0](https://github.com/baphled/software-factory/compare/v1.58.3...v1.59.0) (2026-12-30)
 
 ### Features
