@@ -15,7 +15,9 @@ Dependencies line is delivered, and no job naming it holds an unanswered `Owner-
 decision (owner_decision.py's parser). A dependency no attempt records says so in its reason. Output:
 `next: <plan id>/<ID> -- <label>`, `run: <command>`, then one `ready: <plan id>/<ID> -- <label>` per further ready
 packet, then one `blocked: <ID> -- <reason>` per packet neither ready nor delivered; or `done: every packet
-delivered`; then one `superseded:` line per skipped file. With `[method] name` set and `wip_limit` above 0, a packet
+delivered`; then one `superseded:` line per skipped file, then one `not in force: FILE -- LINE` line per judged
+file the plan state rule (plan_state.answer) reads `superseded`, which is dropped from the plans read and from the
+count below, and then no `done:` line is printed. With `[method] name` set and `wip_limit` above 0, a packet
 of a plan no attempt has started is a `blocked:` line naming the limit and the plans in progress (installed, started,
 with an open packet) while that many or more are in progress, unless an open packet of an in-progress plan depends
 on it, directly or through other open packets. The count reads every installed plan, a plan file named too, so a
@@ -39,6 +41,7 @@ sys.path.insert(0, HERE)
 
 import front_matter  # noqa: E402
 import plan_rows  # noqa: E402
+import plan_state  # noqa: E402
 import profile  # noqa: E402
 
 USAGE = "usage: next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]"
@@ -306,7 +309,12 @@ def answer(worktree, jobs, only):
         index = os.path.join(plans, evidence["plan_index"])
         recorded = {n for n in named if n != evidence["plan_index"] and os.path.isfile(os.path.join(plans, n))}
         indexed, skipped = chosen(index_rows(values), index_pins(index), recorded, validator.PLAN)
-    names = [only] if only else indexed  # a plan file named: its packets alone, and no skip line, as today
+    rule = plan_state.answer(plans, evidence["plan_index"], evidence["plan_validator"], jobs)["plans"]
+    gone = {entry["file"]: entry["line"] for entry in rule if entry["state"] == "superseded"}
+    judged = [only] if only else indexed  # a plan file named: its packets alone, and no skip line, as today
+    names = [name for name in judged if name not in gone]
+    dropped = ["not in force: %s -- %s" % (name, gone[name]) for name in judged if name in gone]
+    indexed = [name for name in indexed if name not in gone]  # the hold counts no plan that is not in force
     heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
     delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
     todo = undelivered(names, plans, validator, heading, delivered)
@@ -331,7 +339,8 @@ def answer(worktree, jobs, only):
             label = title.split(":", 1)[0].strip()
             slug = slug or (label if re.fullmatch(r"[a-z][a-z0-9-]*", label) else ident.lower())
             out = ["next: %s -- %s" % (full, title), "run: " + command_for(state, slug, ident, name, worktree)]
-    return ((out + ready + waiting) or ["done: every packet delivered"]) + ([] if only else skipped)
+    return ((out + ready + waiting) or ([] if dropped else ["done: every packet delivered"])) + (
+        [] if only else skipped) + dropped
 
 
 def main(argv):
