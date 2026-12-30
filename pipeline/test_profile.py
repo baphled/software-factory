@@ -42,6 +42,9 @@ SOURCE_REF = 'refs/remotes/origin/trunk'
 FAULTS = ('Could not resolve host', 'Temporary failure in name resolution', 'Connection timed out', 'Operation timed out',
           'Connection reset by peer', 'Network is unreachable', 'Failed to connect to')  # a fetch's network faults
 DENIED = 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n'
+RACE = b"error: cannot lock ref 'refs/remotes/origin/trunk': is at 1111 but expected 2222"  # a fetch that lost the lock race
+AGAIN = RACE.replace(b'1111', b'3333').replace(b'2222', b'4444')
+FAULT = b'ssh: Could not resolve host github.com'
 REFUSED_REFS = ('HEAD', 'refs/heads/trunk', 'v1', 'refs/tags/v1', 'origin/trunk', 'refs/remotes/origin',
                 'refs/remotes/origin/', 'refs/remotes/origin/-x', 'refs/remotes/origin/a..b', '1234567', '',
                 'refs/remotes/origin/trunk ', 'refs/remotes/origin/trunk^{commit}')
@@ -271,16 +274,18 @@ class LoadTest(RepoTestCase):
 
     def failing(self, times, stderr):
         """Stand-in for profile.git: every fetch is counted in self.fetches; the first TIMES fail with STDERR, as git's,
-        or raise STDERR when it is an exception (a fetch that cannot start). Every other call runs for real."""
+        or raise STDERR when it is an exception (a fetch that cannot start). STDERR may also be a tuple of TIMES of
+        those, one per failing fetch in order. Every other call runs for real."""
         real, self.fetches = profile.git, []
 
         def git(*args, **kwargs):
             if args[:1] == ('fetch',):
                 self.fetches.append(args)
                 if len(self.fetches) <= times:
-                    if isinstance(stderr, BaseException):
-                        raise stderr
-                    return subprocess.CompletedProcess(['git', *args], 128, b'', stderr)
+                    one = stderr[len(self.fetches) - 1] if isinstance(stderr, tuple) else stderr
+                    if isinstance(one, BaseException):
+                        raise one
+                    return subprocess.CompletedProcess(['git', *args], 128, b'', one)
             return real(*args, **kwargs)
         return git
 
@@ -329,6 +334,54 @@ class LoadTest(RepoTestCase):
             self.load()
         self.assertIs(raised.exception, error)
         self.assertEqual((len(self.fetches), sleep.call_args_list), (1, []))
+
+    def test_a_fetch_that_loses_the_lock_race_is_fetched_once_more_with_no_wait(self):
+        with mock.patch.object(profile, 'git', self.failing(1, RACE)), mock.patch('time.sleep') as sleep:
+            loaded = self.load()
+        self.assertEqual((loaded.commit, len(self.fetches), sleep.call_count), (self.tip, 2, 0))
+
+    def test_a_second_lost_race_or_another_lock_fault_is_todays_refusal_and_never_the_old_ref(self):
+        lock = b"fatal: cannot lock ref 'refs/remotes/origin/trunk': Unable to create 'x.lock': File exists."
+        for steps, fetches, last in (((RACE, AGAIN), 2, AGAIN.decode()), ((lock,), 1, lock.decode()),
+                                     ((RACE + b'\n' + DENIED.encode(),), 1, 'fatal: Could not read from remote repository.'),
+                                     ((b'fatal: is at 1111 but expected 2222',), 1, 'fatal: is at 1111 but expected 2222')):
+            with self.subTest(steps=steps), mock.patch.object(profile, 'git', self.failing(len(steps), steps)), \
+                    mock.patch('time.sleep') as sleep, self.assertRaises(profile.Refusal) as refused:
+                self.clear_calls()
+                self.load()
+            self.assertIs(type(refused.exception), profile.Refusal)
+            self.assertEqual(str(refused.exception), 'fetch of refs/remotes/origin/trunk from origin failed in %s: %s; '
+                             'the profile was not read from the old ref' % (os.path.join(self.blank, '.git'), last))
+            self.assertEqual((len(self.fetches), sleep.call_count, [x for x in self.call_lines() if ' cat-file ' in x]),
+                             (fetches, 0, []))
+
+    def test_the_lock_race_fetch_comes_on_top_of_the_three_network_tries(self):
+        for steps, fetches, waits, result in (((FAULT, FAULT, RACE, AGAIN), 4, [5, 20], profile.Refusal),
+                                              ((FAULT, FAULT, RACE, FAULT), 4, [5, 20], profile.NetworkGaveUp),
+                                              ((RACE, FAULT, FAULT, FAULT), 4, [5, 20], profile.NetworkGaveUp),
+                                              ((RACE, FAULT, AGAIN), 3, [5], profile.Refusal),
+                                              ((FAULT, RACE), 3, [5], None)):
+            with self.subTest(steps=steps), mock.patch.object(profile, 'git', self.failing(len(steps), steps)), \
+                    mock.patch('time.sleep') as sleep:
+                self.clear_calls()
+                if result is None:
+                    self.assertEqual(self.load().commit, self.tip)
+                else:
+                    with self.assertRaises(profile.Refusal) as refused:
+                        self.load()
+                    self.assertIs(type(refused.exception), result)
+                    self.assertEqual([x for x in self.call_lines() if ' cat-file ' in x], [])
+                    if result is profile.NetworkGaveUp:
+                        self.assertIn('after 3 tries', str(refused.exception))
+                self.assertEqual((len(self.fetches), [call.args[0] for call in sleep.call_args_list]), (fetches, waits))
+
+    def test_an_extra_fetch_that_cannot_start_is_the_os_error_after_two_calls(self):
+        error = FileNotFoundError('git')
+        with mock.patch.object(profile, 'git', self.failing(2, (RACE, error))), mock.patch('time.sleep') as sleep, \
+                self.assertRaises(OSError) as raised:
+            self.load()
+        self.assertIs(raised.exception, error)
+        self.assertEqual((len(self.fetches), sleep.call_count), (2, 0))
 
     def test_a_failed_fetch_is_a_refusal_naming_the_ref_and_remote(self):
         self.git(self.blank, 'remote', 'set-url', 'origin', os.path.join(self.tmp, 'no-such-remote.git'))
