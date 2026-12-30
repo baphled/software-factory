@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.58.2](https://github.com/baphled/software-factory/compare/v1.58.1...v1.58.2) (2026-12-30)
+
+### Bug Fixes
+
+* **pipeline:** ignore replace refs in the proofs (PLAN-SF-096 RR1) ([#369](https://github.com/baphled/software-factory/issues/369)) ([e091f62](https://github.com/baphled/software-factory/commit/e091f628a49775429790a7ed4281859b7e2492c7))
+
 ## [1.58.1](https://github.com/baphled/software-factory/compare/v1.58.0...v1.58.1) (2026-12-30)
 
 ### Bug Fixes
