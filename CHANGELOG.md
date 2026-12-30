@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.57.0](https://github.com/baphled/software-factory/compare/v1.56.0...v1.57.0) (2026-12-30)
+
+### Features
+
+* **build-record:** keep a merged delivery's record (PLAN-SF-134 KEEP2) ([#364](https://github.com/baphled/software-factory/issues/364)) ([dcf2a8f](https://github.com/baphled/software-factory/commit/dcf2a8f7891a5001057ddcb37e6d7a7529dcd258))
+
 ## [1.56.0](https://github.com/baphled/software-factory/compare/v1.55.0...v1.56.0) (2026-12-30)
 
 ### Features
