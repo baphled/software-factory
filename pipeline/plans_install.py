@@ -10,7 +10,8 @@ a plan"): three different persisted Pi sessions per plan, the same rule as plan 
 launched as a `review.signers` agent, holds every plan's sha256, and is none of those authors or reviewers. Every
 refusal comes before the first write. --ack-validator also needs this checkout's validate_plan.py to equal the one at
 pipeline/validate_plan.py in the profile's reviewed commit; --as-written NAME also needs a line `AS-WRITTEN: NAME` in
-that plan's reviewer's last message. The index gains an `Installed by:` line per plan naming the three sessions.
+that plan's reviewer's last message. The index gains an `Installed by:` line per plan naming the three sessions of its
+first install, which its record holds.
 
 It reads the profile through profile.load of WORKTREE and the policy file
 the profile's `admission.policy` names from the profile's reviewed commit. The grammar comes from the policy's
@@ -19,7 +20,8 @@ capture group of `plan.id` and `plan.heading` -- a plain `(` group whose text ca
 and compiles bare; anything off that shape is refused and nothing is written. SECTION is `plan.section` verbatim.
 
 Then, under `<evidence.root>/<evidence.tree>/<evidence.plans>`, it writes validate_plan.py (the checkout's copy
-with the three `None` constants replaced), one copy of every PLAN named, and PLAN-INDEX.md: the signer's table
+with the three `None` constants replaced), one copy of every PLAN named, one record of each PLAN named,
+and PLAN-INDEX.md: the signer's table
 (signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan,
 then a Dataview block that lists each plan page of the plans folder from its front matter (and the install is
 refused, before the first write, when that block would match no page, the plans of the run counted), then
@@ -44,6 +46,12 @@ Before the first write too, the attempts folder is read (pipeline/checks/live_de
 approved attempt, whatever its state, cites at other bytes is refused, and so is a new revision of a plan with a live
 delivery (approved, neither merged nor closed): it merges or is closed first, or the change becomes a new plan; a
 record that cannot be judged refuses the run naming it.
+A record is a JSON file `<plan>.json` in a folder beside the plans folder (a dot, the plans folder's name, `-installs`),
+linked into place whole and never rewritten; the index is made from the rows it keeps and the records, so a plan the
+index lost, which has a record, gets its row and line back at the next install. A records folder that cannot be listed,
+a record that is no record (its keys, its time, a backtick, a pipe or a control character in it, its name),
+a record whose plan file is missing or changed, and a plan of the run the index cannot hold are refused, one line,
+before the first write.
 The page is written whole, so an index that holds a block has it replaced and never gains a second.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
@@ -276,6 +284,27 @@ def write(path, raw):
         handle.write(raw)
 
 
+def temporary(path, raw):
+    """RAW written whole to `.<base name>.<process id>.tmp` beside PATH: the temporary file's path."""
+    tmp = os.path.join(os.path.dirname(path), ".%s.%d.tmp" % (os.path.basename(path), os.getpid()))
+    with open(tmp, "wb") as handle:
+        handle.write(raw)
+    return tmp
+
+
+def record(folder, item):
+    """ITEM, a plan's record, as `<name>.json` in FOLDER, linked into place whole; a record already there stays."""
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, item["name"] + ".json")
+    tmp = temporary(path, (json.dumps(item, sort_keys=True) + "\n").encode("utf-8"))
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        pass
+    finally:
+        os.remove(tmp)
+
+
 ROW = re.compile(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$")
 ACCEPTED = "Accepted as written (earlier checks only): "
 # The index's Dataview block. Its lines hold no pipe and no backticked `.md` name, so the signer's pin reader and
@@ -286,6 +315,9 @@ BLOCK = ('```dataview\n'
          'WHERE schema\n'
          'SORT file.name ASC\n'
          '```\n')
+KEYS = ("name", "plan", "revision", "sha256", "signer", "author", "reviewer", "installed")  # a record's string keys
+INSTALLED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+UNPAGEABLE = re.compile(r"[`|\x00-\x1f\x7f]")  # what no index row or line may hold
 UNQUOTABLE = re.compile(r'["`\\]|[\x00-\x1f\x7f]')  # what no FROM folder of the block may hold
 
 
@@ -311,6 +343,55 @@ def queried_folder(evidence, folder):
     if UNQUOTABLE.search(relative):
         raise Refused("the plans folder is %r inside the vault, which no Dataview query can name" % relative)
     return relative
+
+
+def installed_by(item):
+    """The index's `Installed by:` line of a record."""
+    return "Installed by: %s: signer %s, author %s, reviewer %s" % (item["name"], item["signer"], item["author"],
+                                                                  item["reviewer"])
+
+
+def flaw(item, name):
+    """Why ITEM cannot be the record of plan NAME (read from its file, or the one a run would write), else None."""
+    if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in KEYS):
+        return "it is not an object holding the string keys " + ", ".join(KEYS)
+    if not INSTALLED.fullmatch(item["installed"]):
+        return "its installed time is of the wrong form"
+    if any(UNPAGEABLE.search(item[key]) for key in KEYS):
+        return "it holds a backtick, a pipe or a control character, which the index cannot hold"
+    if item["name"] != name:
+        return "its name is %r, not %r" % (item["name"], name)
+    return None
+
+
+def read_records(folder, plans, evidence, raws):
+    """{name: record} of the `.json` files of FOLDER, the records folder (none when it is not there). Refused, naming
+    the folder or the file, for a folder that cannot be listed and a record that is no record, names the validator or
+    the index, or whose plan is not in PLANS, the plans folder, or in RAWS, the run's plans, at its sha256."""
+    try:
+        files = [name for name in os.listdir(folder) if name.endswith(".json")]
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise Refused("%s cannot be read: %s" % (folder, error.strerror)) from None
+    found = {}
+    for file in files:
+        path, name = os.path.join(folder, file), file[:-len(".json")]
+        raw = read_or_none(path)
+        try:
+            item = json.loads(raw.decode("utf-8")) if raw is not None else None
+        except (ValueError, RecursionError):
+            item = None
+        why = flaw(item, name)
+        if why is None and name in (evidence["plan_validator"], evidence["plan_index"]):
+            why = "its name is the validator's or the index's"
+        if why:
+            raise Refused("%s is no record: %s" % (path, why))
+        held = [raws.get(name), read_or_none(os.path.join(plans, name))]
+        if item["sha256"] not in [hashlib.sha256(raw).hexdigest() for raw in held if raw is not None]:
+            raise Refused("%s: %s is missing from the plans folder or its bytes changed: restore it" % (path, name))
+        found[name] = item
+    return found
 
 
 def revision_of(raw):
@@ -453,6 +534,8 @@ def install(loaded, args, out=sys.stdout):
     queried = queried_folder(evidence, folder)
     block = BLOCK % queried  # before any write
     kept, kept_notes, kept_accepted, seen = kept_rows(folder, evidence, bases)
+    records = os.path.join(os.path.dirname(folder), ".%s-installs" % os.path.basename(folder))
+    stored = read_records(records, folder, evidence, raws)
     shas = dict(kept)
     listed |= {shas[name] for name in kept_accepted}
     for name in args.as_written:
@@ -488,6 +571,16 @@ def install(loaded, args, out=sys.stdout):
         if base not in seen:  # a new plan of the run: past the method's circuit breaker, or of two revisions
             breaker(values["method"], base, raw)
         plans.append((base, raw, there_plan is not None))
+    installed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # one time for every record of the run
+    mine = {}
+    for base, raw, _ in plans:
+        fields = front(raw)
+        mine[base] = dict(name=base, plan=fields.get("id", ""), revision=fields.get("revision", ""),
+                          sha256=hashlib.sha256(raw).hexdigest(), signer=signer, author=pairs[base][0],
+                          reviewer=pairs[base][1], installed=installed)
+        why = flaw(mine[base], base)
+        if why:
+            raise Refused("%s cannot be recorded: %s" % (base, why))
     # A large plan is reviewed one packet per turn, which its reviewer's session proves by holding the structure
     # prompt's first line (REQ-RG-03); counted with the validator this run judges by, as approve.sh counts.
     counted = installed_raw if args.ack_validator or there is None else there
@@ -532,12 +625,15 @@ def install(loaded, args, out=sys.stdout):
         write(path, raw)
     rows = ["| name | sha256 |", "| --- | --- |",
             "| `%s` | `%s` |" % (evidence["plan_validator"], hashlib.sha256(installed_raw).hexdigest())]
-    rows += ["| `%s` | `%s` |" % item for item in kept]
-    rows += ["| `%s` | `%s` |" % (base, hashlib.sha256(raw).hexdigest()) for base, raw, _ in plans]
+    for base, _, _ in plans:
+        record(records, mine[base])
+    items = {**mine, **stored}  # a record on disk wins: the first install's
+    names = [name for name, _ in kept]
+    names += sorted(set(items) - set(names))  # the rows the page lacks come after the kept rows
+    rows += ["| `%s` | `%s` |" % (name, shas[name] if name in shas else items[name]["sha256"]) for name in names]
     text = "\n".join(rows) + "\n\n"
-    text += "".join(kept_notes[name] + "\n" for name, _ in kept if name in kept_notes)
-    text += "".join("Installed by: %s: signer %s, author %s, reviewer %s\n" % (base, signer, *pairs[base][:2])
-                    for base, _, _ in plans)
+    text += "".join((installed_by(items[name]) if name in items else kept_notes[name]) + "\n"
+                    for name in names if name in items or name in kept_notes)
     text = text.rstrip("\n") + "\n"
     accepted = set(args.as_written) | kept_accepted
     if accepted:
