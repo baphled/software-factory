@@ -9,6 +9,7 @@
 # review.rebase_timeout), and holds the confirmation text, with the values it names in braces
 # filled in here.
 set -uo pipefail
+export GIT_NO_REPLACE_OBJECTS=1  # a replace ref must not change what a commit holds (ship.sh inherits it)
 WT=$1; ATTEMPT=$2; MSG=$3; LABEL=$4; PR=$5; KEY=$6; TESTCMD=$7
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$WT"
 L=$FACTORY_PATHS_LINKS; W=$FACTORY_PATHS_WORK  # the scripts; this PR's files
