@@ -31,7 +31,9 @@ Do NOT load: the plans' bodies, a job folder's contents, a findings file, `.fact
    fetches it, so it needs the network and, offline, exits 2.
 2. Triage (no command): a change that only makes a landed feature do what its record promised is a bug and goes
    fix first, unless no command shows the fault at the base or the fix needs more than four paths or 200 lines.
-   Anything else is a feature, for the pitch route. Source: delivery workflow decision 14, "The test at triage".
+   Source: delivery workflow decision 14, "The test at triage". A feature or finding that
+   a settled decision entry names by its id goes to the plan route, which the triage command of step 3 bets; the
+   rest stay for the owner, a feature for the pitch route. Source: owner actions and bets decision 4.
 3. The bet: the owner picks the route, fix, research, plan or decision. An agent runs
    `python3 -I pipeline/intake.py bet ID ROUTE`, which prints `bet: <id> <day> <route>` and the route's `next:` line.
    A bug with evidence needs no sitting. `python3 -I pipeline/triage.py` lists each item awaiting a bet with the
@@ -44,8 +46,9 @@ Do NOT load: the plans' bodies, a job folder's contents, a findings file, `.fact
 5. The small-job route (no command): a bug bet as a small job goes to
    [the decide page](../workflow/stages/01-decide.md); its limits are the store's. Source: delivery workflow
    decisions 1 and 11, the store entry file, "Small jobs".
-6. The pitch route (no command): a feature is shaped as a pitch on the store's pitch board. Once bet, a planner
-   turn fills `templates/evidence/PLAN-TEMPLATE.md`. Source: shaped kanban method decision 13.
+6. The pitch route (no command): a feature that a settled decision entry names by its id is bet to the plan route;
+   any other is shaped as a pitch on the store's pitch board. Once bet, a planner turn fills
+   `templates/evidence/PLAN-TEMPLATE.md`. Source: shaped kanban method decision 13.
 7. The betting table (no command): shaped pitches are bet together at a sitting every cycle, 3 days by default, set
    in the store's betting table. A pitch not bet goes back to the board. Source: shaped kanban method decision 14.
 8. Held work (no command): held work goes through on its own once its blocker is gone. No command does it yet: the

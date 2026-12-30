@@ -20,14 +20,16 @@ from test_intake import ITEM, NEXT  # noqa: E402
 
 DECISION = {"bug": "a bug goes to the fix lane (the owner, 25 and 27 December)",
             "research": "research goes to the research route (the owner, 27 December)",
-            "feature": "a feature is shaped into a pitch and bet by the owner (the owner, 25 December)",
-            "finding": "no settled decision routes a finding: the owner picks fix, research, plan or decision"}
+            "feature": "no settled decision names this item, so the owner bets it (a feature is shaped into a pitch "
+                       "first)",
+            "finding": "no settled decision names this item, so the owner picks fix, research, plan or decision"}
 HINT = "next: the owner bets one: python3 -I pipeline/intake.py bet ID ROUTE (fix, research, plan or decision)\n"
 ZERO = "triage: 0 to bet, 0 for the owner\n"
 BRANCH = "refs/remotes/origin/trunk"
 DAY = "2026-12-30"  # the bet day, fixed
 BODY = "body one\nbody two\n\nbody four\n"
 OWNER = "owner: %s %s -- %s: %s\n"
+PAGE = "---\nstatus: active\n---\n"  # a Decisions page that counts
 
 
 class Triage(test_intake.Intake):
@@ -248,6 +250,141 @@ class BetTest(Triage):
         with patch.object(profile, "load", side_effect=profile.Refusal("no profile here")):
             self.assertEqual(self.run_triage(4, ["--bet"]), "triage: no profile here\n")
         self.assertEqual(self.snapshot(), before)
+
+
+class MatchTest(Triage):
+    def decide(self, page, text):
+        return self.put(self.plans.parent / "Decisions" / page, text)
+
+    def owner(self, ident, kind, title, why):
+        return OWNER % (ident, kind, title, why)
+
+    def test_p_a_finding_or_feature_a_counting_entry_names_is_bet_to_plan_and_only_by_bet_written(self):
+        self.write("2026-12-26-whole-id-item", "feature", "whole item", body=BODY)
+        self.write("2026-12-27-split-part-words", "finding", "part item", body=BODY)
+        self.decide("a.md", PAGE + '## First\nOwner: "yes". Intake: 2026-12-26-whole-id-item.\n'
+                    '## Second\nOwner: "ok". The finding split-part-words.\n')
+        before = self.snapshot()
+        self.assertEqual(self.run_triage(10), "triage: 2 to bet, 0 for the owner\n"
+                         'bet: 2026-12-26-whole-id-item plan -- whole item: a.md "First" names this item\n'
+                         'bet: 2026-12-27-split-part-words plan -- part item: a.md "Second" names this item\n')
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("triage: 2 bet, 0 for the owner\n", self.run_triage(0, ["--bet"]))
+        for name in ("2026-12-26-whole-id-item.md", "2026-12-27-split-part-words.md"):
+            text = self.snapshot()[name].decode()
+            self.assertTrue(text.endswith("---\n" + BODY))
+            self.assertTrue("status: bet\n" in text and "route: plan\n" in text)
+
+    def test_q_an_entry_that_names_it_but_does_not_count_gives_its_reason_first_entry_first(self):
+        ident = "2026-12-26-alpha-beta-gamma"
+        self.write(ident, "feature", "alpha item")
+        for page, why in ((PAGE + '## E\nOwner: "x". Intake: %s. Superseded by: 3\n', "superseded"),
+                          (PAGE + "## E\nOwner's words: none. An agent decision (\"Findings go\"). Intake: %s\n",
+                           "no owner's words quoted"),
+                          ("---\nstatus: draft\n---\n## E\nOwner: \"x\". Intake: %s\n", "its page is not active"),
+                          (PAGE + '## E\nStatus: proposed\nOwner: "x". Intake: %s\n', "proposed"),
+                          (PAGE + '## E\nOwner: "x". Intake: %s. Superseded by: 3\n## F\nStatus: proposed\n%s\n',
+                           "superseded")):
+            with self.subTest(why=why):
+                self.decide("a.md", page % ((ident,) * page.count("%s")))
+                self.assertEqual(self.run_triage(0), "triage: 0 to bet, 1 for the owner\n" + self.owner(
+                    ident, "feature", "alpha item", 'a.md "E" names it, but ' + why) + HINT)
+
+    def test_r_a_counting_entry_that_says_a_doubt_phrase_keeps_it_for_the_owner_the_first_entry_named(self):
+        ident = "2026-12-26-alpha-beta-gamma"
+        self.write(ident, "feature", "alpha item")
+        self.decide("a.md", PAGE + '## E\nOwner: "x". Not\n  yet settled. Intake: %s\n## F\nOwner: "x". consider %s\n'
+                    % (ident, ident))
+        before = self.snapshot()
+        want = "triage: 0 %s, 1 for the owner\n" + self.owner(ident, "feature", "alpha item",
+                                                              'a.md "E" names it, but says "not yet"') + HINT
+        self.assertEqual(self.run_triage(0), want % "to bet")
+        self.assertEqual(self.run_triage(0, ["--bet"]), want % "bet")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_s_a_naming_entry_that_does_not_count_is_passed_over_when_another_counts(self):
+        ident, other = "2026-12-26-alpha-beta-gamma", "2026-12-27-delta-eps-zeta"
+        self.write(ident, "feature", "alpha item")
+        self.write(other, "feature", "delta item")
+        self.decide("a.md", PAGE + '## Old\nOwner: "x". Intake: %s. Superseded by: 2. Consider\n## New\nOwner: "x". Intake: %s\n'
+                    '## Clean\nOwner: "x". Intake: %s\n' % (ident, ident, other))
+        self.decide("b.md", PAGE + '## Doubt\nOwner: "x". We could consider %s\n' % other)
+        self.assertEqual(self.run_triage(10), "triage: 1 to bet, 1 for the owner\n"
+                         'bet: %s plan -- alpha item: a.md "New" names this item\n' % ident
+                         + self.owner(other, "feature", "delta item", 'b.md "Doubt" names it, but says "consider"')
+                         + HINT)
+
+    def test_t_a_hold_wins_over_a_match_and_only_the_held_item_stays(self):
+        ident = "2026-12-26-alpha-beta-gamma"
+        self.write(ident, "feature", "held item", more="hold: wait\n", body=BODY)
+        self.write("2026-12-27-delta-eps-zeta", "feature", "free item")
+        self.decide("a.md", PAGE + '## E\nOwner: "x". Intake: %s and 2026-12-27-delta-eps-zeta\n' % ident)
+        before = self.snapshot()
+        self.assertEqual(self.run_triage(10), "triage: 1 to bet, 1 for the owner\n"
+                         'bet: 2026-12-27-delta-eps-zeta plan -- free item: a.md "E" names this item\n'
+                         + self.owner(ident, "feature", "held item", "held: wait") + HINT)
+        self.run_triage(0, ["--bet"])
+        self.assertEqual(self.snapshot()[ident + ".md"], before[ident + ".md"])
+
+    def test_u_no_title_word_keeps_a_matched_item_back(self):
+        self.write("2026-12-26-alpha-beta-gamma", "feature", "sign the release record")
+        self.write("2026-12-27-bug-one", "bug", "release item")
+        self.decide("a.md", PAGE + '## E\nOwner: "x". Intake: 2026-12-26-alpha-beta-gamma\n')
+        self.assertEqual(self.run_triage(10), "triage: 2 to bet, 0 for the owner\n"
+                         'bet: 2026-12-26-alpha-beta-gamma plan -- sign the release record: a.md "E" names this item\n'
+                         "bet: 2026-12-27-bug-one fix -- release item: %s\n" % DECISION["bug"])
+        self.assertIn("triage: 2 bet, 0 for the owner\n", self.run_triage(0, ["--bet"]))
+        self.assertIn("route: plan\n", self.snapshot()["2026-12-26-alpha-beta-gamma.md"].decode())
+
+    def test_v_only_the_id_matches_and_every_counting_entry_is_named_whole_once(self):
+        ids = ("2026-12-01-alpha-words-item", "2026-12-02-bravo-id-item", "2026-12-03-charlie-twice-item",
+               "2026-12-04-delta-three-item")
+        title = lambda i: i[11:].replace("-", " ")  # noqa: E731
+        for ident in ids:
+            self.write(ident, "feature", title(ident))
+        os.mkdir(self.plans.parent / "Decisions")  # an empty folder: no entries
+        self.assertEqual(self.run_triage(0), "triage: 0 to bet, 4 for the owner\n" + "".join(
+            self.owner(i, "feature", title(i), DECISION["feature"]) for i in ids) + HINT)
+        head = lambda n: "%d%s" % (n, "h" * 79)  # noqa: E731  # an 80-character heading
+        self.decide("a.md", PAGE + '## alpha words item\nOwner: "x". alpha words item\n'
+                    '## Bravo\nOwner: "x". Intake: %s-extra\n## Charlie\nOwner: "x". %s and charlie-twice-item.\n'
+                    % (ids[1], ids[2]) + "".join('## %s\nOwner: "x". %s\n' % (head(n), ids[3]) for n in (1, 2)))
+        self.decide("b.md", PAGE + '## %s\nOwner: "x". %s\n' % (head(3), ids[3]))
+        self.assertEqual(self.run_triage(10), "triage: 2 to bet, 2 for the owner\n"
+                         + 'bet: %s plan -- charlie twice item: a.md "Charlie" names this item\n' % ids[2]
+                         + "bet: %s plan -- delta three item: " % ids[3] + "; ".join(
+                             '%s "%s"' % (page, head(n)) for page, n in (("a.md", 1), ("a.md", 2), ("b.md", 3)))
+                         + " names this item\n" + "".join(self.owner(i, "feature", title(i), DECISION["feature"])
+                                                         for i in ids[:2]) + HINT)
+
+    def test_w_a_page_name_and_heading_print_as_one_line_and_an_unreadable_page_stops_before_anything(self):
+        ident = "2026-12-26-alpha-beta-gamma"
+        self.write(ident, "feature", "alpha item")
+        self.write("2026-12-27-bug-one", "bug", "bug item")
+        self.decide("odd\tpage.md", PAGE + '## Odd\x1b[31m\theading\nOwner: "x". %s\n' % ident)
+        self.assertEqual(self.run_triage(10, ["--json"]).count("\n"), 1)
+        self.assertIn("triage: 2 to bet, 0 for the owner\nbet: %s plan -- alpha item: odd page.md "
+                      '"Odd?[31m heading" names this item\n' % ident, self.run_triage(10))
+        os.unlink(self.plans.parent / "Decisions" / "odd\tpage.md")
+        before = self.snapshot()
+        for page, shown in (("bad\npage.md", "bad page.md"), ("bad.md", "bad.md")):  # the name is one line
+            self.decide(page, "").write_bytes(b"\xff")
+            for argv in ([], ["--bet"]):
+                self.assertEqual(self.run_triage(2, argv), "triage: cannot read the decision page %s\n" % shown)
+            os.unlink(self.plans.parent / "Decisions" / page)
+        self.decide("bad.md", "").write_bytes(b"\xff")
+        self.put(self.intake / "2026-12-28-broken.md", "no front matter\n")  # the page is read before the items
+        self.assertEqual(self.run_triage(2), "triage: cannot read the decision page bad.md\n")
+        os.unlink(self.intake / "2026-12-28-broken.md")
+        self.assertEqual(self.snapshot(), before)
+        if os.geteuid() == 0:
+            return
+        folder = self.plans.parent / "Decisions"
+        folder.chmod(0)
+        try:
+            self.assertEqual(self.run_triage(2), "triage: cannot read the decision folder %s\n" % folder)
+        finally:
+            folder.chmod(0o755)
 
 
 class JsonTest(Triage):

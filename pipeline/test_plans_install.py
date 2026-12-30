@@ -176,6 +176,12 @@ def git_env(home):
     return env
 
 
+def records_dir(project):
+    """The project's records folder: beside the plans folder, named a dot, the plans folder's name and `-installs`."""
+    folder = project.plans_dir()
+    return os.path.join(os.path.dirname(folder), ".%s-installs" % os.path.basename(folder))
+
+
 class Project:
     """A scratch checkout whose committed profile names this repository's admission-policy.json, with its home
     beside it (mode 0700, a .gitignore holding `*`, source.toml pinned to the commit), under one temporary folder."""
@@ -1059,6 +1065,8 @@ class KeptRows(unittest.TestCase):
         lines = [x for x in self.index().splitlines(True) if not x.startswith("Installed by:")]
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("".join(lines))
+        self.assertTrue(os.path.isfile(os.path.join(records_dir(self.project), "PLAN-SF-001-r1-feature-x.md.json")))
+        shutil.rmtree(records_dir(self.project))  # an index from before the records has none
         self.assertEqual(self.project.install(self.second).returncode, 0)
         text = self.index()
         self.assertIn("PLAN-SF-001-r1-feature-x.md", self.table(text))
@@ -1079,6 +1087,187 @@ class KeptRows(unittest.TestCase):
         run = self.project.install(self.first, self.second, signer=(None, ""))
         self.assertEqual(run.returncode, 1)
         self.assertIn("PI_SESSION_ID", run.stderr)
+
+
+class Records(unittest.TestCase):
+    """Each install writes one record per plan, whole and never rewritten, and the index is made from the records."""
+    ONE, TWO = "PLAN-SF-001-r1-feature-x.md", "PLAN-SF-002-r1-feature-y.md"
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.one, self.two = (self.project.source(name, standard_plan("PLAN-SF-00%d" % number, "r1", [PACKET]))
+                              for number, name in ((1, self.ONE), (2, self.TWO)))
+        self.folder, self.records = self.project.plans_dir(), records_dir(self.project)
+
+    def raw(self, *parts):
+        with open(os.path.join(*parts), "rb") as handle:
+            return handle.read()
+
+    def page(self):
+        return self.raw(self.folder, "PLAN-INDEX.md")
+
+    def put(self, folder, name, raw):
+        with open(os.path.join(folder, name), "wb") as handle:
+            handle.write(raw)
+
+    def drop(self, name):
+        """Rewrite the page without NAME's row and `Installed by:` line."""
+        gone = ("| `%s`" % name, "Installed by: %s:" % name)
+        self.put(self.folder, "PLAN-INDEX.md", "".join(x for x in self.page().decode().splitlines(True)
+                                                       if not x.startswith(gone)).encode())
+
+    def test_a_page_that_lost_a_plan_is_made_again_from_the_records_and_no_record_is_rewritten(self):
+        os.makedirs(self.records)  # an empty records folder holds no record
+        self.assertEqual(self.project.install(self.one).returncode, 0)
+        self.assertEqual(self.project.install(self.two).returncode, 0)
+        junk = ".%s.json.1.tmp" % self.ONE
+        self.put(self.records, junk, b"junk")
+        kept, held = self.page(), {name: self.raw(self.records, name) for name in os.listdir(self.records)}
+        self.drop(self.TWO)
+        os.remove(os.path.join(self.folder, self.ONE))
+        run = self.project.install(self.one, signer=(session_id(400), "factory-signer"), shared_author=session_id(300))
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(self.page(), kept)  # plan 1's line still names its first install
+        self.assertEqual(self.raw(self.folder, self.ONE), self.raw(self.one))
+        self.assertEqual(sorted(held), [junk, self.ONE + ".json", self.TWO + ".json"])
+        self.assertEqual({name: self.raw(self.records, name) for name in os.listdir(self.records)}, held)
+        line = b"Installed by: %s: signer " % self.ONE.encode()
+        self.put(self.folder, "PLAN-INDEX.md", kept.replace(line, line + b"later "))
+        self.assertEqual(self.project.install(self.two).returncode, 0)
+        self.assertEqual(self.page(), kept)  # a plan's line is its record's, not the page's
+        os.remove(os.path.join(self.records, self.ONE + ".json"))  # a plan of an index from before the records
+        self.assertEqual(self.project.install(self.two).returncode, 0)
+        self.assertEqual(self.page(), kept)  # keeps its row and its line from the page
+
+    def test_a_bad_records_folder_or_record_refuses_the_run_naming_it_and_writes_nothing(self):
+        self.assertEqual(self.project.install(self.one).returncode, 0)
+        mine = os.path.join(self.records, self.ONE + ".json")
+        self.assertTrue(os.path.isfile(mine))
+        record = json.loads(self.raw(mine))
+        dump = lambda **changes: (json.dumps(dict(record, **changes), sort_keys=True) + "\n").encode()
+        digest = lambda *parts: hashlib.sha256(self.raw(*parts)).hexdigest()
+        stray = hashlib.sha256(b"x\n").hexdigest()
+        cases = [(self.ONE + ".json", raw, None) for raw in (
+            b"[]\n", b"\xff\xfe", b"not json", b"[" * 100000,
+            json.dumps({key: value for key, value in record.items() if key != "signer"}).encode(),
+            dump(sha256=record["sha256"].upper()), dump(installed="2026-12-30T10:00:00"), dump(name=self.TWO),
+            dump(signer="a\nb"))]
+        cases += [("x.md.json", dump(name="../x.md"), None), ("..json", dump(name="."), None),
+                  ("...json", dump(name=".."), None)]
+        cases += [(name + ".json", dump(name=name, sha256=stray), name) for name in ("a|b.md", "a`b.md")]
+        cases += [(name + ".json", dump(name=name, sha256=digest(self.folder, name)), None)
+                  for name in ("validate_plan.py", "PLAN-INDEX.md")]
+        backup = {path: os.path.join(self.project.tmp, "backup-%d" % number)
+                  for number, path in enumerate((self.folder, self.records))}
+        for path, copy in backup.items():
+            shutil.copytree(path, copy)
+        pipe = self.project.source("PLAN-SF-004-r1-a|b.md", standard_plan("PLAN-SF-004", "r1", [PACKET]))
+
+        def refused(label, setup, words, plan):
+            with self.subTest(label):
+                setup()
+                page, name = self.page(), os.path.basename(plan)
+                run = self.project.install(plan)
+                self.assertEqual((run.returncode, run.stdout, run.stderr.count("\n")), (1, "", 1), run.stdout)
+                for word in words:
+                    self.assertIn(word, run.stderr)
+                self.assertEqual(self.page(), page)
+                self.assertFalse(os.path.exists(os.path.join(self.folder, name)))
+                self.assertFalse(os.path.exists(os.path.join(self.records, name + ".json")))
+                for path, copy in backup.items():  # undo
+                    (os.remove if os.path.isfile(path) else shutil.rmtree)(path)
+                    shutil.copytree(copy, path)
+
+        def bad(file, raw, extra):
+            def setup():
+                if extra:
+                    self.put(self.folder, extra, b"x\n")
+                self.put(self.records, file, raw)
+            return setup
+
+        def swap_folder():
+            shutil.rmtree(self.records)
+            self.put(os.path.dirname(self.records), os.path.basename(self.records), b"")
+
+        for file, raw, extra in cases:
+            refused(file + " " + repr(raw[:12]), bad(file, raw, extra), [os.path.join(self.records, file)], self.two)
+        refused("a folder named like a record", lambda: os.mkdir(os.path.join(self.records, "d.json")),
+                [os.path.join(self.records, "d.json")], self.two)
+        refused("a plain file for the folder", swap_folder, [self.records], self.two)
+        refused("a plan file changed by one byte",
+                lambda: (self.drop(self.ONE), self.put(self.folder, self.ONE, self.raw(self.one) + b" ")),
+                [mine, self.ONE], self.two)
+        refused("a pipe in the run's plan", lambda: None, [os.path.basename(pipe)], pipe)
+
+    def third(self):
+        return self.project.source("PLAN-SF-003-r1-feature-z.md", standard_plan("PLAN-SF-003", "r1", [PACKET]))
+
+    def names(self):
+        """The signer table's plan names and the `Installed by:` plan names, each in page order."""
+        text = self.page().decode()
+        return (re.findall(r"^\| `([^`]+)` \| `[0-9a-f]{64}` \|$", text, re.M),
+                re.findall(r"^Installed by: ([^:]+):", text, re.M))
+
+    def test_rows_the_page_lacks_come_by_install_time_then_name(self):
+        for number, name in enumerate((self.one, self.two)):
+            self.assertEqual(self.project.install(name).returncode, 0)
+        backup = {path: os.path.join(self.project.tmp, "backup-%d" % number)
+                  for number, path in enumerate((self.folder, self.records))}
+        for path, copy in backup.items():
+            shutil.copytree(path, copy)
+        three = self.third()
+        for label, two, expected in (("two an hour earlier", "09", (self.TWO, self.ONE, os.path.basename(three))),
+                                     ("equal times", "10", (self.ONE, self.TWO, os.path.basename(three)))):
+            with self.subTest(label):
+                for name, hour in ((self.ONE, "10"), (self.TWO, two)):
+                    item = json.loads(self.raw(self.records, name + ".json"))
+                    item["installed"] = "2020-01-01T%s:00:00Z" % hour
+                    self.put(self.records, name + ".json", (json.dumps(item, sort_keys=True) + "\n").encode())
+                self.drop(self.ONE), self.drop(self.TWO)
+                run = self.project.install(three)
+                self.assertEqual((run.returncode, run.stderr), (0, ""))
+                self.assertEqual(self.names(), (["validate_plan.py", *expected], list(expected)))
+                for path, copy in backup.items():  # undo
+                    shutil.rmtree(path)
+                    shutil.copytree(copy, path)
+
+    def test_a_plan_put_back_is_as_written_exactly_when_the_installed_validator_says_so(self):
+        validator, note = os.path.join(self.folder, "validate_plan.py"), b"Accepted as written (earlier checks only): "
+        for plans, flags in (((self.one,), {"as_written": [self.ONE]}), ((self.two,), {})):
+            self.assertEqual(self.project.install(*plans, **flags).returncode, 0)
+        pin = self.raw(validator)
+        self.assertIn(hashlib.sha256(self.raw(self.one)).hexdigest().encode(), pin)
+        self.drop(self.ONE)
+        self.put(self.folder, "PLAN-INDEX.md", re.sub(rb"\n" + note + rb".*\n", b"", self.page()))
+        run = self.project.install(self.third())
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertIn(note + self.ONE.encode() + b"\n", self.page())  # put back as written
+        self.assertEqual(self.raw(validator), pin)
+        held = self.page()
+        self.put(self.folder, "PLAN-INDEX.md", held.replace(b"\n" + note + self.ONE.encode() + b"\n", b""))
+        lost = self.page()  # a kept plan keeps the page's line: the validator's digest alone does not name it
+        run = self.project.install(self.two)
+        self.assertEqual((run.returncode, self.raw(self.folder, "PLAN-INDEX.md"), self.raw(validator)), (1, lost, pin))
+        self.assertIn("validate_plan.py moves the pin only with --ack-validator", run.stderr)
+        self.put(self.folder, "PLAN-INDEX.md", held)
+        kept = self.raw(self.records, self.ONE + ".json")
+        run = self.project.install(self.one)  # a plan of the run takes the run's flag: none
+        self.assertEqual((run.returncode, self.page(), self.raw(validator)), (1, held, pin))
+        self.assertIn("validate_plan.py moves the pin only with --ack-validator", run.stderr)
+        run = self.project.install(self.one, ack=True)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertNotIn(note, self.page())
+        self.assertIn(b"AS_WRITTEN = ()", self.raw(validator))
+        self.assertEqual(self.raw(self.records, self.ONE + ".json"), kept)
+        self.drop(self.ONE)
+        self.assertEqual(self.project.install(self.two).returncode, 0)
+        self.assertIn("| `%s` |" % self.ONE, self.page().decode())
+        self.assertNotIn(note, self.page())
+        os.remove(validator)  # no installed validator: nothing is put back as written
+        self.drop(self.ONE)
+        self.assertEqual(self.project.install(self.two).returncode, 0)
+        self.assertNotIn(note, self.page())
 
 
 class CircuitBreaker(unittest.TestCase):
