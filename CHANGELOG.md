@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.59.0](https://github.com/baphled/software-factory/compare/v1.58.3...v1.59.0) (2026-12-30)
+
+### Features
+
+* **pipeline:** install and attest weigh the review (PLAN-SF-091 WS2) ([#366](https://github.com/baphled/software-factory/issues/366)) ([59bbefb](https://github.com/baphled/software-factory/commit/59bbefb68fbb7c5de83717e8bc75734343f966e0))
+
 ## [1.58.3](https://github.com/baphled/software-factory/compare/v1.58.2...v1.58.3) (2026-12-30)
 
 ### Bug Fixes
