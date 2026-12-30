@@ -25,10 +25,11 @@ Every change here is one job there, made and checked by the stages in [workflow/
 
 | Task | Read |
 |---|---|
-| A project is to be made (`pipeline/new-project.sh`), is new to the factory, a profile key or a command it supplies is to change, or its hooks or CI jobs are to call the factory's gates ("Hooks and CI"; `pipeline/install_hooks.py`) | [00 project contract](stages/00-project-contract.md) first (every key, who reads it, the known gaps); then `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py`, its docstring |
+| A project is to be made (`pipeline/new-project.sh`), is new to the factory, a profile key or a command it supplies is to change, or its hooks or CI jobs are to call the factory's gates ("Hooks and CI"; `pipeline/install_hooks.py`) | [00 project contract](stages/00-project-contract.md) first; then `README.md`, "The profile" and "Installing the pipeline"; `pipeline/profile.py` |
 | What a pipeline step does, or changing its script | its page under `stages/`; then the script's header line and the script; for a change, its test beside it (`pipeline/test_*.py`) first |
-| Naming a plan, packet, requirement, job or branch; the signer, or approving a plan's work item | [00 plan approval](stages/00-plan-approval.md) ("Plain labels" first); then `signers/attest.py`, its docstring |
-| Releasing | `make release`: [07 release](stages/07-release.md) first, then `pipeline/release_cli.py`, its docstring; the rules below |
+| Naming a plan, packet, requirement, job or branch; the signer, or approving a plan's work item | [00 plan approval](stages/00-plan-approval.md) ("Plain labels" first); then `signers/attest.py` |
+| Releasing | `make release`: [07 release](stages/07-release.md) first, then `pipeline/release_cli.py`; the rules below |
+| A draft ADR is to be accepted | [00 design review](stages/00-design-review.md) |
 | Model lanes and rate limits | the `provider-lanes` skill |
 
 ## The rules
