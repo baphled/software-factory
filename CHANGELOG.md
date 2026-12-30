@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.58.3](https://github.com/baphled/software-factory/compare/v1.58.2...v1.58.3) (2026-12-30)
+
+### Bug Fixes
+
+* **delivery-status:** read a store delivery's folder (PLAN-SF-123 DSS1) ([#370](https://github.com/baphled/software-factory/issues/370)) ([d0c92f5](https://github.com/baphled/software-factory/commit/d0c92f50122d6cb0a5321b36ce1ff9c90607efb8))
+
 ## [1.58.2](https://github.com/baphled/software-factory/compare/v1.58.1...v1.58.2) (2026-12-30)
 
 ### Bug Fixes
