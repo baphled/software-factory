@@ -23,6 +23,15 @@ if [[ -n ${FACTORY_CHECKS_LABEL_KINDS//[[:space:]]/} ]]; then
   python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/plan_labels.py" "${args[@]}" --subject="$subject" \
     || { echo "ship: the commit subject fails the plain-name check: write plain words, a code only in a bracket at the end (nothing committed)" >&2; exit 1; }
 fi
+A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug  # this delivery's folder
+# A merged delivery's records are never rewritten: its delivery note (written at the merge) names a commit. Stop before
+# the disk guard, the fetch and any staging; a note that is no regular file or cannot be read counts as merged, and is
+# never opened unless it is a regular file (a FIFO would block), nor run, sourced or printed. Only builtins run here.
+f=$A/$FACTORY_RECORDS_DELIVERY_FILE
+if [[ -e $f || -L $f ]]; then
+  note=; [[ ! -f $f ]] || { note=$(<"$f"); } 2>/dev/null || note=
+  [[ $note == *'"commit": ""'* ]] || { echo "ship: $slug has a delivery note ($f) that names a merge commit or cannot be read: a merged delivery's records are never rewritten; ship follow-up work under a new slug (nothing staged or written)" >&2; exit 1; }
+fi
 # Disk guard: a full disk shows up as "build failed". The profile's free_disk command (a regenerable cache) frees it.
 free_kb=$(df --output=avail -k "$HOME" | tail -1 | tr -d " ")
 if [ "${free_kb:-0}" -lt 5000000 ]; then
@@ -48,7 +57,6 @@ keep_log() {
   else head -n 50 -- "$f" > "$n.head"; tail -n 50 -- "$f" > "$n.tail"; fi
 }
 remote=$FACTORY_REPOSITORY_REMOTE; integ=$FACTORY_REPOSITORY_INTEGRATION_BRANCH  # where the base is fetched from
-A=$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$slug  # this delivery's folder
 REF=$FACTORY_EVIDENCE_REF_PREFIX/$FACTORY_EVIDENCE_ATTEMPTS/$slug/$FACTORY_RECORDS_ADMISSION_FILE  # its reference
 export TMPDIR=$(mktemp -d "$S/ship.XXXXXX")
 (( ! store )) || trap 'stage_rc=$?; rm -rf -- "$TMPDIR"; stage_end $stage_rc head=${HEAD:-}' EXIT
