@@ -1,5 +1,13 @@
 # Software Factory Changelog
 
+## [1.56.0](https://github.com/baphled/software-factory/compare/v1.55.0...v1.56.0) (2026-12-30)
+
+### Features
+
+* **admission:** admit without strict checks (PLAN-SF-129 MWR3) ([#360](https://github.com/baphled/software-factory/issues/360)) ([e76b545](https://github.com/baphled/software-factory/commit/e76b54571a294fe812ff4a6d45f170da75369bd8))
+* **dispatcher:** watch writes a beat file (PLAN-SF-119 WCH4) ([#362](https://github.com/baphled/software-factory/issues/362)) ([71f8a39](https://github.com/baphled/software-factory/commit/71f8a39dd365473f385f935a57eb43da8a8783aa))
+* **pipeline:** judge a behind head, try it on next (PLAN-SF-129 MWR1) ([#363](https://github.com/baphled/software-factory/issues/363)) ([4478113](https://github.com/baphled/software-factory/commit/4478113ca149ea0e29432f4fa4bf217261db2ef7))
+
 ## [1.55.0](https://github.com/baphled/software-factory/compare/v1.54.0...v1.55.0) (2026-12-30)
 
 ### Features
