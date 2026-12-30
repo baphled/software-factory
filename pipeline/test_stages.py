@@ -38,7 +38,8 @@ ENTRY = os.path.join(ROOT, "AGENTS.md")
 CONTRACT = "00-project-contract"  # what a project supplies: no step script (test_project_contract.py)
 PLAN_APPROVAL = "00-plan-approval"  # the steps before a delivery: signers/plan_approval.py, run by approve.sh
 INTAKE = "00-intake"  # the front of the line: intake, the bet and the bug lane (pipeline/intake.py, fix_plan.py)
-UNNUMBERED = (PLAN_APPROVAL, CONTRACT, INTAKE)
+DESIGN_REVIEW = "00-design-review"  # a draft ADR walked to accepted: pi-review.sh --turn, adr_accept.py, plan_lint.py
+UNNUMBERED = (PLAN_APPROVAL, CONTRACT, INTAKE, DESIGN_REVIEW)
 PAGES = {
     "00-plan-approval": ("approve.sh",),
     "01-precheck": ("precheck.sh",),
@@ -67,11 +68,17 @@ FRONT_ROW = ("| an idea, a bug or a finding is found, or bet; a delivery is to s
              "decide named a packet: [00 plan approval](stages/00-plan-approval.md)")
 # The commands the pipeline offers that no stage page names yet; a page that names one takes it out of this tuple.
 UNPAGED = (
-    "adr_accept.py",
     "backfill_merge_records.py", "bundle.py", "decision_register.py", "evidence_imports.py", "evidence_migrate.py",
     "factory.sh", "factory_detect.py", "factory_init.py", "merged_packets.py", "migrate_job_front_matter.py",
     "new_project.py", "open_findings.py", "owner_acts.py", "plan_list.py", "plan_rows.py", "protection_compare.py",
     "publisher_config.py", "release_due.py", "stage_note.py", "stage_note.sh",
+)
+# What the design-review page must say: the turn, the two verdict lines and KEY, the accept command, the lint.
+DESIGN_WANTED = (
+    "`pipeline/pi-review.sh --turn --slug JOB --branch BRANCH --role design AGENT WORKTREE PROMPT_FILE`",
+    "`KEY: ACCEPT`", "`KEY: STAYS PROPOSED`", "file name without `.md`", "never written by hand",
+    "`python3 -I pipeline/adr_accept.py ADR_FILE REPLY [--worktree WORKTREE]`",
+    "`python3 -I pipeline/plan_lint.py PLAN WORKTREE`",
 )
 HEADINGS = ("## Inputs", "## Process", "## Outputs", "## Check")
 ROUTE = "## Route by what just happened"
@@ -393,6 +400,11 @@ class StagesTest(unittest.TestCase):
         for script in ("intake.py", "fix_plan.py", "plan_lint.py"):
             self.assertTrue(os.path.isfile(os.path.join(PIPELINE, script)), "pipeline/%s is not a file" % script)
         self.assertIn(FRONT_ROW, read(ENTRY), "the first route row of AGENTS.md lost its trigger or the intake link")
+
+    def test_the_design_review_page_names_the_turn_the_verdict_lines_the_command_and_the_lint(self):
+        text = page(DESIGN_REVIEW)
+        for wanted in DESIGN_WANTED:
+            self.assertIn(wanted, text, "stages/%s.md does not say %s" % (DESIGN_REVIEW, wanted))
 
     def test_every_command_the_pipeline_offers_is_named_on_a_stage_page(self):
         self.assertFalse(names_command("bundle.py", "pipeline/checks/bundle.py"))
