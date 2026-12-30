@@ -14,15 +14,16 @@ run in a signer turn (below). Eight arguments exit 2 naming the usage.
   ORACLE, texts (not files): the review's summary and its negative-oracle evidence;
   BODYFILE, the pull request's body file (`$W/$K-body.md`).
 - Files: a delivery's evidence folder, `<attempts>/SLUG/`, is `FACTORY_EVIDENCE_ROOT` / `FACTORY_EVIDENCE_TREE` /
-  `FACTORY_EVIDENCE_ATTEMPTS` / SLUG; `<attempts>/SLUG/packet.json` (the delivery note's packet id); the three
+  `FACTORY_EVIDENCE_ATTEMPTS` / SLUG; `<attempts>/SLUG/packet.json` (the delivery note's packet id; its `plan_ref`,
+  when it holds one, names the plan the review is weighed against, a page under `evidence.plans`); the three
   sessions' files under `~/.pi/agent/sessions/`, observed by the signer before anything is signed.
 - Profile keys (the profile file, by `profile.sh`; braces expand): `FACTORY_HOME` (the signer's Python is its
-  `venv`; its keys sign), `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`,
-  `FACTORY_RECORDS_{AGENT_REVIEW_FILE,REVIEW_EXECUTION_FILE,REVIEW_TRAILER,DELIVERY_FILE}`, `FACTORY_REPOSITORY_SLUG`,
-  `FACTORY_PATHS_{LINKS,WORK}`; the tables: `[repository]`, `[evidence]`, `[records]` (the signer and
-  `record_delivery.py` read it again), `[checks]`, `[paths]`, `[review]` (the signers) and `[queue]` (the merge
-  queue's: unset here, so its defaults). Stages 06 and 07 name what `wait-merge.sh` and `release_gate.sh` read
-  (`[services]`, `[checks]`, `[release]` among them); `review_threads.sh` reads none: `attest.sh` hands it the pull
+  `venv`; its keys sign), `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX,PLANS}`,
+  `FACTORY_RECORDS_{AGENT_REVIEW_FILE,REVIEW_EXECUTION_FILE,REVIEW_TRAILER,DELIVERY_FILE,PACKET_FILE}`,
+  `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_{LINKS,WORK}`; the tables: `[repository]`, `[evidence]`, `[records]`
+  (the signer and `record_delivery.py` read it again), `[checks]`, `[paths]`, `[review]` (the signers) and `[queue]`
+  (the merge queue's: unset here, so its defaults). Stages 06 and 07 name what `wait-merge.sh` and `release_gate.sh`
+  read (`[services]`, `[checks]`, `[release]` among them); `review_threads.sh` reads none: `attest.sh` hands it the pull
   request number and the repository slug.
 - Environment: `PI_SESSION_ID`, the signer's session, a third one: persisted, launched as a `review.signers` agent
   (the profile names none: `factory-signer`), its transcript naming the head sha and the PR, and neither the
@@ -56,7 +57,13 @@ Do NOT load: the runtime home `.factory` (keys, config, state: never read or lis
 
 ## Process
 1. Loads the profile; eight arguments exit 2 naming the usage; `review_threads.sh PR`: one unresolved
-   conversation, exit 1, nothing signed.
+   conversation, exit 1, nothing signed. Then `pipeline/checks/review_weighs.py` weighs the review: when
+   `<attempts>/SLUG/packet.json` holds a `plan_ref`, the newest message of the reviewer's session holding a
+   `WEAKENS/STRENGTHENS:` section (a rebase confirmation's later reply is read past) must weigh every path of the
+   pull request's diff (the first parent's, to HEAD), against that plan, a page of `evidence.plans`; a plan created
+   before the cut of 2026-12-26 is not judged. A record missing or naming no plan (a repair, an amend) is not
+   judged: the script says so on stderr and goes on. A record that is there and cannot be read, and a changed path
+   that starts with `-` (the check's parser would read it as an option), stop the script: exit 1, nothing signed.
 2. `signers/attest.py review`, then `execution` (the home's venv): the reviewer, the implementer and the running
    signer session are observed against the local session store first, as the signer's docstring says; the observer
    reads the harness session stores (`signers/session_observation.py` names the three) and refuses an id found in two
@@ -82,6 +89,9 @@ Do NOT load: the runtime home `.factory` (keys, config, state: never read or lis
 
 ## Check
 Exit 0: the pull request is merged, the note is written, the gate is started. Stops: exit 1 with review
-conversations open (resolve them, run again); exit 1 naming the signer session (not a signer turn, or the
+conversations open (resolve them, run again); exit 1 with the review weighing no path (`the review does not weigh
+every change`: have the reviewer weigh each changed path in a `WEAKENS/STRENGTHENS:` section, then run again) or
+with the changed paths unreadable; exit 2 when the weighing check cannot judge (its one line names the missing plan
+file or the session); exit 1 naming the signer session (not a signer turn, or the
 reviewer's or the implementer's: run the attest turn above); stage 06's exit, as its page says; exit 2, eight
 arguments; exit 4, no profile.

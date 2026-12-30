@@ -164,5 +164,26 @@ class Weigh(unittest.TestCase):
         self.check(2, *args, "--newest", session_id(3), lines=[CANNOT])
 
 
+class Files(unittest.TestCase):
+    """The two reviewer files and the template the check only reads: each tells the section's form."""
+
+    def test_the_reviewers_and_the_template_tell_the_form_and_the_severity(self):
+        """Each file names the header, the literal form of an item and the severity (P1) of a weakening with no
+        reason; the template keeps its first line and its findings table last, and the three kept-out words stay out."""
+        files = {name: Path(ROOT, "templates", *parts).read_text(encoding="utf-8") for name, parts in (
+            ("factory-reviewer.md", ("pi", "agents", "factory-reviewer.md")),
+            ("factory-plan-reviewer.md", ("pi", "agents", "factory-plan-reviewer.md")),
+            ("PLAN-REVIEW-TEMPLATE.md", ("evidence", "PLAN-REVIEW-TEMPLATE.md")))}
+        form = "- <path>: <word>: <what>; checked: <the code read or command run>[; reason: <the plan's stated reason>]"
+        for name, text in files.items():
+            with self.subTest(file=name):
+                for wanted in (HEADER, form, "(P1)"):
+                    self.assertIn(wanted, text)
+        template = files["PLAN-REVIEW-TEMPLATE.md"].rstrip("\n").split("\n")
+        self.assertEqual((template[0], template[-1].startswith("| "), "| Finding |" in "\n".join(template[-4:])), (
+            "verdict: ACCEPT or REVISE", True, True))
+        self.assertEqual([word for word in ("APPROVE", "REQUEST-CHANGES", "blocker") if word in "\n".join(template)], [])
+
+
 if __name__ == "__main__":
     unittest.main()

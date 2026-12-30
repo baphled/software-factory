@@ -31,6 +31,11 @@ A plan of more than four packets (a large plan) installs only when its reviewer'
 of templates/plan-review-structure.txt, searched for as a literal as the digest is. The count is made with the validator
 this run judges by (pipeline/checks/review_turns.py, as approve.sh counts); a prompt file that cannot be read refuses
 a large plan only. The refusal comes before the first write.
+A plan of four packets or fewer installs only when the reviewer's last message, the one read above, also weighs every
+path of its packets' records in a `WEAKENS/STRENGTHENS:` section (pipeline/checks/review_weighs.py, in this process,
+as approve.sh judges a packet's review); the refusal, one line naming the plan, comes before the first write. A large
+plan is not judged here: its review is the structure review, which weighs no path, and each of its packets' reviews
+is judged at approve.sh. A plan created before the cut of 2026-12-26 is not judged.
 With a method named and its `[method] breaker_revisions` N above 0, a new plan of the run (no row of the index names
 it) whose front-matter revision is past N is refused before the first write: it is re-pitched as a new plan with a new
 number, or split, and not revised again. A new plan whose name says one revision and whose front matter another is
@@ -92,6 +97,10 @@ _SPEC = importlib.util.spec_from_file_location("live_deliveries", os.path.join(
 live_deliveries = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(live_deliveries)  # the states of the attempts folder, for the two refusals before the first write
 shown = live_deliveries.plan_installed.shown
+_SPEC = importlib.util.spec_from_file_location("review_weighs", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "checks", "review_weighs.py"))
+review_weighs = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(review_weighs)  # the weighing check, as approve.sh runs it: `judge` and `scope`
 
 
 def observation():
@@ -115,8 +124,8 @@ def pi_session(so, role, name, sid):
 
 
 def reviewed(so, name, sid, plan_sha, agents):
-    """The reviewer's last assistant message, after the refusals: a plan reviewer's session holding the plan's
-    digest, ending `VERDICT: ACCEPT` then a `FINDINGS:` line."""
+    """The reviewer's last assistant message and its last lines, after the refusals: a plan reviewer's session
+    holding the plan's digest, ending `VERDICT: ACCEPT` then a `FINDINGS:` line."""
     pi_session(so, "reviewer", name, sid)
     try:
         so.observe("reviewer", sid, [plan_sha])
@@ -131,12 +140,13 @@ def reviewed(so, name, sid, plan_sha, agents):
     if len(lines) < 2 or lines[-2] != "VERDICT: ACCEPT" or not lines[-1].startswith("FINDINGS:"):
         raise Refused("%s: reviewer session %s does not end with 'VERDICT: ACCEPT' and a 'FINDINGS:' line"
                       % (name, sid))
-    return lines
+    return text, lines
 
 
 def check_sessions(values, args, raws):
     """Refuse unless every plan has a reviewer and an author, all different, and the running session is a signer's.
-    Returns (signer, {name: (author, reviewer, the reviewer's last lines)}); reads only sessions."""
+    Returns (signer, {name: (author, reviewer, the reviewer's last lines, the reviewer's last message)}); reads only
+    sessions."""
     so = observation()
     named = {}
     for role, items in (("review", args.review), ("author", args.author)):
@@ -153,19 +163,20 @@ def check_sessions(values, args, raws):
             raise Refused("%s needs --review and --author sessions" % name)
         if reviewer == author:
             raise Refused("%s: the reviewer's session is also the author's" % name)
-        lines = reviewed(so, name, reviewer, hashlib.sha256(raw).hexdigest(), set(values["review"]["plan_reviewers"]))
+        text, lines = reviewed(so, name, reviewer, hashlib.sha256(raw).hexdigest(),
+                               set(values["review"]["plan_reviewers"]))
         pi_session(so, "author", name, author)
         try:
             so.observe("author", author, [])
         except ValueError as error:
             raise Refused("%s: author session %s cannot be corroborated: %s" % (name, author, error)) from None
-        pairs[name] = (author, reviewer, lines)
+        pairs[name] = (author, reviewer, lines, text)
     signer = os.environ.get("PI_SESSION_ID", "")
     agents = set(values["review"]["signers"])
     if not signer.strip():
         raise Refused("PI_SESSION_ID is unset: install plans only in a signer turn (pipeline/pi-review.sh --turn "
                       "--role sign %s WORKTREE PROMPT_FILE)" % " or ".join(sorted(agents)))
-    others = [sid for author, reviewer, _ in pairs.values() for sid in (author, reviewer)]
+    others = [sid for pair in pairs.values() for sid in pair[:2]]
     try:
         so.observe_signer(signer, agents, [hashlib.sha256(raw).hexdigest() for raw in raws.values()], others)
     except ValueError as error:
@@ -494,6 +505,16 @@ def install(loaded, args, out=sys.stdout):
                 raise Refused("%s holds more than %d packets and its reviewer session %s does not hold the first line "
                               "of templates/plan-review-structure.txt: a large plan is reviewed one packet per turn"
                               % (base, review_turns.LIMIT, pairs[base][1])) from None
+    # A plan of four packets or fewer is installed on one review of its whole text, which must weigh every path of
+    # its packets' records (pipeline/checks/review_weighs.py, as approve.sh judges a packet's review): the raw text
+    # is judged, what approve.sh reads. A large plan's review is the structure review, which weighs no path.
+    for base, raw, _ in plans:
+        if base not in large:
+            try:
+                text = raw.decode("utf-8")
+                review_weighs.judge(pairs[base][3], review_weighs.scope(text), [text])
+            except (review_weighs.Refused, review_weighs.Cannot) as error:
+                raise Refused("%s: the reviewer's last message is not weighed: %s" % (base, error)) from None
     attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
     frozen(attempts, values["records"], plans)  # no revision over a live delivery, and no replaced citation: before any write
     listing = plan_list.table(folder, attempts, installed_raw, {base: raw for base, raw, _ in plans},
