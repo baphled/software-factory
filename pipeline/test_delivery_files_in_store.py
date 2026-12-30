@@ -6,7 +6,7 @@ always, the log whole when it is at most `evidence.log_max_bytes`, else its firs
 still writes `KEY.num` and `KEY.sid` in paths.work, where wait-merge.sh and rebase-confirm.sh read them, and copies
 the session id to the delivery's folder; attest.sh keeps `pr-N-attest.argv`, a command line, there too. Nothing else
 may appear there, and nothing in the home. A script that obeys the rule is listed in SCRIPTS; a script that only
-reads a file of paths.work is in READ_ONLY with its reason. This spec fails a work-folder file that KEEP of
+reads a file of paths.work is in READ_ONLY with its reason; a Python script that reads it through the loaded profile (READS) is in READERS. This spec fails a work-folder file that KEEP of
 work_keep.py does not match, and so guards the rule.
 Stub commands, a temporary store, work folder and HOME, as in test_ship_sh.py. Every case that stops on an
 unwritable store needs a user the mode bits bind, so it is skipped for root."""
@@ -32,6 +32,14 @@ READ_ONLY = {"wait-merge.sh": "reads *.num and pr-N-attest.argv, writes SLUG-que
              "rebase-confirm.sh": "reads SLUG.sid, keeps its own state files",
              "gates.py": "writes the log a gate or command names",
              "delivery_dir.sh": "the helper: names paths.work for a profile whose key is off"}
+# Scripts that read paths.work by `PATHS_WORK` or a subscript of the loaded profile (READS), with the reason each is not on SCRIPTS.
+READERS = {"delivery_status.py": "gives a delivery its stage: reads its store folder, then paths.work",
+           "dispatcher.py": "lists the stalled deliveries from delivery_status.rows; reads rerun records in the store folder",
+           "evidence_migrate.py": "the migrator: copies a delivery's SLUG-* files from paths.work into its store folder",
+           "live_sync.py": "names the folder of the release run lock",
+           "release_cli.py": "names the folder of the release run lock",
+           "profile.py": "prints the key in the settings listing"}
+READS = re.compile(r"""PATHS_WORK|\["paths"\]\["work"\]|\['paths'\]\['work'\]|\["paths\.work"\]|\['paths\.work'\]""")
 HERE = os.path.dirname(os.path.abspath(__file__))
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\n$")
 NOT_ROOT = unittest.skipIf(os.geteuid() == 0, "root ignores the mode bits")
@@ -267,10 +275,12 @@ class StoreTest(HarnessTest):
 
     def test_a_script_that_reads_the_work_folder_is_listed_or_read_only_with_a_reason(self):
         used = {n for n in os.listdir(HERE) if n.endswith((".sh", ".py")) and not n.startswith("test_")
-                and "PATHS_WORK" in self.source(n)}
-        self.assertEqual(sorted(used - set(SCRIPTS) - set(READ_ONLY)), [])
-        self.assertEqual(sorted(set(READ_ONLY) - used), [], "a read-only script that no longer reads the folder")
-        self.assertTrue(all(READ_ONLY.values()))
+                and READS.search(self.source(n))}
+        self.assertEqual(sorted(used - set(SCRIPTS) - set(READ_ONLY) - set(READERS)), [])
+        self.assertEqual(sorted((set(READ_ONLY) | set(READERS)) - used), [], "a listed script that no longer reads the folder")
+        self.assertTrue(all(READ_ONLY.values()) and all(READERS.values()))
+        for name in ("delivery_status.py", "dispatcher.py"):  # the two that give a delivery its stage read the store key
+            self.assertIn('["deliveries"]', self.source(name), name)
 
     # --- the keep list: work_keep.py -----------------------------------------------------------------------------
     def test_the_keep_list_names_the_files_the_read_only_scripts_use_and_the_gate_logs(self):
