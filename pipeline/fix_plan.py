@@ -9,18 +9,20 @@ promise_words (the repository file holding the written promise, and the words qu
 today; what the fix may change and what it leaves); command and exit (one command that shows the fault, and the exit
 code it gave at the base, 1 to 255: the script never runs it); spec, case and negatives (the test file, the case
 that fails first, the other failures proved); paths and lines (at most four literal repository paths, none in the
-protected set, at most one absent from WORKTREE, one of them spec; at most 200). exit and lines are integers, never a
-JSON boolean; paths is a list of strings; every other value is a string: one line, no character of the Unicode
-.categories Cc, Cf, Zl or Zp (control, format, line and paragraph separators), no `|`, no code fence, not empty and
-not a placeholder word (tbd, todo, n/a, unknown, none; `none` only in finding).
+protected set but the profile file, `factory.toml`, when WORKTREE holds it, at most one absent from WORKTREE, one of
+them spec; at most 200). exit and lines are integers, never a JSON boolean; paths is a list of strings; every other
+value is a string: one line, no character of the Unicode .categories Cc, Cf, Zl or Zp (control, format, line and
+paragraph separators), no `|`, no code fence, not empty and not a placeholder word (tbd, todo, n/a, unknown, none;
+`none` only in finding).
 
 The plan is templates/evidence/FIX-PLAN-TEMPLATE.md with each key in braces filled, and five derived slots: {created}
-(the job's date), {requirement} (REQ-, the packet id, -01), {paths_text}, {count} and {block}, the packet's json
-block, whose deliverables_new is the one path absent from WORKTREE. A value is never read as a slot. A line wider than
-the profile's docs.columns is wrapped two spaces in, never inside a word, unless it is front matter, the title, a
-heading, a table row, a one-line field or the json block; a word, a title or a heading still too wide is a fault. The
-validator and the label check of plan_lint.py run on the text before it is printed, and each fault they give is a
-fault here; a note of theirs (a skipped label check) goes to stderr.
+(the job's date), {requirement} (REQ-, the packet id, -01), {paths_text}, {count} and {block}, the packet's json block,
+whose protected_paths names the profile file when paths does, else is empty, and whose deliverables_new is the one path
+absent from WORKTREE. A value is never read as a slot. A line wider than the profile's docs.columns is wrapped two
+spaces in, never inside a word, unless it is front matter, the title, a heading, a table row, a one-line field or the
+json block; a word, a title or a heading still too wide is a fault. The validator and the label check of plan_lint.py
+run on the text before it is printed, and each fault they give is a fault here; a note of theirs (a skipped label check)
+goes to stderr.
 
 Exits: 0, the plan on stdout. 1, one stderr line per fault and nothing on stdout (a fields file over 64 kilobytes,
 not UTF-8, not JSON or not one object is a fault). 2, one stderr line: the fields file, the template, the profile or
@@ -64,6 +66,7 @@ SLOT = re.compile(r"\{([a-z_]+)\}")
 HEADING = re.compile(r"#{1,6} ")  # a Markdown heading: the title and a packet heading too
 CATEGORIES = ("Cc", "Cf", "Zl", "Zp")  # control, format, line separator, paragraph separator
 FENCE = re.compile(r"```|~~~")
+PROFILE_FILE = "factory.toml"  # the profile file: a fix may change it, never make it; the block lists it as protected
 SIZE = 1 << 16  # the most the fields file may hold, in bytes
 
 
@@ -107,15 +110,17 @@ def read_fields(path):
 
 def paths_faults(value, protected, worktree):
     """(faults, the sound paths absent from WORKTREE): `paths` is a list of at most four strings, each a literal
-    repository path outside the protected set; at most one of the sound ones is absent."""
+    repository path outside the protected set, the profile file in WORKTREE apart; at most one of the sound ones is
+    absent."""
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         return ["paths is not a list of strings"], []
     faults = ["paths holds %d paths, at most four" % len(value)] if len(value) > 4 else []
     kept = []
     for path in value:
+        changed = path == PROFILE_FILE and os.path.exists(os.path.join(worktree, path))
         if not is_literal_path(path):
             faults.append("paths: %s is not a literal repository path" % shown(path))
-        elif protect.protects(protected, path):
+        elif not changed and protect.protects(protected, path):
             faults.append("paths: %s is in the protected set" % shown(path))
         else:
             kept.append(path)
@@ -189,8 +194,9 @@ def slots(fields, absent):
     values["count"] = str(len(fields["paths"]))
     values["created"] = fields["job"][:10]
     values["requirement"] = "REQ-%s-01" % fields["packet"]
-    values["block"] = json.dumps({"allowed_paths": fields["paths"], "protected_paths": [], "deliverables_new": absent,
-                                  "watched": [], "depends_on": []})
+    protected = [PROFILE_FILE] if PROFILE_FILE in fields["paths"] else []
+    values["block"] = json.dumps({"allowed_paths": fields["paths"], "protected_paths": protected,
+                                  "deliverables_new": absent, "watched": [], "depends_on": []})
     return values
 
 
@@ -245,7 +251,7 @@ def plan(fields, worktree):
     if not isinstance(policy, dict):
         raise ValueError("the policy is not one JSON object")
     # The protected set takes the profile's own name for the policy, never the joined path settings returns.
-    protected = protect.effective_globs(policy.get("protected_globs", []), "factory.toml",
+    protected = protect.effective_globs(policy.get("protected_globs", []), PROFILE_FILE,
                                         values["admission"]["policy"])
     with open(os.path.join(TEMPLATE_DIR, "FIX-PLAN-TEMPLATE.md"), encoding="utf-8") as handle:
         template = handle.read()
