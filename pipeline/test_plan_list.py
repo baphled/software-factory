@@ -1,7 +1,9 @@
 """Specs for plan_list.py: one table row per plan file, from its title, status and the approval receipts. Each spec
 names the failure it catches in plans_install-style fixtures: a temporary plans folder and attempts folder, and this
 repository's validator rendered with the policy's grammar, so a plan is judged as the installer judges it."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -9,7 +11,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -230,6 +234,91 @@ class FolderTest(Scratch):
         self.assertEqual(len(out.splitlines()), 3, out)
         self.assertIn("plans folder unreadable", out)
 
+
+
+class StateTest(Scratch):
+    """`--worktree DIR [--format md|json]` joins the plan state rule's answer to each row; no git, no profile file."""
+    PINS = "| name | sha256 |\n| --- | --- |\n| `validate_plan.py` | `%s` |\n%s\n"
+
+    def values(self):
+        evidence = {"root": self.tmp, "tree": "", "plans": "plans", "attempts": "attempts", "vault": self.tmp,
+                    "plan_index": "PLAN-INDEX.md", "plan_validator": "validate_plan.py"}
+        return {"evidence": evidence, "records": {"plan_approval_file": "plan-approval.json"}}
+
+    def setUp(self):
+        super().setUp()
+        self.fixture()
+
+    def fixture(self, broken=""):
+        """One unpinned plan and a pin table holding the validator's row, and BROKEN under it."""
+        self.install_validator()
+        self.put("PLAN-SF-001-r1-feature-fixture-plan.md", plan())
+        self.put("PLAN-INDEX.md", self.PINS % (hashlib.sha256(self.validator).hexdigest(), broken))
+
+    def main(self, *args):
+        """(exit, stdout, stderr) of `main` in this process, with `profile.load` patched to hand-built values."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(plan_list.profile, "load", return_value=types.SimpleNamespace(values=self.values())), \
+                mock.patch.dict(os.environ, {"FACTORY_PLAN_HOME": self.tmp}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = plan_list.main(["--worktree", self.tmp, *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_md_form_heads_a_state_cell_and_an_unpinned_plan_waits_for_review(self):
+        code, out, err = self.main()
+        lines = out.splitlines()
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(lines[0].endswith("| state |"), lines[0])
+        self.assertTrue(lines[1].endswith("| --- | --- |"), lines[1])
+        self.assertTrue(lines[2].endswith("| waiting for review |"), lines[2])
+        self.assertEqual(out, self.main("--format", "md")[1])
+
+    def test_the_json_form_is_the_rules_answer_on_one_line(self):
+        import plan_state
+        code, out, err = self.main("--format", "json")
+        self.assertEqual((code, err, len(out.splitlines())), (0, "", 1))
+        self.assertEqual(json.loads(out), plan_state.of(self.values()))
+
+    def test_an_unknown_format_a_missing_value_and_an_extra_word_are_usage_exit_2_with_empty_stdout(self):
+        for args in (("--format", "xml"), ("--format",), ("--format", "md", "now"), ("now",)):
+            code, out, err = self.main(*args)
+            self.assertEqual((code, out), (2, ""), args)
+            self.assertIn("usage: plan_list.py", err)
+
+    def test_stated_passes_a_note_line_unchanged_and_gives_a_row_with_no_entry_an_empty_cell(self):
+        note = "1 malformed receipt record(s) were not counted"
+        text = "\n".join(plan_list.HEADER + ["| a.md | A | none | draft |", "| b.md | B | none | draft |", note]) + "\n"
+        lines = plan_list.stated(text, {"a.md": "waiting for review"}).splitlines()
+        self.assertEqual(lines[2:], ["| a.md | A | none | draft | waiting for review |",
+                                     "| b.md | B | none | draft | |", note])
+
+    def test_importing_plan_list_or_plan_rows_leaves_plan_state_unloaded(self):
+        for module in ("plan_list", "plan_rows"):
+            code = "import sys; sys.path.insert(0, %r); import %s; print('plan_state' in sys.modules)" % (HERE, module)
+            run = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, check=False)
+            self.assertEqual((run.returncode, run.stdout.strip()), (0, "False"), run.stderr)
+
+    def test_two_runs_print_the_same_bytes_and_write_no_store_file(self):
+        def store():
+            return {os.path.join(root, name): open(os.path.join(root, name), "rb").read()
+                    for root, _, names in os.walk(self.tmp) for name in names}
+        before = store()
+        for args in ((), ("--format", "json")):
+            first = self.main(*args)
+            self.assertEqual((first[0], first[2]), (0, ""))
+            self.assertEqual(first, self.main(*args))
+        self.assertEqual(before, store())
+
+    def test_a_broken_pin_row_keeps_every_plan_row_at_five_cells_with_no_backtick_and_an_unknown_state(self):
+        self.fixture("| `x.md` | `short` |")
+        code, out, err = self.main()
+        rows = [line for line in out.splitlines()[2:] if line.startswith("| PLAN-")]
+        self.assertEqual((code, err, len(rows)), (0, "", 1))
+        for row in rows:
+            cells = re.split(r"(?<!\\)\|", row)[1:-1]
+            self.assertEqual(len(cells), 5, row)
+            self.assertNotIn("`", row)
+            self.assertTrue(cells[4].strip().startswith("unknown: "), row)
 
 
 class CommandTest(Scratch):

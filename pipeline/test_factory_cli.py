@@ -2,6 +2,7 @@
 HOME and a stub plan folder (FACTORY_PLAN_HOME), so nothing reads the real workspace. `resume` names the files to read
 and prints the job and delivery status; an unknown verb or no `software` word exits 2; `install` links the command, the
 `/factory` prompt and the skill under HOME, changes nothing on a second run and refuses a file that differs."""
+import hashlib
 import os
 import shutil
 import subprocess
@@ -356,6 +357,28 @@ class FactoryCliTest(Scratch):
         self.assertIn('"PLAN-SF-001-r1-feature-x"', run.stdout)
         extra = self.run_cli("software", "index", "now", FACTORY_HOME=home)
         self.assertEqual((extra.returncode, "usage: plan_rows.py" in extra.stderr), (2, True))
+
+    def test_plans_and_index_print_a_state_with_no_jobs_folder(self):
+        folder = os.path.join(self.home, "evidence", "example", "Knowledge", "Plans")
+        os.makedirs(folder)
+        pins = "| name | sha256 |\n| --- | --- |\n| `validate_plan.py` | `%s` |\n\n" % hashlib.sha256(validator_bytes()).hexdigest()
+        pages = {"validate_plan.py": validator_bytes(), "PLAN-SF-001-r1-feature-x.md": plan().encode(),
+                 "PLAN-INDEX.md": (pins + BLOCK % "example/Knowledge/Plans").encode()}
+        for name, raw in pages.items():
+            with open(os.path.join(folder, name), "wb") as handle:
+                handle.write(raw)
+        home = os.path.join(self.repo, ".factory")
+        os.makedirs(home)
+        for name, text in ((".gitignore", "*\n"), ("source.toml", 'ref = "%s"\n' % self.git(self.repo, "rev-parse", "HEAD"))):
+            with open(os.path.join(home, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        self.assertFalse(os.path.exists(os.path.join(self.plan, "jobs")))
+        plans = self.run_cli("software", "plans", "--project", SLUG, cwd=self.nowhere(), FACTORY_HOME=home)
+        index = self.run_cli("software", "index", "--project", SLUG, cwd=self.nowhere(), FACTORY_HOME=home)
+        self.assertEqual((plans.returncode, plans.stderr, index.returncode, index.stderr), (0, "", 0, ""))
+        self.assertIn("| PLAN-SF-001-r1-feature-x.md | A fixture plan | feature | draft; 0 of 2 packets with a receipt"
+                      " | waiting for review |\n", plans.stdout)
+        self.assertIn('"state": "waiting for review"', index.stdout)
 
     def test_check_runs_make_check_in_the_repo(self):
         stub = os.path.join(self.tmp, "bin")
