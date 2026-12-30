@@ -1,9 +1,10 @@
-"""delivery_status.py on the stub harness (test_support.py): from the files of the profile's work folder alone it
-prints, for each delivery that is not finished, `slug<TAB>stage<TAB>next command<TAB>age<TAB>title`; finished ones (the
+"""delivery_status.py on the stub harness (test_support.py): from the files of the profile's work folder, and with
+`evidence.deliveries = "store"` those of each attempt's `work/` folder too (the store's copy wins), it prints, for each delivery that is not finished, `slug<TAB>stage<TAB>next command<TAB>age<TAB>title`; finished ones (the
 merge is recorded: the delivery note of the attempt, or a MERGED line in the attest log) only with --all. It writes
-nothing: the work folder is the same, byte for byte and in modification time, after every run."""
+nothing: the folders are the same, byte for byte and in modification time, after every run."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -14,6 +15,7 @@ from test_support import HarnessTest
 import delivery_status
 import evidence_store
 import profile
+from test_delivery_dir import store_profile
 
 APPROVE = "01a200bb\nWarning: no model matches\n**Verdict: APPROVE.** Nothing to fix.\n"
 REJECT = "01a200bb\nREJECT\nP1 pipeline/x.sh:3 the guard is wrong.\n"
@@ -280,6 +282,78 @@ class StatusTest(HarnessTest):
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, printed, ""))
             self.assertEqual([slug for slug, _, _ in listed], slugs)
             self.assertEqual(listed[0][2], {"a-review.out": os.stat(os.path.join(self.h.pipeline, "a-review.out")).st_mtime_ns})
+
+    # store mode (`evidence.deliveries = "store"`): a delivery's files are in `<attempts>/SLUG/work`, its number in paths.work
+    def folder(self, slug):
+        return os.path.join(self.h.tree, "Metadata", "attempts", slug, "work")
+
+    def keep(self, folder, name, text="x\n", days=0):
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name)
+        with open(path, "w") as handle:
+            handle.write(text)
+        if days:
+            os.utime(path, (time.time() - days * 86400,) * 2)
+
+    def snapshot(self, *folders):
+        return {(folder, name): os.stat(os.path.join(folder, name)).st_mtime_ns
+                for folder in folders for name in sorted(os.listdir(folder))}
+
+    def test_in_store_mode_the_files_of_the_attempt_s_work_folder_give_the_delivery_its_stage(self):
+        store_profile(self.h)
+        self.keep(self.folder("a"), "a-review.out", APPROVE)
+        for name, text in (("a.num", "7\n"), ("a.sid", "x\n"), ("b-body.md", "x\n"), ("b-task.txt", "x\n")):
+            self.put(name, text)
+        before = self.snapshot(self.folder("a"), self.h.pipeline)
+        a, b = self.rows()  # exactly two rows, and no closing line that starts with a bracket
+        self.assertEqual((a[:2], b[:2]), (["a", "review approved (PR 7)"], ["b", "ready to open the pull request"]))
+        self.assertIn("attest.sh %s a 7 REVIEWER_SESSION" % self.h.wt, a[2])
+        self.assertEqual(self.snapshot(self.folder("a"), self.h.pipeline), before)
+        # a plain folder given to stage() is one folder
+        self.assertEqual(delivery_status.stage(self.folder("a"), "a", {"a-review.out": 1}, "", "")[0], "review approved")
+        # work mode: the same store folder is not read, so a's message in the work folder gives its stage
+        self.h.use_profile()
+        self.put("a-msg.txt")
+        self.assertEqual([row[:2] for row in self.rows()],
+                         [["a", "message written"], ["b", "ready to open the pull request"]])
+
+    def test_in_store_mode_a_name_in_both_folders_is_read_from_the_store_with_the_store_s_time(self):
+        store_profile(self.h)
+        self.keep(self.folder("a"), "a-review.out", APPROVE, days=2)
+        self.put("a-review.out", REJECT)
+        self.put("a.num", "7\n")
+        self.age_days("a.num", 2)
+        [row] = self.rows()
+        self.assertEqual((row[:2], row[3]), (["a", "review approved (PR 7)"], "2d ago"))
+
+    def test_in_store_mode_a_store_alone_gives_a_delivery_its_stage_and_the_mixed_layout_its_whole_stage(self):
+        store_profile(self.h)
+        self.keep(self.folder("a"), "a-msg.txt")
+        self.keep(self.folder("b"), "b-body.md")
+        self.keep(self.folder("b"), "b-task.txt")
+        self.assertEqual([row[:2] for row in self.rows()],
+                         [["a", "message written"], ["b", "ready to open the pull request"]])  # work folder empty
+        self.keep(self.folder("c"), "c-review.out", APPROVE)
+        self.put("c.num", "8\n")
+        self.keep(self.folder("d"), "d-review.out", APPROVE)
+        self.put("d.num", "9\n")
+        self.put("d-attest.log", "waiting for checks\n")
+        rows = [["a", "message written"], ["b", "ready to open the pull request"], ["c", "review approved (PR 8)"],
+                ["d", "attested, not merged (PR 9): waiting for checks [attested, not on branch (waiting)]"]]
+        self.assertEqual([row[:2] for row in self.rows()], rows)
+        # folders that are not a slug's own add no row and nothing on stderr (self.rows checks it); the link leads out
+        self.keep(self.folder("other"), "a-review.out", APPROVE)  # another slug's file
+        self.keep(self.folder("bad name"), "bad name-review.out", APPROVE)  # not a plain slug
+        self.keep(self.folder(".dot"), ".dot-review.out", APPROVE)  # a slug that starts with a dot
+        self.keep(os.path.join(self.h.home, "outside", "work"), "e-review.out", APPROVE)
+        os.symlink(os.path.join(self.h.home, "outside"), os.path.dirname(self.folder("e")))  # out of the tree
+        self.put("e-msg.txt")
+        rows.append(["e", "message written"])
+        self.assertEqual([row[:2] for row in self.rows()], rows)
+        # an attempts folder that cannot be listed leaves the work folder's rows only
+        shutil.rmtree(os.path.dirname(os.path.dirname(self.folder("a"))))
+        self.assertEqual([row[:2] for row in self.rows()], [rows[3], rows[4],
+                                                            ["(1 finished deliveries not listed; --all lists them)"]])
 
     # the fifth column, after the age: the packet's plain title from `<attempts>/<slug>/packet.json`, `-` when there is none
     def packet(self, slug, text):

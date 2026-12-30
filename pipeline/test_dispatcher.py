@@ -421,8 +421,9 @@ class RecordTest(DispatcherTest):
 
     def test_in_store_mode_a_record_of_key_with_its_reply_beside_it_gives_key_s_row_the_turn_stopped_why_and_the_rerun_command(self):
         key, base, folder = self.store()
-        self.record_in(folder, key, "review", minutes=61)
-        self.listed(base[:4] + ["turn stopped: exit 1: the last line", self.command(key, "review"), "-"])
+        self.record_in(folder, key, "review", minutes=61)  # its reply KEY-review.out, 61 minutes old, gives the stage
+        self.listed(base[:2] + ["review output has no verdict"] + base[3:4]
+                    + ["turn stopped: exit 1: the last line", self.command(key, "review"), "-"])
 
     def test_in_store_mode_a_record_of_another_key_in_key_s_folder_is_skipped_with_one_stderr_line_and_key_lists_with_the_base_columns(self):
         _, base, folder = self.store()
@@ -452,7 +453,8 @@ class RecordTest(DispatcherTest):
                 self.record_in(folder, key, "review", minutes=minutes)
                 self.assertEqual(self.keys(), [])
         self.record_in(folder, key, "review", minutes=40)
-        self.listed(base[:3] + ["40m", "turn stopped: exit 1: the last line", self.command(key, "review"), "-"])
+        self.listed(base[:2] + ["review running", "40m", "turn stopped: exit 1: the last line",  # the reply's stage
+                                self.command(key, "review"), "-"])
         self.record_in(folder, key, "rebase", minutes=5)  # the age is taken after the newest record is chosen
         self.assertEqual(self.keys(), [])
 

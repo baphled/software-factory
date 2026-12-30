@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Print where each delivery stands and the next command, from the files of the profile's work folder alone.
+"""Print where each delivery stands and the next command, from the files of the profile's work folder and, with
+`evidence.deliveries = "store"`, of each attempt's `<attempts>/<slug>/work` folder (the store's copy of a name wins).
 
     python3 -I delivery_status.py [--all] [--forge] [--worktree DIR]
 
@@ -118,6 +119,18 @@ def age(files, now):
     return "%dd ago" % (hours // 24) if hours >= 24 else "%dh ago" % max(hours, 0)
 
 
+STORE_SLUG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")  # the slug rule of delivery_dir.sh, with no leading dot in store mode
+
+
+def path_of(folders, name):
+    """The path of NAME in the first of FOLDERS that holds it (a plain string is one folder), else in the last."""
+    folders = (folders,) if isinstance(folders, str) else folders
+    for folder in folders:
+        if os.path.isfile(os.path.join(folder, name)):
+            return os.path.join(folder, name)
+    return os.path.join(folders[-1], name)
+
+
 def slugs(work, pattern):
     """{slug: {file name: modification time}} for every delivery file of the work folder."""
     found = {}
@@ -138,7 +151,25 @@ def slugs(work, pattern):
     return found
 
 
-def verdict(work, slug, files):
+def stored(evidence, pattern):
+    """{slug: (store folder, {file name: modification time})} of each plain-slug `<attempts>/<slug>/work` of the
+    evidence tree, with the names whose slug is its own; a folder whose real path leaves the tree is skipped."""
+    tree = os.path.realpath(os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"]))
+    base, found = os.path.join(tree, evidence["attempts"]), {}
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return found
+    for name in names:
+        folder = os.path.join(base, name, "work")
+        if STORE_SLUG.fullmatch(name) and profile.under(os.path.realpath(folder), tree):
+            own = slugs(folder, pattern).get(name)
+            if own:
+                found[name] = (folder, own)
+    return found
+
+
+def verdict(folders, slug, files):
     """The newest review output's verdict: APPROVE, REJECT, TIMED OUT, NO VERDICT (none readable and the file has not
     changed for an hour), or "" when there is none yet. A plan review (`<slug>-plan*`) is not the delivery's review."""
     outputs = [name for name in files if name.startswith(slug + "-") and REVIEW.match(name)
@@ -146,7 +177,7 @@ def verdict(work, slug, files):
     if not outputs:
         return None
     newest = max(outputs, key=lambda name: (files[name], name))
-    text = text_of(os.path.join(work, newest))
+    text = text_of(path_of(folders, newest))
     if "REVIEW TIMED OUT" in text:
         return "TIMED OUT"
     lines = [line for line in text.splitlines() if line.strip()][:VERDICT_LINES]
@@ -157,18 +188,18 @@ def verdict(work, slug, files):
     return "APPROVE" if said == "ACCEPT" else said
 
 
-def number(work, slug):
+def number(folders, slug):
     """The pull request number from `<slug>.num`, or an empty string."""
-    return evidence_store.number_of(text_of(os.path.join(work, slug + ".num"), 20).strip())
+    return evidence_store.number_of(text_of(path_of(folders, slug + ".num"), 20).strip())
 
 
-def branches_of(work, files):
+def branches_of(folders, files):
     """The branch names the delivery's review prompt and ship logs name; a delivery's review can run under the
     branch's own name while its number sits in the file set of the delivery that opened the pull request."""
     found = set()
     for name in files:
         if name.endswith("-review.txt") or (name.endswith(".log") and "-ship" in name):
-            found.update(one or two for one, two in BRANCH_TEXT.findall(text_of(os.path.join(work, name),
+            found.update(one or two for one, two in BRANCH_TEXT.findall(text_of(path_of(folders, name),
                                                                               evidence_store.MAX_RECORD)))
     return found
 
@@ -183,17 +214,17 @@ def newest_revision(slug, known):
     return max(later)[1] if later else ""
 
 
-def stage(work, slug, files, worktree, pr):
+def stage(folders, slug, files, worktree, pr):
     """(stage, next command) of one delivery, from its files alone; `pr` is its pull request number, or ''."""
     wt = worktree or "WORKTREE"
     shown = " (PR %s)" % pr if pr else ""
     logs = [name for name in files if ATTEST.match(name)]
     if logs:
         newest = max(logs, key=lambda name: (files[name], name))
-        lines = [line.strip() for line in text_of(os.path.join(work, newest)).splitlines() if line.strip()]
+        lines = [line.strip() for line in text_of(path_of(folders, newest)).splitlines() if line.strip()]
         last = ": " + lines[-1][:70] if lines else ""  # why the last attest stopped, in its own words
         return "attested, not merged" + shown + last, "pipeline/wait-merge.sh %s %s" % (wt, pr or "PR")
-    said = verdict(work, slug, files)
+    said = verdict(folders, slug, files)
     if said == "APPROVE":
         return "review approved" + shown, ("pipeline/pi-review.sh --turn --slug %s --role sign factory-signer %s "
                                            "PROMPT, the prompt naming the head sha and the PR and running only "
@@ -235,9 +266,9 @@ def stale_after(state):
     return None
 
 
-def logs_of(work, slug, files):
+def logs_of(folders, slug, files):
     """[(name, text)] of the delivery's attest logs and merge log, each read once."""
-    return [(name, text_of(os.path.join(work, name))) for name in sorted(files)
+    return [(name, text_of(path_of(folders, name))) for name in sorted(files)
             if ATTEST.match(name) or name == MERGE_LOG % slug]
 
 
@@ -255,21 +286,21 @@ class Reading:
         self.aliases, self.known = aliases or {}, known  # {branch name: [pull request numbers]}, the delivery keys
 
 
-def examine(work, slug, files, logs, reading, worktree):
+def examine(folders, slug, files, logs, reading, worktree):
     """(stage, next command, notes) of one delivery: the file reading, reconciled with the store, the branch and
     the forge. Flags go in brackets after the stage; none changes what the stage means."""
     store, flags, notes = reading.store, [], []
-    own = number(work, slug)
+    own = number(folders, slug)
     texts = [text for _, text in logs]
     wanted = ([own] if own else []) + [n for t in texts for n in dict.fromkeys(PR_TEXT.findall(t))]
     if not wanted:  # no number of its own: the one the delivery that opened this branch's pull request holds
-        wanted = sorted({n for name in branches_of(work, files) for n in reading.aliases.get(name, ())}, key=int)[-1:]
+        wanted = sorted({n for name in branches_of(folders, files) for n in reading.aliases.get(name, ())}, key=int)[-1:]
     pairs = pointers_of(logs, reading.attempts)
     got = store.match(slug, list(dict.fromkeys(wanted)), {name for _, name in pairs})
     record = store.record(got[0]) if got else evidence_store.Record(False, set(), [])
     numbers = list(dict.fromkeys(wanted + record.numbers))
     pr = own or (wanted[-1] if wanted else "") or (record.numbers[-1] if record.numbers else "")
-    state, nxt = stage(work, slug, files, worktree, pr)
+    state, nxt = stage(folders, slug, files, worktree, pr)
     forge = reading.states.get(pr, "")
     logged = any(MERGED.search(text) for text in texts)
     branch = reading.branch is not None and any(n in reading.branch for n in numbers)
@@ -284,7 +315,7 @@ def examine(work, slug, files, logs, reading, worktree):
             flags.append("merged on GitHub, no delivery record saved" if forge == "merged" and not (logged or branch)
                          else "merged, but no delivery record was saved")
     elif newer:
-        later_pr = number(work, newer)
+        later_pr = number(folders, newer)
         state, nxt = ("continued as PR #" + later_pr if state.startswith(PLAN_TURN) and later_pr
                       else "superseded by " + newer), "nothing"
     elif forge in ("open", "closed"):
@@ -297,7 +328,7 @@ def examine(work, slug, files, logs, reading, worktree):
         flags.append("attested, not on branch (waiting)")
     if got:
         notes.append("store %s (%s)" % (got[0].store, got[1]))
-    named = {repo for text in [text_of(os.path.join(work, name), evidence_store.MAX_RECORD)
+    named = {repo for text in [text_of(path_of(folders, name), evidence_store.MAX_RECORD)
                                for name in sorted(files) if name.endswith("-body.md")] + texts
              for repo in REPO_TEXT.findall(text)}
     if record.repos:
@@ -352,32 +383,37 @@ def rows(loaded, worktree, show_all=False, ask_forge=False):
     that says no delivery was found."""
     work = loaded["paths"]["work"]
     evidence = loaded["evidence"]
-    found = slugs(work, glue(loaded["gates"]))
+    pattern, where = glue(loaded["gates"]), {}
+    found = slugs(work, pattern)
+    if evidence["deliveries"] == "store":  # the store's copy of a name wins, with its time
+        for slug, (folder, own) in stored(evidence, pattern).items():
+            found[slug], where[slug] = {**found.get(slug, {}), **own}, (folder, work)
     if not found:
         return [], ["no deliveries in %s: start one with new-delivery.sh SLUG" % work]
+    folders = {slug: where.get(slug, work) for slug in found}  # store folder, then paths.work
     project = loaded["repository"]["slug"]
-    logs = {slug: logs_of(work, slug, found[slug]) for slug in found}
+    logs = {slug: logs_of(folders[slug], slug, found[slug]) for slug in found}
     pairs = {slug: pointers_of(logs[slug], evidence["attempts"]) for slug in found}
     store = evidence_store.Evidence(loaded.values, {base for each in pairs.values() for base, _ in each})
     branch = evidence_store.merged_numbers(loaded.common, loaded["repository"]["remote"],
                                            loaded["repository"]["integration_branch"])
     states, problem = {}, ""
     if ask_forge:
-        known = {number(work, slug) for slug in found} | {n for slug in found for _, text in logs[slug]
+        known = {number(folders[slug], slug) for slug in found} | {n for slug in found for _, text in logs[slug]
                                                           for n in PR_TEXT.findall(text)}
         states, problem = evidence_store.forge(sorted(known - {""}), project)
     aliases = {}
     for slug in found:
-        if number(work, slug):
-            for name in branches_of(work, found[slug]):
-                aliases.setdefault(name, []).append(number(work, slug))
+        if number(folders[slug], slug):
+            for name in branches_of(folders[slug], found[slug]):
+                aliases.setdefault(name, []).append(number(folders[slug], slug))
     reading = Reading(project, store, branch, states, evidence["attempts"], aliases, set(found))
     attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
     packet_file = loaded["records"]["packet_file"]
     finished, hidden, others, now = 0, 0, 0, time.time()
     listed, closing = [], []
     for slug in sorted(found):
-        state, nxt, notes, who, _ = examine(work, slug, found[slug], logs[slug], reading, worktree)
+        state, nxt, notes, who, _ = examine(folders[slug], slug, found[slug], logs[slug], reading, worktree)
         if who == "other":
             others += 1
             if not show_all:
