@@ -147,7 +147,7 @@ class GateTest(unittest.TestCase):
         os.remove(os.path.join(self.cache, name))
         os.remove(os.path.join(hooks, name))  # without the hook's record it is refused as before
         api = Api(tips=itertools.repeat(MOVED), diverged=[(MOVED, HEAD)])
-        self.assertEqual(self.refused(api, reader), "reconcile refused: ReconcileError")
+        self.assertEqual(self.refused(api, reader), "reconcile refused: compare is not ahead or identical, or has no file list")
 
     def test_a_tip_that_moves_between_the_two_resolutions_of_every_try_is_refused(self):
         self.assertTrue(self.refused(Api(tips=[TIP, MOVED, TIP, MOVED])).startswith("reconcile refused: "))
@@ -162,13 +162,13 @@ class GateTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(self.refused(api, self.reader(**changes)).startswith("reconcile "))
 
-    def test_a_404_compare_a_5xx_or_a_dropped_connection_is_refused_naming_only_the_type(self):
+    def test_a_404_compare_a_5xx_or_a_dropped_connection_is_refused_naming_the_step_and_the_type(self):
         for name, error in {"404": HTTPError("https://api.example.test", 404, "Not Found", None, io.BytesIO()),
                             "5xx": HTTPError("https://api.example.test", 503, "unavailable", None, io.BytesIO()),
                             "refused connection": ConnectionRefusedError(), "timeout": TimeoutError()}.items():
             with self.subTest(name=name):
                 api = Api(faults=[("/compare/", error)])
-                self.assertEqual(self.refused(api), "reconcile refused: ReconcileError")
+                self.assertEqual(self.refused(api), "reconcile refused: changed_paths failed: " + type(error).__name__)
                 self.assertEqual(api.faults, [])  # the adapter met the outage
                 if isinstance(error, HTTPError):
                     error.close()
@@ -203,7 +203,8 @@ class GateTest(unittest.TestCase):
 
     def test_a_change_outside_the_packet_is_refused(self):
         rogue = "internal/app/rogue.go"
-        self.assertTrue(self.refused(Api(rows=[rogue])).startswith("reconcile "))
+        message = self.refused(Api(rows=[rogue]))
+        self.assertEqual((message, rogue in message), ("reconcile refused: scope refused: changed path outside allowed_paths", False))
 
     def test_a_read_only_cache_is_refused_naming_the_cause(self):
         os.mkdir(self.cache, 0o500)
@@ -226,6 +227,56 @@ class GateTest(unittest.TestCase):
     def test_a_cache_under_the_service_home_is_refused_when_the_gate_is_built(self):
         with self.assertRaises(ReconcileError):
             gate(RULES, dict(LIVE, admission={"gate_cache": self.home + "/c"}), self.home)
+
+
+class PublishTest(unittest.TestCase):
+    """What a refusal publishes, with `evaluate` replaced: no `cryptography`, no folder, so CI runs it."""
+
+    def published(self, raised):
+        with mock.patch.object(runner, "evaluate", side_effect=ReconcileError(raised)), self.assertRaises(AdmissionError) as caught:
+            gate(None, {}, "/nonexistent", cache="/nonexistent")("0" * 40, None, None)
+        return str(caught.exception)
+
+    def test_a_refusal_publishes_its_fixed_form_and_never_the_text_after_it(self):
+        rows = [("work-packet record keys must be exactly record_type, title: missing ['title'], unexpected ['%s']" % TOKEN,
+                 "work-packet record keys must be exactly"),
+                ("work-packet record packet_id is invalid", "work-packet record packet_id is invalid"),
+                ("approval receipt signature refused: " + TOKEN, "approval receipt signature refused"),
+                ("the stored packet is %s, not the requested one" % TOKEN, "ReconcileError"),
+                ("decide failed: PermissionError\n" + TOKEN, "ReconcileError"),
+                ("scope refused: changed path outside allowed_paths: " + TOKEN, "scope refused: changed path outside allowed_paths"),
+                ("compare is not ahead or identical, or has no file list", "compare is not ahead or identical, or has no file list"),
+                ("changed_paths failed: HTTPError", "changed_paths failed: HTTPError"),
+                ("sources disagree", "ReconcileError")]
+        shown = [self.published(raised) for raised, _ in rows]
+        self.assertEqual(shown, ["reconcile refused: " + form for _, form in rows])
+
+    def test_every_other_form_publishes_whole_and_nothing_else_publishes_more_than_the_type(self):
+        labels = ("work-packet record", "approval receipt", "delivery note", "admission record")
+        fields = ("record_type packet_id title plan_ref plan_sha256 author_session allowed_paths protected_paths deliverables_new "
+                  "watched dependencies release_disposition packet_ref packet_sha256 reviewer protected_paths_approved verdict "
+                  "findings approved_at delivered_commit attestation commit").split()
+        steps = ("decide", "target resolution", "changed_paths", "tree_entries", "commit_message", "is_ancestor", "check_changes",
+                 "check_dependencies", "check_duplicates", "check_packet")
+        tails = ("", " must be at most 128 KiB of bytes", " is not strict JSON", " root must be a JSON object", " holds a control character")
+        heads = ["scope refused: a symlink or gitlink change is not allowed", "scope refused: changed protected path absent from",
+                 "dependency refused", "duplicate work refused", "evidence refused", "approval receipt refused", "release disposition rejected",
+                 "repository identity mismatch", "target moved between resolutions", "compare status is not ahead, identical or behind",
+                 "plan bytes carry no front-matter id or no packet section"]
+        heads += ["the admission record's %s does not bind this packet to the candidate commit" % key
+                  for key in ("packet_id", "packet_ref", "approval_ref", "packet_sha256")]
+        heads += [label + tail for label in labels for tail in tails] + [label + " " + field + " is invalid" for label in labels for field in fields]
+        named = [step + " failed: ValueError" for step in steps]
+        rows = [(form, form) for form in heads + named] + [(form + ": " + TOKEN, form) for form in heads]
+        rows += [("x " + heads[7], "ReconcileError"), ("work-packet record bogus is invalid", "work-packet record"),
+                 ("the admission record must be a JSON object", "ReconcileError"),
+                 ("decide failed: PermissionError\n", "ReconcileError"), ("decide failed: 1x", "ReconcileError"),
+                 ("decide failed: _x", "ReconcileError"), ("decide failed: A-b", "ReconcileError"),
+                 ("decide failed: " + "A" * 65, "ReconcileError"), ("decide failed: " + "A" * 64, "decide failed: " + "A" * 64),
+                 ("decide failed: Ab_9", "decide failed: Ab_9"), ("a decide failed: Ab", "ReconcileError")]
+        for raised, form in rows:
+            with self.subTest(raised=raised[:60]):
+                self.assertEqual(self.published(raised), "reconcile refused: " + form)
 
 
 class SourceTest(unittest.TestCase):
