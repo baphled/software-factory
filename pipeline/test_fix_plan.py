@@ -266,8 +266,34 @@ class FixPlan(unittest.TestCase):
     def test_a_path_under_the_workflows_folder_is_refused(self):
         self.refused(self.fourth(".github/x.yml"), ".github/x.yml")
 
-    def test_the_profile_file_is_refused(self):
-        self.refused(self.fourth("factory.toml"), "factory.toml")
+    def test_the_profile_file_is_a_path_and_a_protected_path(self):
+        plan = block(self.printed(paths=GOOD["paths"] + ["factory.toml"]))
+        self.assertEqual(plan["allowed_paths"][-1], "factory.toml")
+        self.assertEqual(plan["protected_paths"], ["factory.toml"])
+
+    def test_a_plan_that_changes_the_profile_file_passes_the_lint(self):
+        code, plan, err = self.fill(dict(GOOD, paths=GOOD["paths"] + ["factory.toml"]))
+        self.assertEqual((code, err), (0, ""), plan)
+        self.assertEqual(self.lint(plan), (0, "plan_lint: OK PLAN-SF-052.md\n", ""))
+
+    def test_a_policy_glob_over_the_profile_file_keeps_it(self):
+        self.project.put("admission-policy.json", json.dumps({"plan": POLICY, "protected_globs": ["*.toml"]}))
+        plan = block(self.printed(paths=GOOD["paths"] + ["factory.toml"]))
+        self.assertEqual(plan["protected_paths"], ["factory.toml"])
+
+    def test_a_path_under_the_hooks_folder_is_refused(self):
+        self.refused(self.fourth(".githooks/pre-commit"), ".githooks/pre-commit", "in the protected set")
+
+    def test_a_case_variant_of_the_profile_file_is_refused(self):
+        self.refused(self.fourth("Factory.toml"), "Factory.toml", "in the protected set")
+
+    def test_a_path_a_policy_glob_adds_is_refused(self):
+        self.project.put("admission-policy.json", json.dumps({"plan": POLICY, "protected_globs": ["docs/**"]}))
+        self.refused(self.fourth("docs/x.md"), "docs/x.md", "in the protected set")
+
+    def test_a_profile_file_absent_from_the_worktree_is_refused(self):
+        os.remove(os.path.join(self.project.worktree, "factory.toml"))
+        self.refused(self.fourth("factory.toml"), "factory.toml", "in the protected set")
 
     def test_the_policy_file_is_refused(self):
         self.refused(self.fourth("admission-policy.json"), "admission-policy.json")
