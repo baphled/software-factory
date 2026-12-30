@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import front_matter  # noqa: E402
 import next_packet  # noqa: E402
+import plan_state  # noqa: E402
 from test_new_packet import COMMIT, Project, TOOL, git_env  # noqa: E402
 from test_plans_install import standard_plan  # noqa: E402
 
@@ -39,6 +41,9 @@ PLAN = standard_plan("PLAN-SF-001", "r1", [
 SECOND = standard_plan("PLAN-SF-002", "r1", [  # the unstarted plan of the WIP limit specs: two packets, no dependency
     ("XX1", "a-thing: A packet of its own", "none", BLOCK % "[]"),
     ("XX2", "another-thing: Another packet of its own", "none", BLOCK % "[]")])
+R1, R2 = "PLAN-SF-005-r1-a-plan.md", "PLAN-SF-005-r2-a-plan.md"  # two revisions the plan state rule reads: r1 superseded
+OLDER = standard_plan("PLAN-SF-005", "r1", [("RV1", "older-thing: The older packet", "none", BLOCK % "[]")])
+NEWER = standard_plan("PLAN-SF-005", "r2", [("RV2", "newer-thing: The newer packet", "none", BLOCK % "[]")])
 IDS = r"PLAN-SF-[0-9]{3}"  # the installed validator's PLAN, which the strict form of a `supersedes` cell is built on
 PIN, REC, NO = "a pin row and a packet record name it", "a packet record names it", "nothing names it"
 LIVE = (  # (file, id, revision, supersedes, what names the file): the live rows, one per shape of the cell
@@ -73,6 +78,24 @@ def row(file, ident, revision, supersedes):
 ROWS = [row(*item[:4]) for item in LIVE]
 PINNED = {item[0] + ".md" for item in LIVE if item[4] is PIN}
 RECORDED = {item[0] + ".md" for item in LIVE if item[4] in (PIN, REC)}
+
+
+def plain_tmp(test):
+    """Make TEST's scratch projects under /var/tmp, as test_support does: the index block matches no page below a dot
+    folder, and the scratch folder ship.sh sets TMPDIR to is one, so no project could be installed in it."""
+    patch = mock.patch.object(tempfile, "tempdir", "/var/tmp")
+    patch.start()
+    test.addCleanup(patch.stop)
+
+
+def unrow(project, name):
+    """Drop the `schema` line of the installed plan NAME: the index block gives it no row, so `chosen` finds no
+    supersession cell and the only thing that can retire its older revision is the plan state rule."""
+    path = os.path.join(project.evidence_dir("plans"), name)
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(re.sub(r"(?m)^schema: .*\n", "", text))
 
 
 class Chooser(unittest.TestCase):
@@ -162,6 +185,7 @@ class Chooser(unittest.TestCase):
 
 class NextPacket(unittest.TestCase):
     def setUp(self):
+        plain_tmp(self)
         self.project = Project()
         self.addCleanup(self.project.remove)
         path = os.path.join(self.project.tmp, "plan.md")
@@ -621,6 +645,70 @@ class NextPacket(unittest.TestCase):
         self.assertEqual(run.returncode, 2)
         self.assertIn("attempts", run.stderr)
 
+    def revisions(self, *more):
+        """A new scratch project in place of the fixture's, holding R1 and R2 with R2's row gone and each (file name,
+        plan text) of MORE: `chosen` judges R1, and the plan state rule reads it superseded by R2."""
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.jobs = os.path.join(self.project.tmp, "jobs")
+        for name, text in ((R1, OLDER), (R2, NEWER)) + more:
+            path = os.path.join(self.project.tmp, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            run = self.project.install(path)
+            self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+        unrow(self.project, R2)
+
+    def test_a_superseded_revision_gives_no_packet(self):
+        """The rule reads R1 `superseded by` R2, so R1 gives no packet and one `not in force:` line names it; the
+        answer is the same bytes twice and writes nothing. With the pin row of the fixture's plan removed by hand
+        only the validator's row is left and nothing is judged, as today. With the rule's check unavailable every
+        file reads `unknown:` and nothing is dropped: the packet is `next:` and no `not in force:` line is printed."""
+        index = os.path.join(self.project.evidence_dir("plans"), "PLAN-INDEX.md")
+        with open(index, encoding="utf-8") as handle:
+            text = handle.read()
+        pinless = re.sub(r"(?m)^\| `plan\.md` \| `[0-9a-f]{64}` \|\n", "", text)
+        self.assertNotEqual(pinless, text)
+        with open(index, "w", encoding="utf-8") as handle:
+            handle.write(pinless)
+        self.assertEqual(self.run_next().stdout, "done: every packet delivered\n")
+        self.revisions()
+        before = self.listing()
+        run = self.run_next()
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertNotIn("PLAN-SF-005/RV1", run.stdout)  # the base prints it in a next: line
+        self.assertEqual(run.stdout, "not in force: %s -- superseded by %s\n" % (R1, R2))  # and no done: line
+        self.assertEqual(self.run_next().stdout, run.stdout)
+        self.assertEqual(self.listing(), before)
+        env = git_env(self.project.user_home)
+        env["FACTORY_HOME"] = self.project.home
+        with mock.patch.dict(os.environ, env), mock.patch.object(
+                plan_state, "CHECK", os.path.join(self.project.tmp, "missing.py")), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = next_packet.main(["--worktree", self.project.worktree, "--jobs", self.jobs])
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        self.assertTrue(out.getvalue().startswith("next: PLAN-SF-005/RV1 -- "), out.getvalue())
+        self.assertNotIn("not in force", out.getvalue())
+
+    def test_naming_a_superseded_revision_prints_the_not_in_force_line_and_no_packet(self):
+        """The named-file route drops the file as the whole-index one does, and prints no `done:` line. A file `chosen`
+        already skipped is named by its `superseded:` line alone."""
+        self.revisions()
+        run = self.run_next(R1)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(run.stdout, "not in force: %s -- superseded by %s\n" % (R1, R2))  # the base prints the packet
+        older = standard_plan("PLAN-SF-001", "r3", [("WM7", "older-thing: The older packet", "none", BLOCK % "[]")])
+        newer = standard_plan("PLAN-SF-001", "r4", [("WM8", "newer-thing: The newer packet", "none", BLOCK % "[]")])
+        lines = self.next_for(("PLAN-SF-001-r3-a-plan.md", older), ("PLAN-SF-001-r4-a-plan.md", newer.replace(
+            "supersedes: initial", "supersedes: PLAN-SF-001-r3")))
+        self.assertEqual([line for line in lines if "PLAN-SF-001-r3-a-plan.md" in line],
+                         ["superseded: PLAN-SF-001-r3-a-plan.md -- PLAN-SF-001-r4-a-plan.md supersedes it"])
+        self.revisions(("PLAN-SF-001-r3-a-plan.md", older), ("PLAN-SF-001-r4-a-plan.md", newer.replace(
+            "supersedes: initial", "supersedes: PLAN-SF-001-r3")))  # both kinds of line, the skip first
+        self.assertEqual(self.run_next().stdout.splitlines()[2:], [
+            "superseded: PLAN-SF-001-r3-a-plan.md -- PLAN-SF-001-r4-a-plan.md supersedes it",
+            "not in force: %s -- superseded by %s" % (R1, R2)])
+
 
 class WipLimit(unittest.TestCase):
     """`[method] wip_limit`: with a method named and the key above 0, a packet of an unstarted plan is a held
@@ -635,6 +723,7 @@ class WipLimit(unittest.TestCase):
     attempt, job, listing, run_next = NextPacket.attempt, NextPacket.job, NextPacket.listing, NextPacket.run_next
 
     def setUp(self):
+        plain_tmp(self)
         self.store(("plan.md", PLAN), ("second.md", SECOND))
         self.attempt("a1", "PLAN-SF-001/WM1")
 
@@ -823,6 +912,19 @@ class WipLimit(unittest.TestCase):
         output = "\n".join(self.answer(name="shaped-kanban", wip_limit=1))
         self.assertEqual(self.held_lines(output.split("\n")), self.held("PLAN-SF-001"))
         self.assertNotIn("plan.md", output)
+
+
+    def test_a_superseded_plan_leaves_the_count(self):
+        """Case 16: the rule reads the older revision `superseded`, so its started packet holds no plan in progress
+        and the second plan is neither held nor named for the limit; the older file is named as not in force."""
+        self.store((R1, OLDER), (R2, NEWER), ("second.md", SECOND))
+        unrow(self.project, R2)
+        self.attempt("a1", "PLAN-SF-005/RV1", plan=R1)
+        lines = self.answer(name="shaped-kanban", wip_limit=1)
+        self.assertEqual(self.held_lines(lines), [])
+        self.assertNotIn("wip limit", "\n".join(lines))
+        self.assertEqual(lines[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")
+        self.assertEqual(lines[-1], "not in force: %s -- superseded by %s" % (R1, R2))
 
 
 if __name__ == "__main__":
