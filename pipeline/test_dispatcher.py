@@ -4,7 +4,7 @@ the reply's last line) and its settings line; it starts no turn and writes nothi
 other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097; RecordTest's, PLAN-SF-105).
 WatchTest's are the watch's stall report (PLAN-SF-119): `watch` prints a start line, each new stall, each item that
 moves again and a stop line, each flushed at once; its step cases (PLAN-SF-119/WCH3) add a `step` or `stopped` line for
-each line a job's timing.md gains."""
+each line a job's timing.md gains. RestartTest's (PLAN-SF-133/WRS1): the watch starts `run KEY` for a stopped turn."""
 import contextlib
 import fcntl
 import io
@@ -1166,6 +1166,117 @@ class WatchTest(DispatcherTest):
         child.send_signal(signal.SIGTERM)
         self.assertEqual(child.wait(30), 0)
         self.assertEqual(self.beaten()["watcher"], "stopped")
+
+
+class RestartTest(HarnessTest):
+    """The watch restarts a stalled, stopped turn through `run`, within `dispatch.retries` tries, never a signing one
+    (PLAN-SF-133/WRS1). A stand-in restart is an object whose poll() gives its exit (None: still running)."""
+    key, write, delivery, run_list, lines = (DispatcherTest.key, DispatcherTest.write, DispatcherTest.delivery,
+                                             DispatcherTest.run_list, DispatcherTest.lines)
+    turn, record, stopped = RecordTest.turn, RecordTest.record, RunTest.stopped
+    STARTED, STOPPED, watched, stalled = WatchTest.STARTED, WatchTest.STOPPED, WatchTest.watched, WatchTest.stalled
+
+    def setUp(self):
+        HarnessTest.setUp(self)
+        self.prompt = self.h._write("a prompt.txt", "Review the fixture PR.\n")
+        self.argv = os.path.join(self.h.state, "pi.argv")
+
+    def rounds(self, count, between=None, **launch):
+        """(the watch's result, the patched `launch`) of a fresh watch of COUNT rounds, `launch` given LAUNCH."""
+        with mock.patch.object(dispatcher, "launch", **launch) as started:
+            return self.watched(count, between), started
+
+    def over(self, *codes):
+        """`launch` keywords giving, one a call, an error in CODES as it is, else a stand-in restart of that exit."""
+        return dict(side_effect=[code if isinstance(code, Exception) else mock.Mock(**{"poll.return_value": code})
+                                 for code in codes])
+
+    def test_a_stopped_review_turn_is_started_once_through_run_in_a_new_session_and_its_end_is_printed(self):
+        key, _ = self.stopped()
+        stalled, real, kept = self.stalled(), dispatcher.launch, []
+        env = self.h.env(PYTHONPATH=yaml_path(), PI_SESSION="here", PI_EXIT="0")
+
+        def keep(argv):
+            kept.append(real(argv))
+            return kept[-1]
+        with mock.patch.dict(os.environ, env, clear=True):
+            got, started = self.rounds(2, lambda _: [child.wait(60) for child in kept], side_effect=keep)
+        self.assertEqual(got, (0, [self.STARTED, *stalled, "restart\t%s\ttry 1 of 3" % key,
+                                   "moving\t%s\tdelivery" % key, "ran\t%s\texit 0" % key, self.STOPPED], ""))
+        started.assert_called_once_with([sys.executable, "-B", "-I", os.path.join(PIPELINE, "dispatcher.py"), "run",
+                                         key, "--worktree", self.h.wt])
+        with open(self.argv, "rb") as handle:
+            argv = handle.read().split(b"\0")
+        self.assertEqual((b"QA-Engineer" in argv, argv[-2]), (True, b"Review the fixture PR."))
+        self.assertFalse(os.path.exists(os.path.join(self.h.pipeline, key + "-review.rerun")))
+        with mock.patch.object(dispatcher.subprocess, "Popen") as popen:
+            dispatcher.launch(["x"])
+        popen.assert_called_once_with(["x"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def test_b_a_signing_a_job_a_plain_or_an_unknown_row_is_never_started_and_one_turn_runs_at_a_time(self):
+        first = ["0" + self.key() for _ in range(5)]
+        for key, role in zip(first, ("sign", "attest", "merge")):
+            self.record(key, role, reply=None)
+            self.delivery(key, 31)
+        self.record(first[3], "review", agent="factory-signer")
+        self.delivery(first[4], 31)
+        a, b = "1" + self.key(), "2" + self.key()
+        self.record(a, "review")
+        self.record(b, "review")
+        stalled = self.stalled()
+        self.assertEqual(len(stalled), 7)
+        got, started = self.rounds(2, return_value=mock.Mock(**{"poll.return_value": None}))
+        self.assertEqual(got, (0, [self.STARTED, *stalled, "restart\t%s\ttry 1 of 3" % a, self.STOPPED], ""))
+        self.assertEqual([call.args[0][5] for call in started.call_args_list], [a])
+        with mock.patch.object(dispatcher, "PROC", os.path.join(self.h.home, "no-proc")):
+            (_, out, _), started = self.rounds(2, return_value=mock.Mock())
+        self.assertEqual([sum("; live=unknown\t" in row for row in out), any(row.startswith("restart") for row in out)],
+                         [7, False])
+        started.assert_not_called()
+
+    def test_c_a_turn_gets_its_tries_from_the_profile_is_given_up_once_and_forgets_them_on_exit_0(self):
+        key = "2" + self.key()
+        self.record(key, "review")
+        stalled = self.stalled()
+        got, started = self.rounds(5, **self.over(1, 1, -9))
+        self.assertEqual(got, (0, [self.STARTED, *stalled, "restart\t%s\ttry 1 of 3" % key, "ran\t%s\texit 1" % key,
+                                   "restart\t%s\ttry 2 of 3" % key, "ran\t%s\texit 1" % key,
+                                   "restart\t%s\ttry 3 of 3" % key, "ran\t%s\texit 137" % key,
+                                   "gave-up\t%s\t3 of 3 tries" % key, self.STOPPED], ""))
+        self.assertEqual(started.call_count, 3)
+        self.h.use_profile(extra="\n[dispatch]\nretries = 1\n")
+        got, started = self.rounds(3, **self.over(0, None))
+        self.assertEqual(got, (0, [self.STARTED, *stalled, "restart\t%s\ttry 1 of 1" % key, "ran\t%s\texit 0" % key,
+                                   "restart\t%s\ttry 1 of 1" % key, self.STOPPED], ""))
+        self.assertEqual(started.call_count, 2)
+        other = "1" + self.key()  # an exit of 0 forgets the tries and the given up of its key's turns alone
+        self.record(other, "review")
+        stalled, later = self.stalled(), {4: lambda: self.record(key, "review", "--branch", "y"),
+                                          5: lambda: self.record(key, "review")}
+        got, started = self.rounds(6, lambda n: later.get(n, bool)(), **self.over(1, 1, 0, 1))
+        self.assertEqual(got, (0, [self.STARTED, *stalled, "restart\t%s\ttry 1 of 1" % other,
+                                   "ran\t%s\texit 1" % other, "gave-up\t%s\t1 of 1 tries" % other,
+                                   "restart\t%s\ttry 1 of 1" % key, "ran\t%s\texit 1" % key,
+                                   "gave-up\t%s\t1 of 1 tries" % key, "restart\t%s\ttry 1 of 1" % key,
+                                   "ran\t%s\texit 0" % key, "restart\t%s\ttry 1 of 1" % key,
+                                   "ran\t%s\texit 1" % key, "gave-up\t%s\t1 of 1 tries" % key, self.STOPPED], ""))
+
+    def test_d_a_start_that_fails_is_a_line_and_a_counted_try_and_a_round_that_fails_to_read_still_reaps(self):
+        key = "1" + self.key()
+        self.record(key, "review")
+        self.record("2" + self.key(), "review")  # no start is tried for it in a round whose first start failed
+        stalled = self.stalled()
+
+        def boom(n):
+            if n == 3:
+                self.enterContext(mock.patch.object(dispatcher, "items", side_effect=RuntimeError("boom")))
+        got, started = self.rounds(3, boom, **self.over(OSError(11, "Resource temporarily unavailable"), 0))
+        self.assertEqual(got, (0, [self.STARTED, *stalled,
+                                   "ran\t%s\tdid not start: [Errno 11] Resource temporarily unavailable" % key,
+                                   "restart\t%s\ttry 2 of 3" % key, "failed\tboom", "ran\t%s\texit 0" % key,
+                                   self.STOPPED], ""))
+        self.assertEqual(started.call_count, 2)
 
 
 class RunnerTest(unittest.TestCase):

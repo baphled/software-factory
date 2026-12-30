@@ -30,7 +30,8 @@ shown whole and never cut, and is `-` for a role of `sign`, `attest` or `merge` 
 One that cannot be read, does not parse or is not its name is skipped with one stderr line,
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
-written, anywhere (`run`, `watch`: lock files; `watch --status` also writes FILE).
+written, anywhere (`run`, `watch`: lock files; `watch --status` also writes FILE; a restart writes what `run` and its
+turn write).
 In store mode (`evidence.deliveries = "store"`) a delivery's records
 are read from its own store folder
 `<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as
@@ -45,8 +46,8 @@ runs that command, no shell, adding no argument or variable, through `run_bounde
 exits 0 when N is 0, else 1. Any other KEY runs nothing: exit 2 (usage, bad REVIEW_TIMEOUT or REVIEW_CI_WAIT, no /proc,
 no lock, lock held, not stalled, a signing turn, a turn that did not start), 3 (no counting record, next command not a
 turn, prompt unreadable) or 4 (the profile), and its line `dispatcher: ...` is the last on stderr.
-`watch` reports what stalls, as `list` decides it, and acts on nothing: run it once a project at each session start, its
-stdout a pipe read by whatever wakes the session on a line. It loads the profile once and prints, each line flushed at
+`watch` reports what stalls, as `list` decides it, and restarts a stalled, stopped turn through `run`: run it once a
+project at each session start, its stdout a pipe read by whatever wakes the session on a line. It loads the profile once and prints, each line flushed at
 once and each of tab-separated cells: `watch<TAB>started<TAB>every=N stall_minutes=M`; then each round, N seconds
 (`--every`, 1 to 3600, default 30) after the last one ended, `stalled<TAB>` and the seven cells `list` prints for each
 item new to the stalled list, in its order, and `moving<TAB>key<TAB>kind` for each item that has left it, in sorted
@@ -55,8 +56,17 @@ order; and `watch<TAB>stopped`. Before a round's stall lines it prints `step<TAB
 none written before the watch, and `stopped<TAB>job<TAB>line` for a line that records `exit=N` or `failed exit N` with
 N not 0; jobs in name order, each line one plain line cut to 120 columns. A file is read only, never through a link,
 256 KiB at most a round, and a part line waits for its newline. A `step` line says the step recorded its end, not that
-its work was checked. The first round prints every item stalled then. A round starts only the `git log` that `list`
-starts. One watcher runs a project, under a lock `<paths.scratch>/dispatcher-watch.lock`: a second exits 2 with
+its work was checked. The first round prints every item stalled then. A round starts the `git log` that `list` starts and
+at most one `run`. After a round's stall lines it prints `ran<TAB>KEY<TAB>exit N` once its restart has ended (N as
+`run_bounded` gives it), then, for the first stalled row in the list's order whose why is `turn stopped: ...` with a
+next command that is not `-` and no `live=unknown`, and while no restart of its own runs,
+`restart<TAB>KEY<TAB>try N of M` after it starts `run KEY --worktree DIR` in a new session, its input and output at the
+null device and the watch's environment, or `ran<TAB>KEY<TAB>did not start: <why>` when it cannot start (the watch goes
+on); M is `dispatch.retries`, N the tries of that turn (its key and command) from this watch, a failed start counted and
+an exit of 0 forgetting them. A turn with M tries is never started again: `gave-up<TAB>KEY<TAB>M of M tries` names it
+once, when its last restart has been reaped. No sign, attest, merge or signer turn is started, no
+`dispatch.wait_minutes` is waited between tries and no item is stopped; a round whose read failed starts nothing. A
+restart still running when the watch stops runs on, bounded by `run`, with no `ran` line. One watcher runs a project, under a lock `<paths.scratch>/dispatcher-watch.lock`: a second exits 2 with
 `dispatcher: a watcher is running for this project`. A round whose read raises prints `failed<TAB><the error>` once for
 each new text, and the watch goes on. SIGTERM, SIGINT and SIGHUP end it with its stop line, the lock freed and exit 0,
 even when its reader has gone since the last round. After each round it polls stdout: a pipe with no reader, or a print
@@ -488,6 +498,7 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep, beat_file=None
         return refuse(1, "watch: stdout: the reader is gone")
     status, seen, text, code, done, armed, wrote = reader(), set(), None, 0, 0, {}, None
     folder, held, listed = stage_note.jobs_folder(loaded.values), {}, False
+    turns = {"child": None, "tries": {}, "spent": set()}  # the restart (its turn and process), tries and given up
     try:
         lock = os.open(os.path.join(loaded["paths"]["scratch"], "dispatcher-watch.lock"),
                        os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
@@ -524,7 +535,9 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep, beat_file=None
                 lines, seen = changes(seen, rows)
             else:
                 lines = [] if fault == text else ["failed\t" + fault]
-            lines = news + lines
+            lines = news + lines + ended(turns)
+            if fault is None:
+                lines += restarts(rows, turns, loaded["dispatch"]["retries"], worktree)
             text = fault
             for line in lines:
                 print(line, flush=True)
@@ -564,6 +577,52 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep, beat_file=None
             signal.signal(number, old)
         os.close(lock)
     return code
+
+
+def launch(argv):
+    """Start ARGV, no shell, in a new session with the null device for stdin, stdout and stderr; the process."""
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
+def ended(held):
+    """[] unless HELD's restart has ended; else clear it and give its `ran` line, an exit of 0 forgetting its key's
+    tries and given-up turns."""
+    turn, child = held["child"] or (None, None)
+    code = child.poll() if child else None
+    if code is None:
+        return []
+    held["child"] = None
+    if code == 0:
+        held["tries"] = {each: count for each, count in held["tries"].items() if each[0] != turn[0]}
+        held["spent"] = {each for each in held["spent"] if each[0] != turn[0]}
+    return ["ran\t%s\texit %d" % (turn[0], code if code >= 0 else 128 - code)]
+
+
+def restarts(rows, held, retries, worktree):
+    """The round's `restart`, `ran` and `gave-up` lines for the stopped turns of ROWS, in order: a turn with RETRIES
+    tries is named once, unless it is the restart's; else one `run` is started when none runs and none was tried."""
+    lines, tried = [], False
+    for key, _, _, _, why, nxt, _ in rows:
+        turn = (key, nxt)
+        if not why.startswith("turn stopped: ") or why.endswith("; live=unknown") or nxt == "-":
+            continue
+        if held["tries"].get(turn, 0) >= retries:
+            if turn not in held["spent"] and (held["child"] or (None,))[0] != turn:
+                held["spent"].add(turn)
+                lines.append("gave-up\t%s\t%d of %d tries" % (key, retries, retries))
+        elif held["child"] is None and not tried:
+            tried = True
+            held["tries"][turn] = held["tries"].get(turn, 0) + 1
+            try:
+                child = launch([sys.executable, "-B", "-I", os.path.realpath(__file__), "run", key, "--worktree",
+                                worktree])
+            except OSError as error:
+                lines.append("ran\t%s\tdid not start: %s" % (key, plainly(error)))
+            else:
+                held["child"] = (turn, child)
+                lines.append("restart\t%s\ttry %d of %d" % (key, held["tries"][turn], retries))
+    return lines
 
 
 def refuse(code, message):
