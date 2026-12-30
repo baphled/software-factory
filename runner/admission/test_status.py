@@ -109,6 +109,44 @@ class StatusIssuerTests(Fixture, unittest.TestCase):
             with self.subTest(policy=policy), self.assertRaises(AdmissionError):
                 verify_status_source(policy, 10, LIVE)
 
+    def test_live_success_publishes_when_strict_is_off(self):
+        self.policy['required_status_checks']['strict'] = False
+        self.issuer.status(SHA, 'success', 'verified')
+        self.credentials.request.assert_called_once_with(
+            'POST', '/repos/owner/repo/statuses/' + SHA, 'synthetic-status-token',
+            {'state': 'success', 'context': CONTEXT, 'description': 'verified'})
+
+    def test_strict_off_still_needs_admins_linear_and_a_named_check(self):
+        checks = [{'context': CONTEXT, 'app_id': 10}]
+        removed = {'admins': lambda p: p['enforce_admins'].update(enabled=False),
+                   'linear history': lambda p: p['required_linear_history'].update(enabled=False),
+                   'named check': lambda p: p['required_status_checks'].update(checks=checks),
+                   'any check': lambda p: p['required_status_checks'].update(checks=[]),
+                   'unpinned source': lambda p: p['required_status_checks'].update(
+                       checks=[{'context': 'Build', 'app_id': 1}, {'context': CONTEXT, 'app_id': None}]),
+                   'duplicated source': lambda p: p['required_status_checks']['checks'].append(
+                       {'context': CONTEXT, 'app_id': 10})}
+        for name, weaken in removed.items():
+            self.policy = protection()
+            self.policy['required_status_checks']['strict'] = False
+            weaken(self.policy)
+            with self.subTest(removed=name):
+                with self.assertRaises(AdmissionError) as raised:
+                    self.issuer.status(SHA, 'success', 'verified')
+                self.assertNotIn('strict', str(raised.exception))
+        self.credentials.request.assert_not_called()
+
+    def test_strict_key_absent_publishes(self):
+        del self.policy['required_status_checks']['strict']
+        self.issuer.status(SHA, 'success', 'verified')
+        self.credentials.request.assert_called_once()
+
+    def test_ruleset_strict_off_beside_classic_off_publishes(self):
+        self.policy['required_status_checks']['strict'] = False
+        self.rules = ruleset(('Test', 1), strict=False)
+        self.issuer.status(SHA, 'success', 'verified')
+        self.credentials.request.assert_called_once()
+
     def test_pending_and_failure_can_revoke_without_success_policy(self):
         for state in ('pending', 'failure'):
             self.credentials.request.return_value['state'] = state
@@ -166,15 +204,20 @@ class ShadowTests(Fixture, unittest.TestCase):
         issuer.status(SHA, 'pending', 'wait')
         self.reader.request.assert_not_called()
 
-    def test_shadow_runs_strict_admin_and_linear_checks(self):
+    def test_shadow_runs_admin_and_linear_checks_not_strict(self):
         issuer = self.shadow()
         self.policy['required_status_checks']['strict'] = False
-        with self.assertRaises(AdmissionError):
-            issuer.status(SHA, 'success', 'verified')
-        self.policy = protection()
-        self.policy['enforce_admins']['enabled'] = False
-        with self.assertRaises(AdmissionError):
-            issuer.status(SHA, 'success', 'verified')
+        issuer.status(SHA, 'success', 'verified')
+        self.credentials.request.assert_called_once()
+        self.credentials.request.reset_mock()
+        for control in ('enforce_admins', 'required_linear_history'):
+            self.policy = protection()
+            self.policy['required_status_checks']['strict'] = False
+            self.policy[control]['enabled'] = False
+            with self.subTest(control=control):
+                with self.assertRaises(AdmissionError) as raised:
+                    issuer.status(SHA, 'success', 'verified')
+                self.assertNotIn('strict', str(raised.exception))
         self.credentials.request.assert_not_called()
 
     def test_live_reads_rulesets_as_well_as_classic_protection(self):

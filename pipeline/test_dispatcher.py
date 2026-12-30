@@ -8,6 +8,7 @@ each line a job's timing.md gains."""
 import contextlib
 import fcntl
 import io
+import json
 import os
 import re
 import shlex
@@ -36,7 +37,7 @@ PIPELINE = os.path.dirname(os.path.realpath(TOOL))  # its real folder: the pi-re
 RUNNING = "%s\tdelivery\treview running\t31m\treview running\tpipeline/review-status.sh %s\tthe last line"
 REPLY = "01a200bb\nthinking\nthe last line\n"
 WATCH_USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
-               "watch [--every SECONDS] [--worktree DIR]")
+               "watch [--every SECONDS] [--status FILE] [--worktree DIR]")
 SETTINGS = "settings: stall_minutes=%d retries=%d wait_minutes=%d"
 
 
@@ -645,16 +646,17 @@ class WatchTest(DispatcherTest):
     GONE = "dispatcher: watch: stdout: the reader is gone\n"
     ARGS = ["watch", "--every", "1", "--worktree"]
 
-    def watched(self, rounds, between=None, stdout=...):  # STDOUT: the stream it is given, a StringIO unless None
+    def watched(self, rounds, between=None, stdout=..., beat_file=None, stderr=None):  # STDOUT: its stream, a StringIO unless None
         """(exit, stdout lines, stderr) of `dispatcher.watch` in this process; BETWEEN(n) runs before round n > 1."""
-        out, err, slept, before = io.StringIO() if stdout is ... else stdout, io.StringIO(), [], handlers()
+        out, err, slept, before = io.StringIO() if stdout is ... else stdout, stderr or io.StringIO(), [], handlers()
         def sleep(_):
             slept.append(1)
             if between:
                 between(len(slept) + 1)
         with mock.patch.dict(os.environ, {"HOME": self.h.home}), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
-            code = dispatcher.watch(profile.load(self.h.wt), self.h.wt, 1, rounds, sleep)
+            code = dispatcher.watch(profile.load(self.h.wt), self.h.wt, 1, rounds, sleep,
+                                    **({"beat_file": beat_file} if beat_file else {}))
         self.assertEqual(handlers(), before)  # the handlers in force before the call are in force after it
         return code, getattr(out, "getvalue", str)().splitlines(), err.getvalue()
 
@@ -707,11 +709,11 @@ class WatchTest(DispatcherTest):
         self.assertIsNone(child.poll())
         return child.stdout.readline().decode().rstrip("\n")
 
-    def child(self, ignore=None, stderr=subprocess.PIPE, every="1"):
+    def child(self, ignore=None, stderr=subprocess.PIPE, every="1", extra=(), cwd=None):
         """A `watch --every 1` script, stdout a pipe, SIGTERM, SIGINT and SIGHUP at their defaults but IGNORE."""
         child = self.enterContext(subprocess.Popen(
-            [sys.executable, "-B", "-I", TOOL, "watch", "--every", every, "--worktree", self.h.wt], env=self.h.env(),
-            bufsize=0, stdout=subprocess.PIPE, stderr=stderr, preexec_fn=lambda: defaults(ignore)))
+            [sys.executable, "-B", "-I", TOOL, "watch", "--every", every, "--worktree", self.h.wt, *extra], env=self.h.env(),
+            cwd=cwd, bufsize=0, stdout=subprocess.PIPE, stderr=stderr, preexec_fn=lambda: defaults(ignore)))
         self.addCleanup(child.kill)  # first: leaving the context closes its pipes and waits
         return child
 
@@ -729,7 +731,9 @@ class WatchTest(DispatcherTest):
     def test_a_bad_every_value_or_argument_is_a_usage_fault_with_nothing_on_stdout(self):
         for args in (["watch", "--every", "0"], ["watch", "--every", "1.5"], ["watch", "--every", "3601"],
                      ["watch", "--every", "01"], ["watch", "--every", "9" * 5000], ["watch", "--every"],
-                     ["watch", "x"], ["list", "--every", "5"]):
+                     ["watch", "x"], ["list", "--every", "5"], ["watch", "--status"],
+                     ["watch", "--status", "--every", "5"], ["watch", "--status", "--x"],
+                     ["list", "--status", "F"]):
             with self.subTest(args=[arg[:9] for arg in args]):
                 self.assertEqual(self.run_watch(*args, "--worktree", self.h.wt), (2, "", WATCH_USAGE))
 
@@ -1043,6 +1047,125 @@ class WatchTest(DispatcherTest):
         with mock.patch.object(dispatcher, "TAIL", 16):
             out = self.watched(3, lambda n: gain.get(n, bool)())[1]
         self.assertEqual(out, [self.STARTED, "step\tjobT\tz", self.STOPPED])
+
+    def beat(self):
+        return os.path.join(self.h.home, "beat.json")
+
+    def beaten(self):
+        """The beat file, parsed."""
+        with open(self.beat()) as handle:
+            return json.load(handle)
+
+    def leftovers(self):
+        return [name for name in os.listdir(self.h.home) if name.endswith(".tmp")]
+
+    def test_beat_r_a_round_rewrites_the_file_through_links_at_it_and_at_the_temporary_name_and_the_end_marks_it_stopped(self):
+        self.jobs()
+        key, home, old = self.key(), self.h.home, os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        self.delivery(key, 31)
+        self.job(key, 31)
+        targets = [self.write(os.path.join(home, name), name) for name in ("one", "two")]
+        for link, target in zip((self.beat(), os.path.join(home, ".beat.json.tmp")), targets):
+            os.symlink(target, link)
+        mid = []
+        code, _, _ = self.watched(2, lambda n: mid.append((os.lstat(self.beat()), self.beaten())), beat_file=self.beat())
+        (made, first), last = mid[0], self.beaten()
+        self.assertEqual((code, stat.S_ISREG(made.st_mode), stat.S_IMODE(made.st_mode)), (0, True, 0o644))
+        self.assertRegex(first.pop("beat"), r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+        self.assertEqual(first, {"every": 1, "stalled": [key], "watcher": "running"})
+        kept = [open(target).read() for target in targets]
+        self.assertEqual((last["watcher"], kept, self.leftovers()), ("stopped", ["one", "two"], []))
+
+    def test_beat_s_a_status_file_that_cannot_be_written_at_start_is_exit_2_with_nothing_on_stdout_and_the_lock_freed(self):
+        path = os.path.join(self.h.home, "none", "beat.json")
+        self.delivery(self.key(), 31)
+        code, out, err = self.watched(2, beat_file=path)
+        self.assertEqual((code, out), (2, []))
+        self.assertTrue(err.splitlines()[-1].startswith("dispatcher: watch: %s: cannot write: " % path), err)
+        self.free()
+
+    def test_beat_t_a_failed_write_is_named_once_while_its_text_lasts_leaves_no_temporary_file_and_closes_its_descriptor(self):
+        key, real, calls, mid, left = self.key(), os.replace, [], [], []
+        self.delivery(key, 31)
+        first = self.stalled()
+
+        def replace(*args):  # the start's write is the first call: those after rounds 2, 3 and 5 fail
+            calls.append(1)
+            if len(calls) in (3, 4, 6):
+                raise OSError("no room")
+            real(*args)
+
+        def between(n):
+            left.append(self.leftovers())  # a failed write has removed its temporary file by the next round
+            if n == 2:
+                self.delivery(key, 0)
+            elif n == 5:
+                mid.append(self.beaten())
+        with mock.patch.object(os, "replace", replace):
+            code, out, _ = self.watched(5, between, beat_file=self.beat())
+        failed = "failed\tstatus: no room"
+        self.assertEqual((code, out), (0, [self.STARTED, *first, "moving\t%s\tdelivery" % key, failed, failed, self.STOPPED]))
+        self.assertEqual((mid[0]["watcher"], mid[0]["stalled"], left, self.leftovers()), ("running", [], [[]] * 4, []))
+        write, before = os.write, len(os.listdir("/proc/self/fd"))
+        for short, why in ((False, "[Errno 28] No space left on device"), (True, "short write")):
+            beats = []
+
+            def full(fd, data):  # the write after round 1 is the second beat: it fails, or takes a byte too few
+                beats.append(data.startswith(b'{"beat"'))
+                if beats[-1] and beats.count(True) == 2:
+                    if short:
+                        return write(fd, data[:-1])
+                    raise OSError(28, "No space left on device")
+                return write(fd, data)
+            left.clear()
+            with mock.patch.object(os, "write", full), self.subTest(why=why):
+                out = self.watched(2, lambda n: left.append(self.leftovers()), beat_file=self.beat())[1]
+                self.assertEqual((out[1], left, self.leftovers(), len(os.listdir("/proc/self/fd"))),
+                                 ("failed\tstatus: " + why, [[]], [], before))
+
+    def test_beat_u_the_file_says_failing_after_a_failed_read_running_after_a_good_one_and_stopped_when_a_signal_ends_it(self):
+        key, real, calls, mid = self.key(), dispatcher.items, [], []
+        self.delivery(key, 31)
+
+        def items(*args):
+            calls.append(1)
+            if len(calls) == 2:
+                raise OSError("gone")
+            if len(calls) == 4:
+                raise dispatcher.Halted
+            return real(*args)
+        with mock.patch.object(dispatcher, "items", items):
+            code = self.watched(5, lambda n: mid.append(self.beaten()), beat_file=self.beat())[0]
+        self.assertEqual([(each["watcher"], each["stalled"]) for each in [*mid, self.beaten()]],
+                         [("running", [key]), ("failing", [key]), ("running", [key]), ("stopped", [key])])
+        self.assertEqual(code, 0)
+        calls.clear()
+        replace, leaky = os.replace, io.StringIO()
+
+        def keep(text):  # a stderr that keeps what it is given, then fails
+            io.StringIO.write(leaky, text)
+            raise OSError("gone")
+        leaky.write = keep
+
+        def stopped(*args):  # the third write is the `stopped` one
+            calls.append(1)
+            if len(calls) == 3:
+                raise OSError("no room")
+            replace(*args)
+        with mock.patch.object(os, "replace", stopped):
+            code, _, err = self.watched(1, beat_file=self.beat(), stderr=leaky)
+        self.assertEqual((code, err.startswith("dispatcher: watch: %s: cannot write: " % self.beat())), (0, True))
+        self.free()
+
+    def test_beat_v_a_script_has_its_file_when_its_started_line_is_read_and_marks_it_stopped_on_sigterm(self):
+        self.delivery(self.key(), 31)
+        child = self.child(extra=("--status", "beat.json"), cwd=self.h.home)
+        self.assertEqual(self.line(child), self.STARTED)
+        self.assertEqual(self.beaten()["watcher"], "running")
+        child.send_signal(signal.SIGTERM)
+        self.assertEqual(child.wait(30), 0)
+        self.assertEqual(self.beaten()["watcher"], "stopped")
 
 
 class RunnerTest(unittest.TestCase):
