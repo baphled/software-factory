@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.64.0](https://github.com/baphled/software-factory/compare/v1.63.0...v1.64.0) (2026-12-30)
+
+### Features
+
+* **wait-merge:** merge a behind head with no rebase (PLAN-SF-129 MWR4) ([#380](https://github.com/baphled/software-factory/issues/380)) ([89488c9](https://github.com/baphled/software-factory/commit/89488c964b04ec4f7b3329b3058660483aaf1e26))
+
 ## [1.63.0](https://github.com/baphled/software-factory/compare/v1.62.1...v1.63.0) (2026-12-30)
 
 ### Features
