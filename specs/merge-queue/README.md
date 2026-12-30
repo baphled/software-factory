@@ -54,7 +54,8 @@ a list of pull requests that `hold` and `release` write and nothing else does. A
 
 **Actions.** The step returns:
 - `wait`: nothing to do until the next observation.
-- `rebase pr`: the queue rebases the head.
+- `rebase pr`: the queue rebases the head. The head's own wait may merge it as it is instead, when stage 06's
+  behind-head check passes; the queue is then told `merged`.
 - `re-attest pr head`: stage 05 runs on the new head, again at each observation until that attest arrives.
 - `merge pr head tip`: the merge command runs with the head pinned.
 - `eject pr reason`: the entry leaves the queue with the reason.
@@ -70,7 +71,9 @@ a list of pull requests that `hold` and `release` write and nothing else does. A
    entry that becomes the head moves to phase `c`. A merged head leaves and the tip becomes its merge commit; a
    merged entry behind it leaves and the tip stays.
 3. `tip`: the head stands on the live tip or is rebased onto it. A head whose `base` is not the observed tip is
-   rebased by the queue and never merged. `rebase` sets its `base` to that tip.
+   rebased by the queue and never merged on the queue's word. `rebase` sets its `base` to that tip. The head's own wait
+   may merge a head whose `base` is behind the tip, with no rebase, when the forge calls it mergeable and no file the
+   tip gained is one the change touches and the tip plus the head pass (`stages/06-wait-merge.md`).
 4. `admit`: `merge` needs the evidence. The step returns it only for a head whose `base` is the live tip, whose
    required checks are green on its exact `head`, and whose admission status is `success` for that head on that
    tip. Anything else waits. The caller runs the merge command at once and reads the tip again first. A moved tip

@@ -23,6 +23,7 @@ KEEP = (
          "the arguments the queue runs the attest with (attest.sh writes it); a command line stays out of the store"),
     Keep("*.num", "wait-merge.sh",
          "a pull request's number (open-pr.sh writes it); the queue finds the delivery's key by it"),
+    Keep("merge-trial.lock", "wait-merge.sh", "the lock every merge runs under (flock); it holds no data"),
     Keep("SLUG.sid", "rebase-confirm.sh",
          "the reviewer session that confirms a rebased head (open-pr.sh writes it)"),
     Keep("SLUG-ship.log", "rebase-confirm.sh", "the state of a rebase confirmation that is under way"),

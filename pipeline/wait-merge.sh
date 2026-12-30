@@ -24,6 +24,14 @@
 # every success: while the checks are green and the status is pending, it is read each WAIT_MERGE_RETRY seconds (1)
 # in place of the sleep, and the merge command runs on a success, or on a pending after a success was seen. A failed
 # status never merges; the merge command's own --match-head-commit stays the head's guard.
+# Every merge made here runs under one lock (paths.work/merge-trial.lock: taken at once if free, else waited for at most
+# WAIT_MERGE_LOCK_WAIT seconds, 1800) and against the tip fetched inside it, admission being read again when the lock was
+# waited for; no lock, a failed fetch or a failure read: no merge on that try. A head that holds the tip merges as before. A
+# head behind the tip merges as it is, with no rebase, only when the forge calls it mergeable (CLEAN, UNSTABLE or
+# HAS_HOOKS), merge_behind.py verdict finds no file shared with what the tip gained and merge_behind.py trial passes (the
+# project's `merge-trial` gate on the tip plus the head). The result is kept for the head and tip; the merge command then
+# runs on each success (or pending after one) for at most WAIT_MERGE_BEHIND_WINDOW seconds (60). Otherwise a queued head
+# is rebased as before, an unqueued one is not merged (one stderr line says why) and the wait goes on.
 # The publisher unit decides how the service is asked. services.publisher naming the factory's own unit
 # (software-factory-publisher.service): the unit's state is read (masked, or not active: exit 3) and then
 # `python -B -m runner.admission.health <repository slug>`; every health failure (down, a failing project, an unknown
@@ -158,7 +166,9 @@ fi
 # long-standing values (90 polls x 15 s).
 POLL=${WAIT_MERGE_POLL:-15}; ITERS=${WAIT_MERGE_ITERS:-90}
 RETRY=${WAIT_MERGE_RETRY:-1}; [[ $RETRY =~ ^[1-9][0-9]*$ ]] || RETRY=1
-admission_failures=0; seen_success=0
+admission_failures=0; seen_success=0; kept=; said=
+LOCK_WAIT=${WAIT_MERGE_LOCK_WAIT:-1800}; [[ $LOCK_WAIT =~ ^[0-9]+$ ]] || LOCK_WAIT=1800
+WINDOW=${WAIT_MERGE_BEHIND_WINDOW:-60}; [[ $WINDOW =~ ^[0-9]+$ ]] || WINDOW=60
 # The admission status's state for HEAD, `unknown` when there is none or the forge does not answer.
 admission_state() {
   gh api "repos/$FACTORY_REPOSITORY_SLUG/commits/$H/status" --jq "[.statuses[]|select(.context==\"$context\")][0].state // \"unknown\"" 2>/dev/null || echo unknown
@@ -170,7 +180,7 @@ queue_acts() {
   while read -r line; do
     case $line in
       "eject $pr "*) echo "EJECTED from the merge queue: ${line#eject $pr }" >&2; exit 8;;
-      "rebase $pr") queue_rebase;;
+      "rebase $pr") if behind_ready && try_merge; then exit_if_merged; else queue_rebase; fi;;  # merged: never rebased
       "re-attest $pr "*) queue_reattest;;
       "merge $pr $H "*) may=1;;
     esac
@@ -188,7 +198,7 @@ queue_rebase() {
   git log -1 --format=%B > "$msg"
   if [[ -n ${key:-} ]]; then out=$("$L/rebase-confirm.sh" "$wt" "$slug" "$msg" "${FACTORY_SHIP_SOURCE:-Pi}" "$pr" "$key" none 2>&1); rc=$?
   else out="no reviewer chosen: more than one .num file holds PR $pr and none is $slug.num"; rc=3; fi
-  queue_acts "$(queue_step "{\"kind\":\"rebased\",\"pr\":$pr,\"exit\":$rc,\"head\":\"$(git rev-parse HEAD)\",\"line\":\"$(json_text "$(tail -n 1 <<<"$out")")\"}" 2>&1)"
+  out=$(queue_send rebased "{\"kind\":\"rebased\",\"pr\":$pr,\"exit\":$rc,\"head\":\"$(git rev-parse HEAD)\",\"line\":\"$(json_text "$(tail -n 1 <<<"$out")")\"}") && queue_acts "$out"
 }
 queue_reattest() {
   local args=() out
@@ -249,9 +259,53 @@ find_stuck() {
   return 1
 }
 # The profile's merge command, then whether the PR is merged.
-try_merge() {
+merge_cmd() {
   factory_command merge --worktree . --var "PR=$pr" --var "HEAD_SHA=$H" || true  # whether it merged is read below
   [[ $(gh pr view "$pr" --json state --jq .state) == MERGED ]]
+}
+# Checks green and admission success, or pending after a success: the state in which a merge may be tried.
+behind_ready() { [[ $P == 0 && -z $F ]] && { [[ $SS == success ]] || [[ $seen_success == 1 && $SS == pending ]]; }; }
+# Every merge, under the lock, after a fetch made inside it. Returns 0 merged.
+try_merge() {
+  local fd waited=0 rc=1
+  exec {fd}>"$W/merge-trial.lock" || return 1
+  if flock -n "$fd" || { waited=1; flock -w "$LOCK_WAIT" "$fd"; }; then locked_merge "$waited"; rc=$?; fi
+  exec {fd}>&-; return "$rc"
+}
+locked_merge() {
+  local tip
+  git fetch -q "$FACTORY_REPOSITORY_REMOTE" "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" {fd}>&- 2>/dev/null || return 1  # no lock for a child
+  tip=$(git rev-parse "$FACTORY_REPOSITORY_REMOTE/$FACTORY_REPOSITORY_INTEGRATION_BRANCH" 2>/dev/null)  # none: git says 128 below
+  [[ $1 == 0 || $(admission_state) != failure ]] || return 1  # the lock was waited for: admission is read again
+  git merge-base --is-ancestor "$tip" "$H" 2>/dev/null
+  case $? in 0) merge_cmd;; 1) behind_merge "$tip";; *) return 1;; esac
+}
+run_behind() { local out rc; out=$(python3 -B "$L/merge_behind.py" "$1" --worktree "$wt" "${@:2}" 2>&1); rc=$?; echo "wait-merge: $out" >&2; return "$rc"; }
+# A head behind the tip $1: no rebase when the forge calls it mergeable and the verdict and the trial pass, kept for this
+# head and tip (a moved tip voids it); then the merge command on each success for at most WINDOW seconds.
+behind_merge() {
+  local key="$H $1" view state base k s
+  [[ $kept == "fail $key" ]] && return 1
+  if [[ $kept != "pass $key" ]]; then
+    view=$(gh pr view "$pr" --json baseRefOid,mergeStateStatus --jq '"\(.baseRefOid) \(.mergeStateStatus)"' 2>/dev/null)  # a read that fails is no state: below
+    state=${view##* }; base=${view% *}
+    [[ $state == CLEAN || $state == UNSTABLE || $state == HAS_HOOKS ]] || {
+      [[ $said == "$key $state" ]] || { said="$key $state"; echo "wait-merge: not merging: the forge's merge state is '$state'" >&2; }
+      return 1; }
+    kept="fail $key"
+    run_behind verdict --base "$base" --head "$H" --tip "$1" && run_behind trial --head "$H" --tip "$1" || return 1
+    kept="pass $key"
+    git fetch -q "$FACTORY_REPOSITORY_REMOTE" "$FACTORY_REPOSITORY_INTEGRATION_BRANCH" {fd}>&- 2>/dev/null &&
+      [[ $(git rev-parse "$FACTORY_REPOSITORY_REMOTE/$FACTORY_REPOSITORY_INTEGRATION_BRANCH") == "$1" ]] || return 1
+    exit_if_merged
+  fi
+  merge_cmd && return 0
+  for ((k = 0; k < WINDOW / RETRY; k++)); do
+    sleep "$RETRY"; s=$(admission_state)
+    [[ $s == failure ]] && return 1
+    [[ $s == success || $s == pending ]] && merge_cmd && return 0  # a success was seen: this try needs one
+  done
+  return 1
 }
 # Sleep POLL seconds. With the checks green and the status pending, sleep RETRY at a time and read the status each
 # time (only its state), merging on a success: the poll interval alone can miss a short success. A PR with no queue

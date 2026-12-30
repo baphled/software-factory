@@ -17,7 +17,9 @@ Stage 05 runs it; run it alone after a stop, with the slug.
 - The profile's merge command, `commands.merge`, run by `gates.py` with `$FACTORY_PR` and `$FACTORY_HEAD_SHA`; when
   empty, the built-in `gh pr merge PR --merge`.
 - Environment: `WAIT_MERGE_POLL` (15 s), `WAIT_MERGE_ITERS` (90): about 22 minutes; `WAIT_MERGE_RETRY` (1 s: the
-  step of the short read while admission is pending, below); `FACTORY_PUBLISHER_HOME`
+  step of the short read while admission is pending, below); `WAIT_MERGE_LOCK_WAIT` (1800 s: how long a merge
+  waits for the lock, step 5); `WAIT_MERGE_BEHIND_WINDOW` (60 s: how long the merge command is tried after a passed
+  trial, step 5); `FACTORY_PUBLISHER_HOME`
   (default `~/.local/share/software-factory/publisher`), the publisher's home that `health` reads.
 
 Do NOT load: the CI logs by hand (the script prints the failing lines), `.factory`.
@@ -50,6 +52,16 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    status is read every `WAIT_MERGE_RETRY` seconds in place of the sleep, and the merge command runs on a
    `success`; a `pending` after a `success` was seen also runs it. This stays inside the poll and the timeout.
    A `failure` never runs the merge command; the command's own head match (`--match-head-commit`) is untouched.
+   Every merge runs under one lock, `$W/merge-trial.lock` (taken at once if free, else waited for at most
+   `WAIT_MERGE_LOCK_WAIT` s), after a fetch of the integration branch made inside it, and admission is read again when
+   the lock was waited for. No lock, a failed fetch or a `failure`: no merge that try. A head that holds the tip merges
+   as above. A head behind the tip, when the forge calls it mergeable (`CLEAN`, `UNSTABLE` or `HAS_HOOKS`), takes
+   `pipeline/merge_behind.py`: `verdict` (git alone: no file the tip gained is one the change touches), then `trial`
+   (the tip plus the head, the project's ci gate of job `merge-trial`; a project with none rebases as before). Both
+   pass: no rebase, no second CI run, no second review; the pass is kept for that head and tip, and the merge command
+   runs on each `success` (or `pending` after one) for at most `WAIT_MERGE_BEHIND_WINDOW` s. A moved tip voids the
+   pass. Otherwise the result is kept, one line says why: a queued head is rebased as in step 6, an unqueued one is
+   not merged and the wait goes on.
 6. The merge queue (`merge_queue.py`; `specs/merge-queue/README.md`): stage 05 queued this head with
    `merge_queue.py enqueue`, and the saved arguments of that run are in `$W/pr-PR-attest.argv`. After each read of
    the checks the script gives the queue what it saw (`observe`) and does what the queue answers: it merges only when
@@ -57,7 +69,8 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    of step 5 runs for the head alone, and each success it reads is sent to the queue (`observe`) before the merge
    command, which runs only when the queue has said merge. Only the head's script sends `observe` (the queue's one
    `rebase` order is for the head); the others read `merge_queue.py status` and wait.
-   When the base moved, the queue asks for a rebase: the script runs
+   When the base moved, the queue asks for a rebase: with the checks green and admission `success` (or `pending`
+   after one) the script first tries the behind-head merge of step 5 and ends there if it merges; else it runs
    `rebase-confirm.sh` (stage 04; its message file is `$W/SLUG-queue-msg.txt`, the head's own message), then
    `attest.sh` again with the saved arguments and `FACTORY_REATTEST=1`, which signs the new head and rewrites
    `queue-entry.json` in the entry's place; the waits for checks and admission start over on the new head. A failed
@@ -66,10 +79,11 @@ Do NOT load: the CI logs by hand (the script prints the failing lines), `.factor
    `queue-entry.json` (queued before the queue, or refused by stage 05 as a second entry without the qualification
    record) waits and merges as before. An entry that no wait is left to end stays live; `hold PR` and `release PR` hold
    or free an entry. When a stale entry (its PR merged or closed by another route) blocks the queue, or stage 05 is
-   refused a second entry, run `python3 -B pipeline/merge_queue.py prune`: it drops every merged or closed entry. Known
-   gaps, open: a `rebased` or `merged` event lost to a held lock is not retried; a rebase that leaves the head
-   unchanged ("already on") makes the queue re-attest on every poll until the timeout; a failed `git fetch` is not
-   reported; `$W/pr-PR-attest.argv` and `$W/SLUG-queue-msg.txt` are never removed.
+   refused a second entry, run `python3 -B pipeline/merge_queue.py prune`: it drops every merged or closed entry.
+   An event the queue refuses (`rebased`, `merged` or `failed`: its lock is held) is sent again, five tries in all.
+   Known gaps, open: a rebase that leaves the head unchanged ("already on") makes the queue re-attest on every
+   poll until the timeout; a failed `git fetch` is not reported; `$W/pr-PR-attest.argv` and `$W/SLUG-queue-msg.txt` are
+   never removed.
 6a. The delivery leaves the queue (`merge_queue.py`) when its PR merges or when the queue ejects it (step 6; exit 8). A
    wait that ends in exit 3 or 4 leaves the entry at the head: see stage 05, step 4.
 7. Prints `admission=<state> <description>`, then `<state> <merge commit>`. Either merged path (step 0 and here)
