@@ -4,7 +4,8 @@ the reply's last line) and its settings line; it starts no turn and writes nothi
 other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097; RecordTest's, PLAN-SF-105).
 WatchTest's are the watch's stall report (PLAN-SF-119): `watch` prints a start line, each new stall, each item that
 moves again and a stop line, each flushed at once; its step cases (PLAN-SF-119/WCH3) add a `step` or `stopped` line for
-each line a job's timing.md gains. RestartTest's (PLAN-SF-133/WRS1): the watch starts `run KEY` for a stopped turn."""
+each line a job's timing.md gains. RestartTest's (PLAN-SF-133/WRS1): the watch starts `run KEY` for a stopped turn.
+RunTest's verdict cases and VerdictPatternTest (PLAN-SF-137/SRC2): `run` exits 5 when a turn exits 0, no verdict."""
 import contextlib
 import fcntl
 import io
@@ -36,6 +37,7 @@ TOOL = os.path.join(HERE, "dispatcher.py")  # the repository's own: workflow/too
 PIPELINE = os.path.dirname(os.path.realpath(TOOL))  # its real folder: the pi-review.sh a rerun command names
 RUNNING = "%s\tdelivery\treview running\t31m\treview running\tpipeline/review-status.sh %s\tthe last line"
 REPLY = "01a200bb\nthinking\nthe last line\n"
+NO_VERDICT = "dispatcher: %s: the turn exited 0 but its reply holds no verdict line"
 WATCH_USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
                "watch [--every SECONDS] [--status FILE] [--worktree DIR]")
 SETTINGS = "settings: stall_minutes=%d retries=%d wait_minutes=%d"
@@ -515,8 +517,10 @@ class RunTest(DispatcherTest):
                 before = os.stat(out).st_mtime_ns
                 if store:  # through the harness's link to the tool, which has no workflow/ beside it: one warning
                     self.enterContext(mock.patch.dict(globals(), TOOL=os.path.join(self.h.pipeline, "dispatcher.py")))
-                code, lines, err = self.go(key, "--worktree", self.h.wt, PI_EXIT="0")
-                self.assertEqual((code, lines[-1:], len(err)), (0, ["run %s: exit 0" % key], int(store)))
+                code, lines, err = self.go(key, "--worktree", self.h.wt, PI_EXIT="0",
+                                           PI_REPLY="thinking\nnext: rerun: touch X\n")
+                self.assertEqual((code, lines[-1:], err[-1:], len(err)),
+                                 (5, ["run %s: exit 0" % key], [NO_VERDICT % key], int(store) + 1))
                 lock = os.stat(os.path.join(self.h.scratch, "dispatch-%s.lock" % key))
                 self.assertEqual(lock.st_mode & 0o777, 0o600)  # not 0o644: a mode of 0o666, less umask 022
                 with open(self.argv, "rb") as handle:
@@ -525,13 +529,74 @@ class RunTest(DispatcherTest):
                 self.assertGreater(os.stat(out).st_mtime_ns, before)  # the reply is new
                 self.assertFalse(os.path.exists(rerun))
                 self.assertFalse(os.path.exists(os.path.join(self.h.home, "X")))
+                os.remove(self.argv)  # the restart's; its reply is new, so the next run finds the delivery not stalled
+                self.refused(2, "dispatcher: %s is not stalled" % key, key)
+                if not store:  # a reply with a verdict line passes, and says nothing on stderr
+                    other, folder = self.stopped()
+                    reply = dict(PI_EXIT="0", PI_REPLY="thinking\nVERDICT: ACCEPT\n")
+                    code, lines, err = self.go(other, "--worktree", self.h.wt, **reply)
+                    self.assertEqual((code, lines[-1:], err), (0, ["run %s: exit 0" % other], []))
+                    self.assertFalse(os.path.exists(os.path.join(folder, "%s-review.rerun" % other)))
+
+    def test_run_exits_5_when_a_judged_turn_exits_0_and_its_reply_has_no_verdict_line(self):
+        ok, no = "x\nVERDICT: REVISE\nFINDINGS: none\n", "thinking\nAPPROVED\n"
+        far = "x\n" * (dispatcher.TAIL // 2)
+        for role, text, code in (("review", ok, 0), ("rebase", ok, 0), ("plan-review", ok, 0),
+                                 ("rebase", "APPROVE\n", 0), ("review", "> REJECT.\n", 0),
+                                 ("author", "thinking\nthe last line\n", 0),
+                                 ("review", far + "VERDICT: ACCEPT\n", 0), ("review", "VERDICT: ACCEPT\n" + far, 5),
+                                 ("review", no, 5), ("rebase", no, 5), ("plan-review", no, 5), ("review", "", 5),
+                                 ("review", "01a200bb\n", 5)):
+            with self.subTest(role=role, text=text[:20], want=code):
+                key = self.key()
+                self.record(key, role, reply=text)
+                if role != "review":
+                    self.delivery(key, 31)
+                with mock.patch.object(dispatcher, "run_bounded", return_value=0):
+                    self.assertEqual(self.call(key), (code, "run %s: exit 0\n" % key, "" if not code else
+                                                      NO_VERDICT % key + "\n"))
+        for code in (1, 124):  # a turn that did not pass is never read
+            key = self.key()
+            self.record(key, "review", reply=no)
+            with mock.patch.object(dispatcher, "run_bounded", return_value=code):
+                self.assertEqual(self.call(key), (1, "run %s: exit %d\n" % (key, code), ""))
+        tool = os.path.join(PIPELINE, "pi-review.sh")  # a command with no `--slug` then `--role` first: nothing is read
+        for flags in (["--other", "a", "--role", "review"], ["--slug", key, "--flag", "review"]):
+            command = shlex.join([tool, "--turn", *flags, "x", self.prompt])
+            row = [key, "delivery", "s", "31m", "turn stopped: exit 1: x", command, "-"]
+            with mock.patch.object(dispatcher, "items", return_value=[row]), \
+                    mock.patch.object(dispatcher, "run_bounded", return_value=0):
+                self.assertEqual(self.call(key), (0, "run %s: exit 0\n" % key, ""))
+        self.write(os.path.join(self.h.home, "--role"), "a prompt\n")  # the last argument, a file: no role follows it
+        command = shlex.join([tool, "--turn", "--slug", key, "--role"])
+        row = [key, "delivery", "s", "31m", "turn stopped: exit 1: x", command, "-"]
+        with contextlib.chdir(self.h.home), mock.patch.object(dispatcher, "items", return_value=[row]), \
+                mock.patch.object(dispatcher, "run_bounded", return_value=0):
+            self.assertEqual(self.call(key), (0, "run %s: exit 0\n" % key, ""))
+
+    def test_run_exits_5_when_the_reply_of_a_judged_turn_cannot_be_read_in_work_or_store_mode(self):
+        key = self.key()
+        self.record(key, "review", reply=None)
+        self.write(os.path.join(self.h.pipeline, key + "-msg.txt"), "feat: a message\n", 31)
+        with mock.patch.object(dispatcher, "run_bounded", return_value=0):
+            self.assertEqual(self.call(key), (5, "run %s: exit 0\n" % key, "dispatcher: %s: the turn exited 0 but its "
+                                             "reply cannot be read\n" % key))
+            key, _, folder = self.store()  # the attempts entry KEY is a link out of the tree, a reply beyond it
+            os.symlink(os.path.join(self.h.home, "outside"), os.path.dirname(folder))
+            self.write(os.path.join(os.path.realpath(folder), key + "-review.out"), "VERDICT: ACCEPT\n", 61)
+            command = shlex.join([os.path.join(PIPELINE, "pi-review.sh"), "--turn", "--slug", key, "--role", "review",
+                                  "QA-Engineer", os.path.realpath(self.h.wt), self.prompt])
+            with mock.patch.object(dispatcher, "items", return_value=[
+                    [key, "delivery", "s", "31m", "turn stopped: exit 1: x", command, "-"]]):
+                self.assertEqual(self.call(key), (5, "run %s: exit 0\n" % key, "dispatcher: %s: the turn exited 0 but "
+                                                 "its reply cannot be read\n" % key))
 
     def test_run_gives_the_runner_the_exact_argument_list_and_its_bound_and_refuses_what_it_cannot_start(self):
         key, _ = self.stopped()
         argv = [os.path.join(PIPELINE, "pi-review.sh"), "--turn", "--slug", key, "--role", "review", "--branch",
                 "feature/x", "QA-Engineer", os.path.realpath(self.h.wt), self.prompt]
         with mock.patch.object(dispatcher, "run_bounded", return_value=0) as bounded:
-            self.assertEqual(self.call(key), (0, "run %s: exit 0\n" % key, ""))
+            self.assertEqual(self.call(key), (5, "run %s: exit 0\n" % key, NO_VERDICT % key + "\n"))
             bounded.assert_called_once_with(argv, 5040, dispatcher.KILL_WAIT)
             self.write(self.prompt, "Review @CI_RUN@.\n")
             self.call(key)
@@ -1204,7 +1269,7 @@ class RestartTest(HarnessTest):
         with mock.patch.dict(os.environ, env, clear=True):
             got, started = self.rounds(2, lambda _: [child.wait(60) for child in kept], side_effect=keep)
         self.assertEqual(got, (0, [self.STARTED, *stalled, "restart\t%s\ttry 1 of 3" % key,
-                                   "moving\t%s\tdelivery" % key, "ran\t%s\texit 0" % key, self.STOPPED], ""))
+                                   "moving\t%s\tdelivery" % key, "ran\t%s\texit 5" % key, self.STOPPED], ""))
         started.assert_called_once_with([sys.executable, "-B", "-I", os.path.join(PIPELINE, "dispatcher.py"), "run",
                                          key, "--worktree", self.h.wt])
         with open(self.argv, "rb") as handle:
@@ -1279,6 +1344,21 @@ class RestartTest(HarnessTest):
                                    "restart\t%s\ttry 2 of 3" % key, "failed\tboom", "ran\t%s\texit 0" % key,
                                    self.STOPPED], ""))
         self.assertEqual(started.call_count, 2)
+
+
+class VerdictPatternTest(unittest.TestCase):
+    """The dispatcher's verdict pattern and the turn tool's (`local verdict=` in pi-review.sh) find the same lines."""
+
+    def test_the_pattern_finds_the_lines_of_the_turn_tool_s_pattern_and_no_others(self):
+        with open(os.path.join(HERE, "pi-review.sh"), encoding="utf-8") as handle:
+            (pattern,) = re.findall(r"local verdict='([^']*)'", handle.read())
+        found = ("VERDICT: ACCEPT", "verdict: revise", "  **VERDICT:** x", "> APPROVE", "# REJECT.", "ACCEPT", "REVISE",
+                 "\tACCEPT", "\vACCEPT", "\fACCEPT", "\rACCEPT")  # the tool's [[:space:]]
+        lost = ("APPROVED", "approve", "the VERDICT: no", "  - VERDICT: x", "")
+        for line in found + lost:
+            with self.subTest(line=line):
+                grep = subprocess.run(["grep", "-E", "-q", "-a", "--", pattern], input=line + "\n", text=True)
+                self.assertEqual((grep.returncode == 0, bool(dispatcher.VERDICT.search(line))), (line in found,) * 2)
 
 
 class RunnerTest(unittest.TestCase):
