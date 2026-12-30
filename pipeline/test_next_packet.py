@@ -645,6 +645,63 @@ class NextPacket(unittest.TestCase):
         self.assertEqual(run.returncode, 2)
         self.assertIn("attempts", run.stderr)
 
+    def states(self, only=None):
+        return next_packet.packet_states(self.project.values(), self.jobs, only)
+
+    def test_packet_states_names_each_packet_once(self):
+        """The first packet delivered and the second started: one entry per packet, in order, with its word, reasons,
+        title, plan file, attempt state and slug; the delivered packet is `landed` and the third `blocked`."""
+        self.attempt("a1", "PLAN-SF-001/WM1", "delivery.json")
+        self.attempt("a2", "PLAN-SF-001/WM2")
+        entries, extra = self.states()
+        self.assertEqual(extra, [])
+        self.assertEqual(entries, [
+            ("PLAN-SF-001/WM1", "landed", "", "first-thing: The first packet", "plan.md", 3, "a1"),
+            ("PLAN-SF-001/WM2", "ready", "", "second-thing: The second packet", "plan.md", 1, "a2"),
+            ("PLAN-SF-001/WM3", "blocked", "waits for PLAN-SF-009/XX1 (no attempt records it)",
+             "third-thing: The third packet", "plan.md", 0, "third-thing")])
+
+    def test_a_delivered_packet_is_landed_whatever_it_waits_for(self):
+        self.attempt("a2", "PLAN-SF-001/WM2", "delivery.json")  # WM1, which it waits for, is not delivered
+        entry = [entry for entry in self.states()[0] if entry[0] == "PLAN-SF-001/WM2"][0]
+        self.assertEqual(entry[1:3], ("landed", ""))
+
+    def test_packet_states_writes_nothing_and_next_prints_from_it(self):
+        before = self.listing()
+        entries, _ = self.states()
+        self.assertEqual(self.listing(), before)
+        self.assertEqual([entry[:2] for entry in entries], [("PLAN-SF-001/WM1", "ready"), ("PLAN-SF-001/WM2", "blocked"),
+                                                           ("PLAN-SF-001/WM3", "blocked")])
+        self.assertEqual(self.run_next().stdout.splitlines()[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+
+    def test_packet_states_is_unreadable_where_next_exits_2(self):
+        with self.assertRaises(next_packet.Unreadable):
+            self.states("missing.md")
+        path = os.path.join(self.project.evidence_dir("plans"), "plan.md")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(re.sub(r"(?m)^### .*$", "no heading", text))
+        with self.assertRaises(next_packet.Unreadable):
+            self.states("plan.md")
+        run = self.run_next("plan.md")
+        self.assertEqual((run.returncode, run.stdout), (2, ""))
+        self.assertTrue(run.stderr.startswith("next_packet: "))
+
+    def test_a_packet_naming_itself_on_its_dependencies_line_waits_for_itself(self):
+        path = os.path.join(self.project.evidence_dir("plans"), "plan.md")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        mine = text.replace("- **Dependencies:** none", "- **Dependencies:** PLAN-SF-001/WM1", 1)
+        self.assertNotEqual(mine, text)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(mine)
+        entries, _ = self.states("plan.md")
+        self.assertEqual(entries[0][:3], ("PLAN-SF-001/WM1", "blocked",
+                                          "waits for PLAN-SF-001/WM1 (no attempt records it)"))
+        self.assertIn("blocked: PLAN-SF-001/WM1 -- waits for PLAN-SF-001/WM1 (no attempt records it)",
+                      self.run_next("plan.md").stdout.splitlines())
+
     def revisions(self, *more):
         """A new scratch project in place of the fixture's, holding R1 and R2 with R2's row gone and each (file name,
         plan text) of MORE: `chosen` judges R1, and the plan state rule reads it superseded by R2."""
@@ -779,6 +836,22 @@ class WipLimit(unittest.TestCase):
         """Nothing is in progress: the second plan's first packet is next and no line holds a packet."""
         self.assertEqual(lines[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")
         self.assertEqual(self.held_lines(lines), [])
+
+    def test_a_held_packet_state_is_blocked_with_the_limit_reason(self):
+        self.method(name="shaped-kanban", wip_limit=1)
+        entries, _ = next_packet.packet_states(self.project.values(), self.jobs, None)
+        held = {entry[0]: entry[1:3] for entry in entries if entry[0].startswith("PLAN-SF-002/")}
+        self.assertEqual(held, {"PLAN-SF-002/XX1": ("blocked", self.HELD % (1, 1, "PLAN-SF-001")),
+                                "PLAN-SF-002/XX2": ("blocked", self.HELD % (1, 1, "PLAN-SF-001"))})
+
+    def test_packet_states_names_a_skip_only_when_no_plan_file_is_named_even_under_the_hold(self):
+        name = "PLAN-SF-001-r2-a-plan.md"
+        newer = standard_plan("PLAN-SF-001", "r2", [("WM9", "newest-thing: The newest packet", "none", BLOCK % "[]")])
+        self.install(name, newer.replace("supersedes: initial", "supersedes: PLAN-SF-001-r1"))
+        self.method(name="shaped-kanban", wip_limit=1)  # the hold reads the whole index, so the skip is found
+        skip = ["superseded: plan.md -- %s supersedes it" % name]
+        self.assertEqual(next_packet.packet_states(self.project.values(), self.jobs, None)[1], skip)
+        self.assertEqual(next_packet.packet_states(self.project.values(), self.jobs, name)[1], [])
 
     def test_one_plan_in_progress_holds_the_unstarted_plan_at_limit_1(self):
         """Case 1: the count is 1 at a limit of 1, so both packets of PLAN-SF-002 name the limit, the count and the

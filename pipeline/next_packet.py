@@ -22,7 +22,8 @@ of a plan no attempt has started is a `blocked:` line naming the limit and the p
 with an open packet) while that many or more are in progress, unless an open packet of an in-progress plan depends
 on it, directly or through other open packets. The count reads every installed plan, a plan file named too, so a
 plan it cannot read or parse is exit 2 as below. With the hold off nothing else is read. Read-only: it never runs
-the command it prints. Exit 0; 2
+the command it prints. `packet_states(values, jobs, only)` gives each packet its state, `landed`, `blocked` or `ready`,
+with its reasons, plan file, attempt state and slug, and `answer` prints from it, reading no attempt again. Exit 0; 2
 when the rows, the pin table, a plan, the validator or the attempts folder cannot be read, or a decide.md with a
 front-matter block is met and the Dataview reader front_matter.py needs cannot be loaded: each with one line on stderr
 and nothing on stdout. A page with no block is exit 2: the page is not read for names instead.
@@ -240,9 +241,9 @@ def command_for(state, slug, ident, plan_name, worktree):
     return "%s %s %s MSGFILE SOURCE" % (os.path.join(HERE, "ship.sh"), worktree, slug)
 
 
-def undelivered(names, plans, validator, heading, delivered):
-    """The todo entries (packet, id, title, file, dependencies, plan id) of every undelivered packet of the newest
-    revision of each plan id among NAMES, in file order; Unreadable for a plan that cannot be read or parsed."""
+def undelivered(names, plans, validator, heading, delivered, closed=False):
+    """The todo entries (packet, id, title, file, dependencies, plan id) of every undelivered packet (with CLOSED, every
+    packet) of the newest revision of each plan id among NAMES, in file order; Unreadable for a plan that cannot be read or parsed."""
     todo = []
     texts = {name: read(os.path.join(plans, name)) for name in names}
     newest = {}  # a superseded revision adds no packets: only the highest revision of a plan id is read
@@ -272,7 +273,7 @@ def undelivered(names, plans, validator, heading, delivered):
                 if other != ident and local not in deps and re.search(
                         r"(?<![\w/-])%s(?![\w./-])" % re.escape(other), lines.get(ident, "")):
                     deps.append(local)
-            if full not in delivered:
+            if closed or full not in delivered:
                 todo.append((full, ident, title, name, deps, match.group(1)))
     return todo
 
@@ -294,9 +295,12 @@ def in_progress(indexed, plans, validator, heading, started, delivered):
     return busy, needed
 
 
-def answer(worktree, jobs, only):
-    """The output lines, from the files."""
-    values = profile.load(worktree).values
+def packet_states(values, jobs, only):
+    """(ENTRIES, EXTRA) from the profile VALUES: ENTRIES one `(full id, word, why, title, plan file, attempt state,
+    slug)` per packet of each judged plan, in file then packet order; the word is `landed` (delivered), `blocked` (WHY
+    holds its reasons, joined by `; `) or `ready`. The slug is the attempt's or, with no attempt, the one `next`
+    suggests. EXTRA is the `superseded:` and `not in force:` lines, in the order printed. Writes nothing; Unreadable
+    where `answer` exits 2."""
     evidence, records = values["evidence"], values["records"]
     root = os.path.expanduser(evidence["root"])
     plans = os.path.join(root, evidence["tree"], evidence["plans"])
@@ -317,30 +321,42 @@ def answer(worktree, jobs, only):
     indexed = [name for name in indexed if name not in gone]  # the hold counts no plan that is not in force
     heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
     delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
-    todo = undelivered(names, plans, validator, heading, delivered)
+    todo = undelivered(names, plans, validator, heading, delivered, True)
     busy, needed, started = [], set(), set()
     if limit:
         started = {packet.split("/", 1)[0] for packet in set(states) | delivered}
         busy, needed = in_progress(indexed, plans, validator, heading, started, delivered)
-    waiting = []
-    out, ready = [], []
+    entries = []
     for full, ident, title, name, deps, plan_id in todo:
-        reasons = ["waits for %s%s" % (d, "" if d in states else " (no attempt records it)")
-                   for d in deps if d not in delivered]
-        reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
-        if limit and plan_id not in started and full not in needed and len(busy) >= limit:
-            reasons.append(HELD % (limit, len(busy), ", ".join(busy)))
-        if reasons:
-            waiting.append("blocked: %s -- %s" % (full, "; ".join(reasons)))
-        elif out:
+        state, slug = states.get(full, (0, ""))
+        label = title.split(":", 1)[0].strip()
+        slug = slug or (label if re.fullmatch(r"[a-z][a-z0-9-]*", label) else ident.lower())
+        reasons = []
+        if full not in delivered:
+            reasons = ["waits for %s%s" % (d, "" if d in states else " (no attempt records it)")
+                       for d in deps if d not in delivered]
+            reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
+            if limit and plan_id not in started and full not in needed and len(busy) >= limit:
+                reasons.append(HELD % (limit, len(busy), ", ".join(busy)))
+        word = "landed" if full in delivered else ("blocked" if reasons else "ready")
+        entries.append((full, word, "; ".join(reasons), title, name, state, slug))
+    return entries, ([] if only else skipped) + dropped
+
+
+def answer(worktree, jobs, only):
+    """The output lines, printed from `packet_states`."""
+    entries, extra = packet_states(profile.load(worktree).values, jobs, only)
+    out, ready, waiting = [], [], []
+    for full, word, why, title, name, state, slug in entries:
+        if word == "blocked":
+            waiting.append("blocked: %s -- %s" % (full, why))
+        elif word == "ready" and out:
             ready.append("ready: %s -- %s" % (full, title))
-        else:
-            state, slug = states.get(full, (0, ""))
-            label = title.split(":", 1)[0].strip()
-            slug = slug or (label if re.fullmatch(r"[a-z][a-z0-9-]*", label) else ident.lower())
-            out = ["next: %s -- %s" % (full, title), "run: " + command_for(state, slug, ident, name, worktree)]
-    return ((out + ready + waiting) or ([] if dropped else ["done: every packet delivered"])) + (
-        [] if only else skipped) + dropped
+        elif word == "ready":
+            out = ["next: %s -- %s" % (full, title),
+                   "run: " + command_for(state, slug, full.split("/", 1)[1], name, worktree)]
+    quiet = any(line.startswith("not in force:") for line in extra)
+    return ((out + ready + waiting) or ([] if quiet else ["done: every packet delivered"])) + extra
 
 
 def main(argv):
