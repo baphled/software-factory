@@ -13,7 +13,15 @@ that line names. A job whose first line also holds the whole word `archived`, an
 commit:` line with a hexadecimal commit of 7 to 40 digits (or cannot be read: it stays landed), archives what it names
 instead (`archived_by_jobs`): the packet reads `archived` and prints no line, it is closed for the hold's count and
 counts its plan as started, and a dependant reads `blocked: ... waits for archived <PLAN/ID>`. A real merge commit, or
-an attempt at state 3, wins: `landed`. It is ready when every `depends_on` id and every
+an attempt at state 3, wins: `landed`. A packet's own Readiness line may claim delivery: `delivered under WORDS
+(PLAN/ID)`, one bracket holding one whole packet id and nothing else, or `delivered in pull request`, which names the
+packet itself (`claim_of`). The claim reads `landed` only when the named packet has an attempt at state 3 or a
+landed, not archived, job, and a pin row of the index names a file starting `<plan id>-r`; the pin table is read,
+on both routes, when a claim is met (exit 2 when it cannot be). A proved claim is delivered (it wins over every
+other word, closes the packet for the hold and meets a dependant's wait); an unproved one is
+`blocked: ID -- delivery claimed, no record`, over the packet's other reasons, and an archived packet stays
+archived. A dependant through `depends_on` alone still reads `refused at start:`: new_packet.py asks for the
+dependency's own delivery record. It is ready when every `depends_on` id and every
 `PLAN/ID` or bare id of another packet of the same plan (a whole token, not part of a longer id, name or path) of its
 Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
 decision (owner_decision.py's parser). A dependency no attempt records says so in its reason. Output:
@@ -170,16 +178,42 @@ def index_pins(page):
         raise Unreadable("%s: %s" % (page, error)) from None
 
 
-def dependency_lines(text, heading):
-    """{packet id: the text of its Dependencies line}."""
+def dependency_lines(text, heading, field="Dependencies"):
+    """{packet id: the text of its FIELD line (Dependencies, or Readiness)}."""
     found, current = {}, None
     for line in text.split("\n"):
         match = heading.match(line)
         if match:
             current = match.group(1)
-        elif current and line.startswith("- **Dependencies:**"):
+        elif current and line.startswith("- **%s:**" % field):
             found[current] = line
     return found
+
+
+def claim_of(line, full, validator):
+    """The PLAN/ID a Readiness LINE claims delivered, or "": `delivered under WORDS (PLAN/ID)` with that one bracket
+    holding one whole packet id and nothing else, or `delivered in pull request`, which names the packet FULL itself.
+    The live form `delivered under revision r16 and merged as commit ...` holds no bracket and claims nothing."""
+    found = re.search(r"\bdelivered under\b(.*)", line)
+    if found:
+        brackets = re.findall(r"\(([^()]*)\)", found.group(1))
+        if len(brackets) == 1 and re.fullmatch(r"%s/%s" % (validator.PLAN, validator.PACKET), brackets[0]):
+            return brackets[0]
+    return full if re.search(r"\bdelivered in pull request\b", line) else ""
+
+
+def claims_of(entries, plans, validator, heading, skip):
+    """{PLAN/ID of a packet: the PLAN/ID its own Readiness line claims delivered} over ENTRIES (as `undelivered`
+    gives them), leaving out each packet in SKIP, which a record or an archive job already settles."""
+    claims, lines = {}, {}
+    for full, ident, _, name, _, _ in entries:
+        if full not in skip:
+            if name not in lines:
+                lines[name] = dependency_lines(read(os.path.join(plans, name)), heading, "Readiness")
+            target = claim_of(lines[name].get(ident, ""), full, validator)
+            if target:
+                claims[full] = target
+    return claims
 
 
 def owner_only(jobs, plan_id, name, checker):
@@ -394,8 +428,18 @@ def packet_states(values, jobs, only, start=None):
     heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
     delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
     archived = archived_by_jobs(jobs, validator)  # a packet in `delivered` too reads `landed`: that word is tested first
-    closed = delivered | archived  # the hold's count closes both
     todo = undelivered(names, plans, validator, heading, delivered, True)
+    claims = claims_of(todo, plans, validator, heading, delivered | archived)
+    if limit:  # the hold's count reads the whole index: its claims too, whichever route
+        claims.update(claims_of(undelivered(indexed, plans, validator, heading, delivered, True),
+                                plans, validator, heading, delivered | archived))
+    proved = set()
+    if claims:  # a claim is met: the pin table is read, on both routes
+        pins = index_pins(os.path.join(plans, evidence["plan_index"]))
+        proved = {full for full, target in claims.items()
+                  if target in delivered and any(pin.startswith(target.split("/", 1)[0] + "-r") for pin in pins)}
+    delivered |= proved  # a proved claim is delivered: it wins over every other word and meets a dependant's wait
+    closed = delivered | archived  # the hold's count closes both
     busy, needed, started = [], set(), set()
     if limit:
         started = {packet.split("/", 1)[0] for packet in set(states) | closed}
@@ -410,6 +454,8 @@ def packet_states(values, jobs, only, start=None):
             reasons = ["waits for archived " + d if d in archived else
                        "waits for %s%s" % (d, "" if d in states else " (no attempt records it)")
                        for d in deps if d not in delivered]
+            if full in claims:  # not proved, or it would be delivered
+                reasons.insert(0, "delivery claimed, no record")
             reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
             if limit and plan_id not in started and full not in needed and len(busy) >= limit:
                 reasons.append(HELD % (limit, len(busy), ", ".join(busy)))

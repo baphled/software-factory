@@ -1205,5 +1205,163 @@ class WipLimit(unittest.TestCase):
         self.assertEqual(lines[-1], "not in force: %s -- superseded by %s" % (R1, R2))
 
 
+CLAIM = "candidate: delivered under a thing (PLAN-SF-002/XX1)"  # the claiming packet's Readiness line
+NO_RECORD = "blocked: PLAN-SF-001/CL1 -- delivery claimed, no record"
+
+
+class DeliveryClaim(unittest.TestCase):
+    """A Readiness line `delivered under WORDS (PLAN/ID)` reads `landed` only when a record proves it. The plan: CL1,
+    whose Readiness line is the claim, and CL2, which waits on it through its Dependencies line alone (`depends_on`
+    empty), installed as plan.md; the claimed packet is XX1 of the plan `second` installs."""
+
+    attempt, job, listing, run_next, second = (NextPacket.attempt, NextPacket.job, NextPacket.listing,
+                                               NextPacket.run_next, NextPacket.second)
+    states, install, method, lines = NextPacket.states, WipLimit.install, WipLimit.method, WipLimit.lines
+
+    def setUp(self):
+        plain_tmp(self)
+
+    def build(self, readiness=CLAIM, depends_on="[]", only_one=False, dependant="candidate: the fixture"):
+        """A new scratch project holding the claiming plan, CL1's Readiness line READINESS."""
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.jobs = os.path.join(self.project.tmp, "jobs")
+        packets = [("CL1", "first-thing: The claiming packet", "none", BLOCK % "[]"),
+                   ("CL2", "second-thing: The dependant packet", "CL1", BLOCK % depends_on)]
+        text = standard_plan("PLAN-SF-001", "r1", packets[:1] if only_one else packets)
+        for line in (readiness, dependant):
+            text = text.replace("- **Readiness:** candidate: the fixture", "- **Readiness:** " + line, 1)
+        self.install("plan.md", text)
+
+    def words(self):
+        return {entry[0].split("/")[1]: entry[1] for entry in self.states()[0] if entry[0].startswith("PLAN-SF-001/")}
+
+    def deliver(self, name):
+        """XX1 of the plan in file NAME delivered: an attempt at state 3."""
+        self.attempt("x1", "PLAN-SF-002/XX1", "plan-approval.json", "delivery.json", plan=name)
+
+    def test_a_proved_claim_reads_landed(self):
+        self.build()
+        self.deliver(self.second())
+        lines = self.lines()
+        self.assertEqual(self.words(), {"CL1": "landed", "CL2": "ready"})
+        self.assertEqual([line for line in lines if "PLAN-SF-001/CL1" in line], [])
+        self.assertTrue(lines[0].startswith("next: PLAN-SF-001/CL2 -- "), lines)
+
+    def test_the_same_claim_with_no_record_reads_blocked(self):
+        """No jobs folder either: the claim stays blocked with exit 0, nothing is written, and two runs agree."""
+        self.build()
+        self.second()
+        before = self.listing()
+        lines = self.lines()
+        self.assertFalse(os.path.exists(self.jobs))
+        self.assertEqual(lines[-2:], [NO_RECORD,
+                                      "blocked: PLAN-SF-001/CL2 -- waits for PLAN-SF-001/CL1 (no attempt records it)"])
+        self.assertEqual([line for line in lines if line.startswith(("next: PLAN-SF-001", "ready: PLAN-SF-001"))], [])
+        self.assertEqual(self.lines(), lines)
+        self.assertEqual(self.listing(), before)
+
+    def test_an_unproved_claim_is_named_before_what_the_packet_waits_for(self):
+        self.build(dependant="candidate: delivered in pull request #142")
+        self.assertIn("blocked: PLAN-SF-001/CL2 -- delivery claimed, no record; waits for PLAN-SF-001/CL1 "
+                      "(no attempt records it)", self.lines())
+
+    def test_a_claim_proved_by_a_landed_job_reads_landed(self):
+        self.build()
+        self.second()
+        self.job("# a-thing: PLAN-SF-002 packet XX1\n", landed=True)
+        self.assertEqual(self.words(), {"CL1": "landed", "CL2": "ready"})
+
+    def test_a_claim_whose_only_record_is_an_archive_job_stays_blocked(self):
+        self.build()
+        self.second()
+        self.job("# chore-archive: PLAN-SF-002 packet XX1 archived (covered)\n", landed=True)
+        with open(os.path.join(self.jobs, "j1", "landed.md"), "w", encoding="utf-8") as handle:
+            handle.write("# Landed\n\nMerge commit: none (archived, not delivered)\n")
+        self.assertIn(NO_RECORD, self.lines())
+        self.assertEqual(self.words(), {"CL1": "blocked", "CL2": "blocked"})
+
+    def test_a_pull_request_claim_with_no_record_of_the_packet_reads_blocked(self):
+        self.build("candidate: delivered in pull request #142 at 6ee8214f under r1's approval")
+        self.assertIn(NO_RECORD, self.lines())
+        self.attempt("c1", "PLAN-SF-001/CL1", "plan-approval.json", "delivery.json")  # its own record settles it
+        self.assertEqual(self.words(), {"CL1": "landed", "CL2": "ready"})
+
+    def test_a_bracket_of_two_ids_or_text_or_no_bracket_is_not_a_claim(self):
+        self.build()  # the contrast: one whole id in the one bracket is a claim, and no record blocks it
+        self.second()
+        self.assertIn(NO_RECORD, self.lines())
+        for text in ("delivered under a thing (PLAN-SF-002/XX1 and PLAN-SF-002/XX2)",
+                     "delivered under a thing (see PLAN-SF-002/XX1)",
+                     "delivered under a thing (PLAN-SF-002/XX1) and (PLAN-SF-002/XX2)",
+                     "delivered under revision r16 and merged as commit 6ee8214f"):
+            with self.subTest(text):
+                self.build("candidate: " + text)
+                self.deliver(self.second())
+                self.assertEqual(self.words(), {"CL1": "ready", "CL2": "blocked"})
+
+    def test_a_claim_naming_the_packet_itself_or_a_plan_with_no_pin_row_stays_blocked(self):
+        self.build("candidate: delivered under a thing (PLAN-SF-001/CL1)")
+        self.assertIn(NO_RECORD, self.lines())
+        self.build("candidate: delivered under a thing (PLAN-SF-009/XX1)")  # the unavailable plan: no record
+        self.assertIn(NO_RECORD, self.lines())
+        self.attempt("x9", "PLAN-SF-009/XX1", "plan-approval.json", "delivery.json")  # a record, and still no pin row
+        self.assertIn(NO_RECORD, self.lines())
+        other = standard_plan("PLAN-SF-009", "r1", [("XX1", "a-thing: A packet of its own", "none", BLOCK % "[]")])
+        self.install("PLAN-SF-009-notes.md", other)  # a pin row of the plan, but its name is no revision's
+        self.assertIn(NO_RECORD, self.lines())
+        self.install("PLAN-SF-009-r1-a-plan.md", other)
+        self.assertEqual(self.words()["CL1"], "landed")  # the pin row is the one thing that changed
+
+    def test_an_archived_packet_with_a_claim_prints_no_line_and_a_started_one_follows_its_proof(self):
+        self.build()
+        name = self.second()
+        self.attempt("c1", "PLAN-SF-001/CL1")
+        self.assertIn(NO_RECORD, self.lines())  # a started packet with an unproved claim is blocked
+        self.deliver(name)
+        self.assertEqual(self.words(), {"CL1": "landed", "CL2": "ready"})  # proved: no line for CL1
+        shutil.rmtree(os.path.join(self.project.evidence_dir("attempts"), "x1"))
+        self.job("# chore-archive: PLAN-SF-001 packet CL1 archived (covered)\n", landed=True)
+        self.assertEqual(self.words(), {"CL1": "archived", "CL2": "blocked"})
+        self.assertEqual([line for line in self.lines() if line.startswith("blocked: PLAN-SF-001/CL1 ")], [])
+
+    def test_a_dependant_through_depends_on_still_reads_refused_at_start(self):
+        self.build(depends_on='["CL1"]')
+        self.deliver(self.second())
+        lines = self.lines()  # the start check runs here, not in `words`
+        self.assertTrue(lines[0].startswith("refused at start: PLAN-SF-001/CL2 -- dependency PLAN-SF-001/CL1 has no "), lines)
+        self.assertEqual(self.words()["CL1"], "landed")
+
+    def test_a_pin_table_that_cannot_be_read_exits_2_only_when_a_claim_is_met(self):
+        """A claim on a packet its own attempt delivered, or an archive job archived, is not met: nothing to prove."""
+        for readiness, settled, code in ((CLAIM, "", 2), ("candidate: the fixture", "", 0), (CLAIM, "attempt", 0),
+                                         (CLAIM, "archive", 0)):
+            self.build(readiness)
+            if settled == "attempt":
+                self.attempt("c1", "PLAN-SF-001/CL1", "plan-approval.json", "delivery.json")
+            if settled == "archive":
+                self.job("# chore-archive: PLAN-SF-001 packet CL1 archived (covered)\n", landed=True)
+            index = os.path.join(self.project.evidence_dir("plans"), "PLAN-INDEX.md")
+            with open(index, encoding="utf-8") as handle:
+                text = handle.read()
+            with open(index, "w", encoding="utf-8") as handle:
+                handle.write(re.sub(r"`[0-9a-f]{64}`", "`short`", text, count=1))
+            run = self.run_next("plan.md")
+            self.assertEqual((run.returncode, run.stdout == "", len(run.stderr.splitlines())),
+                             (code, code == 2, 1 if code == 2 else 0), (readiness, settled, run.stdout, run.stderr))
+
+    def test_a_proved_claim_closes_its_plan_for_the_hold_on_the_named_file_route_too(self):
+        """CL1, the only packet of its plan, is started and its claim, on PLAN-SF-003's packet, is proved by a landed
+        job: the plan has no open packet, so the hold counts none in progress and the named plan is not held."""
+        self.build("candidate: delivered under a thing (PLAN-SF-003/XX1)", only_one=True)
+        self.second("PLAN-SF-003")
+        self.install("second.md", SECOND)
+        self.attempt("c1", "PLAN-SF-001/CL1")
+        self.job("# a-thing: PLAN-SF-003 packet XX1\n", landed=True)
+        self.method(name="shaped-kanban", wip_limit=1)
+        lines = self.lines("second.md")
+        self.assertTrue(lines[0].startswith("next: PLAN-SF-002/XX1"), lines)
+        self.assertEqual([line for line in lines if " -- wip limit " in line], [])
+
 if __name__ == "__main__":
     unittest.main()
