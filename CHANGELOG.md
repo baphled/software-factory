@@ -1,5 +1,15 @@
 # Software Factory Changelog
 
+## [1.61.0](https://github.com/baphled/software-factory/compare/v1.60.0...v1.61.0) (2026-12-30)
+
+### Features
+
+* **dispatcher:** run needs the turn's verdict line (PLAN-SF-137 SRC2) ([#375](https://github.com/baphled/software-factory/issues/375)) ([26a1dc8](https://github.com/baphled/software-factory/commit/26a1dc8955c92ba389926f5b82177feead9f4486))
+
+### Bug Fixes
+
+* **next:** drop superseded plan files from next (PLAN-SF-138 TR1) ([#373](https://github.com/baphled/software-factory/issues/373)) ([afa55c1](https://github.com/baphled/software-factory/commit/afa55c1b286000a855ec5cde315a19c173787101))
+
 ## [1.60.0](https://github.com/baphled/software-factory/compare/v1.59.0...v1.60.0) (2026-12-30)
 
 ### Features
