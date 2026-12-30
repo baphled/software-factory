@@ -4,7 +4,7 @@ restart one stopped turn. `list` starts nothing.
 
     python3 -I pipeline/dispatcher.py list [--worktree DIR]
     python3 -I pipeline/dispatcher.py run KEY [--worktree DIR]
-    python3 -I pipeline/dispatcher.py watch [--every SECONDS] [--worktree DIR]
+    python3 -I pipeline/dispatcher.py watch [--every SECONDS] [--status FILE] [--worktree DIR]
 
 DIR is the worktree whose profile is read, the current folder by default. An item is a delivery the status tool
 lists (pipeline/delivery_status.py: not finished, stale or of another project) or a job folder of the profile's
@@ -30,7 +30,8 @@ shown whole and never cut, and is `-` for a role of `sign`, `attest` or `merge` 
 One that cannot be read, does not parse or is not its name is skipped with one stderr line,
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
-written, anywhere (`run`, `watch`: lock files). In store mode (`evidence.deliveries = "store"`) a delivery's records
+written, anywhere (`run`, `watch`: lock files; `watch --status` also writes FILE).
+In store mode (`evidence.deliveries = "store"`) a delivery's records
 are read from its own store folder
 `<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as
 pipeline/delivery_dir.sh joins it and never made), not from paths.work: a missing folder gives no record, a record
@@ -62,10 +63,17 @@ even when its reader has gone since the last round. After each round it polls st
 that fails, ends it with exit 1, `dispatcher: watch: stdout: the reader is gone` last on stderr, and stdout (stderr too,
 if it is that pipe) at the null device. Exit 0 after the stop line; 1 after it for a fault outside the read,
 `dispatcher: watch: <the fault>` last on stderr; 2 for a usage error or a lock it cannot take; 4 for the profile.
+`--status FILE` makes `watch` rewrite FILE whole after each round and at its end, through a temporary `.<name>.tmp`
+beside it (a link at either name is replaced, never followed), as JSON `{"beat": <UTC time>, "every": N, "stalled":
+[the stalled keys], "watcher": W}`, W `running`, `failing` (the round's read failed) or `stopped` (also after a
+signal). A first write that fails is exit 2 with nothing on stdout; a later one prints `failed<TAB>status: <why>` once
+while its text lasts, after the round's lines; the last one's is `dispatcher: watch: FILE: cannot write: <why>` on
+stderr.
 """
 import contextlib
 import fcntl
 import importlib.util
+import json
 import os
 import re
 import select
@@ -96,7 +104,7 @@ TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # what ends a watch, as a stop
 USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
-         "watch [--every SECONDS] [--worktree DIR]")
+         "watch [--every SECONDS] [--status FILE] [--worktree DIR]")
 
 
 def job_steps(folder, name, old, listed):
@@ -421,6 +429,11 @@ def halt(number, frame):
     raise Halted
 
 
+def plainly(error):
+    """ERROR's text as one plain line cut to WIDTH, or its type's name when that is empty."""
+    return (pr_title.plain(str(error)).strip() or type(error).__name__)[:WIDTH]
+
+
 def lost():
     """True when stdout's descriptor polls POLLERR (a pipe with no reader) or POLLHUP (a socket whose peer is gone)."""
     with contextlib.suppress(OSError, ValueError):  # no descriptor: a StringIO, say
@@ -443,12 +456,37 @@ def vanish(say=True):
                 os.dup2(null.fileno(), sys.stderr.fileno())
 
 
-def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
+def beat(path, state, every, seen):
+    """Rewrite the file PATH whole with STATE, EVERY and the keys of SEEN, through `.<name>.tmp` beside it: made new
+    (what is at that name is removed, never followed), written in one `os.write`, closed, renamed onto PATH (a link
+    there is replaced); OSError, the temporary file removed, when any step fails."""
+    folder, name = os.path.split(path)
+    temp = os.path.join(folder, ".%s.tmp" % name)
+    data = (json.dumps({"beat": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "every": every,
+                        "stalled": sorted({key for key, _ in seen}), "watcher": state}, sort_keys=True) + "\n").encode()
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        try:
+            if os.write(fd, data) != len(data):
+                raise OSError("short write")
+        finally:
+            os.close(fd)
+        os.replace(temp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def watch(loaded, worktree, every, rounds=None, sleep=time.sleep, beat_file=None):
     """Print the start line, each round's changes (EVERY seconds apart, ROUNDS rounds, for ever when None) and the stop
-    line, under a lock; 0 (also on a signal), 1 for a fault outside the read or a reader gone, 2 for no lock."""
+    line, under a lock, and keep BEAT_FILE (when given) with `beat`; 0 (also on a signal), 1 for a fault outside the
+    read or a reader gone, 2 for no lock or a file that cannot be written at start."""
     if sys.stdout is None:
         return refuse(1, "watch: stdout: the reader is gone")
-    status, seen, text, code, done, armed = reader(), set(), None, 0, 0, {}
+    status, seen, text, code, done, armed, wrote = reader(), set(), None, 0, 0, {}, None
     folder, held, listed = stage_note.jobs_folder(loaded.values), {}, False
     try:
         lock = os.open(os.path.join(loaded["paths"]["scratch"], "dispatcher-watch.lock"),
@@ -463,6 +501,12 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
             return refuse(2, "a watcher is running for this project")
         raise
     try:
+        if beat_file:
+            beat(beat_file, "running", every, seen)
+    except OSError as error:
+        os.close(lock)
+        return refuse(2, "watch: %s: cannot write: %s" % (beat_file, error))
+    try:
         for number in SIGNALS:  # whatever they were: a background job comes with SIGINT ignored
             armed[number] = signal.signal(number, halt)
         print("watch\tstarted\tevery=%d stall_minutes=%d" % (every, loaded["dispatch"]["stall_minutes"]), flush=True)
@@ -475,7 +519,7 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
                 news, held, listed = steps(folder, held, listed)  # adopted only when it returns, as its lines print
                 rows, fault = items(loaded, worktree, status, PROC), None
             except Exception as error:
-                rows, fault = None, (pr_title.plain(str(error)).strip() or type(error).__name__)[:WIDTH]
+                rows, fault = None, plainly(error)
             if fault is None:
                 lines, seen = changes(seen, rows)
             else:
@@ -484,6 +528,15 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
             text = fault
             for line in lines:
                 print(line, flush=True)
+            if beat_file:
+                try:
+                    beat(beat_file, "running" if fault is None else "failing", every, seen)
+                    why = None
+                except OSError as error:
+                    why = plainly(error)
+                if why not in (None, wrote):
+                    print("failed\tstatus: " + why, flush=True)
+                wrote = why
             if lost():
                 raise BrokenPipeError
     except (Halted, KeyboardInterrupt):
@@ -501,6 +554,12 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
             print("watch\tstopped", flush=True)
         except OSError:
             vanish(False)  # a reader gone since the last poll: stdout at the null device, or the exit flush fails
+        try:
+            if beat_file:
+                beat(beat_file, "stopped", every, seen)
+        except OSError as error:
+            with contextlib.suppress(OSError):  # a stderr that is gone must not stop the clean-up
+                print("dispatcher: watch: %s: cannot write: %s" % (beat_file, error), file=sys.stderr)
         for number, old in armed.items():
             signal.signal(number, old)
         os.close(lock)
@@ -570,7 +629,7 @@ def run(key, loaded, worktree):
 
 def main(argv):
     args = list(argv[1:])
-    worktree, every = "", 30
+    worktree, every, beat_file = "", 30, None
     if "--worktree" in args:
         at = args.index("--worktree")
         if at + 1 >= len(args):
@@ -586,6 +645,13 @@ def main(argv):
             return 2
         every = int(value)
         del args[at:at + 2]
+    if args[:1] == ["watch"] and "--status" in args:
+        at = args.index("--status")
+        beat_file = args[at + 1] if at + 1 < len(args) and args[at + 1][:2] != "--" else ""
+        if not beat_file:
+            print(USAGE, file=sys.stderr)
+            return 2
+        del args[at:at + 2]
     if args not in (["list"], ["watch"]) and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
         print(USAGE, file=sys.stderr)
         return 2
@@ -598,7 +664,7 @@ def main(argv):
     if args[0] == "run":
         return run(args[1], loaded, worktree)
     if args[0] == "watch":
-        return watch(loaded, worktree, every)
+        return watch(loaded, worktree, every, beat_file=beat_file)
     for line in read(loaded, worktree):
         print("\t".join(line))
     settings = loaded["dispatch"]
