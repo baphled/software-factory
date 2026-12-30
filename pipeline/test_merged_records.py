@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -51,6 +52,7 @@ class Fixture(unittest.TestCase):
     TEXT = PLAN_TEXT
 
     def setUp(self):
+        self.enterContext(mock.patch.object(tempfile, "tempdir", "/var/tmp"))  # as test_next_packet: no dot folder, or the install refuses
         self.project = Project()
         self.addCleanup(self.project.remove)
         plan = pathlib.Path(self.project.tmp, "plan.md")
@@ -206,6 +208,19 @@ class FivePackets(Fixture):
         code, found, _ = self.check()
         self.assertEqual((code, {line.split(" ")[2].casefold() for line in found}), (1, named & printed))
         self.assertEqual(found, [MISSING % ("PLAN-SF-001/M%d" % n, "pull request %d %s" % (n, commits[n - 1])) for n in (4, 3)])  # the reader's order: newest first
+
+    def test_a_merged_packet_the_answer_prints_started_or_refused_is_still_named(self):
+        """Packets the answer prints `refused:`, `started:`, `refused at start:` and `ready:` are all still named."""
+        commits = [self.merge("feat: x (PLAN-SF-001 M%d) (#%d)" % (n, n)) for n in (1, 2, 3, 4)]
+        self.project.deliver("one", "PLAN-SF-001/M1", with_delivery=False)
+        self.project.deliver("two", "PLAN-SF-001/M2", with_delivery=False)
+        pathlib.Path(self.project.evidence_dir("attempts"), "two", self.project.values()["records"]["plan_approval_file"]).write_text("{}\n")
+        self.landed("PLAN-SF-001 packet M5", 5, self.merge("feat: y (PLAN-SF-001 M5) (#5)"))
+        _, answer, _ = self.tool(ANSWER, "--jobs", self.jobs)
+        self.assertEqual([line.split(" -- ")[0] for line in answer if not line.startswith("run:")], [
+            "next: PLAN-SF-001/M3", "started: PLAN-SF-001/M2", "refused: PLAN-SF-001/M1", "refused at start: PLAN-SF-001/M4"])
+        self.assertEqual(self.check(), (1, [MISSING % ("PLAN-SF-001/M%d" % n, "pull request %d %s" % (n, commits[n - 1]))
+                                            for n in (4, 3, 2, 1)], []))
 
 
 if __name__ == "__main__":

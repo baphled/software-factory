@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """merged_records.py --worktree DIR [--jobs DIR] [--offline] : name each merged packet the next-packet answer still
-lists, with every pull request and commit the merged-packet reader gives for it, in the reader's order.
+lists on a `next:`, `ready:`, `started:`, `refused:`, `refused at start:` or `blocked:` line, with every pull request
+and commit the merged-packet reader gives for it, in the reader's order.
 
 A report that nothing reads to stop a delivery. Exit 0 with one line, `merged records: none missing, N merged packets
 read` (N: the packets the reader names, letter case folded); 1 with `merged records: <PLAN/ID> merged with no record:
@@ -22,7 +23,7 @@ import merged_packets  # noqa: E402
 import next_packet  # noqa: E402
 import profile  # noqa: E402
 
-LISTED = re.compile(r"(?:next|ready|blocked): (\S+) -- ")  # a line of the answer's own output; its rule is not copied here
+LISTED = re.compile(r"(?:next|ready|started|refused|refused at start|blocked): (\S+) -- ")  # a line of the answer's own output; its rule is not copied here
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
