@@ -8,13 +8,17 @@ of `evidence.root` holding `.obsidian`), by
 the one evaluator, `checks/dataview.py` in folder mode. Nothing is written.
 
 `--format json`, the default, prints one line: a list of objects, one per row, keyed by the block's column labels.
-`--format md` prints one markdown table, the evaluator's own cells. Only the page's first block is printed. The
-output is built whole and then printed, so a failure leaves stdout empty.
+`--format md` prints one markdown table, the evaluator's own cells. Only the page's first block is printed. Each
+printed row gains a last `state`: the plan state rule's line (`plan_state.py`) for the row's `file` plus `.md`, `""`
+when the row names no plan file; a block that has its own `state` column keeps it. The state is the rule's, worked
+out from the records, apart from the page's own `status`. The output is built whole and then printed, so a failure
+leaves stdout empty.
 
 Exits: 0 the rows printed; 1 the page holds no block, or its query was refused; 2 usage, a profile that cannot be
 read, or a store that cannot be read (no vault, no plans folder, no index page). Standard library only.
 
-For a caller in this process: `rows(values)` returns the same rows, one dict per row, from a profile's values.
+For a caller in this process: `rows(values)` returns the same rows, with no `state`, one dict per
+row, from a profile's values.
 `pins(text)` returns every row of TEXT's pin table, in page order, as `(name, sha256)` pairs, the validator's row
 among them. It reads the text it is given and nothing else: it opens no file and hashes none, so pinned bytes that
 drifted in the store change neither what it returns nor any exit. It raises ValueError on a pin table it cannot
@@ -167,6 +171,16 @@ def rows(values):
     return [dict(zip(found["columns"], row)) for row in found["rows"]]
 
 
+def stated(found, lines):
+    """FOUND (a result) with a last `state` column: LINES maps a plan file's name to its state line; a row whose
+    `file` is no text or names no entry gets ""."""
+    columns = found["columns"]
+    at = columns.index("file") if "file" in columns else None
+    names = [row[at] + ".md" if at is not None and isinstance(row[at], str) else None for row in found["rows"]]
+    return {"columns": columns + ["state"],
+            "rows": [list(row) + [lines.get(name, "")] for row, name in zip(found["rows"], names)]}
+
+
 def main(argv):
     """Exit status: 0 the rows printed, 1 no block or a refused query, 2 usage, profile or store."""
     parser = argparse.ArgumentParser(prog="plan_rows.py", description=__doc__.splitlines()[0], allow_abbrev=False)
@@ -174,8 +188,13 @@ def main(argv):
     parser.add_argument("--format", choices=("json", "md"), default="json")
     args = parser.parse_args(argv)
     try:
+        import plan_state  # here only: the rule imports this module at its top
         values = profile.load(args.worktree).values
-        out = evaluator().markdown([result(values)]) if args.format == "md" else json.dumps(rows(values)) + "\n"
+        found = result(values)
+        if "state" not in found["columns"]:
+            found = stated(found, {item["file"]: item["line"] for item in plan_state.of(values)["plans"]})
+        out = evaluator().markdown([found]) if args.format == "md" else json.dumps(
+            [dict(zip(found["columns"], row)) for row in found["rows"]]) + "\n"
     except profile.Refusal as error:
         sys.stderr.write("plan_rows cannot start: " + " ".join(str(error).split()) + "\n")
         return 2
