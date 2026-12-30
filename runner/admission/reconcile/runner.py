@@ -7,11 +7,10 @@ candidate is bound to its packet with `wiring.packet_id` over the runner's Dropb
 `pre-merge` over `ApiSource` facts and the head's read evidence is checked against the live files with
 `preflight.verify_live`. One resolution serves the evaluation: every check and the success description name the tip
 the gate resolved. The adapter publishes nothing; every status goes through the caller's publisher. A blocked record is
-an `AdmissionError` naming the outcome; a `ReconcileError` of the fixed form `decide failed: <Type>` becomes one carrying
-that text (the failure's class: a sandbox's `PermissionError` is then visible); any other exception, other
-`ReconcileError` texts included (they may quote a changed path or a packet field), becomes one naming only its type,
-so no record, path or token reaches a description; an interrupt
-passes through. The project's facts are the profile's `values` and the gate's `rules`; nothing here names a project.
+an `AdmissionError` naming the outcome; a `ReconcileError` becomes one carrying only the form of `PUBLIC` its text
+starts with (a refused rule's fixed head, a fixed read failure, or `<step> failed: <Type>`), never the text after it,
+which may quote a changed path or a packet field. Any other `ReconcileError`, and any other exception, becomes one
+naming only its type, so no record, path or token reaches a description; an interrupt passes through. The project's facts are the profile's `values` and the gate's `rules`; nothing here names a project.
 """
 import os
 import re
@@ -30,7 +29,26 @@ CHECKPOINT = "pre-merge"
 API_ONLY = "resolve_modes.runner must be api only"
 NO_ROOT = "the reconcile gate needs the dropbox_local_path setting in the private configuration"
 
-DECIDE_FAILED = re.compile(r"decide failed: [A-Za-z][A-Za-z0-9_]{0,63}")  # a class name only
+# The record keys of records.py (_packet_spec, _approval_spec) and scope.py (_delivery_spec).
+FIELDS = ("record_type|packet_id|title|plan_ref|plan_sha256|author_session|allowed_paths|protected_paths"
+          "|deliverables_new|watched|dependencies|release_disposition|packet_ref|packet_sha256|reviewer"
+          "|protected_paths_approved|verdict|findings|approved_at|delivered_commit|attestation|commit")
+# What a ReconcileError may publish: the match of PUBLIC at the start of its text, never the text after it (that may
+# quote a changed path, a packet field or a record). Each part is literal, or a class name after a fixed step.
+PUBLIC = re.compile(
+    r"(?:decide|target resolution|changed_paths|tree_entries|commit_message|is_ancestor|check_changes"
+    r"|check_dependencies|check_duplicates|check_packet) failed: [A-Za-z][A-Za-z0-9_]{0,63}\Z"
+    r"|scope refused: (?:changed path outside allowed_paths|a symlink or gitlink change is not allowed"
+    r"|changed protected path absent from)"
+    r"|(?:dependency|duplicate work|evidence|approval receipt signature|approval receipt) refused"
+    r"|release disposition rejected|repository identity mismatch|target moved between resolutions"
+    r"|compare is not ahead or identical, or has no file list|compare status is not ahead, identical or behind"
+    r"|plan bytes carry no front-matter id or no packet section"
+    r"|the admission record's (?:packet_id|packet_ref|approval_ref|packet_sha256) does not bind this packet"
+    r" to the candidate commit"
+    r"|(?:work-packet record|approval receipt|delivery note|admission record)(?: must be at most 128 KiB of bytes"
+    r"| is not strict JSON| root must be a JSON object| holds a control character| keys must be exactly"
+    r"| (?:" + FIELDS + r") is invalid)?")
 
 
 class ReaderTransport:
@@ -75,9 +93,9 @@ def gate(rules, values, home, cache=None, fallback=None):
             return evaluate(head, github, dropbox, rules, values, home, cache, fallback)
         except AdmissionError:
             raise
-        except ReconcileError as error:  # only the fixed "decide failed: <Type>" form is published; other texts may quote PR data
-            text = str(error) if DECIDE_FAILED.fullmatch(str(error)) else type(error).__name__
-            raise AdmissionError("reconcile refused: " + text) from None
+        except ReconcileError as error:  # a form of PUBLIC alone is published: the text after it may quote PR data
+            shown = PUBLIC.match(str(error))
+            raise AdmissionError("reconcile refused: " + (shown[0] if shown else type(error).__name__)) from None
         except Exception as error:  # KeyError, a timeout: the type alone is safe to publish
             raise AdmissionError("reconcile refused: " + type(error).__name__) from None
     return extra_checks
