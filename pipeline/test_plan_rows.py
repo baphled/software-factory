@@ -246,7 +246,7 @@ class Installed(unittest.TestCase):
         values = profile.load(self.project.worktree, self.project.home).values
         with mock.patch.dict(os.environ, {"FACTORY_PLAN_HOME": self.plan_home()}):
             wanted = [entry["line"] for entry in plan_state.of(values)["plans"]]
-        self.assertEqual(wanted, ["installed and in force", "waiting for review"])
+        self.assertEqual(wanted, ["installed and in force; 0 landed, 0 archived of 1", "waiting for review"])
         self.assertEqual([item["state"] for item in found], wanted)
         self.assertEqual([line.rsplit(" | ", 1)[1] for line in lines[2:]], [line + " |" for line in wanted])
 
@@ -276,7 +276,8 @@ class Installed(unittest.TestCase):
         self.put("plan.md", "---\nschema: software-factory-plan-v1\n---\n")
         found, lines = self.printed()
         self.assertEqual([(item["file"], item["state"]) for item in found],
-                         [("PLAN-SF-001-r1-feature-x", "installed and in force"), ("plan", "")])
+                         [("PLAN-SF-001-r1-feature-x", "installed and in force; 0 landed, 0 archived of 1"),
+                          ("plan", "")])
         self.assertTrue(lines[3].endswith(" |  |"), lines[3])
         self.edit_index('file.name AS "file", ', "")
         found, lines = self.printed()
