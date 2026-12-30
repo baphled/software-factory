@@ -10,6 +10,7 @@ pipeline job, and write nothing of this
 repository and nothing outside their temporary folder.
 """
 import argparse
+import ast
 import contextlib
 import fnmatch
 import hashlib
@@ -700,9 +701,9 @@ class VaultFound(unittest.TestCase):
         return {name: open(os.path.join(folder, name), "rb").read() for name in sorted(os.listdir(folder))} \
             if os.path.isdir(folder) else {}
 
-    def attempt(self, *flags, block=None, plans=None):
+    def attempt(self, *flags, block=None, plans=None, wrap=None):
         """The installer's `install` run in this process, its sessions stubbed, BLOCK (a query) replacing the real
-        one: the Refused it raised or None."""
+        one; WRAP, when given, is called with the installer copy first: the Refused it raised or None."""
         paths = plans or [self.plan]
         args = argparse.Namespace(worktree=self.project.worktree, plans=paths, as_written=[os.path.basename(paths[0])]
                                   if "as-written" in flags else [], ack_validator="ack" in flags, review=[], author=[])
@@ -710,6 +711,8 @@ class VaultFound(unittest.TestCase):
         module = importlib.util.spec_from_file_location("plans_install_inproc", INSTALLER)
         installer = importlib.util.module_from_spec(module)
         module.loader.exec_module(installer)
+        if wrap:
+            wrap(installer)
         with mock.patch.dict(os.environ, {"FACTORY_HOME": self.project.home, "HOME": self.project.user_home}), \
                 mock.patch.object(installer, "check_sessions", return_value=("s", pairs)), \
                 mock.patch.object(installer, "BLOCK", block or installer.BLOCK), \
@@ -1268,6 +1271,158 @@ class Records(unittest.TestCase):
         self.drop(self.ONE)
         self.assertEqual(self.project.install(self.two).returncode, 0)
         self.assertNotIn(note, self.page())
+
+
+HOLD = """
+import importlib.util, os, sys, time
+spec = importlib.util.spec_from_file_location("plans_install", sys.argv[1])
+installer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(installer)
+real, calls = installer.read_records, []
+def held(*args):
+    if not calls:  # the first read of the records waits until the other install has made its own
+        open(sys.argv[2], "w").close()
+        end = time.time() + 30
+        while not os.path.exists(sys.argv[3]) and time.time() < end:
+            time.sleep(0.01)
+    calls.append(1)
+    return real(*args)
+installer.read_records = held
+sys.exit(installer.main(sys.argv[4:]))
+"""
+TRUNCATING = {"write_bytes", "write_text", "copy", "copyfile", "copy2", "copyfileobj"}
+
+
+class Together(unittest.TestCase):
+    """Installs that run at once: the index holds the plans of every run, and every write is whole."""
+    attempt = VaultFound.attempt
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.plan = self.project.source("PLAN-SF-001-r1-feature-x.md", standard_plan("PLAN-SF-001", "r1", [PACKET]))
+        self.folder, self.records, self.pages = self.project.plans_dir(), records_dir(self.project), 0
+
+    def page(self):
+        with open(os.path.join(self.folder, "PLAN-INDEX.md"), encoding="utf-8") as handle:
+            return handle.read()
+
+    def add(self, number):
+        """A plan file and its record, as another install would leave them; the plan's name."""
+        name, raw = "PLAN-SF-%03d-r1-feature-w.md" % number, standard_plan("PLAN-SF-%03d" % number, "r1", [PACKET]).encode()
+        item = dict(name=name, plan="PLAN-SF-%03d" % number, revision="r1", sha256=hashlib.sha256(raw).hexdigest(),
+                    signer="s", author="a", reviewer="r", installed="2026-12-30T10:00:00Z")
+        for folder, file, data in ((self.folder, name, raw),
+                                   (self.records, name + ".json", (json.dumps(item, sort_keys=True) + "\n").encode())):
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, file), "wb") as handle:
+                handle.write(data)
+        return name
+
+    def after_each_page(self, act):
+        """A `wrap`: ACT(the count) runs after each write of the index; the copy's other writes pass through."""
+        def wrap(installer):
+            real = installer.write
+
+            def write(path, raw):
+                real(path, raw)
+                if os.path.basename(path) == "PLAN-INDEX.md":
+                    self.pages += 1
+                    act(self.pages)
+            installer.write = write
+        return wrap
+
+    def test_two_installs_started_together_both_end_in_the_index(self):
+        other = self.project.source("PLAN-SF-002-r1-feature-y.md", standard_plan("PLAN-SF-002", "r1", [PACKET]))
+        argv, session_env = fixture_sessions(self.project.tmp, (self.plan, other))
+        env = git_env(self.project.user_home)
+        env.pop("PI_SESSION_ID", None)
+        env.update(session_env, FACTORY_HOME=self.project.home)
+        marks = [os.path.join(self.project.tmp, "read-%d" % number) for number in (0, 1)]
+        runs = [subprocess.Popen([sys.executable, "-I", "-B", "-c", HOLD, INSTALLER, marks[number], marks[1 - number],
+                                  self.project.worktree, path]
+                                 + [arg for arg in argv if "=%s=" % os.path.basename(path) in arg], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                for number, path in enumerate((self.plan, other))]
+        done = [(run.communicate()[1], run.returncode) for run in runs]
+        self.assertEqual(done, [("", 0), ("", 0)])
+        names = sorted(os.path.basename(path) for path in (self.plan, other))
+        text = self.page()
+        self.assertEqual(sorted(re.findall(r"^\| `([^`]+)` \| `[0-9a-f]{64}` \|$", text, re.M)),
+                         sorted(["validate_plan.py"] + names))
+        self.assertEqual(sorted(re.findall(r"^Installed by: ([^:]+):", text, re.M)), names)
+        self.assertTrue(all(name in text.rpartition("```\n")[2] for name in names))
+        for name in names:
+            with open(os.path.join(self.records, name + ".json"), encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["name"], name)
+        self.assertEqual([n for folder in (self.folder, self.records) for n in os.listdir(folder) if n.endswith(".tmp")], [])
+
+    def test_a_record_written_after_the_page_is_on_the_page_made_again(self):
+        with self.subTest("a valid record"):
+            added = []
+            self.assertIsNone(self.attempt(wrap=self.after_each_page(lambda count: added.append(self.add(2)) if count == 1 else None)))
+            text = self.page()
+            self.assertEqual(sorted(re.findall(r"^Installed by: ([^:]+):", text, re.M)),
+                             sorted([os.path.basename(self.plan)] + added))
+            self.assertIn("| `%s` |" % added[0], text)
+            self.assertIn(added[0], text.rpartition("```\n")[2])
+        for folder in (self.folder, self.records):
+            shutil.rmtree(folder)
+        self.pages = 0
+        with self.subTest("no record added meanwhile"):
+            self.assertIsNone(self.attempt(wrap=self.after_each_page(lambda count: None)))
+            self.assertEqual(self.pages, 1)
+        for folder in (self.folder, self.records):
+            shutil.rmtree(folder)
+        with self.subTest("a record that is a JSON list"):
+            def bad(count):
+                with open(os.path.join(self.records, "bad.json"), "w", encoding="utf-8") as handle:
+                    handle.write("[]\n")
+            error = self.attempt(wrap=self.after_each_page(bad))
+            self.assertIn(os.path.join(self.records, "bad.json"), str(error))
+            self.assertTrue(os.path.isfile(os.path.join(self.folder, os.path.basename(self.plan))))
+            self.assertTrue(os.path.isfile(os.path.join(self.records, os.path.basename(self.plan) + ".json")))
+
+    def test_records_still_coming_after_five_writes_stop_the_run_and_a_second_run_finishes(self):
+        added = []
+        error = self.attempt(wrap=self.after_each_page(lambda count: added.append(self.add(count + 1))))
+        self.assertIn("PLAN-INDEX.md: records were added while this install wrote it five times: run it again", str(error))
+        self.assertEqual(self.pages, 5)
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, os.path.basename(self.plan))))
+        self.assertTrue(os.path.isfile(os.path.join(self.records, os.path.basename(self.plan) + ".json")))
+        self.pages = 0
+        self.assertIsNone(self.attempt(wrap=self.after_each_page(lambda count: None)))
+        self.assertEqual(self.pages, 1)
+        lines = re.findall(r"^Installed by: ([^:]+):", self.page(), re.M)
+        self.assertEqual(sorted(lines), sorted([os.path.basename(self.plan)] + added))
+        self.assertEqual(len(added), 5)
+
+    def test_a_failed_move_removes_its_temporary_file(self):
+        os.makedirs(self.folder)
+        with mock.patch.object(os, "replace", side_effect=OSError("no")), self.assertRaises(OSError):
+            plans_install.write(os.path.join(self.folder, "file"), b"x")
+        self.assertEqual(os.listdir(self.folder), [])
+
+    def test_every_write_of_the_installer_goes_through_one_temporary_file(self):
+        with open(INSTALLER, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        found = {"truncating": [], "temporary": []}
+        for top in tree.body:
+            owner = top.name if isinstance(top, ast.FunctionDef) else None
+            for call in (node for node in ast.walk(top) if isinstance(node, ast.Call)):
+                func = call.func
+                mode = call.args[1] if len(call.args) > 1 else next((k.value for k in call.keywords if k.arg == "mode"), None)
+                if isinstance(func, ast.Name) and func.id == "open":
+                    opens = mode is not None and not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+                                                      and not set(mode.value) & set("wax+"))
+                else:
+                    opens = isinstance(func, ast.Attribute) and (func.attr in TRUNCATING or (
+                        func.attr == "open" and isinstance(func.value, ast.Name) and func.value.id == "os"))
+                if opens:
+                    found["truncating"].append(owner)
+                if isinstance(func, ast.Name) and func.id == "temporary":
+                    found["temporary"].append(owner)
+        self.assertEqual(found["truncating"], ["temporary"])
+        self.assertEqual(sorted(found["temporary"]), ["record", "write"])
 
 
 class CircuitBreaker(unittest.TestCase):
