@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.52.1](https://github.com/baphled/software-factory/compare/v1.52.0...v1.52.1) (2026-12-30)
+
+### Bug Fixes
+
+* **factory:** review bar says deliveries run at once (PLAN-SF-128 BAR1) ([#355](https://github.com/baphled/software-factory/issues/355)) ([6a6baca](https://github.com/baphled/software-factory/commit/6a6bacae916dcec453f6aee4cf12c267bb3c54ae))
+
 ## [1.52.0](https://github.com/baphled/software-factory/compare/v1.51.0...v1.52.0) (2026-12-29)
 
 ### Features
