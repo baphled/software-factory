@@ -3,7 +3,8 @@ prints, in key order, one tab-separated line per stalled delivery or job (key, k
 the reply's last line) and its settings line; it starts no turn and writes nothing. Every key is random, so the files
 other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097; RecordTest's, PLAN-SF-105).
 WatchTest's are the watch's stall report (PLAN-SF-119): `watch` prints a start line, each new stall, each item that
-moves again and a stop line, each flushed at once."""
+moves again and a stop line, each flushed at once; its step cases (PLAN-SF-119/WCH3) add a `step` or `stopped` line for
+each line a job's timing.md gains."""
 import contextlib
 import fcntl
 import io
@@ -14,6 +15,7 @@ import shutil
 import signal
 import select
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -869,6 +871,178 @@ class WatchTest(DispatcherTest):
             self.assertEqual(os.fstat(writer).st_rdev, os.stat(os.devnull).st_rdev)
             self.assertEqual(len(os.listdir("/proc/self/fd")), before)
             os.close(writer)
+
+    def made(self, key, text="picked up 18:08\n"):
+        """A job KEY, not stalled, whose timing.md holds TEXT."""
+        self.job(key, 0)
+        self.add(key, text)
+
+    def add(self, key, text):
+        """Append TEXT to job KEY's timing.md."""
+        with open(os.path.join(self.h.home, "evidence", "jobs", key, "timing.md"), "a") as handle:
+            handle.write(text)
+
+    def test_m_each_line_a_job_gains_is_printed_in_name_order_before_the_stall_lines_and_none_from_before_the_watch(self):
+        self.jobs()
+        key, real = self.key(), os.listdir
+        for job in ("jobA", "jobB", "a b"):
+            self.made(job)
+        self.delivery(key, 29)
+
+        def backwards(path="."):  # the jobs folder's names in reverse order, any other folder's as they come
+            return sorted(real(path), reverse=True) if str(path).endswith(os.sep + "jobs") else real(path)
+
+        def gain(_):
+            self.add("jobB", "build 18:10-18:20 ok exit 0 slug=x\nship 18:21-18:22 failed exit 3\n")
+            self.add("jobA", "plan-turn-r1 18:32 exit=0\ncheck 18:40 exit=124\na\ttab\n%s exit=7\n" % ("x" * 125))
+            self.add("a b", "ship 18:41 exit=2\n")
+            self.delivery(key, 31)
+        with mock.patch.object(os, "listdir", backwards):
+            code, out, _ = self.watched(2, gain)
+        self.assertEqual((code, out), (0, [
+            self.STARTED, "step\tjobA\tplan-turn-r1 18:32 exit=0", "stopped\tjobA\tcheck 18:40 exit=124",
+            "step\tjobA\ta tab", "stopped\tjobA\t" + "x" * 120, "step\tjobB\tbuild 18:10-18:20 ok exit 0 slug=x",
+            "stopped\tjobB\tship 18:21-18:22 failed exit 3", "stalled\t" + RUNNING % (key, key), self.STOPPED]))
+
+    def test_n_a_job_with_no_timing_file_has_its_first_file_printed_whole_and_a_part_line_waits_for_its_end(self):
+        self.jobs()
+        self.job("jobC", 0)
+        gain = {2: lambda: (self.add("jobC", "ship 18:50-18:51 failed exit 3\n"), self.job("jobD", 0)),
+                3: lambda: self.add("jobD", "picked up 19:00\nhalf"), 4: lambda: self.add("jobD", " a line\n")}
+        self.assertEqual(self.watched(4, lambda n: gain.get(n, bool)())[1], [
+            self.STARTED, "stopped\tjobC\tship 18:50-18:51 failed exit 3", "step\tjobD\tpicked up 19:00",
+            "step\tjobD\thalf a line", self.STOPPED])
+
+    def test_o_a_replaced_cut_or_removed_file_is_held_at_its_new_end_and_a_link_folder_or_gone_job_prints_nothing(self):
+        self.jobs()
+        jobs, there = os.path.join(self.h.home, "evidence", "jobs"), os.path.join(self.h.home, "elsewhere")
+        own = lambda name: os.path.join(jobs, name, "timing.md")
+        for job, text in (("jobP", "one\n"), ("jobQ", "one\ntwo\n"), ("jobR", "old\n"), ("jobV", "v\n")):
+            self.made(job, text)
+        for job in ("jobS", "jobU"):
+            self.job(job, 0)
+        os.mkdir(own("jobU"))  # a timing.md that is a folder
+        self.write(os.path.join(there, "decide.md"), "# a job\n")
+        self.write(os.path.join(there, "timing.md"), "linked\n")
+
+        def change(n):
+            if n == 2:  # a longer file beside the old one, put in its place; one cut shorter in place
+                self.write(own("jobP") + ".new", "one\nnew1\nnew2\n")
+                os.replace(own("jobP") + ".new", own("jobP"))
+                self.write(own("jobQ"), "x\n")
+                os.symlink(os.path.join(there, "timing.md"), own("jobS"))
+                os.symlink(there, os.path.join(jobs, "jobT"))
+                shutil.rmtree(os.path.join(jobs, "jobV"))
+            elif n == 3:
+                self.add("jobP", "p-line\n")
+                self.add("jobQ", "q-line\n")
+                os.remove(own("jobR"))
+            elif n == 4:
+                self.write(own("jobR"), "new-one\nnew-two\n")
+            elif n == 5:
+                self.add("jobR", "r-line\n")
+        before = len(os.listdir("/proc/self/fd"))
+        code, out, _ = self.watched(5, change)
+        self.assertEqual((code, out, len(os.listdir("/proc/self/fd"))), (0, [
+            self.STARTED, "step\tjobP\tp-line", "step\tjobQ\tq-line", "step\tjobR\tr-line", self.STOPPED], before))
+
+    def test_p_a_round_reads_at_most_tail_bytes_a_file_and_no_jobs_folder_means_no_step_line(self):
+        self.jobs()
+        self.made("jobX", "start\n")
+        gain, out, rounds = {2: lambda: self.add("jobX", "aaaaaaaaa\nbbbbbbbbb\nccccccccc\n")}, io.StringIO(), []
+
+        def count(n):  # the lines printed before round N: one a round, not all three at once
+            rounds.append(len(out.getvalue().splitlines()))
+            gain.get(n, bool)()
+        with mock.patch.object(dispatcher, "TAIL", 16):
+            self.watched(4, count, stdout=out)
+        self.assertEqual(rounds, [1, 2, 3])
+        self.assertEqual(out.getvalue().splitlines(), [self.STARTED, "step\tjobX\taaaaaaaaa", "step\tjobX\tbbbbbbbbb", "step\tjobX\tccccccccc",
+                               self.STOPPED])
+        here, other = os.getcwd(), tempfile.mkdtemp(dir=self.h.home)
+        self.addCleanup(os.chdir, here)
+        self.write(os.path.join(other, "J", "timing.md"), "line\n")
+        os.chdir(other)  # `os.listdir(None)` would list it
+        self.assertEqual(dispatcher.steps(None, {}, True), ([], {}, True))
+
+    def test_r_a_gone_mark_a_file_that_is_not_regular_and_a_job_removed_and_made_again_each_change_what_is_printed(self):
+        self.jobs()
+        real, opened = os.fstat, os.open
+        own = lambda name: os.path.join(self.h.home, "evidence", "jobs", name, "timing.md")
+        for job in ("jobG", "jobH", "jobI"):
+            self.made(job, "old line here\n")
+
+        def faked(index, value):  # os.fstat as it is, but field INDEX of its answer is VALUE
+            return mock.patch.object(os, "fstat", lambda fd: os.stat_result([*real(fd)][:index] + [value] + [*real(fd)][index + 1:10]))
+
+        fails = {}
+
+        def refuse(path, *args, **kwargs):  # an open whose path ends as a key of FAILS raises that error
+            for end, error in fails.items():
+                if path.endswith(end):
+                    raise error
+            return opened(path, *args, **kwargs)
+        gone = {2: lambda: os.remove(own("jobG")), 3: lambda: self.write(own("jobG"), "new line one\nnew line two\n"),
+                4: lambda: self.add("jobG", "tail\n")}
+        with faked(1, 7):  # every file has the inode 7: only the gone mark tells the new file from the old
+            out = self.watched(4, lambda n: gone.get(n, bool)())[1]
+        self.assertEqual(out, [self.STARTED, "step\tjobG\ttail", self.STOPPED])
+        out, before, fifo, deny = io.StringIO(), [], faked(0, stat.S_IFIFO | 0o644), mock.patch.object(os, "open", refuse)
+        self.addCleanup(fifo.stop)
+        self.addCleanup(deny.stop)
+        skip = {2: lambda: (self.add("jobH", "more\n"), fifo.start()),  # a round with a file that is not regular, then
+                3: lambda: (fifo.stop(), deny.start(), fails.update({"timing.md": PermissionError})),  # one whose
+                4: lambda: (fails.clear(), fails.update({"/jobH": FileNotFoundError})),  # open fails, then one whose
+                5: lambda: (deny.stop(), before.extend(out.getvalue().splitlines()))}  # folder is gone: no line, entry kept
+        self.watched(5, lambda n: skip.get(n, bool)(), stdout=out)
+        self.assertEqual((before, out.getvalue().splitlines()), ([self.STARTED], [self.STARTED, "step\tjobH\tmore", self.STOPPED]))
+        again = {2: lambda: shutil.rmtree(os.path.dirname(own("jobI"))), 3: lambda: self.made("jobI", "again\n")}
+        self.assertEqual(self.watched(3, lambda n: again.get(n, bool)())[1], [self.STARTED, "step\tjobI\tagain", self.STOPPED])
+
+    def test_q_a_fault_after_the_step_lines_keeps_them_printed_once_and_a_fault_in_them_keeps_the_map_and_skips_the_read(self):
+        self.jobs()
+        self.made("jobJ")
+        gain = {2: lambda: self.add("jobJ", "ship 18:21-18:22 failed exit 3\n")}
+        with mock.patch.object(dispatcher, "items", side_effect=[[], OSError("gone"), []]):
+            out = self.watched(3, lambda n: gain.get(n, bool)())[1]
+        self.assertEqual(out, [self.STARTED, "stopped\tjobJ\tship 18:21-18:22 failed exit 3", "failed\tgone", self.STOPPED])
+        key, real, calls = self.key(), dispatcher.steps, []
+        self.delivery(key, 29)
+        self.made("jobK")
+
+        def steps(*args):
+            calls.append(1)
+            if len(calls) in (2, 4):  # round 4's fault must not print round 3's step line again
+                raise OSError("jobs gone")
+            return real(*args)
+        gain = {2: lambda: (self.add("jobK", "build 18:21-18:22 ok exit 0\n"), self.delivery(key, 31))}
+        with mock.patch.object(dispatcher, "steps", steps):
+            out = self.watched(4, lambda n: gain.get(n, bool)())[1]
+        self.assertEqual(out, [self.STARTED, "failed\tjobs gone", "step\tjobK\tbuild 18:21-18:22 ok exit 0",
+                               "stalled\t" + RUNNING % (key, key), "failed\tjobs gone", self.STOPPED])
+
+    def test_edge_cases_of_the_step_lines_an_empty_line_a_crlf_the_exit_words_a_full_tail_and_a_jobs_folder_made_late(self):
+        self.jobs()
+        jobs = os.path.join(self.h.home, "evidence", "jobs")
+
+        def late(n):  # the jobs folder is not there in round 1
+            if n == 2:
+                self.write(os.path.join(jobs, "plain"), "a file named as a job\n")
+                self.made("jobK", "early\n")
+            elif n == 3:
+                self.add("jobK", "late\n")
+        self.assertEqual(self.watched(3, late)[1], [self.STARTED, "step\tjobK\tlate", self.STOPPED])
+        self.made("jobE", "start\n")
+        gain = {2: lambda: self.add("jobE", "\nline\r\nexit=0\nok exit 0\nexit=10 later\nfooexit=3\nexit=3x\nfailed exit 0\n")}
+        step = lambda *words: ["step\tjobE\t" + word for word in words]  # a whole word `exit=N` or `failed exit N`, N not 0
+        self.assertEqual(self.watched(2, lambda n: gain.get(n, bool)())[1], [
+            self.STARTED, *step("line", "exit=0", "ok exit 0"), "stopped\tjobE\texit=10 later",
+            *step("fooexit=3", "exit=3x", "failed exit 0"), self.STOPPED])
+        self.made("jobT", "start\n")  # TAIL bytes with no newline are skipped whole
+        gain = {2: lambda: self.add("jobT", "y" * 16), 3: lambda: self.add("jobT", "z\n")}
+        with mock.patch.object(dispatcher, "TAIL", 16):
+            out = self.watched(3, lambda n: gain.get(n, bool)())[1]
+        self.assertEqual(out, [self.STARTED, "step\tjobT\tz", self.STOPPED])
 
 
 class RunnerTest(unittest.TestCase):
