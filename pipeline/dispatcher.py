@@ -30,7 +30,7 @@ shown whole and never cut, and is `-` for a role of `sign`, `attest` or `merge` 
 One that cannot be read, does not parse or is not its name is skipped with one stderr line,
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
-written, anywhere (`run` writes its lock file). In store mode (`evidence.deliveries = "store"`) a delivery's records
+written, anywhere (`run`, `watch`: lock files). In store mode (`evidence.deliveries = "store"`) a delivery's records
 are read from its own store folder
 `<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as
 pipeline/delivery_dir.sh joins it and never made), not from paths.work: a missing folder gives no record, a record
@@ -50,13 +50,20 @@ once and each of tab-separated cells: `watch<TAB>started<TAB>every=N stall_minut
 (`--every`, 1 to 3600, default 30) after the last one ended, `stalled<TAB>` and the seven cells `list` prints for each
 item new to the stalled list, in its order, and `moving<TAB>key<TAB>kind` for each item that has left it, in sorted
 order; and `watch<TAB>stopped`. The first round prints every item stalled then. A round starts only the `git log` that
-`list` starts. Exit 0 after the stop line; 1 after it when a round raises, `dispatcher: watch: <the fault>` last on
-stderr; 2 for a usage error; 4 for the profile's refusal.
+`list` starts. One watcher runs a project, under a lock `<paths.scratch>/dispatcher-watch.lock`: a second exits 2 with
+`dispatcher: a watcher is running for this project`. A round whose read raises prints `failed<TAB><the error>` once for
+each new text, and the watch goes on. SIGTERM, SIGINT and SIGHUP end it with its stop line, the lock freed and exit 0,
+even when its reader has gone since the last round. After each round it polls stdout: a pipe with no reader, or a print
+that fails, ends it with exit 1, `dispatcher: watch: stdout: the reader is gone` last on stderr, and stdout (stderr too,
+if it is that pipe) at the null device. Exit 0 after the stop line; 1 after it for a fault outside the read,
+`dispatcher: watch: <the fault>` last on stderr; 2 for a usage error or a lock it cannot take; 4 for the profile.
 """
+import contextlib
 import fcntl
 import importlib.util
 import os
 import re
+import select
 import shlex
 import signal
 import stat
@@ -81,6 +88,7 @@ EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun recor
 WHOLE = re.compile(r"[1-9][0-9]*")  # whole seconds from 1
 TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the try) between them, the inner kill wait
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # what ends a watch, as a stop
 USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
          "watch [--every SECONDS] [--worktree DIR]")
 
@@ -348,27 +356,96 @@ def changes(seen, rows):
             + ["moving\t%s\t%s" % pair for pair in sorted(seen - pairs)], pairs)
 
 
+class Halted(BaseException):
+    """A signal that ends the watch; not an `Exception`, so no read's catch can swallow it."""
+
+
+def halt(number, frame):
+    """The handler of SIGNALS: ignore them all, so a second one cannot cut the clean-up short, and end the watch."""
+    for each in SIGNALS:
+        signal.signal(each, signal.SIG_IGN)
+    raise Halted
+
+
+def lost():
+    """True when stdout's descriptor polls POLLERR (a pipe with no reader) or POLLHUP (a socket whose peer is gone)."""
+    with contextlib.suppress(OSError, ValueError):  # no descriptor: a StringIO, say
+        poll = select.poll()
+        poll.register(sys.stdout.fileno(), 0)
+        return any(event & (select.POLLERR | select.POLLHUP) for _, event in poll.poll(0))
+    return False
+
+
+def vanish(say=True):
+    """Say (if SAY) the reader is gone; stdout (stderr if its line fails) to the null device: no exit flush fails."""
+    with open(os.devnull, "wb") as null:
+        with contextlib.suppress(OSError):  # no descriptor: a StringIO, say
+            os.dup2(null.fileno(), sys.stdout.fileno())
+        try:
+            if say:
+                print("dispatcher: watch: stdout: the reader is gone", file=sys.stderr, flush=True)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.dup2(null.fileno(), sys.stderr.fileno())
+
+
 def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
-    """Print the start line, then each round's changes (EVERY seconds after the last round, ROUNDS rounds, for ever when
-    None), each line flushed, and the stop line; 0, or 1 after `dispatcher: watch: <fault>` when a round raises."""
-    status, seen, code, done = reader(), set(), 0, 0
-    print("watch\tstarted\tevery=%d stall_minutes=%d" % (every, loaded["dispatch"]["stall_minutes"]), flush=True)
+    """Print the start line, each round's changes (EVERY seconds apart, ROUNDS rounds, for ever when None) and the stop
+    line, under a lock; 0 (also on a signal), 1 for a fault outside the read or a reader gone, 2 for no lock."""
+    if sys.stdout is None:
+        return refuse(1, "watch: stdout: the reader is gone")
+    status, seen, text, code, done, armed = reader(), set(), None, 0, 0, {}
     try:
+        lock = os.open(os.path.join(loaded["paths"]["scratch"], "dispatcher-watch.lock"),
+                       os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        return refuse(2, "watch: no lock: %s" % error)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        os.close(lock)
+        if isinstance(error, BlockingIOError):  # held; any other fault of `flock` is none of the watch's
+            return refuse(2, "a watcher is running for this project")
+        raise
+    try:
+        for number in SIGNALS:  # whatever they were: a background job comes with SIGINT ignored
+            armed[number] = signal.signal(number, halt)
+        print("watch\tstarted\tevery=%d stall_minutes=%d" % (every, loaded["dispatch"]["stall_minutes"]), flush=True)
         while rounds is None or done < rounds:
             if done:
                 sleep(every)
             done += 1
-            lines, seen = changes(seen, items(loaded, worktree, status, PROC))
+            try:
+                rows, fault = items(loaded, worktree, status, PROC), None
+            except Exception as error:  # the read alone: this round reports it and the next runs
+                rows, fault = None, (pr_title.plain(str(error)).strip() or type(error).__name__)[:WIDTH]
+            if fault is None:
+                lines, seen = changes(seen, rows)
+            else:
+                lines = [] if fault == text else ["failed\t" + fault]
+            text = fault
             for line in lines:
                 print(line, flush=True)
+            if lost():
+                raise BrokenPipeError
+    except (Halted, KeyboardInterrupt):
+        pass
+    except OSError:  # a print, or the poll, found the reader gone
+        code = 1
+        vanish()
     except Exception as error:
         print("dispatcher: watch: %s" % error, file=sys.stderr)
         code = 1
     finally:
+        for number in armed:  # a second signal is dropped from here to the restore
+            signal.signal(number, signal.SIG_IGN)
         try:
             print("watch\tstopped", flush=True)
         except OSError:
-            pass
+            vanish(False)  # a reader gone since the last poll: stdout at the null device, or the exit flush fails
+        for number, old in armed.items():
+            signal.signal(number, old)
+        os.close(lock)
     return code
 
 
