@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 import live_sync
 import release_cli
@@ -385,26 +386,32 @@ class HookTest(Fixture):
 
 
 class DeferTest(Fixture):
-    def test_a_running_delivery_script_defers_with_a_pending_notice_and_moves_nothing(self):
-        script = os.path.join(self.tmp, "ship.sh")
-        self.write(self.tmp, "ship.sh", "#!/bin/bash\nsleep 30\n")
-        child = subprocess.Popen(["bash", script], env=git_env())
-        self.addCleanup(child.wait)
-        self.addCleanup(child.kill)
+    def test_a_delivery_script_of_the_project_defers_and_a_stray_copy_does_not(self):
+        children = []
+        for folder in (os.path.join(self.live, "pipeline"), os.path.join(self.tmp, "stray")):
+            self.write(folder, "ship.sh", "#!/bin/bash\nsleep 30\n")
+            children.append(subprocess.Popen(["bash", os.path.join(folder, "ship.sh")], env=git_env(),
+                                             start_new_session=True))
+            self.addCleanup(children[-1].wait)
+            self.addCleanup(os.killpg, children[-1].pid, signal.SIGKILL)
         live_sync.PROC = "/proc"
-        deadline = time.time() + 5
-        while not live_sync.delivery_running() and time.time() < deadline:
-            time.sleep(0.05)
         code, out = self.sync()
         self.assertEqual((code, self.head()), (0, "v1.0.0"), out)
         self.assertIn("sync pending", self.only_notice())
         self.assertEqual(self.logged(), [])
+        children[0].kill()
+        children[0].wait()
+        code, out = self.sync()
+        self.assertEqual((code, self.head()), (0, "v1.1.0"), out)
 
     def test_every_delivery_script_the_plan_names_is_seen_running(self):
         for name in ("ship.sh", "attest.sh", "wait-merge.sh", "precheck.sh", "rebase-confirm.sh", "pi-review.sh"):
             proc = os.path.join(self.tmp, "proc-" + name)
             fake_proc(proc, 7, ["bash", "/links/" + name, "wt"])
-            self.assertTrue(live_sync.delivery_running(proc), name)
+            self.assertFalse(live_sync.delivery_running(proc, own=[self.live]), name)
+            shutil.rmtree(proc)
+            fake_proc(proc, 7, ["bash", os.path.join(self.live, "pipeline", name), "wt"])
+            self.assertTrue(live_sync.delivery_running(proc, own=[self.live]), name)
 
     def test_a_held_release_lock_defers_with_a_pending_notice(self):
         with release_cli.run_lock(self.cfg.work, SLUG):
@@ -415,24 +422,73 @@ class DeferTest(Fixture):
         self.assertIn("sync pending", self.only_notice())
 
     def test_a_delivery_that_ends_during_the_wait_lets_the_sync_go_on(self):
-        fake_proc(live_sync.PROC, 21, ["bash", "/links/wait-merge.sh", "wt"])
+        fake_proc(live_sync.PROC, 21, ["bash", os.path.join(self.live, "pipeline", "wait-merge.sh"), "wt"])
+        fake_proc(live_sync.PROC, 22, ["bash", "/stray/ship.sh", "wt"])
         timer = threading.Timer(1.5, shutil.rmtree, [os.path.join(live_sync.PROC, "21")])
         timer.start()
         self.addCleanup(timer.cancel)
-        code, out = self.sync(wait=20)
+        code, out = self.sync(wait=5)
         self.assertEqual((code, self.head()), (0, "v1.1.0"), out)
 
     def test_proc_command_lines_are_read_as_nul_separated_arguments(self):
-        proc = os.path.join(self.tmp, "proc")
-        fake_proc(proc, 11, ["bash", "/tmp/my dir/ship.sh", "arg\nwith newline"])
-        self.assertTrue(live_sync.delivery_running(proc))
+        proc, own = os.path.join(self.tmp, "proc"), [self.tmp]
+        fake_proc(proc, 11, ["bash", os.path.join(self.tmp, "my dir", "ship.sh"), "arg\nwith newline"])
+        self.assertTrue(live_sync.delivery_running(proc, own=own))
         shutil.rmtree(proc)
         fake_proc(proc, 12, ["vim", "notes ship.sh"])  # a file name with a space is not the script
         fake_proc(proc, 13, ["bash", "-c", "echo\nattest.sh"])  # nor is a word inside an argument
         fake_proc(proc, 14, ["python3", "other.py", "wait-merge.sh"])
+        fake_proc(proc, 16, ["bash", "/var/tmp/my dir/ship.sh", "arg\nwith newline"])  # a stray copy
+        self.assertFalse(live_sync.delivery_running(proc, own=own))
+        fake_proc(proc, 15, [os.path.join(self.tmp, "attest.sh"), "wt"])
+        self.assertTrue(live_sync.delivery_running(proc, own=own))
+
+    def test_the_default_folders_are_this_projects_and_every_script_counts_when_git_cannot_say(self):
+        proc = os.path.join(self.tmp, "proc")
+        fake_proc(proc, 11, ["bash", os.path.join(self.tmp, "ship.sh")])
         self.assertFalse(live_sync.delivery_running(proc))
-        fake_proc(proc, 15, ["/home/u/.cache/software-factory/attest.sh", "wt"])
+        fake_proc(proc, 12, ["bash", os.path.join(HERE, "ship.sh")])
         self.assertTrue(live_sync.delivery_running(proc))
+        shutil.rmtree(os.path.join(proc, "12"))
+        with unittest.mock.patch.object(live_sync, "project_folders", return_value=None):
+            self.assertTrue(live_sync.delivery_running(proc))
+
+    def test_a_script_is_the_projects_by_its_real_path_and_its_working_folder(self):
+        proc, own = os.path.join(self.tmp, "proc"), [self.live]
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        for name, target in (("in", self.live), ("out", outside), ("near", self.live + "-near")):
+            os.makedirs(target, exist_ok=True)
+            os.makedirs(os.path.join(self.tmp, "links", name))
+            os.symlink(os.path.join(target, "ship.sh"), os.path.join(self.tmp, "links", name, "ship.sh"))
+        for name, counts in (("in", True), ("out", False), ("near", False)):  # a shared name prefix is no folder
+            shutil.rmtree(proc, ignore_errors=True)
+            fake_proc(proc, 7, ["bash", os.path.join(self.tmp, "links", name, "ship.sh")])
+            self.assertEqual(live_sync.delivery_running(proc, own=own), counts, name)
+        for argv, folder, counts in ((["bash", "ship.sh"], self.live, True), (["bash", "ship.sh"], outside, False),
+                                     (["bash", "../../outside/ship.sh"], os.path.join(self.live, ".git"), False),
+                                     (["bash", "../pipeline/ship.sh"], os.path.join(self.live, ".git"), True),
+                                     (["bash", "ship.sh"], None, True)):  # no working folder to read: it counts
+            shutil.rmtree(proc, ignore_errors=True)
+            fake_proc(proc, 8, argv)
+            if folder:
+                os.symlink(folder, os.path.join(proc, "8", "cwd"))
+            self.assertEqual(live_sync.delivery_running(proc, own=own), counts, (argv, folder))
+
+    def test_the_project_folders_are_its_worktrees_and_none_when_git_cannot_say(self):
+        self.assertIsNone(live_sync.project_folders(self.origin))  # a bare repository with no worktree
+        norepo = os.path.join(self.tmp, "norepo")  # a gitfile to nowhere: git stops there, whatever folder holds this
+        os.makedirs(norepo)
+        self.write(norepo, ".git", "gitdir: " + os.path.join(self.tmp, "nowhere") + "\n")
+        self.assertIsNone(live_sync.project_folders(norepo))
+        self.assertIsNone(live_sync.project_folders(os.path.join(self.tmp, "missing")))
+        linked = os.path.join(self.tmp, "linked")
+        self.git(self.live, "worktree", "add", "-q", "--detach", linked, "v1.0.0")
+        self.assertEqual(live_sync.project_folders(self.live), [self.live, linked])
+        self.assertEqual(live_sync.project_folders(linked), [self.live, linked])
+        held = os.path.join(self.tmp, "held")
+        self.git(self.origin, "worktree", "add", "-q", "--detach", held, "v1.0.0")
+        self.assertEqual(live_sync.project_folders(self.origin), [held])  # the bare folder is left out
 
 class OffTest(Fixture):
     def test_an_empty_live_checkout_is_a_no_op(self):
