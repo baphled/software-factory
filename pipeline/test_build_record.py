@@ -179,6 +179,66 @@ class BuildRecordTest(HelperTestCase):
         self.assertEqual(os.path.exists(os.path.join(self.attempt, 'admission.json')), False)
         self.assertEqual(os.path.exists(self.map), False)
 
+    def seed_note(self, text):
+        """A delivery note and an admission record holding MERGED, as a merged delivery leaves them."""
+        note = os.path.join(self.attempt, self.values['records']['delivery_file'])
+        with open(note, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+        with open(os.path.join(self.attempt, 'admission.json'), 'w', encoding='utf-8') as handle:
+            handle.write('MERGED\nand a new line\n')
+        return note
+
+    def run_main(self, call):
+        with contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            code = call()
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_the_pending_form_keeps_a_merged_delivery_s_record(self):
+        note = self.seed_note(json.dumps({'commit': 'a' * 40}))
+        code, out, err = self.run_main(lambda: build_record.main(
+            ['--pending', self.project.worktree, self.base, self.ref, self.attempt, 'worktree']))
+        self.assertEqual(code, 3)
+        self.assertEqual(out, '')
+        self.assertEqual(err, 'build_record: %s names the merge commit %s: a merged delivery\'s admission record is '
+                              'never rewritten; nothing written\n' % (note, 'a' * 40))
+        self.assertEqual(self.read('admission.json'), 'MERGED\nand a new line\n')
+        self.assertEqual(sorted(os.listdir(self.attempt)), ['admission.json', 'delivery.json'])
+
+    def test_the_committed_form_keeps_it_and_writes_no_map(self):
+        note = self.seed_note(json.dumps({'commit': 'b' * 40}))
+        code, out, err = self.run_main(self.build)
+        self.assertEqual(code, 3)
+        self.assertEqual(out, '')
+        self.assertIn('build_record: %s names the merge commit %s: ' % (note, 'b' * 40), err)
+        self.assertEqual(self.read('admission.json'), 'MERGED\nand a new line\n')
+        self.assertEqual(sorted(os.listdir(self.attempt)), ['admission.json', 'delivery.json'])
+        self.assertEqual(os.path.exists(self.map), False)
+
+    def test_an_unreadable_note_refuses_and_an_empty_one_writes_as_before(self):
+        note = self.seed_note('not json')
+        cannot = 'build_record: %s cannot be read as a delivery note: a merged delivery\'s admission record is never ' \
+                 'rewritten; nothing written\n' % note
+        for name, make in (('not json', lambda: None),
+                           ('a dangling link', lambda: (os.remove(note), os.symlink('nowhere', note))),
+                           ('a FIFO', lambda: (os.remove(note), os.mkfifo(note))),
+                           ('an array', lambda: (os.remove(note), self.seed_note('[1]'))),
+                           ('an object without a commit', lambda: (os.remove(note), self.seed_note('{}'))),
+                           ('a null commit', lambda: (os.remove(note), self.seed_note('{"commit": null}'))),
+                           ('an unreadable file', lambda: (os.remove(note), os.chmod(self.seed_note('{}'), 0))),
+                           ('a number commit', lambda: (os.remove(note), self.seed_note('{"commit": 5}')))):
+            with self.subTest(name):
+                make()
+                code, out, err = self.run_main(self.build)
+                self.assertEqual((code, out, err), (3, '', cannot))
+                self.assertEqual(self.read('admission.json'), 'MERGED\nand a new line\n')
+                self.assertEqual(sorted(os.listdir(self.attempt)), ['admission.json', 'delivery.json'])
+                self.assertEqual(os.path.exists(self.map), False)
+        os.remove(note)
+        self.seed_note('{"commit": ""}')
+        self.assertEqual(self.run_main(self.build)[0], 0)
+        self.assertEqual(json.loads(self.read('admission.json'))['local_candidate']['patch_path'],
+                         'commit %s' % self.head[:8])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -75,3 +75,5 @@ Exit 1 too when the delivery has merged: its delivery note names a merge commit 
 nothing staged or written).
 Exit 1 too when a new or changed spec case passed on the base or failed on the head, or that run could not finish
 (the `red-on-base:` lines name each case).
+Exit 3: `build_record.py` refused a delivery note written while ship ran, or one ship's text check let pass; it wrote
+nothing, but ship may have staged and, in the committed form, written the pending record and committed.
