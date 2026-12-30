@@ -114,6 +114,9 @@ gh pr checks 7
 review_threads.sh 7 example/project
 @GRAPHQL@
 systemctl --user is-active example-admission.service
+git fetch -q origin next
+git rev-parse origin/next
+git merge-base --is-ancestor NEXT HEAD
 bash scripts/merge_pr.sh --pr 7 --base next
 gh pr view 7 --json state --jq .state
 gh pr view 7 --json state,mergeCommit --jq "\\(.state) \\(.mergeCommit.oid)"
