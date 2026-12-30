@@ -1200,6 +1200,75 @@ class Records(unittest.TestCase):
                 [mine, self.ONE], self.two)
         refused("a pipe in the run's plan", lambda: None, [os.path.basename(pipe)], pipe)
 
+    def third(self):
+        return self.project.source("PLAN-SF-003-r1-feature-z.md", standard_plan("PLAN-SF-003", "r1", [PACKET]))
+
+    def names(self):
+        """The signer table's plan names and the `Installed by:` plan names, each in page order."""
+        text = self.page().decode()
+        return (re.findall(r"^\| `([^`]+)` \| `[0-9a-f]{64}` \|$", text, re.M),
+                re.findall(r"^Installed by: ([^:]+):", text, re.M))
+
+    def test_rows_the_page_lacks_come_by_install_time_then_name(self):
+        for number, name in enumerate((self.one, self.two)):
+            self.assertEqual(self.project.install(name).returncode, 0)
+        backup = {path: os.path.join(self.project.tmp, "backup-%d" % number)
+                  for number, path in enumerate((self.folder, self.records))}
+        for path, copy in backup.items():
+            shutil.copytree(path, copy)
+        three = self.third()
+        for label, two, expected in (("two an hour earlier", "09", (self.TWO, self.ONE, os.path.basename(three))),
+                                     ("equal times", "10", (self.ONE, self.TWO, os.path.basename(three)))):
+            with self.subTest(label):
+                for name, hour in ((self.ONE, "10"), (self.TWO, two)):
+                    item = json.loads(self.raw(self.records, name + ".json"))
+                    item["installed"] = "2020-01-01T%s:00:00Z" % hour
+                    self.put(self.records, name + ".json", (json.dumps(item, sort_keys=True) + "\n").encode())
+                self.drop(self.ONE), self.drop(self.TWO)
+                run = self.project.install(three)
+                self.assertEqual((run.returncode, run.stderr), (0, ""))
+                self.assertEqual(self.names(), (["validate_plan.py", *expected], list(expected)))
+                for path, copy in backup.items():  # undo
+                    shutil.rmtree(path)
+                    shutil.copytree(copy, path)
+
+    def test_a_plan_put_back_is_as_written_exactly_when_the_installed_validator_says_so(self):
+        validator, note = os.path.join(self.folder, "validate_plan.py"), b"Accepted as written (earlier checks only): "
+        for plans, flags in (((self.one,), {"as_written": [self.ONE]}), ((self.two,), {})):
+            self.assertEqual(self.project.install(*plans, **flags).returncode, 0)
+        pin = self.raw(validator)
+        self.assertIn(hashlib.sha256(self.raw(self.one)).hexdigest().encode(), pin)
+        self.drop(self.ONE)
+        self.put(self.folder, "PLAN-INDEX.md", re.sub(rb"\n" + note + rb".*\n", b"", self.page()))
+        run = self.project.install(self.third())
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertIn(note + self.ONE.encode() + b"\n", self.page())  # put back as written
+        self.assertEqual(self.raw(validator), pin)
+        held = self.page()
+        self.put(self.folder, "PLAN-INDEX.md", held.replace(b"\n" + note + self.ONE.encode() + b"\n", b""))
+        lost = self.page()  # a kept plan keeps the page's line: the validator's digest alone does not name it
+        run = self.project.install(self.two)
+        self.assertEqual((run.returncode, self.raw(self.folder, "PLAN-INDEX.md"), self.raw(validator)), (1, lost, pin))
+        self.assertIn("validate_plan.py moves the pin only with --ack-validator", run.stderr)
+        self.put(self.folder, "PLAN-INDEX.md", held)
+        kept = self.raw(self.records, self.ONE + ".json")
+        run = self.project.install(self.one)  # a plan of the run takes the run's flag: none
+        self.assertEqual((run.returncode, self.page(), self.raw(validator)), (1, held, pin))
+        self.assertIn("validate_plan.py moves the pin only with --ack-validator", run.stderr)
+        run = self.project.install(self.one, ack=True)
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertNotIn(note, self.page())
+        self.assertIn(b"AS_WRITTEN = ()", self.raw(validator))
+        self.assertEqual(self.raw(self.records, self.ONE + ".json"), kept)
+        self.drop(self.ONE)
+        self.assertEqual(self.project.install(self.two).returncode, 0)
+        self.assertIn("| `%s` |" % self.ONE, self.page().decode())
+        self.assertNotIn(note, self.page())
+        os.remove(validator)  # no installed validator: nothing is put back as written
+        self.drop(self.ONE)
+        self.assertEqual(self.project.install(self.two).returncode, 0)
+        self.assertNotIn(note, self.page())
+
 
 class CircuitBreaker(unittest.TestCase):
     """The circuit breaker (REQ-BX-02, REQ-BX-03): with a method named and `[method] breaker_revisions` N above 0, a

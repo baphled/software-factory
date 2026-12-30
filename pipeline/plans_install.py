@@ -48,10 +48,11 @@ delivery (approved, neither merged nor closed): it merges or is closed first, or
 record that cannot be judged refuses the run naming it.
 A record is a JSON file `<plan>.json` in a folder beside the plans folder (a dot, the plans folder's name, `-installs`),
 linked into place whole and never rewritten; the index is made from the rows it keeps and the records, so a plan the
-index lost, which has a record, gets its row and line back at the next install. A records folder that cannot be listed,
-a record that is no record (its keys, its time, a backtick, a pipe or a control character in it, its name),
-a record whose plan file is missing or changed, and a plan of the run the index cannot hold are refused, one line,
-before the first write.
+index lost, which has a record, gets its row and line back at the next install, by install time then name among the
+rows the index lacks, and as written when the installed validator's AS_WRITTEN holds its digest. A records folder
+that cannot be listed, a record that is no record (its keys, its time, a backtick, a pipe or a control character in
+it, its name), a record whose plan file is missing or changed, and a plan of the run the index cannot hold are
+refused, one line, before the first write.
 The page is written whole, so an index that holds a block has it replaced and never gains a second.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
@@ -496,6 +497,30 @@ def kept_rows(folder, evidence, run):
     return rows, notes, accepted, seen
 
 
+def written(raw):
+    """The sha256s on the `AS_WRITTEN = ` line of an installed validator's bytes (none for no validator)."""
+    lines = re.findall(r"^AS_WRITTEN = (.*)$", (raw or b"").decode("utf-8", "replace"), re.M)
+    return set(re.findall(r"[0-9a-f]{64}", "".join(lines)))
+
+
+def page(evidence, digest, kept, notes, items, accepted, block, listing):
+    """The index's bytes: the validator's row with DIGEST, the KEPT rows in the page's order, then each record of ITEMS
+    they lack by install time, then name; the `Installed by:` lines (a record's, else the page's NOTES); the
+    ACCEPTED names; the BLOCK and the plan LISTING."""
+    shas = dict(kept)
+    names = [name for name, _ in kept]
+    names += sorted(set(items) - set(names), key=lambda name: (items[name]["installed"], name))
+    rows = ["| name | sha256 |", "| --- | --- |", "| `%s` | `%s` |" % (evidence["plan_validator"], digest)]
+    rows += ["| `%s` | `%s` |" % (name, shas[name] if name in shas else items[name]["sha256"]) for name in names]
+    text = "\n".join(rows) + "\n\n"
+    text += "".join((installed_by(items[name]) if name in items else notes[name]) + "\n"
+                    for name in names if name in items or name in notes)
+    text = text.rstrip("\n") + "\n"
+    if accepted:
+        text += "\n%s%s\n" % (ACCEPTED, ", ".join(sorted(accepted)))
+    return (text + "\n" + block + "\n" + listing).encode("utf-8")
+
+
 def install(loaded, args, out=sys.stdout):
     """Read the policy, take the grammar, check the pin and every plan, then write; nothing before that."""
     values = loaded.values
@@ -537,7 +562,11 @@ def install(loaded, args, out=sys.stdout):
     records = os.path.join(os.path.dirname(folder), ".%s-installs" % os.path.basename(folder))
     stored = read_records(records, folder, evidence, raws)
     shas = dict(kept)
-    listed |= {shas[name] for name in kept_accepted}
+    validator = os.path.join(folder, evidence["plan_validator"])
+    there = read_or_none(validator)
+    back = {name for name, item in stored.items()  # put back from a record
+            if name not in shas and name not in bases and item["sha256"] in written(there)}
+    listed |= {shas[name] for name in kept_accepted} | {stored[name]["sha256"] for name in back}
     for name in args.as_written:
         if "AS-WRITTEN: %s" % name not in pairs[name][2]:
             raise Refused("%s: the reviewer's last message holds no line 'AS-WRITTEN: %s'" % (name, name))
@@ -552,8 +581,6 @@ def install(loaded, args, out=sys.stdout):
             raise Refused("--ack-validator: this validate_plan.py differs from the reviewed commit's %s: only "
                           "merged validator code moves the pin" % VALIDATOR_PATH)
     installed_raw = rendered(source_raw.decode("utf-8"), plan_id, packet, section, listed).encode("utf-8")
-    validator = os.path.join(folder, evidence["plan_validator"])
-    there = read_or_none(validator)
     if there is not None and there != installed_raw and not args.ack_validator:
         raise Refused("%s moves the pin only with --ack-validator" % evidence["plan_validator"])
     plans = []
@@ -623,22 +650,11 @@ def install(loaded, args, out=sys.stdout):
     for path, raw in ([(validator, installed_raw)] if there != installed_raw else []) + \
             [(os.path.join(folder, base), raw) for base, raw, exists in plans if not exists]:
         write(path, raw)
-    rows = ["| name | sha256 |", "| --- | --- |",
-            "| `%s` | `%s` |" % (evidence["plan_validator"], hashlib.sha256(installed_raw).hexdigest())]
     for base, _, _ in plans:
         record(records, mine[base])
-    items = {**mine, **stored}  # a record on disk wins: the first install's
-    names = [name for name, _ in kept]
-    names += sorted(set(items) - set(names))  # the rows the page lacks come after the kept rows
-    rows += ["| `%s` | `%s` |" % (name, shas[name] if name in shas else items[name]["sha256"]) for name in names]
-    text = "\n".join(rows) + "\n\n"
-    text += "".join((installed_by(items[name]) if name in items else kept_notes[name]) + "\n"
-                    for name in names if name in items or name in kept_notes)
-    text = text.rstrip("\n") + "\n"
-    accepted = set(args.as_written) | kept_accepted
-    if accepted:
-        text += "\n%s%s\n" % (ACCEPTED, ", ".join(sorted(accepted)))
-    write(os.path.join(folder, evidence["plan_index"]), (text + "\n" + block + "\n" + listing).encode("utf-8"))
+    write(os.path.join(folder, evidence["plan_index"]),
+          page(evidence, hashlib.sha256(installed_raw).hexdigest(), kept, kept_notes, {**mine, **stored},
+               set(args.as_written) | kept_accepted | back, block, listing))
     print("installed %s and %s in %s (%d plan(s))"
           % (evidence["plan_validator"], evidence["plan_index"], folder, len(plans)), file=out)
     return plans
