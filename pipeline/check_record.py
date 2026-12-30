@@ -36,6 +36,7 @@ def patch_id(base, head):
 
 
 def main(argv):
+    os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'  # a replace ref must not change what a commit holds
     if len(argv) != 3:
         print('usage: check_record.py ATTEMPTDIR HEAD BASE', file=sys.stderr)
         return 2
