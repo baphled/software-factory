@@ -13,6 +13,7 @@ import shlex
 import shutil
 import signal
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,29 @@ REPLY = "01a200bb\nthinking\nthe last line\n"
 WATCH_USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
                "watch [--every SECONDS] [--worktree DIR]")
 SETTINGS = "settings: stall_minutes=%d retries=%d wait_minutes=%d"
+
+
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def handlers():
+    return [signal.getsignal(number) for number in SIGNALS]
+
+
+def defaults(ignore=None):  # in a child, before it starts: the three signals at their defaults, but IGNORE
+    for number in SIGNALS:
+        signal.signal(number, signal.SIG_IGN if number == ignore else signal.SIG_DFL)
+
+
+def raising(when, act):  # a stdout that runs ACT when it is written a line starting WHEN
+    out, write = io.StringIO(), io.StringIO.write
+
+    def put(text):
+        if text.startswith(when):
+            act()
+        return write(out, text)
+    out.write = put
+    return out
 
 
 class DispatcherTest(HarnessTest):
@@ -616,11 +640,12 @@ class WatchTest(DispatcherTest):
     """The stall report (PLAN-SF-119/WCH1): `watch` prints what stalls and what moves again, each line at once."""
     STARTED = "watch\tstarted\tevery=1 stall_minutes=30"
     STOPPED = "watch\tstopped"
+    GONE = "dispatcher: watch: stdout: the reader is gone\n"
     ARGS = ["watch", "--every", "1", "--worktree"]
 
-    def watched(self, rounds, between=None):
+    def watched(self, rounds, between=None, stdout=...):  # STDOUT: the stream it is given, a StringIO unless None
         """(exit, stdout lines, stderr) of `dispatcher.watch` in this process; BETWEEN(n) runs before round n > 1."""
-        out, err, slept = io.StringIO(), io.StringIO(), []
+        out, err, slept, before = io.StringIO() if stdout is ... else stdout, io.StringIO(), [], handlers()
         def sleep(_):
             slept.append(1)
             if between:
@@ -628,7 +653,8 @@ class WatchTest(DispatcherTest):
         with mock.patch.dict(os.environ, {"HOME": self.h.home}), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
             code = dispatcher.watch(profile.load(self.h.wt), self.h.wt, 1, rounds, sleep)
-        return code, out.getvalue().splitlines(), err.getvalue()
+        self.assertEqual(handlers(), before)  # the handlers in force before the call are in force after it
+        return code, getattr(out, "getvalue", str)().splitlines(), err.getvalue()
 
     def stalled(self):
         """The `stalled` lines for the items `list` prints now."""
@@ -679,6 +705,14 @@ class WatchTest(DispatcherTest):
         self.assertIsNone(child.poll())
         return child.stdout.readline().decode().rstrip("\n")
 
+    def child(self, ignore=None, stderr=subprocess.PIPE, every="1"):
+        """A `watch --every 1` script, stdout a pipe, SIGTERM, SIGINT and SIGHUP at their defaults but IGNORE."""
+        child = self.enterContext(subprocess.Popen(
+            [sys.executable, "-B", "-I", TOOL, "watch", "--every", every, "--worktree", self.h.wt], env=self.h.env(),
+            bufsize=0, stdout=subprocess.PIPE, stderr=stderr, preexec_fn=lambda: defaults(ignore)))
+        self.addCleanup(child.kill)  # first: leaving the context closes its pipes and waits
+        return child
+
     def test_a_watch_run_as_a_script_flushes_its_start_line_and_each_stall_at_once(self):
         child = subprocess.Popen([sys.executable, "-B", "-I", TOOL, *self.ARGS, self.h.wt], env=self.h.env(), bufsize=0,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -723,6 +757,118 @@ class WatchTest(DispatcherTest):
             code, out, err = self.watched(5)
         self.assertEqual((code, out, err), (1, [self.STARTED, *self.stalled(), self.STOPPED],
                                             "dispatcher: watch: the read went wrong\n"))
+
+    def lock(self):
+        return os.path.join(self.h.scratch, "dispatcher-watch.lock")
+
+    def free(self, out=None):
+        with open(self.lock()) as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return out
+
+    def test_one_watcher_runs_a_project_and_its_lock_is_0600_and_freed_on_each_end(self):
+        with mock.patch.object(dispatcher.os, "open", wraps=os.open) as opened:
+            self.assertEqual(self.watched(1)[0], 0)
+        self.assertIn(mock.call(self.lock(), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600), opened.call_args_list)
+        self.free()
+        self.assertEqual(os.stat(self.lock()).st_mode & 0o777, 0o600)
+        with mock.patch.object(dispatcher, "changes", side_effect=RuntimeError("the read went wrong")):
+            self.assertEqual(self.watched(2)[0], 1)
+        with open(self.lock(), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_SH)  # EX is refused beside SH
+            before = len(os.listdir("/proc/self/fd"))
+            self.assertEqual(self.watched(2), (2, [], "dispatcher: a watcher is running for this project\n"))
+            self.assertEqual(self.watched(1, stdout=None)[0], 1)  # the reader check comes before the lock
+            with mock.patch.object(dispatcher.fcntl, "flock", side_effect=BlockingIOError) as flock:
+                self.assertEqual(self.watched(2)[0], 2)
+            flock.assert_called_once_with(mock.ANY, fcntl.LOCK_EX | fcntl.LOCK_NB)  # exclusive, without waiting
+            with mock.patch.object(dispatcher.fcntl, "flock", side_effect=OSError), self.assertRaises(OSError):
+                self.watched(2)  # a fault of `flock` that is not "held" is the watch's fault, the lock closed
+            self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+        shutil.rmtree(self.h.scratch)
+        self.write(self.h.scratch, "")
+        self.assertEqual(self.watched(2), (2, [], "dispatcher: watch: no lock: [Errno 20] Not a directory: %r\n"
+                                           % self.lock()))
+
+    def test_a_read_that_fails_is_named_once_a_text_and_the_watch_goes_on_with_what_it_had_seen(self):
+        self.delivery(self.key(), 31)
+        error = OSError("the work folder went away\tnow\n" + "x" * 130)
+        text = pr_title.plain(str(error)).strip()[:120]
+        rows, odd = self.lines(), [ValueError("a"), ValueError(), OSError(" \n")]  # the last two: no text
+        with mock.patch.object(dispatcher, "items", side_effect=[rows, error, error, rows, error, *odd]):
+            failed = ["failed\t" + each for each in (text, text, "a", "ValueError", "OSError")]
+            self.assertEqual(self.watched(8), (0, [self.STARTED, *self.stalled(), *failed, self.STOPPED], ""))
+
+    def test_a_watch_script_ends_with_its_stop_line_and_exit_0_on_a_signal_and_exit_1_when_its_reader_is_gone(self):
+        path = self.delivery(self.key(), 31)
+        for number, ignore in [*((each, None) for each in SIGNALS), (signal.SIGINT, signal.SIGINT)]:
+            with self.subTest(signal=number, ignored=ignore):
+                child = self.child(ignore)
+                self.assertEqual(self.line(child), self.STARTED)
+                child.send_signal(number)
+                self.assertEqual(child.wait(30), 0)
+                self.assertEqual(child.stdout.read().decode().splitlines()[-1], self.STOPPED)
+        os.remove(path)  # nothing stalled: the child prints no more, and with one pipe for both only the poll finds it
+        with open("/dev/full", "wb") as full:  # a stderr that takes nothing, as well
+            for stderr in (subprocess.STDOUT, full):
+                child = self.child(stderr=stderr)
+                self.assertEqual(self.line(child), self.STARTED)
+                child.stdout.close()
+                self.assertEqual(child.wait(30), 1)
+        child = self.child(every="30")  # the reader goes, then a signal comes before the next round's poll
+        self.assertEqual(self.line(child), self.STARTED.replace("=1 ", "=30 "))
+        time.sleep(2.5)  # past round 1
+        child.stdout.close()
+        child.send_signal(signal.SIGTERM)
+        self.assertEqual((child.wait(30), child.stderr.read()), (0, b""))  # not 120: stdout is at the null device
+        child = self.child()  # a later round's poll of a healthy pipe must not hold the watch
+        self.assertEqual(self.line(child), self.STARTED)
+        time.sleep(2.5)  # past round 1
+        self.delivery(self.key(), 31)
+        self.assertEqual(self.line(child), self.stalled()[0])
+
+    def test_a_signal_or_a_reader_that_has_gone_ends_the_watch_in_process_with_the_handlers_restored(self):
+        self.delivery(self.key(), 31)
+        with mock.patch.object(dispatcher, "items", side_effect=dispatcher.Halted):
+            self.assertEqual(self.free(self.watched(2)), (0, [self.STARTED, self.STOPPED], ""))
+        with mock.patch.object(dispatcher, "items", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.watched(2)[:2], (0, [self.STARTED, self.STOPPED]))
+
+        def interrupt():
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+            except KeyboardInterrupt:
+                self.fail("the handlers were put back before the stop line")
+        out = raising(self.STOPPED, interrupt)  # a second signal, as the watch ends, is dropped
+        self.assertEqual(self.watched(1, stdout=out)[:2], (0, [self.STARTED, *self.stalled(), self.STOPPED]))
+        broken = mock.Mock(side_effect=BrokenPipeError)
+        self.assertEqual(self.free(self.watched(1, stdout=raising("stalled", broken)))[::2], (1, self.GONE))
+        with mock.patch.object(dispatcher, "items", side_effect=AssertionError):  # no round runs: no `failed` line
+            self.assertEqual(self.watched(1, stdout=None), (1, [], self.GONE))
+        self.assertEqual(self.free(self.watched(1, stdout=raising(self.STOPPED, broken)))[::2], (0, ""))
+        armed = raising("watch\tstarted", lambda: self.assertIs(signal.getsignal(signal.SIGTERM), dispatcher.halt))
+        self.assertEqual(self.watched(1, stdout=armed)[::2], (0, ""))  # the handlers are set before the start line
+        for fileno in (ValueError, OSError, lambda: 9999):  # no descriptor, or one nothing holds (POLLNVAL): none gone
+            out = io.StringIO()
+            out.fileno = mock.Mock(side_effect=fileno)
+            self.assertEqual(self.watched(2, stdout=out)[::2], (0, ""))
+        out, err = io.StringIO(), raising("dispatcher:", broken)  # `vanish` finds no descriptor to point, on either
+        out.fileno = err.fileno = mock.Mock(side_effect=OSError)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            dispatcher.vanish()
+        with mock.patch.object(dispatcher.signal, "signal") as ignore, self.assertRaises(dispatcher.Halted):
+            dispatcher.halt(signal.SIGTERM, None)  # all three signals are ignored before it ends the watch
+        self.assertEqual(ignore.call_args_list, [mock.call(number, signal.SIG_IGN) for number in SIGNALS])
+        for peer in (os.pipe, lambda: [end.detach() for end in socket.socketpair()]):  # POLLERR, then POLLHUP
+            reader, writer = peer()
+            os.close(reader)
+            out, before = io.StringIO(), len(os.listdir("/proc/self/fd"))
+            out.fileno = lambda: writer
+            self.assertEqual(self.watched(3, stdout=out), (1, [self.STARTED, *self.stalled(), self.STOPPED], self.GONE))
+            os.write(writer, b"x")  # the null device takes it, and no descriptor is left over
+            self.assertEqual(os.fstat(writer).st_rdev, os.stat(os.devnull).st_rdev)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+            os.close(writer)
 
 
 class RunnerTest(unittest.TestCase):
