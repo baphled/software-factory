@@ -6,7 +6,8 @@
 The record is written to ATTEMPTS_DIR/<records.admission_file> and, for a committed candidate, the map
 {META_REF: record} to MAP_OUT. The pending form is written before the commit, so the commit step finds a record
 to reference: the same identity, evidence and attribution, with no paths and no packet binding; the committed
-candidate's record then replaces it.
+candidate's record then replaces it, unless the attempt holds a delivery note naming a merge commit, or one that
+cannot be read: then exit 3, nothing written (a merged delivery's admission record is never rewritten).
 
 The project's identity is its profile (pipeline/profile.py), read from the reviewed commit of the worktree's
 repository, never from a worktree copy: the record type, the reference prefix, the packet and approval file names
@@ -31,6 +32,7 @@ import record_reads  # noqa: E402
 USAGE = ('usage: build_record.py WORKTREE HEAD BASE META_REF ATTEMPTS_DIR SOURCE MAP_OUT\n'
          '       build_record.py --pending WORKTREE BASE META_REF ATTEMPTS_DIR SOURCE')
 REFUSED = profile.REFUSED  # the loader's exit for every refusal
+MERGED = 3  # the attempt holds a merged delivery's note: nothing is written
 PENDING = {'patch_path': 'pending', 'paths': {}}
 
 
@@ -95,6 +97,25 @@ def identity(base, meta_ref, source, values):
     }
 
 
+def merged(attempts_dir, values):
+    """Why the attempt's delivery note forbids a rewrite, or None: no note, or the empty one, allows it. Only a
+    regular file is opened, and its text is parsed, never run."""
+    path = os.path.join(attempts_dir, values['records']['delivery_file'])
+    if not os.path.lexists(path):
+        return None
+    unreadable = '%s cannot be read as a delivery note' % path
+    if not os.path.isfile(path):
+        return unreadable
+    try:
+        with open(path, encoding='utf-8') as handle:
+            commit = json.load(handle)['commit']
+    except (OSError, ValueError, TypeError, KeyError):
+        return unreadable
+    if not isinstance(commit, str):
+        return unreadable
+    return '%s names the merge commit %s' % (path, commit) if commit else None
+
+
 def write(built, attempts_dir, values):
     os.makedirs(attempts_dir, exist_ok=True)
     with open(os.path.join(attempts_dir, values['records']['admission_file']), 'w') as handle:
@@ -113,6 +134,11 @@ def main(argv=None):
     except (profile.Refusal, OSError) as error:
         print('build_record: %s' % error, file=sys.stderr)
         return REFUSED
+    reason = merged(rest[3] if pending else rest[4], loaded.values)
+    if reason:
+        print("build_record: %s: a merged delivery's admission record is never rewritten; nothing written" % reason,
+              file=sys.stderr)
+        return MERGED
     if pending:
         _worktree, base, meta_ref, attempts_dir, source = rest
         built = identity(base, meta_ref, source, loaded.values)
