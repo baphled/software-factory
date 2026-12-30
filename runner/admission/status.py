@@ -47,8 +47,8 @@ def listed(value, what):
 
 
 def ruleset_checks(rules):
-    """The required status checks and the strict flags that branch rulesets impose: (checks, stricts)."""
-    checks, stricts = [], []
+    """The required status checks that branch rulesets impose."""
+    checks = []
     for rule in listed(rules, 'branch rules'):
         if not isinstance(rule, dict):
             raise AdmissionError('branch rule malformed')
@@ -59,12 +59,11 @@ def ruleset_checks(rules):
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
             raise AdmissionError('branch rule required checks malformed')
         checks += [{'context': item.get('context'), 'app_id': item.get('integration_id')} for item in items]
-        stricts.append(parameters.get('strict_required_status_checks_policy') is True)
-    return checks, stricts
+    return checks
 
 
 def protection_view(protection, rules):
-    """Classic protection and rulesets as one: (required, checks, strict, classic_checks)."""
+    """Classic protection and rulesets as one: (checks, classic_checks). Strictness is not read."""
     if not isinstance(protection, dict):
         raise AdmissionError('integration branch protection unavailable')
     required = protection.get('required_status_checks') or {}
@@ -72,40 +71,40 @@ def protection_view(protection, rules):
         raise AdmissionError('required status protection malformed')
     classic = listed(required.get('checks'), 'required status checks')
     contexts = listed(required.get('contexts'), 'required status contexts')
-    extra, stricts = ruleset_checks(rules)
+    extra = ruleset_checks(rules)
     # GitHub names each required check twice: in `checks`, with its app id, and again in the plain `contexts`
     # list. A name of `checks` is the same check seen again, so it is not added a second time as a source
     # without an app id (that made every pin look unpinned); a name only in `contexts` has no app id.
     named = {item.get('context') for item in classic if isinstance(item, dict)}
     checks = classic + extra + [{'context': name, 'app_id': None} for name in contexts
                                 if isinstance(name, str) and name not in named]
-    return required, checks, required.get('strict') is True or any(stricts), classic
+    return checks, classic
 
 
 def verify_status_source(protection, app_id, target, rules=None):
     """Require the live rule to pin the live context to the exact App ID (classic protection and rulesets)."""
-    required, checks, strict, classic = protection_view(protection, rules)
+    checks, classic = protection_view(protection, rules)
     context = target.live
     named = [item for item in classic if isinstance(item, dict) and item.get('context') == context]
     sources = [item.get('app_id') for item in checks if isinstance(item, dict) and item.get('context') == context]
     if type(app_id) is not int or app_id <= 0 or len(named) > 1 or not sources or set(sources) != {app_id}:
         raise AdmissionError('required admission status is not pinned to trusted GitHub App')
-    verify_protection_controls(protection, checks, strict, target)
+    verify_protection_controls(protection, checks, target)
 
 
 def verify_shadow(protection, target, rules=None):
     """A shadow never admits: its context must not be required, and the live controls must hold as for a live success."""
-    required, checks, strict, classic = protection_view(protection, rules)
+    checks, _ = protection_view(protection, rules)
     if any(isinstance(item, dict) and item.get('context') == target.context for item in checks):
         raise AdmissionError('shadow admission status is required by branch protection')
-    verify_protection_controls(protection, checks, strict, target)
+    verify_protection_controls(protection, checks, target)
 
 
-def verify_protection_controls(protection, checks, strict, target):
-    """Preserve strict required checks, administrator and linear-history protection."""
+def verify_protection_controls(protection, checks, target):
+    """Preserve a named required check, administrator and linear-history protection; strictness is not required."""
     names = {item.get('context') for item in checks if isinstance(item, dict)}
-    if strict is not True or not names.intersection(target.required):
-        raise AdmissionError('strict required-check protection required')
+    if not names.intersection(target.required):
+        raise AdmissionError('required-check protection required')
     controls = (protection.get('enforce_admins'), protection.get('required_linear_history'))
     if not all(isinstance(value, dict) and value.get('enabled') is True for value in controls):
         raise AdmissionError('administrator and linear history protection required')
