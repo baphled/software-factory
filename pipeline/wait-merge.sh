@@ -177,11 +177,17 @@ queue_acts() {
   done <<<"$1"
 }
 queue_rebase() {
-  local out rc key msg=$W/$slug-queue-msg.txt
-  # KEY is the delivery's key (stage 03): the file in paths.work that holds this PR's number; the message is the head's.
-  key=$(grep -lx -- "$pr" "$W"/*.num 2>/dev/null | head -n 1); key=$(basename -- "${key:-$W/$slug.num}" .num)
+  local out rc key hits=() msg=$W/$slug-queue-msg.txt
+  # KEY is the delivery's key (stage 03): $slug.num when it holds this PR's number, else the one other .num file that
+  # does (paths.work keeps the files of older deliveries), else the slug; two or more and none the slug's: none chosen.
+  if grep -qx -- "$pr" "$W/$slug.num" 2>/dev/null; then key=$slug
+  else
+    mapfile -t hits < <(grep -lx -- "$pr" "$W"/*.num 2>/dev/null)
+    case ${#hits[@]} in 0) key=$slug;; 1) key=$(basename -- "${hits[0]}" .num);; esac
+  fi
   git log -1 --format=%B > "$msg"
-  out=$("$L/rebase-confirm.sh" "$wt" "$slug" "$msg" "${FACTORY_SHIP_SOURCE:-Pi}" "$pr" "$key" none 2>&1); rc=$?
+  if [[ -n ${key:-} ]]; then out=$("$L/rebase-confirm.sh" "$wt" "$slug" "$msg" "${FACTORY_SHIP_SOURCE:-Pi}" "$pr" "$key" none 2>&1); rc=$?
+  else out="no reviewer chosen: more than one .num file holds PR $pr and none is $slug.num"; rc=3; fi
   queue_acts "$(queue_step "{\"kind\":\"rebased\",\"pr\":$pr,\"exit\":$rc,\"head\":\"$(git rev-parse HEAD)\",\"line\":\"$(json_text "$(tail -n 1 <<<"$out")")\"}" 2>&1)"
 }
 queue_reattest() {

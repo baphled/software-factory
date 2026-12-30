@@ -940,6 +940,42 @@ class MergeQueueTest(WaitMergeTest):
     def test_a_rebase_confirmation_that_exits_3_ejects_the_entry_and_names_the_exit(self):
         self.ejected_by_stage_04(3)
 
+    def stranger_holds_7(self, *keys):
+        """PR 7 with the trunk moved, and the .num files of `keys` holding 7 as well as fx7.num (a stranger sorts first)."""
+        self.pull_request(7, 1)
+        self.trunk_moves()
+        for key in keys:
+            with open(os.path.join(self.links, key + '.num'), 'w') as handle:
+                handle.write('7\n')
+
+    def test_the_slugs_own_key_is_used_when_a_stranger_holds_the_number(self):
+        self.stranger_holds_7('aa-stranger', 'attempt-7')
+        code, text = self.finish(self.start(7))
+        self.assertEqual((code, self.merged_prs(), self.log('stages.log')[0]), (0, ['7'], 'rebase-confirm 7 attempt-7'), text)
+
+    def test_two_other_keys_with_the_number_and_none_the_slugs_eject_the_entry_unconfirmed(self):
+        self.stranger_holds_7('aa-stranger')
+        code, text = self.finish(self.start(7))
+        self.assertEqual((code, self.merged_prs(), self.record(7)['state'], self.log('stages.log')), (8, [], 'ejected', []), text)
+        self.assertIn('rebase-confirm exit 3: no reviewer chosen', self.record(7)['reason'])
+
+    def test_each_queued_rebase_is_confirmed_in_its_own_deliverys_key(self):
+        """7: a stranger sorts first, its own file holds 7; 8: its own file holds 1, fx8 is the one holder; 9: no holder."""
+        self.qualify(); stub_writer(self.links)
+        for pr in (7, 8, 9):
+            self.pull_request(pr, pr)
+        self.trunk_moves()
+        os.unlink(os.path.join(self.links, 'fx9.num'))
+        for name, number in (('aa-stranger', 7), ('attempt-7', 7), ('attempt-8', 1)):
+            with open(os.path.join(self.links, name + '.num'), 'w') as handle:
+                handle.write('%d\n' % number)
+        waiting = [self.start(9), self.start(8)]
+        time.sleep(0.5)
+        results = [self.finish(self.start(7))] + [self.finish(child) for child in waiting]
+        self.assertEqual(([code for code, _ in results], self.merged_prs()), ([0, 0, 0], ['7', '8', '9']), results)
+        self.assertEqual([line for line in self.log('stages.log') if line.startswith('rebase-confirm')],
+                         ['rebase-confirm 7 attempt-7', 'rebase-confirm 8 fx8', 'rebase-confirm 9 attempt-9'])
+
     def test_a_head_pushed_by_someone_else_is_ejected_and_never_merged(self):
         self.pull_request(7, 1)
         with open(os.path.join(self.tmp, 'head-7'), 'w') as handle:
