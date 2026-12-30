@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.54.0](https://github.com/baphled/software-factory/compare/v1.53.0...v1.54.0) (2026-12-30)
+
+### Features
+
+* **fix-plan:** let a fix change factory.toml (PLAN-SF-131 TOML1) ([#357](https://github.com/baphled/software-factory/issues/357)) ([96bb4b1](https://github.com/baphled/software-factory/commit/96bb4b1ab7b4193f3a375034d2b73bb042d0c1c8))
+
 ## [1.53.0](https://github.com/baphled/software-factory/compare/v1.52.1...v1.53.0) (2026-12-30)
 
 ### Features
