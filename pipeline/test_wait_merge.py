@@ -7,6 +7,7 @@ profile of the worktree's project, so here `gh` is asked about example/blank for
 the publisher is not asked about at all (the blank profile has none). The project is a bare clone with one worktree, its
 trunk holding the blank profile and its home naming that commit; review_threads.sh is linked where the profile says
 the scripts are, as install.sh links them. Nothing here reaches GitHub or a user unit."""
+import fcntl
 import gc
 import hashlib
 import json
@@ -849,6 +850,14 @@ class MergeQueueTest(WaitMergeTest):
         self.assertEqual((code, self.record(7)['state']), (0, 'merged'), text)
         self.assertIn('retries.log cannot be written', text)
 
+    def test_a_refused_rebased_event_is_sent_again_and_the_entry_merges(self):
+        self.pull_request(7, 1)
+        self.trunk_moves()  # the head is behind: the queue orders the rebase
+        self.refuse_events(1, 'rebased')  # the queue's lock is held for the first try
+        code, text = self.finish(self.start(7, WAIT_MERGE_ITERS='30'))
+        self.assertEqual((code, self.merged_prs(), self.record(7)['state']), (0, ['7'], 'merged'), text)
+        self.assertEqual([line[:3] for line in self.retries()], [['rebased', '7', '1']])
+
     def test_a_merged_event_refused_five_times_is_named_and_the_wait_ends(self):
         self.pull_request(7, 1)
         self.refuse_events(99)
@@ -1035,6 +1044,378 @@ class MergeQueueTest(WaitMergeTest):
 
 for _name in [name for name in dir(WaitMergeTest) if name.startswith('test_')]:
     setattr(MergeQueueTest, _name, None)  # the queue's cases only: not the plain wait's again
+
+MOVE = ('cd "$STUB_DIR/seed" && echo x > "$1" && git add -A && git -c user.name=t -c user.email=t@t commit -q -m moved '
+        '&& git push -q "$STUB_DIR/origin.git" trunk')  # next moves by one commit to the file named $1
+BEHIND_GH = QUEUE_GH.replace('#!/bin/bash\n', r"""#!/bin/bash
+# QUEUE_GH, but: a view of baseRefOid answers `BASE STATE` (STATE is $MERGE_STATE; FAIL: the forge cannot be read); the
+# admission states come from the file `states` when it is set (WaitMergeTest.states); a merge is refused as the forge
+# refuses it (the first `refusals`, then any while the status read last is not success) and logs `unlocked` when the
+# lock file is free.
+log() { echo "gh $*" >> "$STUB_DIR/calls.log"; }
+if [[ $1 == api && "$*" == *'[0].state'* && -s $STUB_DIR/states ]]; then
+  log "$@"; state=$(head -n 1 "$STUB_DIR/states"); [[ $(wc -l < "$STUB_DIR/states") -gt 1 ]] && sed -i 1d "$STUB_DIR/states"
+  echo "$state" > "$STUB_DIR/last_state"; echo "$state"; exit 0
+fi
+if [[ "$1 $2" == "pr view" && "$*" == *state,headRefOid* && -e $STUB_DIR/merged-7 && -e $STUB_DIR/fail-reread ]]; then
+  log "$@"; rm "$STUB_DIR/fail-reread"; exit 1  # the first read of the state after the merge fails
+fi
+if [[ "$1 $2" == "pr view" && "$*" == *baseRefOid* ]]; then
+  log "$@"; [[ $MERGE_STATE != FAIL ]] || exit 1; echo "$(cat "$STUB_DIR/base-7") $MERGE_STATE"; exit 0
+fi
+if [[ "$1 $2" == "pr merge" ]]; then
+  /usr/bin/flock -n "$HOME/.cache/factory/merge-trial.lock" true && echo unlocked >> "$STUB_DIR/unlocked.log"
+  left=$(cat "$STUB_DIR/refusals" 2>/dev/null || echo 0)
+  if [[ $left -gt 0 ]]; then
+    log "$@"; echo $((left - 1)) > "$STUB_DIR/refusals"
+    # MERGE_MOVES: another change lands on next as the first merge is refused (once).
+    [[ -z $MERGE_MOVES || -e $STUB_DIR/merge-moved ]] || { touch "$STUB_DIR/merge-moved"; bash -c "$MOVE" move "$MERGE_MOVES"; }
+    exit 1
+  fi
+  if [[ -s $STUB_DIR/states && $(cat "$STUB_DIR/last_state") != success ]]; then log "$@"; exit 1; fi
+fi
+""", 1)
+MERGE_BEHIND = r"""import os, subprocess, sys
+d = os.environ['STUB_DIR']
+with open(os.path.join(d, 'behind.log'), 'a') as log:
+    log.write(' '.join(sys.argv[1:]) + '\n')
+mode = sys.argv[1]
+if mode == 'verdict' and os.environ['VERDICT'] == 'real':
+    sys.exit(subprocess.run([sys.executable, '-B', os.environ['REAL_BEHIND']] + sys.argv[1:]).returncode)
+if mode == 'trial' and os.environ.get('TRIAL_MOVES') and not os.path.exists(d + '/trial-moved'):
+    open(d + '/trial-moved', 'w').close()  # another change lands on next while the trial runs, once
+    subprocess.run(['bash', '-c', os.environ['MOVE'], 'move', os.environ['TRIAL_MOVES']], check=True)
+if mode == 'trial' and os.environ.get('TRIAL_MERGES'):
+    open(d + '/merged-7', 'w').close()  # merged by hand while the trial runs
+print('%s: stub' % mode)
+sys.exit(int(os.environ['VERDICT' if mode == 'verdict' else 'TRIAL']))
+"""
+FLOCK = r"""#!/bin/bash
+echo "flock $*" >> "$STUB_DIR/flock.log"
+[[ -z $FLOCK_BUSY ]] || exit 1
+if [[ -e $STUB_DIR/move-at-lock ]]; then rm "$STUB_DIR/move-at-lock"; bash -c "$MOVE" move landed-at-lock; fi
+exec /usr/bin/flock "$@"
+"""
+
+
+GIT_HOLDS = r"""#!/bin/bash
+# git, but fetch number $(cat hold-on-fetch) leaves a detached child behind that holds every descriptor it was given
+# (as `git gc --auto` can).
+if [[ $1 == fetch && -s $STUB_DIR/hold-on-fetch ]]; then
+  n=$(( $(cat "$STUB_DIR/fetches" 2>/dev/null || echo 0) + 1 )); echo $n > "$STUB_DIR/fetches"
+  [[ $n == $(cat "$STUB_DIR/hold-on-fetch") ]] && (/bin/sleep 5 >/dev/null 2>&1 &)
+fi
+exec "$REAL_GIT" "$@"
+"""
+
+
+class BehindMergeTest(MergeQueueTest):
+    """A head behind next (next moved after the forge's base): the merge runs under one lock, and the verdict and the
+    trial of merge_behind.py (a stub here, as is the forge; the real verdict for a shared file) decide whether it merges
+    as it is. A queued head is rebased as before otherwise; an unqueued one is not merged."""
+
+    merge_state = 'CLEAN'
+
+    def setUp(self):
+        super().setUp()
+        self.merge_state = type(self).merge_state  # each case, and each run of setUp in one, starts from CLEAN
+        for name, body in (('gh', BEHIND_GH), ('flock', FLOCK)):
+            write_executable(os.path.join(self.bindir, name), body)
+        link = os.path.join(self.links, 'merge_behind.py')
+        os.unlink(link)  # the symlink to the real script: the stub is never written through it
+        write_executable(link, MERGE_BEHIND)
+
+    def env(self, **extra):
+        return super().env(**{'MERGE_STATE': self.merge_state, 'VERDICT': '0', 'TRIAL': '0', 'MOVE': MOVE,
+                              'WAIT_MERGE_LOCK_WAIT': '1', 'REAL_GIT': shutil.which('git'),  # a held lock fails a case, not hangs
+                              'REAL_BEHIND': os.path.join(HERE, 'merge_behind.py'), **extra})
+
+    def pull_request(self, pr, at):
+        wt, head = super().pull_request(pr, at)
+        with open(os.path.join(self.tmp, 'base-%d' % pr), 'w') as handle:
+            handle.write(self.git('-C', wt, 'log', '-1', '--format=%P') + '\n')  # the forge's base for the head
+        return wt, head
+
+    def finish(self, child):
+        result = super().finish(child)
+        self.assertEqual([call for call in self.calls() if 'protection' in call], [])  # no case writes protection
+        return result
+
+    def next_moves(self, name='landed'):
+        subprocess.run(['bash', '-c', MOVE, 'move', name], env=self.env(), check=True, capture_output=True)
+
+    def behind_head(self, queued=True, name='landed'):
+        """PR 7 on trunk, then next moves in the file `name`: the head and the tip."""
+        _, head = self.pull_request(7, 1)
+        if not queued:
+            os.unlink(os.path.join(self.links, 'pr-7-attest.argv'))
+        self.next_moves(name)
+        return head, self.git('-C', os.path.join(self.tmp, 'origin.git'), 'rev-parse', 'trunk')
+
+    def wait(self, iters=3, **extra):
+        return self.finish(self.start(7, WAIT_MERGE_ITERS=str(iters), **extra))
+
+    def judged(self, head, tip):
+        with open(os.path.join(self.tmp, 'base-7')) as handle:
+            base = handle.read().strip()
+        return ['verdict --worktree %s --base %s --head %s --tip %s' % (self.wt, base, head, tip),
+                'trial --worktree %s --head %s --tip %s' % (self.wt, head, tip)]
+
+    def held_lock(self):
+        handle = open(os.path.join(self.links, 'merge-trial.lock'), 'w')
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        self.addCleanup(handle.close)
+        return handle
+
+    def tries(self):
+        """The flock calls, without the number of the descriptor."""
+        return [line.rsplit(' ', 1)[0] for line in self.log('flock.log')]
+
+    def test_a_queued_behind_head_with_no_shared_file_merges_without_a_rebase(self):
+        head, tip = self.behind_head()
+        code, text = self.wait()
+        self.assertEqual((code, self.merged_prs(), self.record(7)['state'], self.log('stages.log')), (0, ['7'], 'merged', []), text)
+        self.assertEqual(self.log('behind.log'), self.judged(head, tip), text)
+        self.assertEqual([call for call in self.calls() if 'run rerun' in call], [])
+        self.assertIn('MERGED ' + head, text)
+        self.assertIn('wait-merge: verdict: stub', text)
+        self.assertIn('wait-merge: trial: stub', text)
+
+    def test_an_unqueued_behind_head_sharing_a_file_is_never_merged(self):
+        self.behind_head(queued=False, name='f7')  # next changes the file the head changes
+        code, text = self.wait(VERDICT='real')
+        self.assertEqual((code, self.merge_calls(), len(self.log('behind.log'))), (4, [], 1), text)
+        self.assertIn('rebase: 1 shared: f7', text)
+
+    def test_every_merge_runs_inside_the_lock(self):
+        for queued, moved in ((False, False), (True, False), (True, True)):  # current; on the queue's word; behind
+            with self.subTest(queued=queued, moved=moved):
+                self.setUp()
+                self.pull_request(7, 1)
+                if not queued:
+                    os.unlink(os.path.join(self.links, 'pr-7-attest.argv'))
+                if moved:
+                    self.next_moves()
+                code, text = self.wait()
+                self.assertEqual((code, self.merged_prs(), self.log('unlocked.log')), (0, ['7'], []), text)
+                self.assertEqual(self.tries()[:1], ['flock -n'])
+
+    def test_a_head_current_at_the_poll_but_behind_inside_the_lock_is_judged(self):
+        _, head = self.pull_request(7, 1)
+        os.unlink(os.path.join(self.links, 'pr-7-attest.argv'))
+        open(os.path.join(self.tmp, 'move-at-lock'), 'w').close()  # another change lands as the lock is taken
+        code, text = self.wait(iters=2, VERDICT='1')
+        self.assertEqual((code, self.merge_calls()), (4, []), text)
+        self.assertEqual([line.split()[0] for line in self.log('behind.log')], ['verdict'], text)
+
+    def test_a_passed_trial_merges_on_a_later_success(self):
+        head, tip = self.behind_head(queued=False)
+        self.states('success', 'pending', 'pending', 'success', refusals=1)  # the first merge is refused
+        code, text = self.wait(iters=1)
+        self.assertEqual((code, self.merged_prs(), len(self.merge_calls())), (0, ['7'], 4), text)
+        self.assertEqual(self.log('behind.log'), self.judged(head, tip))
+
+    def test_a_passed_trial_then_failure_rebases_the_queued_head(self):
+        head, tip = self.behind_head()
+        self.states('success', 'failure', 'success', refusals=1)
+        code, text = self.wait()
+        self.assertEqual((code, self.merged_prs(), self.log('stages.log')[:1]), (0, ['7'], ['rebase-confirm 7 fx7']), text)
+        self.assertEqual((self.log('behind.log'), head in self.log('merges.log')[0]), (self.judged(head, tip), False), text)
+
+    def test_an_unqueued_pass_merges_next_poll_without_a_second_trial(self):
+        head, tip = self.behind_head(queued=False)
+        self.states('success', refusals=1)
+        code, text = self.wait(WAIT_MERGE_BEHIND_WINDOW='0')
+        self.assertEqual((code, self.merged_prs(), len(self.merge_calls())), (0, ['7'], 2), text)
+        self.assertEqual(self.log('behind.log'), self.judged(head, tip))
+
+    def test_no_trial_runs_before_checks_and_admission_allow_a_merge(self):
+        for label in ('admission pending', 'a check pending', 'a failed check', 'both clear'):
+            with self.subTest(label):
+                self.setUp()
+                head, tip = self.behind_head()
+                if label == 'admission pending':
+                    self.states('pending')
+                if label in ('a check pending', 'a failed check'):
+                    with open(os.path.join(self.tmp, 'ci-7'), 'w') as handle:  # `unit` pending; or passing, and `lint` failing
+                        handle.write('pending\n' if label == 'a check pending' else 'pass\nlint\tfail\n')
+                code, text = self.wait(iters=2)
+                if label == 'both clear':
+                    self.assertEqual((code, self.log('behind.log'), self.log('stages.log')), (0, self.judged(head, tip), []), text)
+                elif label == 'a failed check':
+                    self.assertEqual((code, self.log('behind.log'), self.merge_calls()), (2, [], []), text)
+                else:
+                    self.assertEqual((code, self.log('behind.log'), self.log('stages.log')[:1], self.merge_calls()),
+                                     (4, [], ['rebase-confirm 7 fx7'], []), text)
+                    self.assertEqual(self.log('flock.log'), [])  # the rebase order ran no merge, so no lock
+
+    def test_a_pending_after_a_seen_success_also_lets_the_queued_head_skip_the_rebase(self):
+        _, head = self.pull_request(7, 1)  # next moves as the first merge, on the queue's word, is refused
+        self.states('success', 'pending', 'success', refusals=1)
+        code, text = self.wait(MERGE_MOVES='landed-late')
+        self.assertEqual((code, self.merged_prs(), self.log('stages.log')), (0, ['7'], []), text)
+        self.assertEqual(self.log('behind.log'), self.judged(head, self.git('-C', os.path.join(self.tmp, 'seed'), 'rev-parse', 'HEAD')), text)
+
+    def test_a_failed_trial_rebases_as_before(self):
+        head, tip = self.behind_head()
+        code, text = self.wait(TRIAL='1')
+        self.assertEqual((code, self.merged_prs(), self.log('stages.log')[:1]), (0, ['7'], ['rebase-confirm 7 fx7']), text)
+        self.assertEqual((self.log('behind.log'), head in self.log('merges.log')[0]), (self.judged(head, tip), False), text)
+
+    def test_a_state_the_forge_does_not_call_mergeable_runs_no_trial(self):
+        for state, mergeable in (('BEHIND', 0), ('BLOCKED', 0), ('UNKNOWN', 0), ('CLEAN', 1), ('UNSTABLE', 1), ('HAS_HOOKS', 1)):
+            with self.subTest(state):
+                self.setUp()
+                self.merge_state = state
+                head, tip = self.behind_head()
+                code, text = self.wait()
+                self.assertEqual((code, self.merged_prs()), (0, ['7']), text)
+                self.assertEqual(text.count("wait-merge: not merging: the forge's merge state is '%s'" % state), 0 if mergeable else 1)
+                if mergeable:
+                    self.assertEqual((self.log('behind.log'), self.log('stages.log')), (self.judged(head, tip), []), text)
+                else:
+                    self.assertEqual((self.log('behind.log'), self.log('stages.log')[:1]), ([], ['rebase-confirm 7 fx7']), text)
+
+    def test_next_moving_during_the_trial_does_not_merge(self):
+        head, tip = self.behind_head(queued=False)
+        code, text = self.wait(iters=2, TRIAL_MOVES='moved-in-trial')
+        log = self.log('behind.log')
+        self.assertEqual(([line.split()[0] for line in log], len(self.merge_calls())), (['verdict', 'trial'] * 2, 1), text)
+        self.assertNotEqual(log[0].split()[-1], log[2].split()[-1], text)  # the second judgement is at the new tip
+        self.assertEqual((code, self.merged_prs()), (0, ['7']), text)
+
+    def test_a_merge_whose_state_cannot_be_read_again_is_not_rebased(self):
+        self.behind_head()
+        open(os.path.join(self.tmp, 'fail-reread'), 'w').close()  # the read after the merge fails once
+        code, text = self.wait()
+        self.assertEqual((code, self.merged_prs(), self.log('stages.log'), self.record(7)['state']), (0, ['7'], [], 'merged'), text)
+
+    def test_a_detached_child_of_a_fetch_does_not_keep_the_lock(self):
+        for nth, behind in ((1, False), (2, True)):  # the fetch in the lock; the second one, after a trial
+            with self.subTest(fetch=nth):
+                self.setUp()
+                write_executable(os.path.join(self.bindir, 'git'), GIT_HOLDS)
+                with open(os.path.join(self.tmp, 'hold-on-fetch'), 'w') as handle:
+                    handle.write('%d\n' % nth)
+                if behind:
+                    self.behind_head(queued=False)
+                else:
+                    self.pull_request(7, 1)
+                    os.unlink(os.path.join(self.links, 'pr-7-attest.argv'))
+                self.states('success', refusals=1)  # the first merge is refused: a second try follows
+                code, text = self.wait(iters=2, WAIT_MERGE_BEHIND_WINDOW='0')
+                self.assertEqual((code, self.merged_prs(), self.tries()), (0, ['7'], ['flock -n', 'flock -n']), text)
+
+    def test_a_held_lock_does_not_merge(self):
+        self.pull_request(7, 1)
+        os.unlink(os.path.join(self.links, 'pr-7-attest.argv'))
+        self.held_lock()
+        code, text = self.wait(iters=2, WAIT_MERGE_LOCK_WAIT='1')
+        self.assertEqual((code, self.merge_calls(), self.tries()), (4, [], ['flock -n', 'flock -w 1'] * 2), text)
+
+    def test_a_waited_lock_reads_admission_again_and_a_free_one_does_not(self):
+        def reads():
+            return len([call for call in self.calls() if '[0].state' in call])
+
+        def waited(*states):
+            self.setUp()
+            self.pull_request(7, 1)
+            os.unlink(os.path.join(self.links, 'pr-7-attest.argv'))
+            self.states(*states)
+            lock = self.held_lock()
+            child = self.start(7, WAIT_MERGE_ITERS='1', WAIT_MERGE_LOCK_WAIT='1800')
+            for _ in range(200):
+                if any(line.startswith('flock -w') for line in self.log('flock.log')):
+                    break
+                time.sleep(0.1)
+            lock.close()
+            return self.finish(child)
+
+        self.pull_request(7, 1)
+        os.unlink(os.path.join(self.links, 'pr-7-attest.argv'))
+        self.states('success')
+        free = self.wait(iters=1)
+        self.assertEqual((free[0], self.tries()), (0, ['flock -n']), free[1])
+        free_reads = reads()
+        code, text = waited('success')
+        self.assertEqual((code, reads(), self.tries()), (0, free_reads + 1, ['flock -n', 'flock -w 1800']), text)
+        code, text = waited('success', 'failure')  # read again at the lock: a failure is no merge
+        self.assertEqual((code, self.merge_calls()), (4, []), text)
+
+    def test_each_head_and_tip_is_judged_once(self):
+        for verdict, trial, wanted in (('1', '0', ['verdict']), ('0', '1', ['verdict', 'trial'])):
+            with self.subTest(verdict=verdict, trial=trial):
+                self.setUp()
+                self.behind_head(queued=False)
+                code, text = self.wait(iters=4, VERDICT=verdict, TRIAL=trial)
+                self.assertEqual((code, [line.split()[0] for line in self.log('behind.log')], self.merge_calls()), (4, wanted, []), text)
+                self.assertEqual(self.tries(), ['flock -n'] * 4)  # the lock is let go after each try
+
+    def test_no_protection_is_written(self):
+        head, tip = self.behind_head(queued=False)
+        code, text = self.wait()
+        self.assertEqual((code, self.merged_prs(), self.log('behind.log')), (0, ['7'], self.judged(head, tip)), text)
+        self.assertEqual([call for call in self.calls() if 'protection' in call or 'branches' in call], [])
+
+    def test_an_empty_base_from_the_forge_is_never_merged(self):
+        self.behind_head(queued=False)
+        open(os.path.join(self.tmp, 'base-7'), 'w').close()
+        code, text = self.wait(iters=2, VERDICT='real')
+        self.assertEqual((code, self.merge_calls(), len(self.log('behind.log'))), (4, [], 1), text)
+        self.assertIn(' --base  --head ', self.log('behind.log')[0])
+
+    def test_a_forge_a_fetch_or_a_script_that_fails_never_merges(self):
+        for broken in ('the forge', 'the fetch', 'the tip', 'the lock file', 'the script'):
+            with self.subTest(broken):
+                self.setUp()
+                self.behind_head(queued=False)
+                if broken == 'the forge':
+                    self.merge_state = 'FAIL'
+                elif broken == 'the fetch':
+                    self.git('-C', self.root, 'remote', 'set-url', 'origin', os.path.join(self.tmp, 'nowhere.git'))
+                elif broken == 'the tip':  # the fetch works but leaves no origin/trunk to read
+                    self.git('-C', self.root, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/other/*')
+                    self.git('-C', self.root, 'update-ref', '-d', 'refs/remotes/origin/trunk')
+                elif broken == 'the lock file':
+                    os.mkdir(os.path.join(self.links, 'merge-trial.lock'))
+                else:
+                    os.unlink(os.path.join(self.links, 'merge_behind.py'))
+                code, text = self.wait(iters=2)
+                self.assertEqual((code, self.merge_calls()), (4, []), text)
+                self.assertEqual(self.log('behind.log'), [], text)
+                if broken == 'the forge':  # two tries, one line: said once for a head, tip and state
+                    self.assertEqual(text.count("wait-merge: not merging: the forge's merge state is ''"), 1, text)
+                if broken == 'the lock file':
+                    self.assertEqual(self.log('flock.log'), [], text)  # no descriptor: flock is never asked
+                if broken == 'the script':
+                    self.assertRegex(text, r"wait-merge: .*merge_behind\.py")  # the script's own refusal, named
+
+    def test_a_pr_merged_by_hand_during_the_trial_ends_through_exit_if_merged(self):
+        head, tip = self.behind_head(queued=False)
+        code, text = self.wait(TRIAL_MERGES='1')
+        self.assertEqual((code, self.merge_calls(), self.log('behind.log')), (0, [], self.judged(head, tip)), text)
+        self.assertIn('already MERGED at ' + head, text)
+
+    def test_unusable_lock_and_window_settings_use_their_defaults(self):
+        for value in ('x', '1.5'):
+            with self.subTest(lock=value):
+                self.setUp()
+                self.pull_request(7, 1)
+                os.unlink(os.path.join(self.links, 'pr-7-attest.argv'))
+                code, text = self.wait(iters=1, WAIT_MERGE_LOCK_WAIT=value, FLOCK_BUSY='1')
+                self.assertEqual((code, self.tries()), (4, ['flock -n', 'flock -w 1800']), text)
+        for value, attempts in (('x', 61), ('0', 1), ('5', 6)):  # the first try, then one a second for the window
+            with self.subTest(window=value):
+                self.setUp()
+                self.behind_head(queued=False)
+                self.states('success', refusals=999)
+                code, text = self.wait(iters=1, WAIT_MERGE_BEHIND_WINDOW=value)
+                self.assertEqual((code, len(self.merge_calls())), (4, attempts), text)
+
+
+for _name in [name for name in dir(MergeQueueTest) if name.startswith('test_') and name not in vars(BehindMergeTest)]:
+    setattr(BehindMergeTest, _name, None)  # the window's cases only: not the queue's again
+
 
 class WriterInHarnessTest(test_support.HarnessTest):
     """The real writer and the harness's plan validator (test_support.py): the wait's call writes the delivery note."""

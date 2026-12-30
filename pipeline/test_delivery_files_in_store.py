@@ -28,7 +28,7 @@ from test_support import SLUG, HarnessTest, write_executable, yaml_path
 
 SCRIPTS = ("ship.sh", "open-pr.sh", "pi-review.sh", "review-status.sh", "approve.sh", "attest.sh")  # obey the rule
 # Scripts that read or write paths.work and are not on SCRIPTS, with the reason: each uses only files KEEP names.
-READ_ONLY = {"wait-merge.sh": "reads *.num and pr-N-attest.argv, writes SLUG-queue-msg.txt",
+READ_ONLY = {"wait-merge.sh": "reads *.num and pr-N-attest.argv, writes SLUG-queue-msg.txt and merge-trial.lock",
              "rebase-confirm.sh": "reads SLUG.sid, keeps its own state files",
              "gates.py": "writes the log a gate or command names",
              "delivery_dir.sh": "the helper: names paths.work for a profile whose key is off"}
@@ -285,12 +285,14 @@ class StoreTest(HarnessTest):
     # --- the keep list: work_keep.py -----------------------------------------------------------------------------
     def test_the_keep_list_names_the_files_the_read_only_scripts_use_and_the_gate_logs(self):
         patterns = {entry.pattern for entry in work_keep.KEEP}
-        self.assertLessEqual({"SLUG-queue-msg.txt", "pr-N-attest.argv", "*.num", "SLUG.sid", work_keep.GATE_LOG},
+        self.assertLessEqual({"SLUG-queue-msg.txt", "pr-N-attest.argv", "*.num", "SLUG.sid", "merge-trial.lock",
+                              work_keep.GATE_LOG},
                              patterns)
         self.assertTrue(all(entry.script and entry.reason for entry in work_keep.KEEP))
         profile = {"gates": [{"log": "$FACTORY_NAME-gosec.txt"}, {"name": "no log"}],
                    "commands": {"c": {"log": "r.log"}}}
-        for name in ("fx.num", "fx.sid", "pr-12-attest.argv", "fx-queue-msg.txt", "r.log", "anything-gosec.txt"):
+        for name in ("fx.num", "fx.sid", "pr-12-attest.argv", "fx-queue-msg.txt", "merge-trial.lock", "r.log",
+                     "anything-gosec.txt"):
             self.assertTrue(work_keep.matches(name, "fx", profile), name)
         for name in ("fx-review.out", "fx-plan-review.session", "pr-x-attest.argv", "fx-gosec.txt.bak", "other.sid"):
             self.assertFalse(work_keep.matches(name, "fx", profile), name)
