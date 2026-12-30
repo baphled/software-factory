@@ -9,7 +9,11 @@ else FACTORY_PLAN_HOME, else the evidence root, plus `/jobs`). A revision an ins
 packet.json, the plan approval, delivery.json (delivered). Only the highest revision of a plan id is read. A packet is also delivered when a job folder holds
 `landed.md` and the first line of the body of its decide.md (the text after any front-matter block, by
 front_matter.py) holds `<plan id> packet <ID>`; the rest of that file delivers nothing; `named_by_jobs` lists what
-that line names. It is ready when every `depends_on` id and every
+that line names. A job whose first line also holds the whole word `archived`, and whose landed.md holds no `Merge
+commit:` line with a hexadecimal commit of 7 to 40 digits (or cannot be read: it stays landed), archives what it names
+instead (`archived_by_jobs`): the packet reads `archived` and prints no line, it is closed for the hold's count and
+counts its plan as started, and a dependant reads `blocked: ... waits for archived <PLAN/ID>`. A real merge commit, or
+an attempt at state 3, wins: `landed`. It is ready when every `depends_on` id and every
 `PLAN/ID` or bare id of another packet of the same plan (a whole token, not part of a longer id, name or path) of its
 Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
 decision (owner_decision.py's parser). A dependency no attempt records says so in its reason. Output:
@@ -22,7 +26,7 @@ of a plan no attempt has started is a `blocked:` line naming the limit and the p
 with an open packet) while that many or more are in progress, unless an open packet of an in-progress plan depends
 on it, directly or through other open packets. The count reads every installed plan, a plan file named too, so a
 plan it cannot read or parse is exit 2 as below. With the hold off nothing else is read. Read-only: it never runs
-the command it prints. `packet_states(values, jobs, only)` gives each packet its state, `landed`, `blocked` or `ready`,
+the command it prints. `packet_states(values, jobs, only)` gives each packet its state, `landed`, `archived`, `blocked` or `ready`,
 with its reasons, plan file, attempt state and slug, and `answer` prints from it, reading no attempt again. Exit 0; 2
 when the rows, the pin table, a plan, the validator or the attempts folder cannot be read, or a decide.md with a
 front-matter block is met and the Dataview reader front_matter.py needs cannot be loaded: each with one line on stderr
@@ -47,6 +51,8 @@ import profile  # noqa: E402
 
 USAGE = "usage: next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]"
 REVISION = r"r[1-9][0-9]*"  # a revision of the plan standard: `r` then N from 1, with no leading zero
+MERGED = re.compile(r"(?m)^Merge commit:[ \t]*[0-9a-fA-F]{7,40}\b")  # a landed.md that records a real merge commit
+ARCHIVED = re.compile(r"\barchived\b")  # the whole word, never the end of `unarchived`
 HELD = ("wip limit %d reached: %d plans in progress (%s); "
         "finish one, or withdraw every open packet of one, first")  # the reason of a packet the WIP limit holds
 
@@ -190,10 +196,10 @@ def owner_only(jobs, plan_id, name, checker):
     return held
 
 
-def named_by_jobs(jobs, validator, landed_only=False):
-    """{job folder: [PLAN/ID, ...]} for each job folder whose decide.md first body line names a packet, in the line's
-    order; only folders holding landed.md when LANDED_ONLY (such a folder's note is the only one read). Unreadable when
-    a note read holds a front-matter block and the reader cannot be loaded."""
+def titled_jobs(jobs, validator, landed_only=False):
+    """{job folder: (first body line, [PLAN/ID, ...])} for each job folder whose decide.md first body line names a
+    packet, the ids in the line's order; only folders holding landed.md when LANDED_ONLY (such a folder's note is the
+    only one read). Unreadable when a note read holds a front-matter block and the reader cannot be loaded."""
     try:
         folders = sorted(os.listdir(jobs))
     except OSError:
@@ -215,13 +221,43 @@ def named_by_jobs(jobs, validator, landed_only=False):
             raise Unreadable(" ".join([str(error), seen.getvalue()])) from None
         ids = list(dict.fromkeys("%s/%s" % pair for pair in phrase.findall(title)))
         if ids:
+            found[folder] = (title, ids)
+    return found
+
+
+def named_by_jobs(jobs, validator, landed_only=False):
+    """{job folder: [PLAN/ID, ...]} for each job folder whose decide.md first body line names a packet, in the line's
+    order; only folders holding landed.md when LANDED_ONLY. Unreadable as `titled_jobs`."""
+    return {folder: ids for folder, (_, ids) in titled_jobs(jobs, validator, landed_only).items()}
+
+
+def archive_jobs(jobs, validator):
+    """{job folder: [PLAN/ID, ...]} for each landed job folder whose first body line holds the word `archived` and
+    whose landed.md records no merge commit; a landed.md that cannot be read leaves the folder landed."""
+    found = {}
+    for folder, (title, ids) in titled_jobs(jobs, validator, True).items():
+        if not ARCHIVED.search(title):
+            continue
+        try:
+            with open(os.path.join(jobs, folder, "landed.md"), encoding="utf-8") as handle:
+                merged = MERGED.search(handle.read())
+        except (OSError, UnicodeDecodeError):
+            continue
+        if not merged:
             found[folder] = ids
     return found
 
 
+def archived_by_jobs(jobs, validator):
+    """{PLAN/ID} named by an archive job (`archive_jobs`)."""
+    return {ident for ids in archive_jobs(jobs, validator).values() for ident in ids}
+
+
 def landed_by_jobs(jobs, validator):
-    """{PLAN/ID} named, as `<plan id> packet <ID>`, by the first body line of decide.md of a job folder holding landed.md."""
-    return {ident for ids in named_by_jobs(jobs, validator, True).values() for ident in ids}
+    """{PLAN/ID} named, as `<plan id> packet <ID>`, by the first body line of decide.md of a job folder holding landed.md
+    that is not an archive job."""
+    gone = archive_jobs(jobs, validator)
+    return {ident for folder, ids in named_by_jobs(jobs, validator, True).items() if folder not in gone for ident in ids}
 
 
 def command_for(state, slug, ident, plan_name, worktree):
@@ -297,8 +333,8 @@ def in_progress(indexed, plans, validator, heading, started, delivered):
 
 def packet_states(values, jobs, only):
     """(ENTRIES, EXTRA) from the profile VALUES: ENTRIES one `(full id, word, why, title, plan file, attempt state,
-    slug)` per packet of each judged plan, in file then packet order; the word is `landed` (delivered), `blocked` (WHY
-    holds its reasons, joined by `; `) or `ready`. The slug is the attempt's or, with no attempt, the one `next`
+    slug)` per packet of each judged plan, in file then packet order; the word is `landed` (delivered), `archived`
+    (named by an archive job, and not delivered), `blocked` (WHY holds its reasons, joined by `; `) or `ready`. The slug is the attempt's or, with no attempt, the one `next`
     suggests. EXTRA is the `superseded:` and `not in force:` lines, in the order printed. Writes nothing; Unreadable
     where `answer` exits 2."""
     evidence, records = values["evidence"], values["records"]
@@ -321,24 +357,27 @@ def packet_states(values, jobs, only):
     indexed = [name for name in indexed if name not in gone]  # the hold counts no plan that is not in force
     heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
     delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
+    archived = archived_by_jobs(jobs, validator)  # a packet in `delivered` too reads `landed`: that word is tested first
+    closed = delivered | archived  # the hold's count closes both
     todo = undelivered(names, plans, validator, heading, delivered, True)
     busy, needed, started = [], set(), set()
     if limit:
-        started = {packet.split("/", 1)[0] for packet in set(states) | delivered}
-        busy, needed = in_progress(indexed, plans, validator, heading, started, delivered)
+        started = {packet.split("/", 1)[0] for packet in set(states) | closed}
+        busy, needed = in_progress(indexed, plans, validator, heading, started, closed)
     entries = []
     for full, ident, title, name, deps, plan_id in todo:
         state, slug = states.get(full, (0, ""))
         label = title.split(":", 1)[0].strip()
         slug = slug or (label if re.fullmatch(r"[a-z][a-z0-9-]*", label) else ident.lower())
         reasons = []
-        if full not in delivered:
-            reasons = ["waits for %s%s" % (d, "" if d in states else " (no attempt records it)")
+        if full not in closed:
+            reasons = ["waits for archived " + d if d in archived else
+                       "waits for %s%s" % (d, "" if d in states else " (no attempt records it)")
                        for d in deps if d not in delivered]
             reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
             if limit and plan_id not in started and full not in needed and len(busy) >= limit:
                 reasons.append(HELD % (limit, len(busy), ", ".join(busy)))
-        word = "landed" if full in delivered else ("blocked" if reasons else "ready")
+        word = "landed" if full in delivered else "archived" if full in archived else ("blocked" if reasons else "ready")
         entries.append((full, word, "; ".join(reasons), title, name, state, slug))
     return entries, ([] if only else skipped) + dropped
 
