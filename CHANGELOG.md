@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.62.1](https://github.com/baphled/software-factory/compare/v1.62.0...v1.62.1) (2026-12-30)
+
+### Bug Fixes
+
+* **install:** keep every plan when installs overlap (PLAN-SF-136 IDX2) ([#381](https://github.com/baphled/software-factory/issues/381)) ([3de51d0](https://github.com/baphled/software-factory/commit/3de51d05bfde589c9328fc5ad401544ea0059dca))
+
 ## [1.62.0](https://github.com/baphled/software-factory/compare/v1.61.0...v1.62.0) (2026-12-30)
 
 ### Features
