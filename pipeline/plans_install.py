@@ -8,10 +8,10 @@ a plan"): three different persisted Pi sessions per plan, the same rule as plan 
 `review.plan_reviewers` agent, holds the plan's sha256, and its last assistant message ends `VERDICT: ACCEPT` then a
 `FINDINGS:` line; the author's is a persisted Pi session a model ran; the running session (`PI_SESSION_ID`) was
 launched as a `review.signers` agent, holds every plan's sha256, and is none of those authors or reviewers. Every
-refusal comes before the first write. --ack-validator also needs this checkout's validate_plan.py to equal the one at
-pipeline/validate_plan.py in the profile's reviewed commit; --as-written NAME also needs a line `AS-WRITTEN: NAME` in
-that plan's reviewer's last message. The index gains an `Installed by:` line per plan naming the three sessions of its
-first install, which its record holds.
+refusal but two comes before the first write. --ack-validator also needs this checkout's validate_plan.py to equal the
+one at pipeline/validate_plan.py in the profile's reviewed commit; --as-written NAME also needs a line `AS-WRITTEN:
+NAME` in that plan's reviewer's last message. The index gains an `Installed by:` line per plan naming the three
+sessions of its first install, which its record holds.
 
 It reads the profile through profile.load of WORKTREE and the policy file
 the profile's `admission.policy` names from the profile's reviewed commit. The grammar comes from the policy's
@@ -25,7 +25,7 @@ and PLAN-INDEX.md: the signer's table
 (signers/plan_approval.py reads the `validate_plan.py` row through _pinned_validator_sha256) with one row per plan,
 then a Dataview block that lists each plan page of the plans folder from its front matter (and the install is
 refused, before the first write, when that block would match no page, the plans of the run counted), then
-plan_list.py's table of every plan in the folder and in the run (computed before the first write). The block's
+plan_list.py's table of every plan in the folder and in the run (made again for each write of the index). The block's
 folder is the plans folder relative to the vault, which is `evidence.vault` or, unset, the nearest ancestor of
 `evidence.root` holding `.obsidian`, else the root; a vault that cannot be resolved, a plans folder outside it
 and a path inside it that the query cannot carry are refused before the first write.
@@ -53,7 +53,11 @@ rows the index lacks, and as written when the installed validator's AS_WRITTEN h
 that cannot be listed, a record that is no record (its keys, its time, a backtick, a pipe or a control character in
 it, its name), a record whose plan file is missing or changed, and a plan of the run the index cannot hold are
 refused, one line, before the first write.
-The page is written whole, so an index that holds a block has it replaced and never gains a second.
+The page is written whole, so an index that holds a block has it replaced and never gains a second. Every file
+written in the plans and records folders goes to a temporary file moved or linked into place. After each write of the
+index the records are read again and the index made again while any arrived meanwhile: after the fifth write with
+records still arriving, or when that read refuses a record, the run exits 1 with its files and records written, and
+the same command run again finishes.
 A plan is installed only if the validator as installed passes it, and only once: a same-named file with other bytes
 is refused -- a plan's bytes are never replaced. A validator that differs from the installed one moves the index's
 pin only with --ack-validator; --as-written NAME (repeatable, a plan of the run) lists that plan's sha256 in the
@@ -83,7 +87,7 @@ import stage_note  # noqa: E402
 
 
 class Refused(Exception):
-    """The installer writes nothing: the message names why."""
+    """The installer writes nothing, but for the two refusals of its remake after the index is written: why."""
 
 
 class Breaker(Refused):
@@ -281,8 +285,13 @@ def structure_line():
 
 
 def write(path, raw):
-    with open(path, "wb") as handle:
-        handle.write(raw)
+    """RAW written whole to a temporary file and moved over PATH: no reader meets half a file."""
+    tmp = temporary(path, raw)
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        os.remove(tmp)
+        raise
 
 
 def temporary(path, raw):
@@ -306,6 +315,7 @@ def record(folder, item):
         os.remove(tmp)
 
 
+PAGE_WRITES = 5  # the page writes of one install, its stop line saying "five"
 ROW = re.compile(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$")
 ACCEPTED = "Accepted as written (earlier checks only): "
 # The index's Dataview block. Its lines hold no pipe and no backticked `.md` name, so the signer's pin reader and
@@ -637,8 +647,6 @@ def install(loaded, args, out=sys.stdout):
                 raise Refused("%s: the reviewer's last message is not weighed: %s" % (base, error)) from None
     attempts = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["attempts"])
     frozen(attempts, values["records"], plans)  # no revision over a live delivery, and no replaced citation: before any write
-    listing = plan_list.table(folder, attempts, installed_raw, {base: raw for base, raw, _ in plans},
-                              evidence["plan_validator"], values["records"]["plan_approval_file"])  # before any write
     held = {os.path.normpath("%s/%s" % (queried, base)): raw for base, raw, _ in plans}  # the plans as pages of the plans folder
     try:
         pages = plan_rows.matching(plan_rows.vault(evidence), block, held)  # before any write
@@ -652,9 +660,20 @@ def install(loaded, args, out=sys.stdout):
         write(path, raw)
     for base, _, _ in plans:
         record(records, mine[base])
-    write(os.path.join(folder, evidence["plan_index"]),
-          page(evidence, hashlib.sha256(installed_raw).hexdigest(), kept, kept_notes, {**mine, **stored},
-               set(args.as_written) | kept_accepted | back, block, listing))
+    stored = read_records(records, folder, evidence, raws)
+    for _ in range(PAGE_WRITES):  # the page is made again while records keep arriving
+        listing = plan_list.table(folder, attempts, installed_raw, {base: raw for base, raw, _ in plans},
+                                  evidence["plan_validator"], values["records"]["plan_approval_file"])
+        write(os.path.join(folder, evidence["plan_index"]),
+              page(evidence, hashlib.sha256(installed_raw).hexdigest(), kept, kept_notes, {**mine, **stored},
+                   set(args.as_written) | kept_accepted | back, block, listing))
+        later = read_records(records, folder, evidence, raws)
+        if later.keys() == stored.keys():
+            break
+        stored = later
+    else:
+        raise Refused("%s: records were added while this install wrote it five times: run it again"
+                      % evidence["plan_index"])
     print("installed %s and %s in %s (%d plan(s))"
           % (evidence["plan_validator"], evidence["plan_index"], folder, len(plans)), file=out)
     return plans
