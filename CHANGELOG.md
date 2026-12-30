@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.58.1](https://github.com/baphled/software-factory/compare/v1.58.0...v1.58.1) (2026-12-30)
+
+### Bug Fixes
+
+* **wait-merge:** use the delivery's own reviewer (PLAN-SF-140 RKY1) ([#367](https://github.com/baphled/software-factory/issues/367)) ([9e72c91](https://github.com/baphled/software-factory/commit/9e72c9135f07fd3644c95dfb2725bc4c5d89cf1a))
+
 ## [1.58.0](https://github.com/baphled/software-factory/compare/v1.57.0...v1.58.0) (2026-12-30)
 
 ### Features
