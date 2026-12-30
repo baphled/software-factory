@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.55.0](https://github.com/baphled/software-factory/compare/v1.54.0...v1.55.0) (2026-12-30)
+
+### Features
+
+* **dispatcher:** watch prints each step end (PLAN-SF-119 WCH3) ([#358](https://github.com/baphled/software-factory/issues/358)) ([1dd47bd](https://github.com/baphled/software-factory/commit/1dd47bdc9105d906da8abdb558149ac2f7283671))
+* **ship:** refuse a merged delivery before fetch (PLAN-SF-134 KEEP1) ([#359](https://github.com/baphled/software-factory/issues/359)) ([4698feb](https://github.com/baphled/software-factory/commit/4698feb85c5546efda864546c27a130a44fe1ec1))
+
+### Bug Fixes
+
+* **plans:** print each plan file's state in its row (PLAN-SF-078 ST2) ([#361](https://github.com/baphled/software-factory/issues/361)) ([81630ad](https://github.com/baphled/software-factory/commit/81630ad7c176e74db0b60342c700ba73f0ed5944))
+
 ## [1.54.0](https://github.com/baphled/software-factory/compare/v1.53.0...v1.54.0) (2026-12-30)
 
 ### Features
