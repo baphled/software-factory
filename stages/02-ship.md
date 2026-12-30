@@ -16,9 +16,10 @@ says which step each delivery in `W` is at, from the files alone.
   the profile names work-model commands, and stage 00 wrote both (else ship refuses, below).
 - Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK,TOOLS,SCRATCH}`,
   `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`, `FACTORY_RECORDS_ADMISSION_FILE`,
-  `FACTORY_RECORDS_{PACKET_FILE,PLAN_APPROVAL_FILE}`, `FACTORY_SOURCE_PACKET_IDS`, `FACTORY_REPOSITORY_SLUG`,
-  `FACTORY_CHECKS_{REPAIR_ENV,REPAIR_NOTE,WORKFLOW,RED_JOB_PREFIX}`, `FACTORY_COMMANDS_RECORDS_ENV`,
-  `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}`, `FACTORY_HOME` (its `venv` is on PATH for the push);
+  `FACTORY_RECORDS_{PACKET_FILE,PLAN_APPROVAL_FILE,DELIVERY_FILE}`, `FACTORY_SOURCE_PACKET_IDS`,
+  `FACTORY_REPOSITORY_SLUG`, `FACTORY_CHECKS_{REPAIR_ENV,REPAIR_NOTE,WORKFLOW,RED_JOB_PREFIX}`,
+  `FACTORY_COMMANDS_RECORDS_ENV`, `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}`, `FACTORY_HOME` (its `venv` is on
+  PATH for the push);
   `docs_precheck.py` and `build_record.py` read `[docs]`, `[evidence]` and `[records]` themselves.
 - Profile tables run by `gates.py`: the `[[gates]]` of phases `pre-commit` then `pre-push`, and the commands
   `commands.commit`, `commands.push` and `commands.free_disk` (the built-in commit is `git commit -q -F
@@ -32,7 +33,8 @@ says which step each delivery in `W` is at, from the files alone.
 Do NOT load: the last delivery's files in `paths.work` (copy no glue file from them), the gate scripts, `.factory`.
 
 ## Process
-1. Loads the profile (none: exit 4); under 5 GB free, runs `commands.free_disk`; fetches the integration branch
+1. Loads the profile (none: exit 4); stops (exit 1) when the delivery has merged, before its own fetch (see Check);
+   under 5 GB free, runs `commands.free_disk`; fetches the integration branch
    from the profile's remote; `BASE` is its tip.
 2. `amend`: when `BASE` has moved, rebases onto it carrying uncommitted edits as a patch, then
    `git reset --soft BASE`; without `amend`, HEAD must equal `BASE`.
@@ -69,5 +71,7 @@ Exit 0, the last line `HEAD=<sha> BASE=<sha>`, the remote branch at `HEAD`. Exit
 integration branch; it is red; a packet delivery without its packet record or plan approval (above); a docs
 line over the limit; the commit, a blocking gate or the push failed (its log is named). The remote and the
 branch are the profile's `repository.remote` and `repository.integration_branch`.
+Exit 1 too when the delivery has merged: its delivery note names a merge commit or cannot be read (before the fetch;
+nothing staged or written).
 Exit 1 too when a new or changed spec case passed on the base or failed on the head, or that run could not finish
 (the `red-on-base:` lines name each case).

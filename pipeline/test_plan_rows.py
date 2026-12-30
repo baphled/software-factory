@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import plan_rows  # noqa: E402
+import plan_state  # noqa: E402
 import profile  # noqa: E402
 from test_plans_install import PACKET, Project, git_env, set_key, standard_plan  # noqa: E402
 
@@ -75,6 +76,14 @@ class PinTable(unittest.TestCase):
                 plan_rows.pins(text)
 
 
+class Stated(unittest.TestCase):
+    """`stated` joins a state line to each row by its `file` value; it reads nothing and never raises on a value."""
+
+    def test_a_file_value_that_is_no_text_gets_an_empty_state_not_a_type_error(self):
+        found = {"columns": ["file"], "rows": [[5], [None], [["a"]], ["a"]]}
+        self.assertEqual(plan_rows.stated(found, {"a.md": "L"})["rows"], [[5, ""], [None, ""], [["a"], ""], ["a", "L"]])
+
+
 class Vault(unittest.TestCase):
     """`vault` is the one reader of where the vault is: the installer's block and this verb's read agree."""
 
@@ -88,7 +97,8 @@ class Vault(unittest.TestCase):
         self.assertEqual(project.install(plan).returncode, 0)
         values = profile.load(project.worktree, project.home).values
         self.assertEqual(plan_rows.places(values)[0], os.path.join(base, "a"))
-        with mock.patch.dict(os.environ, {"FACTORY_HOME": project.home, "HOME": project.user_home}), \
+        with mock.patch.dict(os.environ, {"FACTORY_HOME": project.home, "HOME": project.user_home,
+                                          "FACTORY_PLAN_HOME": base}), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(plan_rows.main(["--worktree", project.worktree]), 0)
         self.assertEqual([row["id"] for row in json.loads(out.getvalue())], ["PLAN-SF-001"])
@@ -123,16 +133,23 @@ class Installed(unittest.TestCase):
         with open(os.path.join(self.project.plans_dir(), name), "w", encoding="utf-8") as handle:
             handle.write(text)
 
+    def plan_home(self):
+        """A temporary folder for the jobs folder's parent: the spec never reads the caller's."""
+        home = os.path.join(self.project.tmp, "plan-home")
+        os.makedirs(home, exist_ok=True)
+        return home
+
     def run_tool(self, *args):
         env = git_env(self.project.user_home)
-        env["FACTORY_HOME"] = self.project.home
+        env["FACTORY_HOME"], env["FACTORY_PLAN_HOME"] = self.project.home, self.plan_home()
         return subprocess.run([sys.executable, "-I", "-B", TOOL, "--worktree", self.project.worktree, *args],
                               env=env, capture_output=True, text=True, check=False)
 
     def in_process(self, *args):
         """(exit, stdout, stderr) of `main` in this process, so a spec can reach into the evaluator it loads."""
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"FACTORY_HOME": self.project.home, "HOME": self.project.user_home}), \
+        with mock.patch.dict(os.environ, {"FACTORY_HOME": self.project.home, "HOME": self.project.user_home,
+                                          "FACTORY_PLAN_HOME": self.plan_home()}), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = plan_rows.main(["--worktree", self.project.worktree, *args])
         return code, out.getvalue(), err.getvalue()
@@ -145,7 +162,7 @@ class Installed(unittest.TestCase):
         found = json.loads(run.stdout)
         self.assertEqual(len(found), 3, found)
         for item in found:
-            self.assertEqual(list(item), COLUMNS)
+            self.assertEqual(list(item), COLUMNS + ["state"])
         self.assertEqual([item["file"] for item in found], [name[:-3] for name in names])
         self.assertEqual([item["revision"] for item in found], ["r1", "r1", "r1"])
 
@@ -154,7 +171,7 @@ class Installed(unittest.TestCase):
         run = self.run_tool("--format", "md")
         self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
         lines = run.stdout.splitlines()
-        self.assertEqual(lines[:2], ["| " + " | ".join(COLUMNS) + " |", "| " + " | ".join(["---"] * 7) + " |"])
+        self.assertEqual(lines[:2], ["| " + " | ".join(COLUMNS + ["state"]) + " |", "| " + " | ".join(["---"] * 8) + " |"])
         self.assertEqual(len(lines), 4, run.stdout)  # one table: a header, its rule line and the two rows
         self.assertNotIn("", lines)  # a second table would come one blank line after the first
 
@@ -207,7 +224,64 @@ class Installed(unittest.TestCase):
         self.assertEqual((table.returncode, table.stderr), (0, ""), table.stdout)
         lines = table.stdout.splitlines()
         self.assertEqual(len(lines), 4, table.stdout)  # the newline did not open a line of its own
-        self.assertTrue(lines[3].endswith("| a \\| b ` c   d |"), lines[3])
+        self.assertTrue(lines[3].endswith("| a \\| b ` c   d | waiting for review |"), lines[3])
+
+    def printed(self, *args):
+        """(json rows, md lines) of two runs that must exit 0 with an empty stderr."""
+        runs = [self.run_tool(*args), self.run_tool(*args, "--format", "md")]
+        for run in runs:
+            self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+        return json.loads(runs[0].stdout), runs[1].stdout.splitlines()
+
+    def edit_index(self, old, new):
+        text = self.index()
+        self.assertIn(old, text)
+        with open(self.index_path(), "w", encoding="utf-8") as handle:
+            handle.write(text.replace(old, new, 1))
+
+    def test_n_an_installed_plan_reads_in_force_and_an_unpinned_one_waits_in_both_formats(self):
+        self.install("x")
+        self.put("PLAN-SF-009-r1-feature-odd.md", page_with("s"))
+        found, lines = self.printed()
+        values = profile.load(self.project.worktree, self.project.home).values
+        with mock.patch.dict(os.environ, {"FACTORY_PLAN_HOME": self.plan_home()}):
+            wanted = [entry["line"] for entry in plan_state.of(values)["plans"]]
+        self.assertEqual(wanted, ["installed and in force", "waiting for review"])
+        self.assertEqual([item["state"] for item in found], wanted)
+        self.assertEqual([line.rsplit(" | ", 1)[1] for line in lines[2:]], [line + " |" for line in wanted])
+
+    def test_o_rows_returns_no_state_key(self):
+        self.install("x")
+        values = profile.load(self.project.worktree, self.project.home).values
+        self.assertEqual([list(item) for item in plan_rows.rows(values)], [COLUMNS])
+
+    def test_p_a_block_with_its_own_state_column_keeps_it(self):
+        self.install("x")
+        self.edit_index(", created, scope\n", ', created, scope AS "state"\n')
+        found, lines = self.printed()
+        self.assertEqual(list(found[0]), COLUMNS[:-1] + ["state"])
+        self.assertEqual(lines[0].count("state"), 1)
+        self.assertNotIn(found[0]["state"], ("installed and in force", "waiting for review"))
+
+    def test_q_a_broken_pin_row_gives_every_row_an_unknown_state(self):
+        self.install("x", "y")
+        self.edit_index("| --- | --- |\n", "| --- | --- |\n| `x.md` | `short` |\n")
+        found, lines = self.printed()
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all(item["state"].startswith("unknown: ") for item in found), found)
+        self.assertTrue(all(" | unknown: " in line for line in lines[2:]), lines)
+
+    def test_r_a_row_with_no_plan_file_or_no_file_column_gets_an_empty_state(self):
+        self.install("x")
+        self.put("plan.md", "---\nschema: software-factory-plan-v1\n---\n")
+        found, lines = self.printed()
+        self.assertEqual([(item["file"], item["state"]) for item in found],
+                         [("PLAN-SF-001-r1-feature-x", "installed and in force"), ("plan", "")])
+        self.assertTrue(lines[3].endswith(" |  |"), lines[3])
+        self.edit_index('file.name AS "file", ', "")
+        found, lines = self.printed()
+        self.assertEqual([item["state"] for item in found], ["", ""])
+        self.assertTrue(lines[2].endswith(" |  |"), lines[2])
 
     def test_m_pins_returns_the_rows_the_installer_wrote_in_page_order(self):
         names = self.install("x", "y")

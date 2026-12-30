@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""plan_list.py PLANS_DIR ATTEMPTS_DIR | --worktree DIR: print one table row per plan file of a plans folder.
+"""plan_list.py PLANS_DIR ATTEMPTS_DIR | --worktree DIR [--format md|json]: print one table row per plan file.
 
 A row is the file name, the plain title, the kind (the title label's first word, else `none`) and the status: the
 plan's own `draft` or `review-candidate`, or `superseded by rN` when a later revision is in the folder, then
 `N of M packets with a receipt`, or `not a plan` when the installed validator refuses the file. Receipts are counted,
 not verified: a packet counts when some attempt folder holds a plan approval record naming it and the plan's sha256.
-Only names of the shape PLAN-*-rN-*.md get a row. The file and title cells hold no backtick (next_packet.py reads every
+The worktree form adds a fifth cell, `state` (`--format json` prints the rule's whole answer instead): the
+state is `plan_state.py`'s, worked out from the records, while the status cell stays the author's line and the
+receipts, so one row may hold `superseded by r2` (status) and `installed and in force` (state); a rule that
+cannot answer gives `unknown: <why>`. Only names of the shape PLAN-*-rN-*.md get a row.
+The file and title cells hold no backtick (next_packet.py reads every
 backticked .md token of PLAN-INDEX.md), no pipe, backslash, control character or line separator: one plan is one line.
 
 Read-only, and a pure function of its inputs. A missing attempts folder means zero receipts; every other failure is a
@@ -25,7 +29,7 @@ sys.path.insert(0, HERE)
 
 import profile  # noqa: E402
 
-USAGE = "usage: plan_list.py PLANS_DIR ATTEMPTS_DIR | --worktree DIR"
+USAGE = "usage: plan_list.py PLANS_DIR ATTEMPTS_DIR | --worktree DIR [--format md|json]"
 NAME = re.compile(r"PLAN-(.+?)-r([0-9]+)-.+\.md")
 TITLE = re.compile(r"(?m)^# [^\n]*? \u2014 (.*)$")
 LABEL = re.compile(r"([a-z][a-z0-9]*)(?:-[a-z0-9]+)+: (.+)")
@@ -147,15 +151,36 @@ def table(plans_dir, attempts_dir, validator_raw=None, plans=None, validator_nam
     return "\n".join(HEADER + ["| %s |" % " | ".join(row) for row in rows] + notes) + "\n"
 
 
+def stated(text, lines):
+    """TEXT, a table, with a `state` cell: LINES maps cell(file) to that file's state line. A row is matched by its
+    first cell and gets ` <cell(line)> |`, or ` |` with no entry; every other line (the notes) is passed unchanged."""
+    out = []
+    for line in text.splitlines():
+        if line == HEADER[0]:
+            line += " state |"
+        elif line == HEADER[1]:
+            line += " --- |"
+        elif line.startswith("| ") and line.endswith(" |"):
+            entry = lines.get(line[2:].split(" | ", 1)[0])
+            line += " |" if entry is None else " %s |" % cell(entry)
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
 def main(argv):
     """Exit status: 0 printed, 2 usage or a profile that cannot be read."""
     try:
-        if len(argv) == 2 and argv[0] == "--worktree":
+        if len(argv) in (2, 4) and argv[0] == "--worktree" and argv[2:] in ([], ["--format", "md"],
+                                                                         ["--format", "json"]):
+            import plan_state  # here only: the rule imports this module at its top
             values = profile.load(argv[1]).values
             evidence = values["evidence"]
             base = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"])
             out = table(os.path.join(base, evidence["plans"]), os.path.join(base, evidence["attempts"]),
                         validator_name=evidence["plan_validator"], receipt_file=values["records"]["plan_approval_file"])
+            answer = plan_state.of(values)
+            out = json.dumps(answer) + "\n" if argv[2:] == ["--format", "json"] else stated(
+                out, {cell(item["file"]): item["line"] for item in answer["plans"]})
         elif len(argv) == 2 and not argv[0].startswith("-"):
             out = table(argv[0], argv[1])
         else:
