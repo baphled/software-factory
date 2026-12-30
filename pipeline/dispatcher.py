@@ -49,8 +49,13 @@ stdout a pipe read by whatever wakes the session on a line. It loads the profile
 once and each of tab-separated cells: `watch<TAB>started<TAB>every=N stall_minutes=M`; then each round, N seconds
 (`--every`, 1 to 3600, default 30) after the last one ended, `stalled<TAB>` and the seven cells `list` prints for each
 item new to the stalled list, in its order, and `moving<TAB>key<TAB>kind` for each item that has left it, in sorted
-order; and `watch<TAB>stopped`. The first round prints every item stalled then. A round starts only the `git log` that
-`list` starts. One watcher runs a project, under a lock `<paths.scratch>/dispatcher-watch.lock`: a second exits 2 with
+order; and `watch<TAB>stopped`. Before a round's stall lines it prints `step<TAB>job<TAB>line` once for each line the
+`timing.md` of a job folder of the profile's `evidence.jobs` gains while it runs, its first file's lines included but
+none written before the watch, and `stopped<TAB>job<TAB>line` for a line that records `exit=N` or `failed exit N` with
+N not 0; jobs in name order, each line one plain line cut to 120 columns. A file is read only, never through a link,
+256 KiB at most a round, and a part line waits for its newline. A `step` line says the step recorded its end, not that
+its work was checked. The first round prints every item stalled then. A round starts only the `git log` that `list`
+starts. One watcher runs a project, under a lock `<paths.scratch>/dispatcher-watch.lock`: a second exits 2 with
 `dispatcher: a watcher is running for this project`. A round whose read raises prints `failed<TAB><the error>` once for
 each new text, and the watch goes on. SIGTERM, SIGINT and SIGHUP end it with its stop line, the lock freed and exit 0,
 even when its reader has gone since the last round. After each round it polls stdout: a pipe with no reader, or a print
@@ -86,11 +91,60 @@ WIDTH = 120  # columns of the last line that is shown
 KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")  # one plain word, as pipeline/pi-review.sh accepts a slug
 EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun record's first line holds it: 1 to 255
 WHOLE = re.compile(r"[1-9][0-9]*")  # whole seconds from 1
+FAILED_STEP = re.compile(r"(?<!\S)(?:failed exit [1-9][0-9]*|exit=[1-9][0-9]*)(?!\S)")  # a line that records an error
 TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the try) between them, the inner kill wait
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # what ends a watch, as a stop
 USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
          "watch [--every SECONDS] [--worktree DIR]")
+
+
+def job_steps(folder, name, old, listed):
+    """([lines], entry) of the timing.md of job NAME in FOLDER, read from the (inode, offset) OLD holds: a job not held
+    starts at its end unless LISTED, a different inode or a shorter file holds it at its new end; the entry keeps OLD
+    when the file or folder cannot be read, and its inode is None for a file found gone."""
+    home = fd = None
+    try:
+        home = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open("timing.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=home)
+        seen = os.fstat(fd)
+        if not stat.S_ISREG(seen.st_mode):
+            return [], old
+        offset = seen.st_size if old is None and not listed else 0 if old is None else old[1]
+        if old and (old[0] != seen.st_ino or seen.st_size < offset):
+            offset = seen.st_size
+        data = os.pread(fd, TAIL, offset)
+    except FileNotFoundError:
+        return [], (old and (None, old[1])) if home is not None else old
+    except OSError:
+        return [], old
+    finally:
+        for each in (fd, home):
+            if each is not None:
+                os.close(each)
+    whole = data.rfind(b"\n") + 1
+    plain = (pr_title.plain(line).strip() for line in data[:whole].decode("utf-8", "replace").split("\n"))
+    return ([("stopped" if FAILED_STEP.search(line) else "step") + "\t%s\t%s" % (name, line[:WIDTH])
+             for line in plain if line], (seen.st_ino, offset + (whole or len(data) * (len(data) >= TAIL))))
+
+
+def steps(folder, held, listed):
+    """(lines, held, listed): the `step` and `stopped` lines the timing.md files of the job folders of FOLDER (the
+    profile's jobs folder, None for none) gained, in name order, the {job: (inode, offset)} map HELD moves on, and
+    whether a round listed FOLDER; nothing changes when FOLDER is None or cannot be listed."""
+    try:
+        names = sorted(os.listdir(folder)) if folder is not None else None
+    except OSError:
+        names = None
+    if names is None:
+        return [], held, listed
+    lines, found = [], {}
+    for name in names:
+        more, entry = job_steps(folder, name, held.get(name), listed) if KEY.fullmatch(name) else ([], None)
+        lines += more
+        if entry:
+            found[name] = entry
+    return lines, found, True
 
 
 def job_reader():
@@ -395,6 +449,7 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
     if sys.stdout is None:
         return refuse(1, "watch: stdout: the reader is gone")
     status, seen, text, code, done, armed = reader(), set(), None, 0, 0, {}
+    folder, held, listed = stage_note.jobs_folder(loaded.values), {}, False
     try:
         lock = os.open(os.path.join(loaded["paths"]["scratch"], "dispatcher-watch.lock"),
                        os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
@@ -415,14 +470,17 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep):
             if done:
                 sleep(every)
             done += 1
-            try:
+            news = []
+            try:  # the read alone: a fault in it is this round's and the next runs
+                news, held, listed = steps(folder, held, listed)  # adopted only when it returns, as its lines print
                 rows, fault = items(loaded, worktree, status, PROC), None
-            except Exception as error:  # the read alone: this round reports it and the next runs
+            except Exception as error:
                 rows, fault = None, (pr_title.plain(str(error)).strip() or type(error).__name__)[:WIDTH]
             if fault is None:
                 lines, seen = changes(seen, rows)
             else:
                 lines = [] if fault == text else ["failed\t" + fault]
+            lines = news + lines
             text = fault
             for line in lines:
                 print(line, flush=True)
