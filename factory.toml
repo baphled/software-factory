@@ -16,6 +16,7 @@ gates = [                               # the first three are reported, not requ
   { name = "commit-subjects", argv = ["python3", "-I", "pipeline/checks/subject.py", "--config", "$FACTORY_CHECKS_COMMIT_POLICY", "--at", "$FACTORY_BASE_SHA", "--header", "$FACTORY_SUBJECT"], phase = "ci", job = "pr-policy", each = "commit", blocking = true, trusted = ["pipeline/checks/subject.py"], trusted_from = "base" },
   { name = "adr", argv = ["python3", "-I", "pipeline/checks/adr.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "pre-push", blocking = true, trusted = ["pipeline/checks/adr.py", "pipeline/profile.py"], trusted_from = "base" },
   { name = "adr", argv = ["python3", "-I", "pipeline/checks/adr.py", "--base", "$FACTORY_BASE_SHA", "--worktree", "$FACTORY_CANDIDATE"], phase = "ci", job = "gates", blocking = true, trusted = ["pipeline/checks/adr.py", "pipeline/profile.py"], trusted_from = "base" },
+  { name = "merge-trial", argv = ["make", "fast", "ALL=1"], phase = "ci", job = "merge-trial", blocking = true, timeout = 1800 },
 ]
 
 [repository]
@@ -27,27 +28,27 @@ remote = "origin"                       # the remote the integration branch is f
 
 [evidence]
 root = "~/Dropbox/software-factory"     # the folder that holds the project's records: synced, beside the workspace
-tree = "evidence"                       # the project's folder under root
+tree = "evidence"  # the project's folder under root
 attempts = "Metadata/attempts"          # under tree: one folder per delivery
 ref_prefix = "local:/evidence"         # a reference is ref_prefix + "/" + a path under tree; its path names the tree, as the reader opens it under root
 ref_pattern = 'local:/evidence/.*\.json$'  # the references the admission runner accepts (a regex)
-plans = "Knowledge/Plans"               # under tree
+plans = "Knowledge/Plans"  # under tree
 research = "Knowledge/Research"         # under tree: research notes (pipeline/checks/research.py judges them)
 notes = "Knowledge/Notes"  # under tree
 plan_validator = "validate_plan.py"     # under plans: the plan validator the signer runs (pinned by the index)
 plan_index = "PLAN-INDEX.md"            # under plans: the table that pins the validator's digest
 packets_heading = "## 9. "              # the plan heading whose section lists the packets
 release_sets = "RELEASE-SETS.json"      # under plans: which packets ship together
-pack = "Dev"                            # under tree: the sealed governance pack
+pack = "Dev"  # under tree: the sealed governance pack
 pack_manifest = "SHA256SUMS.txt"        # inside pack: its seal
-pack_exempt = []                        # file name suffixes the manifest does not list
+pack_exempt = []  # file name suffixes the manifest does not list
 active = "Metadata/ACTIVE.json"         # under tree: names the sealed pack's digest
-required_reads = []                     # paths under root (leading slash) read before every record: none
+required_reads = []  # paths under root (leading slash) read before every record: none
 repair_hint = "this project has no sealed pack: nothing to repair"  # printed when the pack is not sealed
 read_source = "local-folder"            # the record's label for where the reads came from
 read_roots = ["/evidence/Metadata", "/evidence/Knowledge/Plans"]  # under root: what the publisher and the gate read
-deliveries = "store"                  # a delivery's files live in the evidence store, not the work folder
-jobs = "jobs"                           # under root, beside the tree: one folder per job
+deliveries = "store"  # a delivery's files live in the evidence store, not the work folder
+jobs = "jobs"  # under root, beside the tree: one folder per job
 
 [records]
 project_metadata_type = "software-factory-project-metadata-v1"
