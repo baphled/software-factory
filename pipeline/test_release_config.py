@@ -31,6 +31,7 @@ WORKFLOWS = os.path.join(ROOT, '.github', 'workflows')
 RELEASE_RC = os.path.join(ROOT, '.releaserc.json')
 MAKEFILE = os.path.join(ROOT, 'Makefile')
 PROFILE = os.path.join(ROOT, 'factory.toml')
+AT_ONCE = 'Deliveries may run at once.'
 LOADER = os.path.join(HERE, 'profile.py')
 WORKFLOW_FILES = ('ci.yml', 'ci-next.yml', 'release.yml')
 # The pull request workflow that reports `PR body` alone: it runs on `edited` too (attest.sh edits the body), which
@@ -1046,6 +1047,19 @@ class ProfileTest(unittest.TestCase):
                          {name for name in checks['required'] if name.startswith(checks['red_job_prefix'])})
         self.assertIn('PR body', checks['required'])
         self.assertIn('PR policy', checks['required'])
+
+    def test_the_review_bar_says_deliveries_run_at_once_as_the_repository_rule_does(self):
+        with open(PROFILE, 'rb') as handle:
+            review = tomllib.load(handle)['review']
+        with open(os.path.join(ROOT, 'AGENTS.md'), encoding='utf-8') as handle:
+            rules = ' '.join(handle.read().split())
+        bar = ' '.join(review['bar'].split())
+        self.assertIn('Several deliveries may run at once.', rules)
+        self.assertTrue(bar.endswith(' ' + AT_ONCE), bar)
+        self.assertIn('block the merge', bar)
+        for key, value in review.items():
+            if isinstance(value, str):
+                self.assertNotIn('one pull request at a time', ' '.join(value.split()).lower(), key)
 
 
 class TrackedTest(unittest.TestCase):
