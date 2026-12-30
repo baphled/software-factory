@@ -43,7 +43,9 @@ tries and waits, and on expiry ends every process of that session; 124 on expiry
 `run KEY` restarts a stalled turn once: under a lock `<paths.scratch>/dispatch-KEY.lock` it takes KEY's line as `list`
 prints it, and when its why is `turn stopped: ...` and its next command is this folder's `pi-review.sh --turn ...` it
 runs that command, no shell, adding no argument or variable, through `run_bounded`, then prints `run KEY: exit N` and
-exits 0 when N is 0, else 1. Any other KEY runs nothing: exit 2 (usage, bad REVIEW_TIMEOUT or REVIEW_CI_WAIT, no /proc,
+exits 0 when N is 0, else 1, or 5 when N is 0, the role is review, rebase or plan-review and the saved reply holds no
+verdict line (a line of the turn tool's own verdict pattern in its last 256 KiB) or cannot be read. Any other KEY
+runs nothing: exit 2 (usage, bad REVIEW_TIMEOUT or REVIEW_CI_WAIT, no /proc,
 no lock, lock held, not stalled, a signing turn, a turn that did not start), 3 (no counting record, next command not a
 turn, prompt unreadable) or 4 (the profile), and its line `dispatcher: ...` is the last on stderr.
 `watch` reports what stalls, as `list` decides it, and restarts a stalled, stopped turn through `run`: run it once a
@@ -110,6 +112,9 @@ KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")  # one plain word, as pipeline/
 EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun record's first line holds it: 1 to 255
 WHOLE = re.compile(r"[1-9][0-9]*")  # whole seconds from 1
 FAILED_STEP = re.compile(r"(?<!\S)(?:failed exit [1-9][0-9]*|exit=[1-9][0-9]*)(?!\S)")  # a line that records an error
+VERDICT = re.compile(r"^[ \t\v\f\r*#>]*(?:[Vv][Ee][Rr][Dd][Ii][Cc][Tt]:|(?:APPROVE|REJECT|ACCEPT|REVISE)(?![A-Za-z]))",
+                     re.M)  # a verdict line, as pipeline/pi-review.sh's `local verdict=` finds one
+JUDGED_ROLES = ("review", "rebase", "plan-review")  # the turns whose reply holds a verdict
 TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the try) between them, the inner kill wait
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # what ends a watch, as a stop
@@ -368,12 +373,29 @@ def store_records(loaded, key):
     """(folder, records()) of a stalled delivery KEY in store mode: its own store folder `<tree>/<attempts>/KEY/work`
     (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as pipeline/delivery_dir.sh joins it and never
     made); (None, {}) when its real path is outside the tree, after one stderr line."""
-    tree = os.path.realpath(os.path.join(loaded["evidence"]["root"], loaded["evidence"]["tree"]))
-    folder = os.path.join(tree, loaded["evidence"]["attempts"], key, "work")
-    if not profile.under(os.path.realpath(folder), tree):
+    folder, inside = store_folder(loaded, key)
+    if not inside:
         print("dispatcher: %s: outside the evidence tree: skipped" % folder, file=sys.stderr)
         return None, {}
     return folder, records(stamps(folder), folder, key)
+
+
+def store_folder(loaded, key):
+    """(`<tree>/<attempts>/KEY/work`, whether its real path is inside the tree), joined as store_records says."""
+    tree = os.path.realpath(os.path.join(loaded["evidence"]["root"], loaded["evidence"]["tree"]))
+    folder = os.path.join(tree, loaded["evidence"]["attempts"], key, "work")
+    return folder, profile.under(os.path.realpath(folder), tree)
+
+
+def reply_text(loaded, key, slug, role):
+    """The last TAIL bytes of the saved reply `SLUG-ROLE.out` of delivery KEY, in the work folder or, in store mode, its
+    store folder; None when it cannot be read or that folder's real path is outside the tree. Prints nothing."""
+    folder, inside = store_folder(loaded, key) if loaded["evidence"]["deliveries"] == "store" \
+        else (loaded["paths"]["work"], True)
+    try:
+        return tail(os.path.join(folder, "%s-%s.out" % (slug, role)), TAIL) if inside else None
+    except OSError:
+        return None
 
 
 def items(loaded, worktree, status, proc=PROC):
@@ -657,6 +679,11 @@ def restart(key, loaded, worktree, timeout, ci_wait):
     except OSError as error:
         return refuse(2, "%s: pi-review.sh did not start: %s" % (key, error))
     print("run %s: exit %d" % (key, code))
+    if code == 0 and len(argv) > 5 and argv[2] == "--slug" and argv[4] == "--role" and argv[5] in JUDGED_ROLES:
+        reply = reply_text(loaded, key, argv[3], argv[5])  # read after the turn ends, never before
+        if reply is None or not VERDICT.search(reply):
+            return refuse(5, "%s: the turn exited 0 but its reply %s" % (
+                key, "cannot be read" if reply is None else "holds no verdict line"))
     return 0 if code == 0 else 1
 
 
