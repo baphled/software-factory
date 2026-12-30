@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.62.0](https://github.com/baphled/software-factory/compare/v1.61.0...v1.62.0) (2026-12-30)
+
+### Features
+
+* **triage:** bet items a settled decision names (PLAN-SF-139 DMB2) ([#376](https://github.com/baphled/software-factory/issues/376)) ([862f0d1](https://github.com/baphled/software-factory/commit/862f0d1e9d9439e7518f5a5202721ef89bdf5056))
+
+### Bug Fixes
+
+* **install:** build the index from install records (PLAN-SF-136 IDX1) ([#374](https://github.com/baphled/software-factory/issues/374)) ([eaad500](https://github.com/baphled/software-factory/commit/eaad500bbc1a503e6a9e161071958a12bb752575))
+* **install:** keep a put-back plan as written (PLAN-SF-136 IDX3) ([#378](https://github.com/baphled/software-factory/issues/378)) ([15d07d9](https://github.com/baphled/software-factory/commit/15d07d945afa57d37f18d9d59f6f33cf36fc2942))
+
 ## [1.61.0](https://github.com/baphled/software-factory/compare/v1.60.0...v1.61.0) (2026-12-30)
 
 ### Features
