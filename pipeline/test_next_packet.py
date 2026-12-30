@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -524,6 +525,72 @@ class NextPacket(unittest.TestCase):
         run = self.run_next()
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, plain.stdout, ""))
 
+    def archive(self, ids, folder="j1", commit="none (archived, not delivered)"):
+        """A landed job whose first line archives IDS (packet ids of the fixture plan) and whose landed.md reads
+        `Merge commit: COMMIT`; the `job` helper writes `# Landed`, which holds no commit line."""
+        named = " and ".join("PLAN-SF-001 packet " + ident for ident in ids.split())
+        self.job("# chore-archive: %s archived (covered)\n" % named, folder)
+        with open(os.path.join(self.jobs, folder, "landed.md"), "w", encoding="utf-8") as handle:
+            handle.write("# Landed\n\nMerge commit: %s\n" % commit)
+
+    def words(self):
+        """{packet id: state word} of the fixture plan, from `packet_states`."""
+        return {entry[0].split("/")[1]: entry[1] for entry in self.states()[0]}
+
+    def test_an_archived_packet_holds_its_dependant(self):
+        self.archive("WM1")
+        before = self.listing()
+        run = self.run_next()
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(run.stdout.splitlines(), [
+            "blocked: PLAN-SF-001/WM2 -- waits for archived PLAN-SF-001/WM1",
+            "blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1 (no attempt records it)"])
+        self.assertEqual(self.listing(), before)
+        self.assertEqual(self.run_next().stdout, run.stdout)
+
+    def test_a_real_merge_commit_wins_over_the_word_archived_and_a_short_or_long_one_does_not(self):
+        self.archive("WM1", "j1", "6ee8214f")
+        self.archive("WM2", "j2")
+        for commit in ("6ee8214f", "6ee821", "6" * 41, "6ee8214g"):
+            with self.subTest(commit=commit):
+                self.archive("WM3", "j3", commit)
+                self.assertEqual(self.words(), {"WM1": "landed", "WM2": "archived",
+                                                "WM3": "landed" if commit == "6ee8214f" else "archived"})
+
+    def test_an_attempt_at_state_3_wins_over_an_archive_job_so_its_dependant_is_not_held(self):
+        self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json", "delivery.json")
+        self.archive("WM1", "j1")
+        self.archive("WM3", "j3")
+        self.assertEqual(self.words(), {"WM1": "landed", "WM2": "ready", "WM3": "archived"})
+        self.assertEqual(self.run_next().stdout.splitlines()[0], "next: PLAN-SF-001/WM2 -- second-thing: The second packet")
+
+    def test_a_first_line_naming_no_packet_or_holding_unarchived_archives_nothing(self):
+        self.archive("WM1", "j1")
+        archived = self.run_next().stdout
+        self.job("# chore-archive: nothing named, archived (covered)\n", "j2", landed=True)
+        self.assertEqual(self.run_next().stdout, archived)
+        self.job("# unarchived: PLAN-SF-001 packet WM3\n", "j3", landed=True)
+        self.assertEqual(self.words(), {"WM1": "archived", "WM2": "blocked", "WM3": "landed"})
+
+    def test_a_landed_note_that_cannot_be_read_keeps_the_packet_landed(self):
+        self.archive("WM1", "j1")
+        self.archive("WM3", "j3")
+        with open(os.path.join(self.jobs, "j3", "landed.md"), "wb") as handle:
+            handle.write(b"Merge commit: \xff\n")
+        self.assertEqual(self.words(), {"WM1": "archived", "WM2": "blocked", "WM3": "landed"})
+        if os.geteuid() == 0:
+            self.skipTest("root reads a file of mode 0")
+        self.archive("WM2", "j2")
+        os.chmod(os.path.join(self.jobs, "j2", "landed.md"), 0)
+        self.addCleanup(os.chmod, os.path.join(self.jobs, "j2", "landed.md"), 0o600)
+        self.assertEqual(self.words(), {"WM1": "archived", "WM2": "landed", "WM3": "landed"})
+
+    def test_every_packet_archived_prints_done_and_no_line(self):
+        self.archive("WM1 WM2 WM3")
+        self.assertEqual(self.words(), {"WM1": "archived", "WM2": "archived", "WM3": "archived"})
+        self.assertEqual([entry[2] for entry in self.states()[0]], ["", "", ""])  # no reason: nothing waits
+        self.assertEqual(self.run_next().stdout, "done: every packet delivered\n")
+
     def counted(self, text, landed=True):
         """Whether WM1 is delivered when the one job holds this decide note: then the next packet is WM2."""
         self.job(text, "j9", landed=landed)
@@ -778,6 +845,7 @@ class WipLimit(unittest.TestCase):
             "finish one, or withdraw every open packet of one, first")
     # the fixture's helpers: each needs only the project and its jobs folder
     attempt, job, listing, run_next = NextPacket.attempt, NextPacket.job, NextPacket.listing, NextPacket.run_next
+    archive = NextPacket.archive
 
     def setUp(self):
         plain_tmp(self)
@@ -880,6 +948,26 @@ class WipLimit(unittest.TestCase):
         for number, name in enumerate(("WM1", "WM2", "WM3")):
             self.attempt("d%d" % number, "PLAN-SF-001/" + name, "delivery.json")
         self.free(self.answer(name="shaped-kanban", wip_limit=1))
+
+    def archived_words(self):
+        """The fixture plan's packet ids that `packet_states` reads `archived`."""
+        entries, _ = next_packet.packet_states(self.project.values(), self.jobs, None)
+        return sorted(entry[0].split("/")[1] for entry in entries if entry[1] == "archived")
+
+    def test_a_started_plan_whose_open_packets_are_all_archived_holds_nothing(self):
+        """The fixture plan's three packets archived, one of them with a packet record: the plan is closed for the
+        count, so the second plan is next and held by nothing."""
+        self.archive("WM1 WM2 WM3")
+        self.free(self.answer(name="shaped-kanban", wip_limit=1))
+        self.assertEqual(self.archived_words(), ["WM1", "WM2", "WM3"])
+
+    def test_an_archive_job_alone_counts_its_plan_as_started(self):
+        """No attempt: the job naming the third packet starts the fixture plan, which has two open packets, so the
+        second plan's packets are held."""
+        shutil.rmtree(os.path.join(self.project.evidence_dir("attempts"), "a1"))
+        self.archive("WM3")
+        self.assertEqual(self.held_lines(self.answer(name="shaped-kanban", wip_limit=1)), self.held("PLAN-SF-001"))
+        self.assertEqual(self.archived_words(), ["WM3"])
 
     def test_a_withdraw_job_naming_every_open_packet_of_the_plan_ends_the_hold(self):
         """Case 5: a landed job whose decide.md first body line names all three fixture packets, two never started,

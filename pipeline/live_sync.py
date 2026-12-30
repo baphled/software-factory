@@ -43,6 +43,7 @@ import release_due as due  # noqa: E402
 TAG = re.compile(r"v\d+\.\d+\.\d+")
 WAIT = 1800          # seconds to wait for a running delivery before deferring
 POLL = 1.0
+HERE = os.path.dirname(os.path.abspath(__file__))
 PROC = "/proc"      # where the process list is read (a spec points it at a folder it controls)
 GIT_TIMEOUT = 300
 DELIVERY_SCRIPTS = ("ship.sh", "attest.sh", "wait-merge.sh", "open-pr.sh", "precheck.sh", "rebase-confirm.sh",
@@ -88,10 +89,30 @@ def git(where, *args):
     return done.returncode, done.stdout.strip(), done.stderr.strip()
 
 
-def delivery_running(proc=None):
+def project_folders(where):
+    """The paths of the worktrees of the repository of ``where`` (its bare folder left out), or None when git
+    cannot say (or there is none)."""
+    rows = [block.splitlines() for block in git(where, "worktree", "list", "--porcelain")[1].split("\n\n")]
+    return [row[0][len("worktree "):] for row in rows if row and "bare" not in row] or None
+
+
+def in_project(path, cwd, own):
+    """True when the script ``path`` (a relative one is read from ``cwd``, and counts when that is None) lies, symlinks
+    resolved, in one of the folders ``own``."""
+    if not os.path.isabs(path):
+        if cwd is None:
+            return True
+        path = os.path.join(cwd, path)
+    real = os.path.realpath(path)
+    return any(real.startswith(folder + os.sep) for folder in own)
+
+
+def delivery_running(proc=None, own=None):
     """True when a delivery script of the factory runs: each ``<proc>/<pid>/cmdline`` is split at its NUL bytes (an
-    argument may hold spaces and newlines), and only the program, or the script a shell was given, counts."""
+    argument may hold spaces and newlines), and only the program, or the script a shell was given, counts, when it
+    lies in a folder of ``own`` (default: the worktrees of this repository; every script counts when none are known)."""
     me, proc = str(os.getpid()), proc or PROC
+    own = project_folders(HERE) if own is None else own
     try:
         entries = os.listdir(proc)
     except OSError:
@@ -106,16 +127,22 @@ def delivery_running(proc=None):
             continue
         if not argv:
             continue
-        program = os.path.basename(argv[0])
-        if program in SHELLS:
-            program = ""
+        script = argv[0]
+        if os.path.basename(script) in SHELLS:
+            script = ""
             for arg in argv[1:]:
                 if arg == "-c":
                     break
                 if not arg.startswith("-"):
-                    program = os.path.basename(arg)
+                    script = arg
                     break
-        if program in DELIVERY_SCRIPTS:
+        if os.path.basename(script) not in DELIVERY_SCRIPTS:
+            continue
+        try:
+            cwd = os.readlink(os.path.join(proc, entry, "cwd"))
+        except OSError:
+            cwd = None
+        if own is None or in_project(script, cwd, own):
             return True
     return False
 
@@ -245,10 +272,10 @@ def check_checkout(run, tag):
     return ""
 
 
-def wait_for_delivery(wait):
+def wait_for_delivery(wait, own=None):
     """True when no delivery script runs (now or within ``wait`` seconds)."""
     deadline = time.monotonic() + wait
-    while delivery_running():
+    while delivery_running(own=own):
         if time.monotonic() >= deadline:
             return False
         time.sleep(POLL)
@@ -393,7 +420,7 @@ def sync(cfg, tag=None, wait=WAIT, integration=False):
         why = check_checkout(run, tag)
         if why:
             return run.refuse(why)
-        if not wait_for_delivery(wait):
+        if not wait_for_delivery(wait, project_folders(cfg.live)):
             return pending(run, "a delivery script is still running after %d seconds" % wait)
         try:
             with release_cli.run_lock(cfg.work, cfg.slug):
