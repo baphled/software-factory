@@ -11,6 +11,13 @@
 # where the scripts and the delivery's state live. With `evidence.deliveries = "store"` the release gate's log is kept in
 # the folder delivery_dir.sh names, by the digest rule (the verdict, exit, size and sha256 always; the log whole when it is
 # at most evidence.log_max_bytes, else its first and last 50 lines); pr-N-attest.argv, a command line, stays in paths.work.
+# After review_threads.sh and before the signer, pipeline/checks/review_weighs.py (beside this script's real folder)
+# judges the pull request review: the newest message of the reviewer's session holding a WEAKENS/STRENGTHENS: section
+# (a later rebase confirmation is read past) must weigh every path of the first parent's diff to HEAD, against the
+# plan the packet record's plan_ref names in evidence.plans. Exit 1 and nothing is signed when it does not, or when
+# the diff cannot be read, a changed path starts with `-` (the check's parser would read it as an option) or the
+# record cannot be read; the check's own exit 2 (a plan file missing, a session outside the Pi store) stops the
+# script too. A record missing or naming no plan (a repair, an amend) is not judged: the script says so and goes on.
 set -euo pipefail
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "${1:-}"
 [[ $# -eq 9 ]] || { echo "usage: attest.sh WORKTREE SLUG PR REVIEWER_SESSION IMPLEMENTER_SESSION FINDINGS SUMMARY ORACLE BODYFILE" >&2; exit 2; }
@@ -33,6 +40,23 @@ execution=$(factory_fill "$FACTORY_RECORDS_REVIEW_EXECUTION_FILE" head="$H")
 python3 -I "$L/check_record.py" "$A" "$H" "$B" || { echo "attest: not signing PR $pr: the check record does not pass this head" >&2; exit 1; }
 # Every review conversation, including a bot reviewer's, is answered and resolved before anything is signed.
 "$L/review_threads.sh" "$pr" "$FACTORY_REPOSITORY_SLUG" || { echo "attest: not signing PR $pr while review conversations are open (see above)" >&2; exit 1; }
+# The review's weighing (the header): the record is read with builtins, the paths are the first parent's diff to HEAD
+# (never globbed), and the check's one line is on stderr, its stdout dropped.
+record=; if [[ -e $A/$FACTORY_RECORDS_PACKET_FILE ]]; then { record=$(<"$A/$FACTORY_RECORDS_PACKET_FILE"); } 2>/dev/null \
+  || { echo "attest: not signing PR $pr: the packet record cannot be read" >&2; exit 1; }; fi
+if [[ $record =~ \"plan_ref\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+  diff=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=false git diff --name-only "${B%% *}" "$H") || { echo "attest: not signing PR $pr: the changed paths cannot be read" >&2; exit 1; }
+  mapfile -t changed <<< "$diff"; [[ -n $diff ]] || changed=()  # one path a line, never split or globbed
+  [[ $'\n'$diff != *$'\n'-* ]] || { echo "attest: not signing PR $pr: a changed path starts with -" >&2; exit 1; }
+  rc=0; err=$(python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/review_weighs.py" --plan \
+      "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS/${BASH_REMATCH[1]##*/}" --newest "$rs" \
+      --path ${changed[@]+"${changed[@]}"} 2>&1 >/dev/null) || rc=$?; [[ -z $err ]] || printf '%s\n' "$err" >&2
+  (( rc != 1 )) || { [[ $err == "review-weighs refused: "* ]] && echo "attest: not signing PR $pr: the review does not weigh every change" >&2 \
+    || echo "attest: not signing PR $pr: the weighing check ended with no verdict" >&2; }
+  (( rc == 0 )) || exit "$rc"
+else
+  echo "attest: the packet record names no plan: the review's weighing is not judged" >&2
+fi
 "$PY" "$AT" review --metadata-ref "$D/$review" --head-sha "$H" --base-sha "$B" --pr-number "$pr" \
     --reviewer-session "$rs" --implementer-session "$is" --findings "$findings" \
     --summary "$summary" --oracle-evidence "$oracle" \

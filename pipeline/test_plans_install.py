@@ -80,6 +80,13 @@ def wide(count, tail=None):
                                               for number in range(1, count + 1)], tail)
 
 
+def dated(count, created):
+    """`wide(count)` created CREATED, with the `Edge cases:` and `Doc impact:` lines a plan after 2026-12-24 needs."""
+    return wide(count).replace("created: 2026-01-02", "created: " + created).replace(
+        "- **Test oracle:** Text.", "- **Test oracle:** Text. Edge cases: none.").replace(
+        "- **Contract and failure behaviour:** Text.", "- **Contract and failure behaviour:** Text. Doc impact: none.")
+
+
 def validator_bytes():
     """This repository's validator as the installer writes it: its source rendered with the policy's grammar."""
     plan_id, packet = plans_install.grammar(POLICY)
@@ -174,7 +181,7 @@ class Project:
     beside it (mode 0700, a .gitignore holding `*`, source.toml pinned to the commit), under one temporary folder."""
 
     def __init__(self):
-        self.tmp = tempfile.mkdtemp(prefix="plans-install.")
+        self.tmp = tempfile.mkdtemp(prefix="plans-install.", dir="/var/tmp")  # no dot folder: the index block matches no page there
         self.worktree = os.path.join(self.tmp, "project")
         self.home = os.path.join(self.worktree, ".factory")
         self.user_home = os.path.join(self.tmp, "user-home")
@@ -634,7 +641,10 @@ class IndexBlock(unittest.TestCase):
                       for name, count in (("four", 4), ("five", 5)))
         args = argparse.Namespace(worktree=self.project.worktree, plans=[four], as_written=[], ack_validator=False,
                                   review=[], author=[])
-        pairs = {os.path.basename(path): ("a", "r", ["VERDICT: ACCEPT", "FINDINGS: none"]) for path in (four, five)}
+        pairs = {os.path.basename(path): ("a", "r", ["VERDICT: ACCEPT", "FINDINGS: none"], "no section")
+                  for path in (four, five)}  # check_sessions' shape: author, reviewer, last lines, last message
+        late = self.project.source("PLAN-SF-001-r1-late.md", dated(1, "2026-12-26"))  # after the cut, no section in its review
+        pairs[os.path.basename(late)] = pairs[os.path.basename(four)]
         module = importlib.util.spec_from_file_location("plans_install_inproc", INSTALLER)
         installer = importlib.util.module_from_spec(module)
         module.loader.exec_module(installer)
@@ -647,8 +657,12 @@ class IndexBlock(unittest.TestCase):
             args.plans = [five]
             with self.assertRaises(installer.Refused) as refused:
                 installer.install(profile.load(self.project.worktree, self.project.home), args)
+            args.plans = [late]
+            with self.assertRaises(installer.Refused) as weighed:
+                installer.install(profile.load(self.project.worktree, self.project.home), args)
         self.assertEqual((str(refused.exception).count("\n"), self.held() == before), (0, True))
         self.assertIn("plan-review-structure.txt", str(refused.exception))
+        self.assertIn("late.md: the reviewer's last message is not weighed", str(weighed.exception))
 
 
 class VaultFound(unittest.TestCase):
@@ -686,7 +700,7 @@ class VaultFound(unittest.TestCase):
         paths = plans or [self.plan]
         args = argparse.Namespace(worktree=self.project.worktree, plans=paths, as_written=[os.path.basename(paths[0])]
                                   if "as-written" in flags else [], ack_validator="ack" in flags, review=[], author=[])
-        pairs = {os.path.basename(path): ("a", "r", ["AS-WRITTEN: " + os.path.basename(path)]) for path in paths}
+        pairs = {os.path.basename(path): ("a", "r", ["AS-WRITTEN: " + os.path.basename(path)], "") for path in paths}
         module = importlib.util.spec_from_file_location("plans_install_inproc", INSTALLER)
         installer = importlib.util.module_from_spec(module)
         module.loader.exec_module(installer)
@@ -901,6 +915,64 @@ class Sessions(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn("only merged validator code moves the pin", run.stderr)
         self.assertEqual(os.listdir(self.project.plans_dir()), before)
+
+    def test_a_plan_after_the_cut_whose_review_weighs_nothing_is_refused_before_the_first_write(self):
+        """A plan created 2026-12-26 installs only when the reviewer's last message weighs every path of its packets'
+        records: one refusal line naming the plan, nothing written. A plan created the day before is not judged."""
+        section = "WEAKENS/STRENGTHENS:\n- %s: neither: a fixture path; checked: read\n"
+        late = self.project.source("plan.md", dated(1, "2026-12-26"))
+        for path, fault in ((None, "the review holds no WEAKENS/STRENGTHENS: section"), ("b.py", "b.py: it is outside the scope")):
+            with self.subTest(fault=fault):
+                run = self.project.install(late, verdict=(section % path if path else "") + VERDICT)
+                self.refused(run, "plan.md: the reviewer's last message is not weighed: review-weighs refused: " + fault)
+                self.assertEqual(run.stderr.count("\n"), 1)  # one line
+        run = self.project.install(late, verdict=section % "a.py" + VERDICT)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.project.plans_dir(), "plan.md")))
+        other = Project()
+        self.addCleanup(other.remove)  # a plan's bytes are never replaced, so the cut plan gets its own project
+        run = other.install(other.source("plan.md", dated(1, "2026-12-25")))
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stderr)  # created before the cut: not judged
+        for word in ("threading", "os.system", "popen"):
+            self.assertNotIn(word, open(INSTALLER, encoding="utf-8").read())
+
+    def test_the_review_is_judged_as_written_a_blank_line_ending_its_section(self):
+        """The installer reads the raw message, as approve.sh does: an item after a blank line is no part of the section,
+        and the same item without the blank line is, and is refused."""
+        stray = "WEAKENS/STRENGTHENS:\n- a.py: neither: a fixture path; checked: read\n\n- b.py: maybe: stray\n"
+        plan = self.project.source("plan.md", dated(1, "2026-12-26"))
+        self.refused(self.project.install(plan, verdict=stray.replace("\n\n", "\n") + VERDICT), "b.py: it is outside the scope")
+        run = self.project.install(plan, verdict=stray + VERDICT)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stderr)
+
+    def test_a_large_plan_after_the_cut_is_judged_at_approve_not_at_install(self):
+        """A plan of more than four packets installs on its structure review, which weighs no path: each of its
+        packets' reviews is judged at approve.sh, not here. A plan of four with the same review is judged."""
+        four = self.project.source("PLAN-SF-001-r1-four.md", dated(4, "2026-12-26"))
+        self.refused(self.project.install(four, review_terms=[LINE]), "the reviewer's last message is not weighed")
+        plan = self.project.source("PLAN-SF-001-r1-five.md", dated(5, "2026-12-26"))
+        run = self.project.install(plan, review_terms=[LINE])  # as `large` runs it: the structure line, no section
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.project.plans_dir(), "PLAN-SF-001-r1-five.md")))
+
+    def test_a_check_that_cannot_judge_refuses_in_one_line_and_writes_nothing(self):
+        """The check's Cannot (stubbed: the validator keeps every real cause out of reach) is a refusal as the others are."""
+        plan = self.project.source("PLAN-SF-001-r1-one.md", dated(1, "2026-12-26"))
+        args = argparse.Namespace(worktree=self.project.worktree, plans=[plan], as_written=[], ack_validator=False,
+                                  review=[], author=[])
+        pairs = {os.path.basename(plan): ("a", "r", ["VERDICT: ACCEPT", "FINDINGS: none"], "")}
+        module = importlib.util.spec_from_file_location("plans_install_inproc", INSTALLER)
+        installer = importlib.util.module_from_spec(module)
+        module.loader.exec_module(installer)
+        cannot = mock.Mock(side_effect=installer.review_weighs.Cannot("review-weighs cannot judge: a stub"))
+        with mock.patch.dict(os.environ, {"FACTORY_HOME": self.project.home, "HOME": self.project.user_home}), \
+                mock.patch.object(installer, "check_sessions", return_value=("s", pairs)), \
+                mock.patch.object(installer.review_weighs, "judge", cannot), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(installer.Refused) as refused:
+                installer.install(profile.load(self.project.worktree, self.project.home), args)
+        self.assertEqual((str(refused.exception).count("\n"), os.path.isdir(self.project.plans_dir())), (0, False))
+        self.assertIn("PLAN-SF-001-r1-one.md: the reviewer's last message is not weighed: review-weighs cannot judge",
+                      str(refused.exception))
 
     def test_as_written_needs_the_reviewers_own_line(self):
         old = self.project.source("old.md", PLAN_TEXT.replace("## 3. Discovery and evidence", "## 3. Findings"))

@@ -141,6 +141,15 @@ reviewer; either way exit 1 and `nothing is signed`. The check proves which prom
 no session approved two packets of a large plan; what the reviewer judged stays the reviewer's. A receipt signed
 before this rule is not judged again.
 
+Every plan review, and every pull request review, weighs each path of its scope in a `WEAKENS/STRENGTHENS:` section:
+one line per path, `- <path>: <word>: <what>; checked: <the code read or command run>[; reason: <the plan's stated
+reason>]`, the word `weakens`, `strengthens`, `both` or `neither`. `pipeline/checks/review_weighs.py` judges the
+section's form and coverage, not its truth: it refuses a review with no section, a path of the scope not weighed, a
+path outside it, or a weakening with no stated reason. `approve.sh` runs it once per run, after
+`pipeline/checks/review_turns.py` and before the first signature, on the reviewer's last message and the union of the
+slugs' records' `allowed_paths`; `attest.sh` (stage 05) runs it on a pull request's changed paths. A plan created
+before the cut of 2026-12-26 passes.
+
 A packet is made, and approved, only from the newest installed revision of its plan (REQ-SG-01).
 `pipeline/checks/plan_installed.py` reads the plan's row in the index (`evidence.plan_index`), through the one reader
 of its pin table: the row holds the plan file's name and sha256, the file has those bytes now, and no row holds a
@@ -174,7 +183,10 @@ A plan of more than four packets (a large plan) installs only when its reviewer'
 of `templates/plan-review-structure.txt`: its whole-plan review runs from a prompt that starts with that file and
 then names the plan file and its sha256. The installer reads the file's first line and searches the session for it
 as a literal, as it searches for the sha256. The count is made with the installed validator. A plan of four packets or
-fewer installs as today; the refusal, one line, comes before the first write.
+fewer installs only when that last message also weighs every path of its packets' records in a `WEAKENS/STRENGTHENS:`
+section ("This repository"): the refusal, one line naming the plan, comes before the first write. A large plan is not
+judged at install: its review is the structure review, which weighs no path, and each of its packets' reviews is judged
+at `approve.sh`. A plan created before the cut of 2026-12-26 is not judged.
 `--ack-validator` also needs `validate_plan.py` to equal the reviewed commit's `pipeline/validate_plan.py`;
 `--as-written NAME` needs a line `AS-WRITTEN: NAME` in that plan's review. The index gains an `Installed by:` line
 per plan; the signer's pin read is unchanged.
