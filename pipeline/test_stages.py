@@ -18,15 +18,17 @@ from the `templates/` page 02's Toolbox line names. The line names the paths TOO
 under 60 lines (test_layout.py holds it shorter still), has the route and links every page; it links no page that is
 missing and names no step script: its page names it. Stage 05's step (the entry file, the page and the tracked files
 its Inputs name) leaves 1,500 bytes of room under the 25,000 bytes test_check_icm.py holds it to, and its Inputs name
-no whole profile file. Every command the pipeline offers is named on a stage page, or UNPAGED lists it. Nothing here
-reaches beyond the repository.
+no whole profile file, nor does any other stage page's but the project contract's. Every command the pipeline offers is
+named on a stage page, or UNPAGED lists it. Nothing here reaches beyond the repository.
 """
 
+import fnmatch
 import glob
 import os
 import re
 import subprocess
 import sys
+import tomllib
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -171,6 +173,20 @@ def toolbox_problems(root, tracked):
         with open(os.path.join(root, name), encoding="utf-8") as handle:
             problems.append(toolbox_problem(name, handle.read(), TOOLBOX.get(name), tracked))
     return [problem for problem in problems if problem]
+
+
+def whole_profile_pages(root):
+    """The stage pages (the profile's icm stage_globs matched on the index as icm.py matches them, each read from the
+    folder) whose Inputs resolve to factory.toml."""
+    sys.path[:0] = [PIPELINE, os.path.join(PIPELINE, "checks")]
+    import icm
+    with open(os.path.join(root, "factory.toml"), "rb") as handle:
+        globs = tomllib.load(handle)["icm"]["stage_globs"]
+    names, regular = icm.index_files(root)
+    links = icm.load_links()
+    return {name for name in names if any(fnmatch.fnmatchcase(name, glob) for glob in globs) and any(
+        "factory.toml" in icm.resolve_input(name, item, names, regular)
+        for item in icm.input_paths(read(os.path.join(root, name)), links))}
 
 
 def read(path):
@@ -383,6 +399,31 @@ class StagesTest(unittest.TestCase):
             self.assertNotIn("factory.toml", files, "stages/05-attest.md names factory.toml in its Inputs")
         with self.subTest(step="1,500 bytes of room under 25,000"):
             self.assertLessEqual(size, 25000 - 1500, "the stage 05 step, in bytes")
+
+    def test_no_stage_step_but_the_project_contract_loads_the_whole_profile_file(self):
+        """A step's Inputs name the profile keys it reads, never the profile file: icm.py counts a named file whole,
+        so each new profile row grew every such step and put stage 07's over the 32,000 bytes test_check_icm.py
+        holds. The contract's topic is the file itself. The fixture holds the page choice: each folder of the profile's
+        stage_globs counts; a folder outside them, a page only in the folder or a Process mention does not."""
+        import tempfile
+        self.assertEqual(whole_profile_pages(ROOT), {"stages/00-project-contract.md"}, "stage pages name the profile")
+        files = {"factory.toml": '[icm]\nstage_globs = ["x/stages/*.md", "z/*.md"]\n',
+                 "x/stages/09-new.md": "## Inputs\n\n- `a.txt`\n- `../../factory.toml`\n",
+                 "z/13-second.md": "## Inputs\n\n- `./factory.toml`\n",
+                 "x/stages/10-process.md": "## Inputs\n\n- `a.txt`\n\n## Process\n\nRead `factory.toml`.\n",
+                 "y/stages/11-other.md": "## Inputs\n\n- `factory.toml`\n"}
+        with tempfile.TemporaryDirectory() as root:
+            for name, text in files.items():
+                os.makedirs(os.path.join(root, os.path.dirname(name)), exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            with open(os.path.join(root, "x", "stages", "12-untracked.md"), "w", encoding="utf-8") as handle:
+                handle.write(files["y/stages/11-other.md"])
+            self.assertEqual(whole_profile_pages(root), {"x/stages/09-new.md", "z/13-second.md"})
+            os.remove(os.path.join(root, "x", "stages", "10-process.md"))
+            self.assertRaises(FileNotFoundError, whole_profile_pages, root)
 
     def test_the_entry_file_names_no_step_script_its_page_names(self):
         """The entry file names no step script, in backticks or out: its page names it, and the entry file is part of

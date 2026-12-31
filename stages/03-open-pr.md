@@ -21,7 +21,7 @@ It carries the one scope the branch's commits share (`type(scope): words`); with
 - `--title TEXT` (first, optional): used only when the built title does not fit (none builds, or the plain-name check
   refuses it); it is refused when the built title fits, and an empty or control-character text is refused. A pull
   request that exists keeps its own title, which the review's intro carries; the record is then not read.
-- Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`,
+- Profile keys (the profile file, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`,
   `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (the branch the pull request targets, the remote the push is
   read on), `FACTORY_DOCS_BASE_NAME` (how the scope line names the base),
   `FACTORY_PATHS_{LINKS,WORK}`, `FACTORY_NAME`, `FACTORY_REVIEW_{INTRO,RULES,BAR,HUNT,BOT_INTRO,REPORT}`,
