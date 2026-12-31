@@ -8,7 +8,7 @@ Command: `pipeline/rebase-confirm.sh WORKTREE ATTEMPT MSGFILE LABEL PR KEY TESTC
 - Arguments: the worktree; ATTEMPT, MSGFILE and LABEL, as stage 02 takes them; the pull request number; KEY, as
   stage 03; TESTCMD, kept for the old call: the confirmation runs no suite, as CI runs it on the new head.
 - Files in `paths.work` (`W`): `$W/$KEY.sid`, the reviewer's session from stage 03.
-- Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK}`,
+- Profile keys (the profile file, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK}`,
   `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}` (what the branch is rebased onto), `FACTORY_REVIEW_REBASE` (the
   confirmation text, its braces filled in), and stage 02's keys through `ship.sh`.
 - Environment: `REVIEW_AGENT` (default `FACTORY_REVIEW_REBASE_AGENT`); the timeout is

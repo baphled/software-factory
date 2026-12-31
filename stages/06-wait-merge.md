@@ -8,7 +8,7 @@ Stage 05 runs it; run it alone after a stop, with the slug.
 - Arguments: the worktree, its HEAD the head the checks and the status are read for; the pull request number; SLUG,
   the delivery's slug for the writer (step 7): without it the slug is the second field of `$W/pr-PR-attest.argv`.
   With the queue it also reads `$W/KEY.num` (the key stage 04 needs for this PR) and `$W/pr-PR-attest.argv`.
-- Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_LINKS`,
+- Profile keys (the profile file, by `profile.sh`; braces expand): `FACTORY_REPOSITORY_SLUG`, `FACTORY_PATHS_LINKS`,
   `FACTORY_SERVICES_PUBLISHER` (empty: no service is asked about; `software-factory-publisher.service`: the factory's
   own publisher, judged by its unit and by `health`; any other name: the old status service), `FACTORY_NAME`,
   `FACTORY_CHECKS_ADMISSION_{CONTEXT,RESULT,SHADOW_CONTEXT}` (the shadow context is advisory: named once, never a stop),

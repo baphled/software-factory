@@ -15,7 +15,7 @@ says which step each delivery in `W` is at, from the files alone.
   required read present (else no record is built);
   `<attempts>/SLUG/packet.json` and `<attempts>/SLUG/plan-approval.json` when the delivery has a packet:
   the profile names work-model commands, and stage 00 wrote both (else ship refuses, below).
-- Profile keys (`factory.toml`, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK,TOOLS,SCRATCH}`,
+- Profile keys (the profile file, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK,TOOLS,SCRATCH}`,
   `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`, `FACTORY_RECORDS_ADMISSION_FILE`,
   `FACTORY_RECORDS_{PACKET_FILE,PLAN_APPROVAL_FILE,DELIVERY_FILE}`, `FACTORY_SOURCE_PACKET_IDS`,
   `FACTORY_REPOSITORY_SLUG`, `FACTORY_CHECKS_{REPAIR_ENV,REPAIR_NOTE,WORKFLOW,RED_JOB_PREFIX}`,
