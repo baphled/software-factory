@@ -1,5 +1,18 @@
 # Software Factory Changelog
 
+## [1.65.0](https://github.com/baphled/software-factory/compare/v1.64.0...v1.65.0) (2026-12-31)
+
+### Features
+
+* **plan-state:** count a plan's packets, read done (PLAN-SF-138 TR4) ([#384](https://github.com/baphled/software-factory/issues/384)) ([426f83e](https://github.com/baphled/software-factory/commit/426f83e80a59a5d843ebfafe32f1e9f0d629730d))
+* **precheck:** refuse a change outside its packet (PLAN-SF-079 PSC1) ([#388](https://github.com/baphled/software-factory/issues/388)) ([81d33ff](https://github.com/baphled/software-factory/commit/81d33ffaf92e0956a1f3e3efc3425a78b26b91dd))
+* **ship:** carry work onto a moved next (PLAN-SF-151 CARRY1) ([#389](https://github.com/baphled/software-factory/issues/389)) ([c8447cd](https://github.com/baphled/software-factory/commit/c8447cd84c45a859ed1bdff94bfc15984656bde1))
+
+### Bug Fixes
+
+* **next:** a claim reads landed only with a record (PLAN-SF-138 TR6) ([#387](https://github.com/baphled/software-factory/issues/387)) ([d7e716a](https://github.com/baphled/software-factory/commit/d7e716a79762102d0ef62e0276246fb667ffab78))
+* **next:** a started or refused packet is never ready (PLAN-SF-138 TR5) ([#386](https://github.com/baphled/software-factory/issues/386)) ([4533f44](https://github.com/baphled/software-factory/commit/4533f444bc1b426b7ffe9b4c92a711730944cb69))
+
 ## [1.64.0](https://github.com/baphled/software-factory/compare/v1.63.0...v1.64.0) (2026-12-30)
 
 ### Features
