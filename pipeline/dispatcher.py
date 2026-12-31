@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""List the work that has stalled and its next command, from the files of the work, store and jobs folders alone, and
-restart one stopped turn. `list` starts nothing.
+"""List the work that has stalled and its next command, or the packets that can start now, from the files of the work,
+store and jobs folders alone, and restart one stopped turn. `list` and `ready` start nothing.
 
     python3 -I pipeline/dispatcher.py list [--worktree DIR]
     python3 -I pipeline/dispatcher.py run KEY [--worktree DIR]
     python3 -I pipeline/dispatcher.py watch [--every SECONDS] [--status FILE] [--worktree DIR]
+    python3 -I pipeline/dispatcher.py ready [--worktree DIR]
 
 DIR is the worktree whose profile is read, the current folder by default. An item is a delivery the status tool
 lists (pipeline/delivery_status.py: not finished, stale or of another project) or a job folder of the profile's
@@ -31,7 +32,21 @@ One that cannot be read, does not parse or is not its name is skipped with one s
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
 written, anywhere (`run`, `watch`: lock files; `watch --status` also writes FILE; a restart writes what `run` and its
-turn write).
+turn write; `ready`: only the refs the profile's own fetch of a branch updates; no verb writes a bytecode cache).
+`ready` lists the packets the next-packet answer calls ready, as it reads them with the start check
+(pipeline/next_packet.py, `answer`): a packet the check refuses, or an attempt has begun, is not listed, nor is one
+whose key has a delivery row, shown or hidden, however stale, or that a live process names (as `list` tests it).
+One tab-separated line each, in the answer's order, `ready<TAB>packet<TAB>full id<TAB>key<TAB>attempt state<TAB>plan
+file`, and `<TAB>live=unknown` after the last cell when /proc cannot be listed. Then, in name order, one line
+`ready<TAB>job<TAB>FOLDER<TAB>FOLDER<TAB>0<TAB>-` (the same live cell) for each unfinished job, as `list` reads one,
+whose first `Blocked by:` line names a job folder that holds a merged `landed.md`, which a live process that names
+the job hides. A job with a fresh claim, a stage of `waiting for the owner` or a top-level file newer than that
+`landed.md` is not listed; files that cannot be listed give none newer. `ready` reads the jobs folder
+`FACTORY_PLAN_HOME` or `evidence.root` names, plus `jobs`, not `evidence.jobs` as `list` does. A job folder that is a
+link or not one plain word is skipped with one stderr line, and
+with no job reader beside pipeline/ one stderr line says so and no job is listed. It starts nothing and takes no
+lock. Exit 0 after the lines (none is fine); 2 for a usage error or a read that
+fails, one stderr line `dispatcher: ready: <why>` last and nothing on stdout; 4 for the profile's refusal.
 In store mode (`evidence.deliveries = "store"`) a delivery's records
 are read from its own store folder
 `<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as
@@ -82,33 +97,39 @@ signal). A first write that fails is exit 2 with nothing on stdout; a later one 
 while its text lasts, after the round's lines; the last one's is `dispatcher: watch: FILE: cannot write: <why>` on
 stderr.
 """
-import contextlib
-import fcntl
-import importlib.util
-import json
-import os
-import re
-import select
-import shlex
-import signal
-import stat
-import subprocess
 import sys
-import time
-from pathlib import Path
+
+sys.dont_write_bytecode = True  # a read leaves no bytecode cache: set before every other import
+
+import contextlib  # noqa: E402
+import fcntl  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import select  # noqa: E402
+import shlex  # noqa: E402
+import signal  # noqa: E402
+import stat  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import delivery_status  # noqa: E402
+import next_packet  # noqa: E402
+import plan_state  # noqa: E402
 import pr_title  # noqa: E402
 import profile  # noqa: E402
 import stage_note  # noqa: E402
 
 STATUS = os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "workflow", "tools", "status.py")
 PROC = "/proc"  # the process table
-TAIL = 256 * 1024  # bytes at the end of a reply that are read
+TAIL = 256 * 1024  # bytes of a file that are read: the end of a reply, the start of a job's note
 WIDTH = 120  # columns of the last line that is shown
 KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")  # one plain word, as pipeline/pi-review.sh accepts a slug
+BLOCKED = re.compile(r"Blocked by:[ \t]+(%s)(?:[ \t]|\Z)" % KEY.pattern)  # a job's blocker: one plain word
 EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun record's first line holds it: 1 to 255
 WHOLE = re.compile(r"[1-9][0-9]*")  # whole seconds from 1
 FAILED_STEP = re.compile(r"(?<!\S)(?:failed exit [1-9][0-9]*|exit=[1-9][0-9]*)(?!\S)")  # a line that records an error
@@ -119,7 +140,7 @@ TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # what ends a watch, as a stop
 USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
-         "watch [--every SECONDS] [--status FILE] [--worktree DIR]")
+         "watch [--every SECONDS] [--status FILE] [--worktree DIR] | ready [--worktree DIR]")
 
 
 def job_steps(folder, name, old, listed):
@@ -186,6 +207,40 @@ def tail(path, size):
         handle.seek(0, os.SEEK_END)
         handle.seek(-min(size, handle.tell()), os.SEEK_END)
         return handle.read(size).decode("utf-8", "replace")
+
+
+def head(path, size=TAIL):
+    """The first SIZE bytes of the regular file PATH as text; an empty string for a link, a pipe or any file that
+    cannot be read, and a pipe is never waited on."""
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        return os.read(fd, size).decode("utf-8", "replace") if stat.S_ISREG(os.fstat(fd).st_mode) else ""
+    except OSError:
+        return ""
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def blocker(text):
+    """The job named by the first line of TEXT that starts `Blocked by:`, or None when that line names no plain word."""
+    found = BLOCKED.match(next((line for line in text.split("\n") if line.startswith("Blocked by:")), ""))
+    return found and found.group(1)
+
+
+def landed_at(folder, name):
+    """The time (ns) of the `landed.md` of the job folder NAME in FOLDER when it holds a merge commit line near its
+    start, else None: also None for a NAME that is not one plain word and for a folder or a file that is a link."""
+    if not KEY.fullmatch(name):
+        return None
+    try:
+        if stat.S_ISLNK(os.lstat(os.path.join(folder, name)).st_mode):
+            return None
+        seen = os.lstat(os.path.join(folder, name, "landed.md"))
+    except OSError:
+        return None
+    return seen.st_mtime_ns if next_packet.MERGED.search(head(os.path.join(folder, name, "landed.md"))) else None
 
 
 def shown(path, word=""):
@@ -647,6 +702,62 @@ def restarts(rows, held, retries, worktree):
     return lines
 
 
+def released(loaded, status):
+    """The unfinished jobs, as `jobs` reads them, in name order, each (kind, item, key, state, plan file, live), whose
+    first `Blocked by:` line names a job folder that holds a merged landing, and that is not held: not claimed, not
+    `waiting for the owner` and with no top-level file newer than that landing. STATUS is the job reader. A folder that
+    is a link or whose name is not one plain word is skipped with one stderr line, and no file is opened through it."""
+    folder, found = plan_state.jobs_of(loaded.values), []
+    for name, stage, _next, files, claimed in jobs(status, folder, time.time()):
+        home = os.path.join(folder, name)
+        if os.path.islink(home):
+            print("dispatcher: %s is a link: skipped" % plainly(name), file=sys.stderr)
+        elif not KEY.fullmatch(name):
+            print("dispatcher: %s is not a plain word: skipped" % plainly(name), file=sys.stderr)
+        else:
+            held = blocker(head(os.path.join(home, "decide.md")))
+            landing = None if held is None else landed_at(folder, held)
+            if landing is not None and not claimed and not stage.startswith("waiting for the owner") \
+                    and max(files.values(), default=0) <= landing:
+                found.append(("job", name, name, 0, "-", live(name, PROC, home)))
+    return found
+
+
+def readiness(loaded, worktree, status=None):
+    """The listed items, packets in the answer's order, then the jobs `released` gives, each (kind, item, key, state,
+    plan file, live): the packets next_packet.packet_states still calls `ready` with the start check (LOADED, WORKTREE),
+    as `answer` reads them, whose key has no delivery row (stale ones included); live is `live` of the key at PROC.
+    STATUS is the job reader, or None when it is not beside pipeline/. A slug that is not one plain word is skipped with
+    one stderr line."""
+    values = loaded.values
+    found = []
+    started = {slug for slug, _columns, _files in delivery_status.rows(loaded, worktree, show_all=True)[0]}
+    for full, word, _why, _title, plan_file, state, slug in next_packet.packet_states(
+            values, plan_state.jobs_of(values), None, (loaded, worktree))[0]:
+        if word != "ready":
+            continue
+        if not KEY.fullmatch(slug):
+            print("dispatcher: %s is not a plain word: skipped" % plainly(slug), file=sys.stderr)
+            continue
+        if slug not in started:
+            found.append(("packet", full, slug, state, plan_file, live(slug, PROC, loaded["paths"]["work"])))
+    return found + (released(loaded, status) if status is not None else [])
+
+
+def ready(loaded, worktree):
+    """Print the lines of `readiness` once all are read; 0, or 2 with nothing printed when the read fails."""
+    status = reader()
+    try:
+        lines = ["ready\t%s\t%s\t%s\t%s\t%s%s" % (kind, item, key, state, plan_file,
+                                                     "\tlive=unknown" if running is None else "")
+                 for kind, item, key, state, plan_file, running in readiness(loaded, worktree, status) if running is not True]
+    except Exception as error:  # the store's validator is loaded code: whatever it raises is a failed read
+        return refuse(2, "ready: " + plainly(error))
+    for line in lines:
+        print(line)
+    return 0
+
+
 def refuse(code, message):
     """CODE, after the line `dispatcher: MESSAGE` on stderr."""
     print("dispatcher: %s" % message, file=sys.stderr)
@@ -738,7 +849,7 @@ def main(argv):
             print(USAGE, file=sys.stderr)
             return 2
         del args[at:at + 2]
-    if args not in (["list"], ["watch"]) and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
+    if args not in (["list"], ["watch"], ["ready"]) and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
         print(USAGE, file=sys.stderr)
         return 2
     worktree = worktree or "."  # the current folder, as the plan's contract defaults it
@@ -751,6 +862,8 @@ def main(argv):
         return run(args[1], loaded, worktree)
     if args[0] == "watch":
         return watch(loaded, worktree, every, beat_file=beat_file)
+    if args[0] == "ready":
+        return ready(loaded, worktree)
     for line in read(loaded, worktree):
         print("\t".join(line))
     settings = loaded["dispatch"]

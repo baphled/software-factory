@@ -42,18 +42,19 @@ what they check), other releases' records, `.factory`.
    The policy and step 1's due check are asked about the repository, not the delivery's worktree: that one is
    removed while the checks are waited for.
 3. The gate refuses an integration branch without `pipeline/release_cli.py`; waits up to 45 minutes for the tip's
-   checks (once: step 2 already did on the policy path); fast-forwards the release worktree; runs the tool from an
+   checks (once: step 2 did on the policy path); fast-forwards the release worktree; runs the tool from an
    export of the integration branch: `--dry-run` first (refused: its exit), then the release, unless the dry run
    answers nothing to release (`release gate: nothing to release`, exit 0). When the tool holds
    `pipeline/publisher_install.py` and the profile names no live checkout, the gate then installs the new release
    into the publisher: a clean checkout of the tag's commit, the installer with `--go` (with a live checkout named,
-   step 6's sync installs it). Logs under `<attempts>/<day>-release-gate/` (`publisher-install.log` too).
+   step 6's sync installs it). Logs under `<attempts>/<day>-release-gate/`.
    The tool and the live sync are run without the delivery repository's default home, so each finds the release
    worktree's own home; a home `FACTORY_HOME` names anywhere else is passed on unchanged.
 4. The tool (`release_cli.py`; its docstring says each refusal and step) first takes the run lock,
    `<paths.work>/<slug>-release.lock`, shared by `make release`, its dry run, its restore and the gate; a second run
    prints `release: another release is running`, exits 2 and changes nothing (the gate says `release gate: another
-   release is running; skipped`, exit 0). It refuses a pending record, an unready worktree or candidate; answers
+   release is running; skipped`, exit 0). It refuses a pending record, an unready worktree or candidate, or a cut
+   that would leave a release set half-merged; answers
    nothing releasable with `release: nothing to release: <why>`, exit 0, no record; keeps the release branch's
    protection, lifts it, publishes (`git merge --no-ff`, `git push --no-verify`), waits for the Release workflow,
    verifies the bot's `chore(release)` commit and tag; then always restores the protection with a read-back and
@@ -61,7 +62,7 @@ what they check), other releases' records, `.factory`.
 5. A dry run or release that fails leaves `notice.txt` in the gate's log folder: the exit, the record and the next
    command (`make release-restore RECORD=<dir>` after exit 6, else read the log). A release that succeeds the same
    day removes it.
-   Nothing is sent outside the workstation; `factory software resume` and `factory software status` print the
+   `factory software resume` and `factory software status` print the
    newest notice. A failed or pending record also pauses the policy: no automatic release until a later release
    succeeds, by hand or by `make release-restore`, which closes a pending record. A release by hand is never paused.
 6. After a release, the live checkout (`~/Projects/software-factory.git/live`) would move to the new tag and be
@@ -74,7 +75,7 @@ what they check), other releases' records, `.factory`.
    --force`. A failure leaves `notice.txt` with the previous tag and does not roll back. With the key empty, the
    checkout's owner does it by hand (an agent never edits the live checkout):
    `git fetch origin --tags && git checkout --detach vX.Y.Z`, then those two install commands. Until then the live
-   pipeline runs the old tag and can refuse a profile key the new tag added (the cause of PR #148's second review).
+   pipeline runs the old tag and can refuse a profile key the new tag added.
    By the owner's word only, `factory software release-sync --integration` moves the checkout to the integration
    branch tip for a test: both installs run, the publisher is skipped. The plain command returns it to the
    latest tag. An agent runs it only when the owner asks.
@@ -113,7 +114,8 @@ integration branch is the record.
 
 ## Check
 `RELEASED: <tag>` (the gate), `release record: <path>` with exit 0 (the tool). Exit 2, refused: a pending record
-(`make release-restore RECORD=<dir>` puts the protection back and closes it), a worktree or candidate not ready.
+(`make release-restore RECORD=<dir>` puts the protection back and closes it), a worktree or candidate not ready,
+a cut that would leave a release set half-merged (no record).
 The gate's own exit 2: the fetch failed, the integration branch holds no `pipeline/release_cli.py`, the tip's
 checks still run after 45 minutes, the release worktree is dirty or cannot fast-forward. Nothing to release (no
 releasable commit, or the candidate is already on the release branch) is no refusal: `make release` prints
