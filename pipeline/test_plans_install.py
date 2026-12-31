@@ -863,7 +863,7 @@ class Sessions(unittest.TestCase):
         with open(index, "w", encoding="utf-8") as handle:
             handle.write(text.split("\n| file |")[0])
         self.assertEqual((with_table.returncode, with_table.stdout), (0, answer().stdout), with_table.stderr)
-        self.assertIn("next: ", with_table.stdout)
+        self.assertTrue(with_table.stdout.startswith("refused at start: PLAN-SF-001/WM1 -- plain labels: plan.md: "))  # no label
 
     def test_no_signer_session_installs_nothing(self):
         self.refused(self.project.install(self.plan, signer=(None, None)), "PI_SESSION_ID is unset")

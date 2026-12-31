@@ -17,6 +17,10 @@ weighed in (job folder, file name) order: none reads waiting; all `ACCEPT`, nami
 reads `unknown: a review asks for a revision`, naming the first. It lists the plans folder, the jobs folder and
 each job folder, opens the index, each regular plan file and each review for reading, calls no `profile.load`
 and no function of `subprocess`, writes no store file, starts no process, and has no command line.
+
+`of` adds counts to the in-force entries (`landed`, `archived`, `total` from `next_packet.packet_states`, imported
+there): `installed and in force; L landed, A archived of T`, or state `done` and `done: L landed, A archived of T`
+when every packet is landed or archived, then any `; newer: ...`; `; counts unknown: WHY` when that call raises.
 """
 import hashlib
 import importlib.util
@@ -31,8 +35,9 @@ import plan_list  # noqa: E402
 import plan_rows  # noqa: E402
 
 CHECK = os.path.join(HERE, "checks", "plan_installed.py")
-PLAN_STATES = ("waiting for review", "reviewed, waiting for signing", "installed and in force",
+PLAN_STATES = ("waiting for review", "reviewed, waiting for signing", "installed and in force", "done",
                "superseded", "unknown")
+FORCE = "installed and in force"
 CAP = 1048576  # a review is read to this many bytes; a verdict past it is no verdict
 DIGEST = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")  # a sha256 as a 64-digit word
 VERDICT = re.compile(r"VERDICT: ([A-Z]+)")
@@ -199,6 +204,40 @@ def jobs_of(values):
 
 
 def of(values):
-    """answer for a project's already loaded profile VALUES: its plans folder, index, validator and jobs_of(VALUES)."""
-    evidence = values["evidence"]
-    return answer(plan_rows.places(values)[1], evidence["plan_index"], evidence["plan_validator"], jobs_of(values))
+    """answer for a project's already loaded profile VALUES: its plans folder, index, validator and jobs_of(VALUES).
+    Each in-force entry then carries `landed`, `archived` and `total` (the packets of its file that
+    `next_packet.packet_states` reads so), its line `installed and in force; L landed, A archived of T`; every
+    packet landed or archived reads state `done`, line `done: L landed, A archived of T`; a `; newer: ...` tail
+    stays last. A file `next` judges no packet of keeps its line. Any exception of that call gives
+    `; counts unknown: WHY` in the counts' place. With no entry in force nothing is called. The call sets
+    `sys.dont_write_bytecode` and restores it: no `__pycache__` in the store."""
+    evidence, jobs = values["evidence"], jobs_of(values)
+    found = answer(plan_rows.places(values)[1], evidence["plan_index"], evidence["plan_validator"], jobs)
+    if not any(entry["state"] == FORCE for entry in found["plans"]):
+        return found
+    counts, why, module, flag = {}, None, None, sys.dont_write_bytecode
+    sys.dont_write_bytecode = True  # the validator loads by path from the store: no bytecode beside it
+    try:
+        module = load_check()
+        import next_packet  # here only: it imports this module at its top, and `answer` alone starts no process
+        for _, word, _, _, name, _, _ in next_packet.packet_states(values, jobs, None)[0]:
+            counts.setdefault(name, [0, 0, 0])[2] += 1
+            if word in ("landed", "archived"):
+                counts[name][word == "archived"] += 1
+    except Exception as error:  # the module's promise: never an exception
+        why = tidy("%s: %s" % (type(error).__name__, error), module)
+    finally:
+        sys.dont_write_bytecode = flag
+    for entry in found["plans"]:
+        tail = entry["line"][len(FORCE):]  # "" or "; newer: ..."
+        if entry["state"] != FORCE or not (why or entry["file"] in counts):
+            continue
+        if why:
+            entry["line"] = "%s; counts unknown: %s%s" % (FORCE, why, tail)
+            continue
+        landed, archived, total = counts[entry["file"]]
+        shown = "%d landed, %d archived of %d" % (landed, archived, total)
+        entry.update(landed=landed, archived=archived, total=total)
+        entry["state"], entry["line"] = ("done", "done: " + shown + tail) if landed + archived == total else (
+            FORCE, "%s; %s%s" % (FORCE, shown, tail))
+    return found

@@ -10,6 +10,7 @@ of the live rows: the rows the index verb prints, one per shape of the `supersed
 shortened. It needs no project and no store, so the rules are read in one place and a later live index changes
 neither the rows below nor the skips the specs name."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -25,6 +26,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import front_matter  # noqa: E402
+import new_packet  # noqa: E402
 import next_packet  # noqa: E402
 import plan_state  # noqa: E402
 from test_new_packet import COMMIT, Project, TOOL, git_env  # noqa: E402
@@ -199,11 +201,41 @@ class NextPacket(unittest.TestCase):
     def attempt(self, slug, packet_id, *files, plan="plan.md"):
         folder = os.path.join(self.project.evidence_dir("attempts"), slug)
         os.makedirs(folder, exist_ok=True)
+        record = {"packet_id": packet_id, "plan_ref": "local:/evidence/Knowledge/Plans/" + plan}
+        path = os.path.join(self.project.evidence_dir("plans"), plan)
+        if os.path.isfile(path):  # the digest approve.sh and the installed check read
+            with open(path, "rb") as handle:
+                record["plan_sha256"] = hashlib.sha256(handle.read()).hexdigest()
         with open(os.path.join(folder, "packet.json"), "w", encoding="utf-8") as handle:
-            json.dump({"packet_id": packet_id, "plan_ref": "local:/evidence/Knowledge/Plans/" + plan}, handle)
+            json.dump(record, handle)
         for name in files:
             with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
                 handle.write("{}\n")
+
+    def amend(self, slug, **fields):  # set fields of a packet record (None drops one)
+        path = os.path.join(self.project.evidence_dir("attempts"), slug, "packet.json")
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({key: value for key, value in dict(record, **fields).items() if value is not None}, handle)
+
+    def fresh(self, text, **settings):
+        """A new project in place of the fixture's, with the plan TEXT installed as plan.md."""
+        self.project = Project(**settings)
+        self.addCleanup(self.project.remove)
+        path = os.path.join(self.project.tmp, "plan.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        run = self.project.install(path)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+
+    def in_process(self):
+        """`answer` on the fixture in this process as under -B: profile loaded beforehand, a process an error."""
+        loaded = next_packet.profile.load(self.project.worktree, self.project.home)
+        with mock.patch.object(next_packet.profile, "load", return_value=loaded), mock.patch.object(
+                subprocess, "Popen", side_effect=AssertionError("a process was started")), \
+                mock.patch.object(sys, "dont_write_bytecode", True), contextlib.chdir(self.project.tmp):  # no relative path helps
+            return next_packet.answer(self.project.worktree, self.jobs, None)
 
     def page(self, name, plan_id, ident="XX1"):
         """A plan page written straight into the plans folder: the block gives it a row, no pin row names it."""
@@ -308,7 +340,8 @@ class NextPacket(unittest.TestCase):
         self.attempt("a1", "PLAN-SF-009/XX1", plan="PLAN-SF-009-r1-a-page.md")
         lines = self.run_next().stdout.splitlines()
         self.assertNotIn("PLAN-SF-007/", "\n".join(lines))
-        self.assertIn("ready: PLAN-SF-009/XX1 -- a-thing: A packet of its own", lines)  # recorded, so judged
+        self.assertIn("refused: PLAN-SF-009/XX1 -- not installed: PLAN-SF-009-r1-a-page.md has no row in the pin table; "
+                      "no revision of this plan is installed", lines)  # recorded, so judged; no pin row, so approve refuses
 
     def test_a_recorded_plan_file_whose_page_has_no_row_is_judged_as_today_and_names_no_supersession(self):
         """A plan file an attempt's packet record names and the plans folder holds is judged though the block gives it
@@ -322,7 +355,8 @@ class NextPacket(unittest.TestCase):
         self.assertNotIn("PLAN-SF-007/", self.run_next().stdout)  # no row, no pin row and no record: not judged
         self.attempt("a1", "PLAN-SF-007/XX1", plan=name)
         lines = self.run_next().stdout.splitlines()
-        self.assertEqual(lines[0], "next: PLAN-SF-007/XX1 -- a-thing: A packet of its own")
+        self.assertIn("refused: PLAN-SF-007/XX1 -- not installed: %s has no row in the pin table; no revision of this plan "
+                      "is installed" % name, lines)  # judged, and no pin row for approve
         self.assertEqual([line for line in lines if line.startswith("superseded:")], [])
 
     def test_two_revisions_of_one_plan_judge_the_newer_alone_and_name_the_skip_once(self):
@@ -452,15 +486,88 @@ class NextPacket(unittest.TestCase):
     def test_a_dependency_with_a_receipt_but_no_delivery_is_not_delivered(self):
         self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json")
         lines = self.run_next().stdout.splitlines()
-        self.assertTrue(lines[0].startswith("next: PLAN-SF-001/WM1"), lines)
-        self.assertIn("ship.sh", lines[1])
+        self.assertTrue(lines[0].startswith("started: PLAN-SF-001/WM1 -- a1; run: "), lines)
+        self.assertIn("ship.sh", lines[0])
         self.assertIn("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1", lines)
 
     def test_a_packet_with_a_record_and_no_receipt_names_the_review_turn_and_the_signer(self):
         self.attempt("a1", "PLAN-SF-001/WM1")
-        line = self.run_next().stdout.splitlines()[1]
+        line = self.run_next().stdout.splitlines()[0]
+        self.assertTrue(line.startswith("started: PLAN-SF-001/WM1 -- a1; run: "), line)
         self.assertIn("plan-review turn", line)
         self.assertIn("approve.sh", line)
+
+    def test_a_started_attempt_is_not_ready(self):
+        """The weighing case: a record, then a plan approval, beside a second plan; the furthest attempt counts."""
+        self.second()
+        self.attempt("a0", "PLAN-SF-001/WM1")
+        self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json")
+        lines = self.run_next().stdout.splitlines()
+        self.assertEqual(lines[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")
+        begun = [line for line in lines if line.startswith("started: PLAN-SF-001/WM1 -- a1; run: ")]
+        self.assertEqual(len(begun), 1, lines)
+        self.assertIn("ship.sh", begun[0])
+        self.assertEqual([line for line in lines if line.startswith(("next: PLAN-SF-001", "ready: PLAN-SF-001/WM1"))], [])
+        self.amend("a1", plan_sha256="0" * 64)  # signed already: no approve check, so a stale digest still reads started
+        self.assertIn("started: PLAN-SF-001/WM1 -- a1; run: ", self.run_next().stdout)
+
+    def test_an_attempt_approve_would_refuse_reads_refused(self):
+        self.attempt("a1", "PLAN-SF-001/WM1")
+        self.amend("a1", plan_sha256="0" * 64)
+        lines = self.run_next().stdout.splitlines()
+        self.assertTrue(lines[0].startswith("refused: PLAN-SF-001/WM1 -- not installed: the row of plan.md holds "), lines)
+        self.assertEqual([line for line in lines if line.startswith(("next:", "ready:", "started:"))], [])
+
+    def test_a_packet_record_is_read_as_approve_reads_it(self):
+        """No plan, a dot name and no digest are refused; a `plan_ref` holding `../` is read by its base name."""
+        none, digest, ok = ("refused: PLAN-SF-001/WM1 -- the packet record names no plan", "refused: PLAN-SF-001/WM1 -- "
+                            "plan_installed cannot judge: --sha256", "started: PLAN-SF-001/WM1 -- a1; run: ")
+        for name, fields, line in (("empty", {"plan_ref": ""}, none), ("no key", {"plan_ref": None}, none),
+                                   ("a dot", {"plan_ref": "x/.plan.md"}, none), ("no text", {"plan_ref": 7}, none),
+                                   ("no digest", {"plan_sha256": None}, digest), ("a number", {"plan_sha256": 7}, digest),
+                                   ("a path", {"plan_ref": "../../elsewhere/plan.md"}, ok)):
+            with self.subTest(name):
+                self.attempt("a1", "PLAN-SF-001/WM1")
+                self.amend("a1", **fields)
+                self.assertTrue(self.run_next().stdout.splitlines()[0].startswith(line), name)
+        self.attempt("a1", "PLAN-SF-001/WM1", plan="nowhere.md")  # a plan the folder lacks: no digest is written
+        self.assertTrue(self.run_next().stdout.startswith(digest))
+
+    def test_the_start_checks_keep_no_state_and_start_no_process(self):
+        self.attempt("a1", "PLAN-SF-001/WM1")
+        self.amend("a1", plan_sha256="0" * 64)
+        before = self.listing()
+        first = self.in_process()
+        self.attempt("a1", "PLAN-SF-001/WM1")  # the record again, with its right digest
+        second = self.in_process()
+        self.assertTrue(first[0].startswith("refused: PLAN-SF-001/WM1 -- not installed: "), first)
+        self.assertTrue(second[0].startswith("started: PLAN-SF-001/WM1 -- a1; run: "), second)
+        self.assertEqual((self.in_process(), self.listing()), (second, before))
+
+    def test_every_error_a_start_check_can_raise_is_a_refusal_with_its_message(self):
+        for error in (new_packet.Refused("a"), new_packet.ReconcileError("b"), OSError("c"), ValueError("d\ne")):
+            with self.subTest(error=error), mock.patch.object(new_packet, "make", side_effect=error):  # one line each
+                self.assertEqual(self.in_process()[0], "refused at start: PLAN-SF-001/WM1 -- " + str(error).replace("\n", " "))
+
+    def test_the_dry_run_judges_the_packet_not_the_suggested_slug(self):
+        """A first title with no label suggests a slug the label check refuses: it is still `next:`, whatever the kinds."""
+        plan = standard_plan("PLAN-SF-001", "r1", [("WM1", "A packet with no label in its title", "none", BLOCK % "[]"),
+                                                   ("WM2", "second-thing: The second packet", "none", BLOCK % "[]")])
+        for settings in ({}, {"kinds": "docs", "plain_names": "off"}):
+            with self.subTest(settings):
+                self.fresh(plan, **settings)
+                self.attempt("a2", "PLAN-SF-001/WM2", "plan-approval.json")
+                lines = self.run_next().stdout.splitlines()
+                self.assertEqual(lines[0], "next: PLAN-SF-001/WM1 -- A packet with no label in its title")
+                self.assertIn("wm1 WM1 plan.md", lines[1])
+                self.assertTrue(lines[2].startswith("started: PLAN-SF-001/WM2 -- a2; run: "), lines)
+
+    def test_the_plan_half_of_the_start_checks_refuses_a_plan_that_fails_the_plain_name_check(self):
+        self.fresh(PLAN, plain_names="on")
+        self.attempt("a1", "PLAN-SF-001/WM1")
+        self.assertTrue(self.in_process()[0].startswith("refused: PLAN-SF-001/WM1 -- plain labels: plan.md: line "))
+        shutil.rmtree(os.path.join(self.project.evidence_dir("attempts"), "a1"))
+        self.assertTrue(self.in_process()[0].startswith("refused at start: PLAN-SF-001/WM1 -- plain labels: plan.md: line "))
 
     def test_a_delivered_packet_is_not_printed_again_and_unblocks_the_next(self):
         self.attempt("a1", "PLAN-SF-001/WM1", "plan-approval.json", "delivery.json")
@@ -495,9 +602,15 @@ class NextPacket(unittest.TestCase):
     def test_a_landed_job_whose_title_names_a_packet_has_delivered_it(self):
         self.attempt("a1", "PLAN-SF-001/WM1")  # delivered wins over an earlier state
         self.job("# first-thing: PLAN-SF-001 packet WM1, the first packet\nChange: it.\n", landed=True)
-        out = self.run_next().stdout
-        self.assertTrue(out.startswith("next: PLAN-SF-001/WM2 -- "), out)
-        self.assertNotIn("WM1", out)
+        out = self.run_next().stdout  # a landed job is no delivered attempt: the packet command refuses WM2
+        self.assertTrue(out.startswith("refused at start: PLAN-SF-001/WM2 -- dependency PLAN-SF-001/WM1 has no delivered "
+                                       "attempt: no attempt's packet.json names it with a delivery.json beside it\n"), out)
+        self.assertNotIn("WM1 --", out)
+        self.attempt("a9", "PLAN-SF-009/XX1", "delivery.json")  # WM3 is met and its record refused: it prints first
+        self.attempt("a3", "PLAN-SF-001/WM3")
+        self.amend("a3", plan_sha256="0" * 64)
+        self.assertEqual([line.split(" -- ")[0] for line in self.run_next().stdout.splitlines()],
+                         ["refused: PLAN-SF-001/WM3", "refused at start: PLAN-SF-001/WM2"])
 
     def test_landed_jobs_alone_deliver_every_packet_in_either_title_shape(self):
         self.job("# both: PLAN-SF-001 packet WM1 and PLAN-SF-001 packet WM2\n", landed=True)
@@ -592,11 +705,11 @@ class NextPacket(unittest.TestCase):
         self.assertEqual(self.run_next().stdout, "done: every packet delivered\n")
 
     def counted(self, text, landed=True):
-        """Whether WM1 is delivered when the one job holds this decide note: then the next packet is WM2."""
+        """Whether WM1 is delivered when the one job holds this decide note: then it is no longer the next packet."""
         self.job(text, "j9", landed=landed)
         run = self.run_next()
         self.assertEqual((run.returncode, run.stderr), (0, ""))
-        return run.stdout.startswith("next: PLAN-SF-001/WM2")
+        return not run.stdout.startswith("next: PLAN-SF-001/WM1")
 
     def test_a_note_with_front_matter_is_read_from_its_first_body_line(self):
         """Red on the base, which reads the literal first line of the file: `---`."""
@@ -648,7 +761,7 @@ class NextPacket(unittest.TestCase):
         self.job("# first-thing: PLAN-SF-001 packet WM1\n", landed=True)
         code, out, err = run()  # no block: the reader is never loaded
         self.assertEqual((code, err), (0, ""))
-        self.assertTrue(out.startswith("next: PLAN-SF-001/WM2"), out)
+        self.assertTrue(out.startswith("refused at start: PLAN-SF-001/WM2"), out)
         self.job("---\nk: v\n---\n# first-thing: PLAN-SF-001 packet WM1\n", "j2", landed=True)
         code, out, err = run()
         self.assertEqual((code, out, len(err.splitlines())), (2, "", 1))
@@ -656,7 +769,7 @@ class NextPacket(unittest.TestCase):
         os.remove(os.path.join(self.jobs, "j2", "landed.md"))  # unlanded: next_packet never read it
         code, out, err = run()
         self.assertEqual((code, err), (0, ""))
-        self.assertTrue(out.startswith("next: PLAN-SF-001/WM2"), out)
+        self.assertTrue(out.startswith("refused at start: PLAN-SF-001/WM2"), out)
 
     def test_a_reader_that_fails_on_its_own_import_still_exits_2_with_one_line_of_stderr(self):
         """The reader prints its own line and exits 2: the script folds that text into its one line."""
@@ -724,7 +837,7 @@ class NextPacket(unittest.TestCase):
         self.assertEqual(extra, [])
         self.assertEqual(entries, [
             ("PLAN-SF-001/WM1", "landed", "", "first-thing: The first packet", "plan.md", 3, "a1"),
-            ("PLAN-SF-001/WM2", "ready", "", "second-thing: The second packet", "plan.md", 1, "a2"),
+            ("PLAN-SF-001/WM2", "started", "", "second-thing: The second packet", "plan.md", 1, "a2"),
             ("PLAN-SF-001/WM3", "blocked", "waits for PLAN-SF-009/XX1 (no attempt records it)",
              "third-thing: The third packet", "plan.md", 0, "third-thing")])
 
@@ -787,7 +900,8 @@ class NextPacket(unittest.TestCase):
         """The rule reads R1 `superseded by` R2, so R1 gives no packet and one `not in force:` line names it; the
         answer is the same bytes twice and writes nothing. With the pin row of the fixture's plan removed by hand
         only the validator's row is left and nothing is judged, as today. With the rule's check unavailable every
-        file reads `unknown:` and nothing is dropped: the packet is `next:` and no `not in force:` line is printed."""
+        file reads `unknown:` and nothing is dropped, but the dry run loads the installed check by its own path and
+        refuses the older revision at start; no `not in force:` line is printed."""
         index = os.path.join(self.project.evidence_dir("plans"), "PLAN-INDEX.md")
         with open(index, encoding="utf-8") as handle:
             text = handle.read()
@@ -811,7 +925,8 @@ class NextPacket(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             code = next_packet.main(["--worktree", self.project.worktree, "--jobs", self.jobs])
         self.assertEqual((code, err.getvalue()), (0, ""))
-        self.assertTrue(out.getvalue().startswith("next: PLAN-SF-005/RV1 -- "), out.getvalue())
+        self.assertTrue(out.getvalue().startswith("refused at start: PLAN-SF-005/RV1 -- not installed: a later revision"),
+                        out.getvalue())
         self.assertNotIn("not in force", out.getvalue())
 
     def test_naming_a_superseded_revision_prints_the_not_in_force_line_and_no_packet(self):
@@ -925,20 +1040,21 @@ class WipLimit(unittest.TestCase):
         """Case 1: the count is 1 at a limit of 1, so both packets of PLAN-SF-002 name the limit, the count and the
         fixture's id once; the started plan's first packet is still next."""
         lines = self.answer(name="shaped-kanban", wip_limit=1)
-        self.assertEqual(lines[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+        self.assertTrue(lines[0].startswith("started: PLAN-SF-001/WM1 -- a1; run: "), lines)
         self.assertEqual(self.held_lines(lines), self.held("PLAN-SF-001"))
 
     def test_limit_2_holds_nothing_at_a_count_of_1(self):
         """Case 2: the boundary: the hold starts when the count is at the key, not under it."""
         lines = self.answer(name="shaped-kanban", wip_limit=2)
         self.assertEqual(self.held_lines(lines), [])
-        self.assertIn("ready: PLAN-SF-002/XX1 -- a-thing: A packet of its own", lines)
-        self.assertEqual(lines[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+        self.assertEqual(lines[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")  # the started packet is not
+        self.assertIn("ready: PLAN-SF-002/XX2 -- another-thing: Another packet of its own", lines)
+        self.assertTrue(any(line.startswith("started: PLAN-SF-001/WM1 -- a1; run: ") for line in lines), lines)
 
     def test_a_started_plan_is_never_held(self):
         """Case 3: the fixture's blocked packets show their own reasons only."""
         lines = self.answer(name="shaped-kanban", wip_limit=1)
-        self.assertIn("next: PLAN-SF-001/WM1 -- first-thing: The first packet", lines)
+        self.assertTrue(lines[0].startswith("started: PLAN-SF-001/WM1 -- a1; run: "), lines)
         for line in ("blocked: PLAN-SF-001/WM2 -- waits for PLAN-SF-001/WM1",
                      "blocked: PLAN-SF-001/WM3 -- waits for PLAN-SF-009/XX1 (no attempt records it)"):
             self.assertIn(line, lines)
@@ -1034,7 +1150,8 @@ class WipLimit(unittest.TestCase):
         """Case 11: no table, a table with no name and the key 1, a named method with no key, and a named method
         with key 0 each give the lines of no table."""
         plain = self.answer()
-        self.assertEqual(plain[0], "next: PLAN-SF-001/WM1 -- first-thing: The first packet")
+        self.assertEqual(plain[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")  # WM1 is started
+        self.assertTrue(any(line.startswith("started: PLAN-SF-001/WM1 -- a1; run: ") for line in plain), plain)
         for table in ({"wip_limit": 1}, {"name": "shaped-kanban"}, {"name": "shaped-kanban", "wip_limit": 0}):
             with self.subTest(table=table):
                 self.assertEqual(self.answer(**table), plain)
@@ -1058,7 +1175,7 @@ class WipLimit(unittest.TestCase):
             ("XX9", "a-thing: A third packet", "none", BLOCK % "[]")]))
         self.attempt("a3", "PLAN-SF-003/XX9")
         lines = self.answer(name="shaped-kanban", wip_limit=1)
-        self.assertEqual(lines[0], "next: PLAN-SF-003/XX9 -- a-thing: A third packet")
+        self.assertTrue(lines[0].startswith("started: PLAN-SF-003/XX9 -- a3; run: "), lines)
         self.assertEqual(self.held_lines(lines), self.held("PLAN-SF-001", "PLAN-SF-003"))
 
     def test_a_run_with_the_hold_on_changes_no_file(self):
@@ -1087,6 +1204,164 @@ class WipLimit(unittest.TestCase):
         self.assertEqual(lines[0], "next: PLAN-SF-002/XX1 -- a-thing: A packet of its own")
         self.assertEqual(lines[-1], "not in force: %s -- superseded by %s" % (R1, R2))
 
+
+CLAIM = "candidate: delivered under a thing (PLAN-SF-002/XX1)"  # the claiming packet's Readiness line
+NO_RECORD = "blocked: PLAN-SF-001/CL1 -- delivery claimed, no record"
+
+
+class DeliveryClaim(unittest.TestCase):
+    """A Readiness line `delivered under WORDS (PLAN/ID)` reads `landed` only when a record proves it. The plan: CL1,
+    whose Readiness line is the claim, and CL2, which waits on it through its Dependencies line alone (`depends_on`
+    empty), installed as plan.md; the claimed packet is XX1 of the plan `second` installs."""
+
+    attempt, job, listing, run_next, second = (NextPacket.attempt, NextPacket.job, NextPacket.listing,
+                                               NextPacket.run_next, NextPacket.second)
+    states, install, method, lines = NextPacket.states, WipLimit.install, WipLimit.method, WipLimit.lines
+
+    def setUp(self):
+        plain_tmp(self)
+
+    def build(self, readiness=CLAIM, depends_on="[]", only_one=False, dependant="candidate: the fixture"):
+        """A new scratch project holding the claiming plan, CL1's Readiness line READINESS."""
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        self.jobs = os.path.join(self.project.tmp, "jobs")
+        packets = [("CL1", "first-thing: The claiming packet", "none", BLOCK % "[]"),
+                   ("CL2", "second-thing: The dependant packet", "CL1", BLOCK % depends_on)]
+        text = standard_plan("PLAN-SF-001", "r1", packets[:1] if only_one else packets)
+        for line in (readiness, dependant):
+            text = text.replace("- **Readiness:** candidate: the fixture", "- **Readiness:** " + line, 1)
+        self.install("plan.md", text)
+
+    def words(self):
+        return {entry[0].split("/")[1]: entry[1] for entry in self.states()[0] if entry[0].startswith("PLAN-SF-001/")}
+
+    def deliver(self, name):
+        """XX1 of the plan in file NAME delivered: an attempt at state 3."""
+        self.attempt("x1", "PLAN-SF-002/XX1", "plan-approval.json", "delivery.json", plan=name)
+
+    def test_a_proved_claim_reads_landed(self):
+        self.build()
+        self.deliver(self.second())
+        lines = self.lines()
+        self.assertEqual(self.words(), {"CL1": "landed", "CL2": "ready"})
+        self.assertEqual([line for line in lines if "PLAN-SF-001/CL1" in line], [])
+        self.assertTrue(lines[0].startswith("next: PLAN-SF-001/CL2 -- "), lines)
+
+    def test_the_same_claim_with_no_record_reads_blocked(self):
+        """No jobs folder either: the claim stays blocked with exit 0, nothing is written, and two runs agree."""
+        self.build()
+        self.second()
+        before = self.listing()
+        lines = self.lines()
+        self.assertFalse(os.path.exists(self.jobs))
+        self.assertEqual(lines[-2:], [NO_RECORD,
+                                      "blocked: PLAN-SF-001/CL2 -- waits for PLAN-SF-001/CL1 (no attempt records it)"])
+        self.assertEqual([line for line in lines if line.startswith(("next: PLAN-SF-001", "ready: PLAN-SF-001"))], [])
+        self.assertEqual(self.lines(), lines)
+        self.assertEqual(self.listing(), before)
+
+    def test_an_unproved_claim_is_named_before_what_the_packet_waits_for(self):
+        self.build(dependant="candidate: delivered in pull request #142")
+        self.assertIn("blocked: PLAN-SF-001/CL2 -- delivery claimed, no record; waits for PLAN-SF-001/CL1 "
+                      "(no attempt records it)", self.lines())
+
+    def test_a_claim_proved_by_a_landed_job_reads_landed(self):
+        self.build()
+        self.second()
+        self.job("# a-thing: PLAN-SF-002 packet XX1\n", landed=True)
+        self.assertEqual(self.words(), {"CL1": "landed", "CL2": "ready"})
+
+    def test_a_claim_whose_only_record_is_an_archive_job_stays_blocked(self):
+        self.build()
+        self.second()
+        self.job("# chore-archive: PLAN-SF-002 packet XX1 archived (covered)\n", landed=True)
+        with open(os.path.join(self.jobs, "j1", "landed.md"), "w", encoding="utf-8") as handle:
+            handle.write("# Landed\n\nMerge commit: none (archived, not delivered)\n")
+        self.assertIn(NO_RECORD, self.lines())
+        self.assertEqual(self.words(), {"CL1": "blocked", "CL2": "blocked"})
+
+    def test_a_pull_request_claim_with_no_record_of_the_packet_reads_blocked(self):
+        self.build("candidate: delivered in pull request #142 at 6ee8214f under r1's approval")
+        self.assertIn(NO_RECORD, self.lines())
+        self.attempt("c1", "PLAN-SF-001/CL1", "plan-approval.json", "delivery.json")  # its own record settles it
+        self.assertEqual(self.words(), {"CL1": "landed", "CL2": "ready"})
+
+    def test_a_bracket_of_two_ids_or_text_or_no_bracket_is_not_a_claim(self):
+        self.build()  # the contrast: one whole id in the one bracket is a claim, and no record blocks it
+        self.second()
+        self.assertIn(NO_RECORD, self.lines())
+        for text in ("delivered under a thing (PLAN-SF-002/XX1 and PLAN-SF-002/XX2)",
+                     "delivered under a thing (see PLAN-SF-002/XX1)",
+                     "delivered under a thing (PLAN-SF-002/XX1) and (PLAN-SF-002/XX2)",
+                     "delivered under revision r16 and merged as commit 6ee8214f"):
+            with self.subTest(text):
+                self.build("candidate: " + text)
+                self.deliver(self.second())
+                self.assertEqual(self.words(), {"CL1": "ready", "CL2": "blocked"})
+
+    def test_a_claim_naming_the_packet_itself_or_a_plan_with_no_pin_row_stays_blocked(self):
+        self.build("candidate: delivered under a thing (PLAN-SF-001/CL1)")
+        self.assertIn(NO_RECORD, self.lines())
+        self.build("candidate: delivered under a thing (PLAN-SF-009/XX1)")  # the unavailable plan: no record
+        self.assertIn(NO_RECORD, self.lines())
+        self.attempt("x9", "PLAN-SF-009/XX1", "plan-approval.json", "delivery.json")  # a record, and still no pin row
+        self.assertIn(NO_RECORD, self.lines())
+        other = standard_plan("PLAN-SF-009", "r1", [("XX1", "a-thing: A packet of its own", "none", BLOCK % "[]")])
+        self.install("PLAN-SF-009-notes.md", other)  # a pin row of the plan, but its name is no revision's
+        self.assertIn(NO_RECORD, self.lines())
+        self.install("PLAN-SF-009-r1-a-plan.md", other)
+        self.assertEqual(self.words()["CL1"], "landed")  # the pin row is the one thing that changed
+
+    def test_an_archived_packet_with_a_claim_prints_no_line_and_a_started_one_follows_its_proof(self):
+        self.build()
+        name = self.second()
+        self.attempt("c1", "PLAN-SF-001/CL1")
+        self.assertIn(NO_RECORD, self.lines())  # a started packet with an unproved claim is blocked
+        self.deliver(name)
+        self.assertEqual(self.words(), {"CL1": "landed", "CL2": "ready"})  # proved: no line for CL1
+        shutil.rmtree(os.path.join(self.project.evidence_dir("attempts"), "x1"))
+        self.job("# chore-archive: PLAN-SF-001 packet CL1 archived (covered)\n", landed=True)
+        self.assertEqual(self.words(), {"CL1": "archived", "CL2": "blocked"})
+        self.assertEqual([line for line in self.lines() if line.startswith("blocked: PLAN-SF-001/CL1 ")], [])
+
+    def test_a_dependant_through_depends_on_still_reads_refused_at_start(self):
+        self.build(depends_on='["CL1"]')
+        self.deliver(self.second())
+        lines = self.lines()  # the start check runs here, not in `words`
+        self.assertTrue(lines[0].startswith("refused at start: PLAN-SF-001/CL2 -- dependency PLAN-SF-001/CL1 has no "), lines)
+        self.assertEqual(self.words()["CL1"], "landed")
+
+    def test_a_pin_table_that_cannot_be_read_exits_2_only_when_a_claim_is_met(self):
+        """A claim on a packet its own attempt delivered, or an archive job archived, is not met: nothing to prove."""
+        for readiness, settled, code in ((CLAIM, "", 2), ("candidate: the fixture", "", 0), (CLAIM, "attempt", 0),
+                                         (CLAIM, "archive", 0)):
+            self.build(readiness)
+            if settled == "attempt":
+                self.attempt("c1", "PLAN-SF-001/CL1", "plan-approval.json", "delivery.json")
+            if settled == "archive":
+                self.job("# chore-archive: PLAN-SF-001 packet CL1 archived (covered)\n", landed=True)
+            index = os.path.join(self.project.evidence_dir("plans"), "PLAN-INDEX.md")
+            with open(index, encoding="utf-8") as handle:
+                text = handle.read()
+            with open(index, "w", encoding="utf-8") as handle:
+                handle.write(re.sub(r"`[0-9a-f]{64}`", "`short`", text, count=1))
+            run = self.run_next("plan.md")
+            self.assertEqual((run.returncode, run.stdout == "", len(run.stderr.splitlines())),
+                             (code, code == 2, 1 if code == 2 else 0), (readiness, settled, run.stdout, run.stderr))
+
+    def test_a_proved_claim_closes_its_plan_for_the_hold_on_the_named_file_route_too(self):
+        """CL1, the only packet of its plan, is started and its claim, on PLAN-SF-003's packet, is proved by a landed
+        job: the plan has no open packet, so the hold counts none in progress and the named plan is not held."""
+        self.build("candidate: delivered under a thing (PLAN-SF-003/XX1)", only_one=True)
+        self.second("PLAN-SF-003")
+        self.install("second.md", SECOND)
+        self.attempt("c1", "PLAN-SF-001/CL1")
+        self.job("# a-thing: PLAN-SF-003 packet XX1\n", landed=True)
+        self.method(name="shaped-kanban", wip_limit=1)
+        lines = self.lines("second.md")
+        self.assertTrue(lines[0].startswith("next: PLAN-SF-002/XX1"), lines)
+        self.assertEqual([line for line in lines if " -- wip limit " in line], [])
 
 if __name__ == "__main__":
     unittest.main()

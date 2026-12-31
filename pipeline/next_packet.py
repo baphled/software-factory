@@ -13,7 +13,15 @@ that line names. A job whose first line also holds the whole word `archived`, an
 commit:` line with a hexadecimal commit of 7 to 40 digits (or cannot be read: it stays landed), archives what it names
 instead (`archived_by_jobs`): the packet reads `archived` and prints no line, it is closed for the hold's count and
 counts its plan as started, and a dependant reads `blocked: ... waits for archived <PLAN/ID>`. A real merge commit, or
-an attempt at state 3, wins: `landed`. It is ready when every `depends_on` id and every
+an attempt at state 3, wins: `landed`. A packet's own Readiness line may claim delivery: `delivered under WORDS
+(PLAN/ID)`, one bracket holding one whole packet id and nothing else, or `delivered in pull request`, which names the
+packet itself (`claim_of`). The claim reads `landed` only when the named packet has an attempt at state 3 or a
+landed, not archived, job, and a pin row of the index names a file starting `<plan id>-r`; the pin table is read,
+on both routes, when a claim is met (exit 2 when it cannot be). A proved claim is delivered (it wins over every
+other word, closes the packet for the hold and meets a dependant's wait); an unproved one is
+`blocked: ID -- delivery claimed, no record`, over the packet's other reasons, and an archived packet stays
+archived. A dependant through `depends_on` alone still reads `refused at start:`: new_packet.py asks for the
+dependency's own delivery record. It is ready when every `depends_on` id and every
 `PLAN/ID` or bare id of another packet of the same plan (a whole token, not part of a longer id, name or path) of its
 Dependencies line is delivered, and no job naming it holds an unanswered `Owner-only:`
 decision (owner_decision.py's parser). A dependency no attempt records says so in its reason. Output:
@@ -26,8 +34,12 @@ of a plan no attempt has started is a `blocked:` line naming the limit and the p
 with an open packet) while that many or more are in progress, unless an open packet of an in-progress plan depends
 on it, directly or through other open packets. The count reads every installed plan, a plan file named too, so a
 plan it cannot read or parse is exit 2 as below. With the hold off nothing else is read. Read-only: it never runs
-the command it prints. `packet_states(values, jobs, only)` gives each packet its state, `landed`, `archived`, `blocked` or `ready`,
-with its reasons, plan file, attempt state and slug, and `answer` prints from it, reading no attempt again. Exit 0; 2
+the command it prints. `packet_states(values, jobs, only, start)` gives each packet its state (`landed`, `archived`,
+`blocked`, `started`, `refused` or `ready`), reasons, plan file, attempt state and slug; `answer` prints from it. With
+START, the loaded profile and its worktree, a packet no reason blocks is checked afresh, in process, under a slug no
+label check refuses: with no attempt by the packet command's dry run, with a packet record by approve.sh's `plan_check`.
+A refusal prints `refused: ID -- WHY` (an attempt) or `refused at start: ID -- WHY`, a started packet `started: ID --
+SLUG; run: COMMAND`; none is a `next:` or `ready:` line. Exit 0; 2
 when the rows, the pin table, a plan, the validator or the attempts folder cannot be read, or a decide.md with a
 front-matter block is met and the Dataview reader front_matter.py needs cannot be loaded: each with one line on stderr
 and nothing on stdout. A page with no block is exit 2: the page is not read for names instead.
@@ -53,6 +65,7 @@ USAGE = "usage: next_packet.py --worktree DIR [--jobs DIR] [PLAN_FILE]"
 REVISION = r"r[1-9][0-9]*"  # a revision of the plan standard: `r` then N from 1, with no leading zero
 MERGED = re.compile(r"(?m)^Merge commit:[ \t]*[0-9a-fA-F]{7,40}\b")  # a landed.md that records a real merge commit
 ARCHIVED = re.compile(r"\barchived\b")  # the whole word, never the end of `unarchived`
+NOBODY = "00000000-0000-0000-0000-000000000000"  # a session id by form: the dry run writes no record
 HELD = ("wip limit %d reached: %d plans in progress (%s); "
         "finish one, or withdraw every open packet of one, first")  # the reason of a packet the WIP limit holds
 
@@ -165,16 +178,42 @@ def index_pins(page):
         raise Unreadable("%s: %s" % (page, error)) from None
 
 
-def dependency_lines(text, heading):
-    """{packet id: the text of its Dependencies line}."""
+def dependency_lines(text, heading, field="Dependencies"):
+    """{packet id: the text of its FIELD line (Dependencies, or Readiness)}."""
     found, current = {}, None
     for line in text.split("\n"):
         match = heading.match(line)
         if match:
             current = match.group(1)
-        elif current and line.startswith("- **Dependencies:**"):
+        elif current and line.startswith("- **%s:**" % field):
             found[current] = line
     return found
+
+
+def claim_of(line, full, validator):
+    """The PLAN/ID a Readiness LINE claims delivered, or "": `delivered under WORDS (PLAN/ID)` with that one bracket
+    holding one whole packet id and nothing else, or `delivered in pull request`, which names the packet FULL itself.
+    The live form `delivered under revision r16 and merged as commit ...` holds no bracket and claims nothing."""
+    found = re.search(r"\bdelivered under\b(.*)", line)
+    if found:
+        brackets = re.findall(r"\(([^()]*)\)", found.group(1))
+        if len(brackets) == 1 and re.fullmatch(r"%s/%s" % (validator.PLAN, validator.PACKET), brackets[0]):
+            return brackets[0]
+    return full if re.search(r"\bdelivered in pull request\b", line) else ""
+
+
+def claims_of(entries, plans, validator, heading, skip):
+    """{PLAN/ID of a packet: the PLAN/ID its own Readiness line claims delivered} over ENTRIES (as `undelivered`
+    gives them), leaving out each packet in SKIP, which a record or an archive job already settles."""
+    claims, lines = {}, {}
+    for full, ident, _, name, _, _ in entries:
+        if full not in skip:
+            if name not in lines:
+                lines[name] = dependency_lines(read(os.path.join(plans, name)), heading, "Readiness")
+            target = claim_of(lines[name].get(ident, ""), full, validator)
+            if target:
+                claims[full] = target
+    return claims
 
 
 def owner_only(jobs, plan_id, name, checker):
@@ -331,16 +370,47 @@ def in_progress(indexed, plans, validator, heading, started, delivered):
     return busy, needed
 
 
-def packet_states(values, jobs, only):
+def refusal(start, attempts, state, slug, ident, name):
+    """Why the start check refuses a packet at STATE, or "": the dry run (no attempt), approve.sh's `plan_check` (a packet
+    record), none (a plan approval). START is (loaded profile, worktree). Starts no process, writes nothing."""
+    import new_packet  # not at the top: new_packet imports this module
+    loaded, worktree = start
+    values, evidence = loaded.values, loaded.values["evidence"]
+    probe = values["checks"]["label_kinds"].split()[0] + "-next-dry-run"  # the loader refuses an empty `label_kinds`
+    plans = os.path.join(os.path.expanduser(evidence["root"]), evidence["tree"], evidence["plans"])
+    try:
+        if state == 0:
+            new_packet.make(loaded, worktree, probe, ident, name, NOBODY, write=False)
+        elif state == 1:
+            try:
+                with open(os.path.join(attempts, slug, values["records"]["packet_file"]), encoding="utf-8") as handle:
+                    record = json.load(handle)
+                planfile = os.path.basename(record["plan_ref"])  # its base name only, as approve.sh reads it
+            except (KeyError, TypeError):  # no `plan_ref`, or one that is no text; a read fault is a refusal below
+                planfile = ""
+            if not planfile or planfile.startswith("."):
+                return "the packet record names no plan (plan_ref)"
+            load(os.path.join(HERE, "checks", "plan_installed.py"), "plan_installed").check(
+                plans, evidence["plan_index"], evidence["plan_validator"], planfile, str(record.get("plan_sha256") or ""))
+            new_packet._labels(values, worktree, plans, probe, new_packet._read(os.path.join(plans, planfile), "plan"), planfile)
+    except (new_packet.Refused, new_packet.ReconcileError, OSError, ValueError) as error:
+        return " ".join(str(error).split())
+    return ""
+
+
+def packet_states(values, jobs, only, start=None):
     """(ENTRIES, EXTRA) from the profile VALUES: ENTRIES one `(full id, word, why, title, plan file, attempt state,
     slug)` per packet of each judged plan, in file then packet order; the word is `landed` (delivered), `archived`
-    (named by an archive job, and not delivered), `blocked` (WHY holds its reasons, joined by `; `) or `ready`. The slug is the attempt's or, with no attempt, the one `next`
-    suggests. EXTRA is the `superseded:` and `not in force:` lines, in the order printed. Writes nothing; Unreadable
-    where `answer` exits 2."""
+    (named by an archive job, and not delivered), `blocked` (WHY holds its reasons, joined by `; `), `started` (an
+    attempt, no blocked reason), `refused` (START's check refuses it; WHY is the refusal) or `ready`. The slug is the
+    attempt's or, with no attempt, the one `next` suggests. START is None (no start check) or (loaded profile, worktree).
+    EXTRA is the `superseded:` and `not in force:` lines, in the order printed. Writes nothing; Unreadable where
+    `answer` exits 2."""
     evidence, records = values["evidence"], values["records"]
     root = os.path.expanduser(evidence["root"])
     plans = os.path.join(root, evidence["tree"], evidence["plans"])
-    states, named = attempts_of(os.path.join(root, evidence["tree"], evidence["attempts"]), records)
+    attempts = os.path.join(root, evidence["tree"], evidence["attempts"])
+    states, named = attempts_of(attempts, records)
     validator = load(os.path.join(plans, evidence["plan_validator"]), "installed_validate_plan")
     checker = load(os.path.join(HERE, "checks", "owner_decision.py"), "owner_decision")
     limit = values["method"]["wip_limit"] if values["method"]["name"] else 0  # the hold needs a named method
@@ -358,8 +428,18 @@ def packet_states(values, jobs, only):
     heading = re.compile(r"### (%s) \u2014 " % validator.PACKET)
     delivered = {packet for packet, (state, _) in states.items() if state == 3} | landed_by_jobs(jobs, validator)
     archived = archived_by_jobs(jobs, validator)  # a packet in `delivered` too reads `landed`: that word is tested first
-    closed = delivered | archived  # the hold's count closes both
     todo = undelivered(names, plans, validator, heading, delivered, True)
+    claims = claims_of(todo, plans, validator, heading, delivered | archived)
+    if limit:  # the hold's count reads the whole index: its claims too, whichever route
+        claims.update(claims_of(undelivered(indexed, plans, validator, heading, delivered, True),
+                                plans, validator, heading, delivered | archived))
+    proved = set()
+    if claims:  # a claim is met: the pin table is read, on both routes
+        pins = index_pins(os.path.join(plans, evidence["plan_index"]))
+        proved = {full for full, target in claims.items()
+                  if target in delivered and any(pin.startswith(target.split("/", 1)[0] + "-r") for pin in pins)}
+    delivered |= proved  # a proved claim is delivered: it wins over every other word and meets a dependant's wait
+    closed = delivered | archived  # the hold's count closes both
     busy, needed, started = [], set(), set()
     if limit:
         started = {packet.split("/", 1)[0] for packet in set(states) | closed}
@@ -374,28 +454,39 @@ def packet_states(values, jobs, only):
             reasons = ["waits for archived " + d if d in archived else
                        "waits for %s%s" % (d, "" if d in states else " (no attempt records it)")
                        for d in deps if d not in delivered]
+            if full in claims:  # not proved, or it would be delivered
+                reasons.insert(0, "delivery claimed, no record")
             reasons += ["owner-only decision in jobs/%s" % j for j in owner_only(jobs, plan_id, ident, checker)]
             if limit and plan_id not in started and full not in needed and len(busy) >= limit:
                 reasons.append(HELD % (limit, len(busy), ", ".join(busy)))
         word = "landed" if full in delivered else "archived" if full in archived else ("blocked" if reasons else "ready")
-        entries.append((full, word, "; ".join(reasons), title, name, state, slug))
+        why = "; ".join(reasons)
+        if word == "ready":
+            fault = refusal(start, attempts, state, slug, ident, name) if start else ""
+            word, why = ("refused", fault) if fault else ("started" if state else "ready", "")
+        entries.append((full, word, why, title, name, state, slug))
     return entries, ([] if only else skipped) + dropped
 
 
 def answer(worktree, jobs, only):
     """The output lines, printed from `packet_states`."""
-    entries, extra = packet_states(profile.load(worktree).values, jobs, only)
-    out, ready, waiting = [], [], []
+    loaded = profile.load(worktree)
+    entries, extra = packet_states(loaded.values, jobs, only, (loaded, worktree))
+    out, ready, begun, refused, early, waiting = [], [], [], [], [], []
     for full, word, why, title, name, state, slug in entries:
         if word == "blocked":
             waiting.append("blocked: %s -- %s" % (full, why))
+        elif word == "started":
+            begun.append("started: %s -- %s; run: %s" % (full, slug, command_for(state, slug, full.split("/", 1)[1], name, worktree)))
+        elif word == "refused":
+            (refused if state else early).append("refused%s: %s -- %s" % ("" if state else " at start", full, why))
         elif word == "ready" and out:
             ready.append("ready: %s -- %s" % (full, title))
         elif word == "ready":
             out = ["next: %s -- %s" % (full, title),
                    "run: " + command_for(state, slug, full.split("/", 1)[1], name, worktree)]
     quiet = any(line.startswith("not in force:") for line in extra)
-    return ((out + ready + waiting) or ([] if quiet else ["done: every packet delivered"])) + extra
+    return ((out + ready + begun + refused + early + waiting) or ([] if quiet else ["done: every packet delivered"])) + extra
 
 
 def main(argv):

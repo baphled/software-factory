@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,10 +16,15 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import plan_rows  # noqa: E402
+import profile  # noqa: E402
 from test_plan_installed import A, B, C, D, INDEX, OTHER, VALIDATOR, plan_text, put, table  # noqa: E402
+from test_plans_install import PACKET, Project, git_env, standard_plan  # noqa: E402
 
 REVIEW_TAIL = "jobs/j1/r1-whole-plan-review.out"
 OTHER_PLAN = "PLAN-SF-010-r1-second-plan.md"
+HERE = os.path.dirname(os.path.abspath(__file__))
+X, Y, X2 = ("PLAN-SF-00%d-r%d-feature-%s.md" % item for item in ((1, 1, "x"), (2, 1, "y"), (1, 2, "x")))
+TWO = standard_plan("PLAN-SF-001", "r1", [("WM%d" % n, "Packet %d" % n, "none", PACKET[3]) for n in (1, 2)])
 
 
 def answer(plans, jobs, index=INDEX, validator=VALIDATOR):
@@ -238,6 +244,163 @@ class Scratch(unittest.TestCase):
             lines = states(self.plans, self.jobs)
         self.assertEqual(sorted(lines), [A])
         self.assertTrue(lines[A].startswith("unknown"))
+
+
+class Counts(unittest.TestCase):
+    """`of` on an installed project (the installer's own run): X holds two packets, WM1 and WM2."""
+
+    def setUp(self):
+        self.project = Project()
+        self.addCleanup(self.project.remove)
+        patch = mock.patch.dict(os.environ, {"FACTORY_PLAN_HOME": self.project.tmp})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.install(X, TWO)
+
+    def install(self, name, text):
+        run = self.project.install(self.project.source(name, text))
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+
+    def values(self):
+        return profile.load(self.project.worktree, self.project.home).values
+
+    def lines(self):
+        """{file: line} of `of`."""
+        import plan_state
+        return {item["file"]: item["line"] for item in plan_state.of(self.values())["plans"]}
+
+    def attempts(self):
+        evidence = self.values()["evidence"]
+        return os.path.join(self.project.tmp, evidence["tree"], evidence["attempts"])
+
+    def deliver(self, ident):
+        """An attempt at state 3 for X's packet IDENT."""
+        folder = os.path.join(self.attempts(), "a-" + ident.lower())
+        os.makedirs(folder)
+        Path(folder, "packet.json").write_text(json.dumps({"packet_id": "PLAN-SF-001/" + ident}))
+        Path(folder, "delivery.json").write_text("{}\n")
+
+    def job(self, ident, title):
+        """A landed job whose first line is TITLE, naming X's packet IDENT."""
+        folder = os.path.join(self.project.tmp, "jobs", "j-" + ident.lower())
+        os.makedirs(folder)
+        Path(folder, "decide.md").write_text("# %s PLAN-SF-001 packet %s\n" % (title, ident))
+        Path(folder, "landed.md").write_text("# Landed\n")
+
+    def run_tool(self, tool, *args):
+        env = git_env(self.project.user_home)
+        env.update(FACTORY_HOME=self.project.home, FACTORY_PLAN_HOME=self.project.tmp)
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        argv = [sys.executable, "-I", os.path.join(HERE, tool), "--worktree", self.project.worktree, *args]
+        return subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+
+    def test_a_plan_with_every_packet_landed_reads_done(self):
+        import plan_state
+        self.deliver("WM1")
+        self.job("WM2", "chore: landed")
+        got = plan_state.of(self.values())["plans"]
+        self.assertEqual([(i["state"], i["line"]) for i in got], [("done", "done: 2 landed, 0 archived of 2")])
+        self.assertEqual([(i["landed"], i["archived"], i["total"]) for i in got], [(2, 0, 2)])
+
+    def test_b_one_landed_and_one_archived_reads_done_with_both_counts(self):
+        self.deliver("WM1")
+        self.job("WM2", "chore-archive: archived")
+        self.assertEqual(self.lines(), {X: "done: 1 landed, 1 archived of 2"})
+
+    def test_c_one_open_packet_keeps_the_plan_in_force_with_its_counts(self):
+        import plan_state
+        self.deliver("WM1")
+        got = plan_state.of(self.values())["plans"][0]
+        self.assertEqual((got["state"], got["line"]),
+                         ("installed and in force", "installed and in force; 1 landed, 0 archived of 2"))
+        self.assertEqual(self.lines(), {X: "installed and in force; 1 landed, 0 archived of 2"})
+
+    def test_d_no_attempts_folder_reads_zero_counts(self):
+        self.assertFalse(os.path.exists(self.attempts()))
+        self.assertEqual(self.lines(), {X: "installed and in force; 0 landed, 0 archived of 2"})
+
+    def test_e_a_file_in_place_of_the_attempts_folder_reads_counts_unknown_and_both_commands_exit_0(self):
+        os.makedirs(os.path.dirname(self.attempts()))
+        Path(self.attempts()).write_text("no folder\n")
+        self.assertRegex(self.lines()[X], r"^installed and in force; counts unknown: Unreadable: .*attempts")
+        for tool in ("plan_list.py", "plan_rows.py"):
+            run = self.run_tool(tool)
+            self.assertEqual((run.returncode, run.stderr), (0, ""), tool)
+            self.assertIn("counts unknown: ", run.stdout)
+
+    def test_f_a_newer_unpinned_revision_names_itself_after_the_counts_and_after_done(self):
+        put(self.project.plans_dir(), X2, standard_plan("PLAN-SF-001", "r2", [PACKET]))
+        wanted = "; newer: %s waiting for review" % X2
+        self.assertEqual(self.lines()[X], "installed and in force; 0 landed, 0 archived of 2" + wanted)
+        self.deliver("WM1")
+        self.job("WM2", "chore: landed")
+        self.assertEqual(self.lines()[X], "done: 2 landed, 0 archived of 2" + wanted)
+
+    def test_g_plan_states_holds_done_and_importing_plan_state_loads_no_next_packet(self):
+        import plan_state
+        self.assertIn("done", plan_state.PLAN_STATES)
+        code = "import sys; sys.path.insert(0, %r); import plan_state; print('next_packet' in sys.modules)" % HERE
+        run = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, check=False)
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, "False"), run.stderr)
+
+    def test_h_any_exception_of_packet_states_reads_counts_unknown_and_the_bytecode_flag_is_held_then_restored(self):
+        import next_packet
+        import plan_state
+        put(self.project.plans_dir(), X2, standard_plan("PLAN-SF-001", "r2", [PACKET]))
+        for before in (False, True):
+            seen = []
+
+            def raises(*args):
+                seen.append(sys.dont_write_bytecode)
+                raise TypeError("a b\u00fcg")
+            with self.subTest(before=before), mock.patch.object(next_packet, "packet_states", raises), \
+                    mock.patch.object(sys, "dont_write_bytecode", before):
+                got = self.lines()
+                self.assertEqual((seen, sys.dont_write_bytecode), ([True], before))
+            self.assertEqual(got[X], "installed and in force; counts unknown: TypeError: a b\\u00fcg; newer: "
+                             + X2 + " waiting for review")
+            self.assertEqual(got[X2], "waiting for review")  # a waiting file never reads in force or unknown
+
+    def test_i_an_unavailable_dependency_changes_no_file_starts_nothing_and_reads_the_same_twice(self):
+        import next_packet
+        import plan_state
+
+        def snap():
+            return {os.path.join(base, name): Path(base, name).read_bytes()
+                    for base, _, names in os.walk(self.project.tmp) for name in names}
+        values, before = self.values(), snap()
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("a process")), \
+                mock.patch.object(next_packet, "packet_states", wraps=next_packet.packet_states) as called:
+            first, second = plan_state.of(values), plan_state.of(values)
+        self.assertEqual((first == second, snap() == before, called.call_count), (True, True, 2))
+        self.assertEqual(called.call_args.args, (values, os.path.join(self.project.tmp, "jobs"), None))
+        self.assertEqual(first["plans"][0]["total"], 2)
+        os.remove(os.path.join(self.project.plans_dir(), X))  # nothing in force: packet_states is never called
+        with mock.patch.object(next_packet, "packet_states") as called:
+            plan_state.of(values)
+        self.assertEqual(called.call_count, 0)
+
+    def test_j_a_superseded_file_gets_no_counts_and_a_file_next_judges_no_packet_of_keeps_its_line(self):
+        import plan_state
+        self.install(Y, standard_plan("PLAN-SF-002", "r1", [PACKET]))
+        index = Path(self.project.plans_dir(), self.values()["evidence"]["plan_index"])
+        index.write_text(index.read_text().replace("WHERE schema\n", 'WHERE schema AND id != "PLAN-SF-002"\n', 1))
+        put(self.project.plans_dir(), "PLAN-SF-003-r1-a.md", "a\n")
+        put(self.project.plans_dir(), "PLAN-SF-003-r2-a.md", "b\n")
+        got = {item["file"]: item for item in plan_state.of(self.values())["plans"]}
+        self.assertEqual(got[Y]["line"], "installed and in force")  # next judges no packet of it
+        self.assertEqual(got[X]["line"], "installed and in force; 0 landed, 0 archived of 2")
+        self.assertEqual(got["PLAN-SF-003-r1-a.md"]["line"], "superseded by PLAN-SF-003-r2-a.md")
+        for name in (Y, "PLAN-SF-003-r1-a.md"):
+            self.assertFalse({"landed", "archived", "total"} & set(got[name]), name)
+
+    def test_k_run_without_dash_b_the_commands_leave_no_bytecode_in_the_plans_folder(self):
+        for tool in ("plan_list.py", "plan_rows.py"):
+            run = self.run_tool(tool)
+            self.assertEqual((run.returncode, run.stderr), (0, ""), tool)
+            self.assertIn("0 landed, 0 archived of 2", run.stdout)
+            found = [base for base, folders, names in os.walk(self.project.plans_dir()) if "__pycache__" in folders]
+            self.assertEqual(found, [], tool)
 
 
 if __name__ == "__main__":

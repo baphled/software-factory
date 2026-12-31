@@ -1,12 +1,19 @@
 #!/bin/bash
-# precheck.sh WORKTREE BASE_SHA : run the profile's precheck gates (the ones that only read commits) on the
+# precheck.sh WORKTREE BASE_SHA [SLUG] : run the profile's precheck gates (the ones that only read commits) on the
 # worktree's uncommitted changes, before ship.sh, without touching the worktree or its branch.
 # It commits the working tree into a throwaway detached worktree and runs the gates there. Exit 0 all pass.
 # The worktree's profile (profile.sh, profile.py) says which gates run (gates.py runs them) and where the scratch
 # folder is. A project whose gates need its dependency folder makes it a precheck gate of its own; nothing is linked in.
+# With SLUG, the change is first held to that delivery's packet (checks/packet_scope.py); its exit 1 or 2 is this one's.
 set -uo pipefail
 wt=$1; base=$2
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/profile.sh"; factory_load "$wt"
+if (($# > 2)); then
+  [[ -n $3 && $3 != -* && $3 != */* && $3 != . && $3 != .. ]] || { echo "precheck: refused slug: $3" >&2; exit 1; }
+  python3 -I "$FACTORY_LIB/checks/packet_scope.py" \
+    --packet "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_ATTEMPTS/$3/$FACTORY_RECORDS_PACKET_FILE" \
+    --policy "${FACTORY_ADMISSION_POLICY:-}" --profile "$FACTORY_PROFILE_PATH" --base "$base" --worktree "$wt" || exit
+fi
 scratch=$(mktemp -d "$FACTORY_PATHS_SCRATCH/precheck.XXXXXX"); tmp=$scratch/wt
 cleanup() { git -C "$wt" worktree remove --force "$tmp" >/dev/null 2>&1; rm -rf "$scratch"; }; trap cleanup EXIT
 git -C "$wt" worktree add -q --detach "$tmp" HEAD || exit 2

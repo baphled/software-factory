@@ -78,7 +78,10 @@ if [[ $mode == amend ]]; then
     fi
     git reset -q --soft "$BASE"
 fi
-[[ $(git rev-parse HEAD) == "$BASE" ]] || { echo "worktree is not on current $integ" >&2; exit 1; }
+# HEAD is `BASE`, or (new mode) an older commit of the branch: the build outlived a merge, the worktree holds no commit
+# of its own, and the carry below brings its uncommitted work onto `BASE`. A commit of its own is no ancestor: refused.
+wt_head=$(git rev-parse HEAD)  # not HEAD: the exit trap reads that name
+[[ $wt_head == "$BASE" ]] || git merge-base --is-ancestor "$wt_head" "$BASE" || { echo "worktree is not on current $integ" >&2; exit 1; }
 # PLAN-SDLC-001/NEXTRED1: no new delivery while the integration branch is red. In-flight PRs (amend) are never blocked; the PR
 # that repairs next ships with the profile's repair variable (checks.repair_env) set to the red run's url, which
 # is recorded in the attempt directory under the profile's note (checks.repair_note).
@@ -101,6 +104,20 @@ if [[ $mode != amend ]]; then
       [[ -e $A/$need ]] || { echo "ship: this delivery has no $need (the profile names work-model commands): run pipeline/new_packet.py, the plan-review turn, then pipeline/approve.sh; nothing committed" >&2; exit 1; }
     done
   fi
+fi
+# The carry: the work as a patch, as amend's carry is (built from a copy of the real index, so what is staged
+# there travels too), and a plain apply, stricter than a three-way merge. It is first
+# applied to `BASE`'s tree in a scratch index (GIT_INDEX_FILE on each command, never exported), so a refusal leaves
+# the worktree, its index and HEAD as they were. Only then the real index is staged, reset to `BASE` and applied.
+if [[ $wt_head != "$BASE" ]]; then
+  gi=$TMPDIR/carry.index
+  { carry=$(mktemp "$S/carry.XXXXXX") && cp -- "$(git rev-parse --git-path index)" "$gi" && GIT_INDEX_FILE=$gi git add -A \
+    && GIT_INDEX_FILE=$gi git diff --cached --binary "$wt_head" > "$carry" && GIT_INDEX_FILE=$gi git read-tree "$BASE" \
+    && { [[ ! -s $carry ]] || GIT_INDEX_FILE=$gi git apply --cached "$carry"; }; } \
+    || { rm -f -- "$carry"; echo "ship: the uncommitted work cannot be carried onto the current $integ, which moved (see above): the worktree, its index and HEAD are as they were; bring the work onto $integ by hand, then ship again (nothing committed)" >&2; exit 1; }
+  { git add -A && git reset -q --hard "$BASE" && { [[ ! -s $carry ]] || git apply --index "$carry"; }; } \
+    || { echo "ship: the uncommitted work was not carried onto the current $integ: it is kept in $carry (git reset --hard $BASE, then git apply --index $carry restores it; nothing committed)" >&2; exit 1; }
+  rm -f -- "$carry"
 fi
 mkdir -p "$A"; git add -A
 python3 "$L/docs_precheck.py" "$wt" "$BASE" || { echo "ship: docs precheck failed: fix the lines above (nothing committed)" >&2; exit 1; }

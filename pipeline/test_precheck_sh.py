@@ -13,6 +13,7 @@ git calls); gates.py runs the profile's `precheck` gates. The fixture project is
 first project's. Against the records of 7 December two things differ, both the runner's: the security header no
 longer names the report's folder, and the linter, a `bash -c` gate, logs the bash wrapper's line before its own.
 """
+import json
 import os
 import shutil
 import unittest
@@ -183,6 +184,62 @@ class PrecheckTest(HarnessTest):
     def test_key_off_prints_no_notice(self):
         self.put_plan()
         self.assertNotIn("notice:", self.precheck().stdout)
+
+
+class PrecheckScopeTest(HarnessTest):
+    """The three-argument form: the packet's scope check, before any gate and before the scratch copy."""
+
+    def setUp(self):
+        super().setUp()
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        shutil.copytree(os.path.join(repo, "runner"), os.path.join(self.h.tool, "runner"),
+                        ignore=shutil.ignore_patterns("test_*", "__pycache__"))
+        with open(os.path.join(self.h.wt, "admission-policy.json"), "w", encoding="utf-8") as handle:
+            handle.write("{}\n")
+        self.h.git(self.h.wt, "add", "admission-policy.json")
+        self.h.git(self.h.wt, "commit", "-q", "-m", "policy")
+        self.base = self.h.git(self.h.wt, "rev-parse", "HEAD")
+
+    def scoped(self, allowed, slug=test_support.SLUG, packet=None):
+        with open(os.path.join(self.h.attempt, "packet.json"), "w", encoding="utf-8") as handle:
+            handle.write(packet or json.dumps({"allowed_paths": allowed, "protected_paths": []}))
+        return self.h.run("precheck.sh", self.h.wt, self.base, slug)
+
+    def assert_stopped(self, run, code, lines):
+        self.assertEqual((run.code, run.stdout.splitlines()), (code, lines), run.stderr)
+        self.assertNotIn("worktree add", run.pin())  # no scratch copy, so no gate
+        self.assertEqual(os.listdir(os.path.join(self.h.home, ".cache", "example-scratch")), [])
+
+    def test_a_change_inside_the_paths_runs_the_gates_after_the_check(self):
+        run = self.scoped(["README.md", "docs/**"])
+        self.assertEqual(run.code, 0, run.stderr)
+        trace = run.pin()
+        self.assertRegex(trace, r"python3 -I \S+/checks/packet_scope\.py")
+        self.assertIn("--profile factory.toml", trace)
+        self.assertLess(trace.index("checks/packet_scope.py"), trace.index("worktree add"))
+        self.assertIn("== lint", run.stdout)
+
+    def test_every_refused_path_is_a_line_and_no_gate_runs(self):
+        self.assert_stopped(self.scoped(["pipeline/**"]), 1, [
+            "changed path outside allowed_paths: README.md", "changed path outside allowed_paths: docs/NEW.md"])
+        self.base = self.h.git(self.h.wt, "rev-parse", "HEAD~1")  # from there the policy commit is a change too
+        self.assertIn("outside allowed_paths: admission-policy.json", self.scoped(["pipeline/**"]).stdout)
+
+    def test_an_unreadable_packet_record_exits_2_and_no_gate_runs(self):
+        run = self.scoped([], packet="not json")
+        self.assert_stopped(run, 2, [])
+        self.assertIn("packet_scope: cannot run", run.stderr)
+        os.remove(os.path.join(self.h.attempt, "packet.json"))  # a missing record, not an unreadable one
+        run = self.h.run("precheck.sh", self.h.wt, self.base, test_support.SLUG)
+        self.assert_stopped(run, 2, [])
+        self.assertEqual(run.stderr.count("packet_scope: "), 1, run.stderr)
+
+    def test_a_slug_that_could_leave_the_attempts_folder_is_refused(self):
+        for slug in ("a/b", "-a", "..", ".", ""):
+            run = self.scoped(["**"], slug=slug)
+            self.assert_stopped(run, 1, [])
+            self.assertIn("refused slug", run.stderr)
+            self.assertNotIn("packet_scope.py", run.pin())
 
 
 if __name__ == "__main__":
