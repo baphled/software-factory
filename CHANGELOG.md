@@ -1,5 +1,16 @@
 # Software Factory Changelog
 
+## [1.66.0](https://github.com/baphled/software-factory/compare/v1.65.0...v1.66.0) (2026-12-31)
+
+### Features
+
+* **dispatcher:** leave held jobs out of ready (PLAN-SF-148 RDL5) ([#394](https://github.com/baphled/software-factory/issues/394)) ([73df000](https://github.com/baphled/software-factory/commit/73df00052801b70a0c094d7ea34f8b55f63c8e65))
+* **dispatcher:** leave started packets out of ready (PLAN-SF-148 RDL2) ([#391](https://github.com/baphled/software-factory/issues/391)) ([744e75c](https://github.com/baphled/software-factory/commit/744e75cc6c642e6dcb9e1c121d37fd000d135613))
+* **dispatcher:** list jobs whose blocker has landed (PLAN-SF-148 RDL4) ([#393](https://github.com/baphled/software-factory/issues/393)) ([9c49d68](https://github.com/baphled/software-factory/commit/9c49d68dcc50a99b66387a5c21f2945fc4b64ac5))
+* **dispatcher:** list packets that can start now (PLAN-SF-148 RDL1) ([#390](https://github.com/baphled/software-factory/issues/390)) ([5ba3300](https://github.com/baphled/software-factory/commit/5ba3300b1951e1a8dbfd6b36b2b89020cc2ea0a2))
+* **dispatcher:** read blocker lines and landings (PLAN-SF-148 RDL3) ([#392](https://github.com/baphled/software-factory/issues/392)) ([7063847](https://github.com/baphled/software-factory/commit/7063847c539b8be355f674cfb606efc3c10334c1))
+* **release:** refuse a cut that splits a set (PLAN-SF-153 HCS1) ([#395](https://github.com/baphled/software-factory/issues/395)) ([fad8f71](https://github.com/baphled/software-factory/commit/fad8f715068a89e5c6a6e2909d47f597846f91c1))
+
 ## [1.65.0](https://github.com/baphled/software-factory/compare/v1.64.0...v1.65.0) (2026-12-31)
 
 ### Features
