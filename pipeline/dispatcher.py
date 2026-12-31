@@ -34,9 +34,11 @@ one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 f
 written, anywhere (`run`, `watch`: lock files; `watch --status` also writes FILE; a restart writes what `run` and its
 turn write; `ready`: only the refs the profile's own fetch of a branch updates; no verb writes a bytecode cache).
 `ready` lists the packets the next-packet answer calls ready, as it reads them with the start check
-(pipeline/next_packet.py, `answer`): a packet the check refuses, or an attempt has begun, is not listed. One
-tab-separated line each, in the answer's order, `ready<TAB>packet<TAB>full id<TAB>key<TAB>attempt state<TAB>plan
-file`. It starts nothing and takes no lock. Exit 0 after the lines (none is fine); 2 for a usage error or a read that
+(pipeline/next_packet.py, `answer`): a packet the check refuses, or an attempt has begun, is not listed, nor is one
+whose key has a delivery row, shown or hidden, however stale, or that a live process names (as `list` tests it).
+One tab-separated line each, in the answer's order, `ready<TAB>packet<TAB>full id<TAB>key<TAB>attempt state<TAB>plan
+file`, and `<TAB>live=unknown` after the last cell when /proc cannot be listed. It starts nothing and takes no
+lock. Exit 0 after the lines (none is fine); 2 for a usage error or a read that
 fails, one stderr line `dispatcher: ready: <why>` last and nothing on stdout; 4 for the profile's refusal.
 In store mode (`evidence.deliveries = "store"`) a delivery's records
 are read from its own store folder
@@ -659,11 +661,13 @@ def restarts(rows, held, retries, worktree):
 
 
 def readiness(loaded, worktree, status=None):
-    """The listed items, packets in the answer's order, each (kind, item, key, state, plan file): the packets
-    next_packet.packet_states still calls `ready` with the start check (LOADED, WORKTREE), as `answer` reads them.
-    STATUS is the job reader, not read yet. A slug that is not one plain word is skipped with one stderr line."""
+    """The listed items, packets in the answer's order, each (kind, item, key, state, plan file, live): the packets
+    next_packet.packet_states still calls `ready` with the start check (LOADED, WORKTREE), as `answer` reads them,
+    whose key has no delivery row (stale ones included); live is `live` of the key at PROC. STATUS is the job reader,
+    not read yet. A slug that is not one plain word is skipped with one stderr line."""
     values = loaded.values
     found = []
+    started = {slug for slug, _columns, _files in delivery_status.rows(loaded, worktree, show_all=True)[0]}
     for full, word, _why, _title, plan_file, state, slug in next_packet.packet_states(
             values, plan_state.jobs_of(values), None, (loaded, worktree))[0]:
         if word != "ready":
@@ -671,15 +675,17 @@ def readiness(loaded, worktree, status=None):
         if not KEY.fullmatch(slug):
             print("dispatcher: %s is not a plain word: skipped" % plainly(slug), file=sys.stderr)
             continue
-        found.append(("packet", full, slug, state, plan_file))
+        if slug not in started:
+            found.append(("packet", full, slug, state, plan_file, live(slug, PROC, loaded["paths"]["work"])))
     return found
 
 
 def ready(loaded, worktree):
     """Print the lines of `readiness` once all are read; 0, or 2 with nothing printed when the read fails."""
     try:
-        lines = ["ready\t%s\t%s\t%s\t%s\t%s" % (kind, item, key, state, plan_file)
-                 for kind, item, key, state, plan_file in readiness(loaded, worktree)]
+        lines = ["ready\t%s\t%s\t%s\t%s\t%s%s" % (kind, item, key, state, plan_file,
+                                                     "\tlive=unknown" if running is None else "")
+                 for kind, item, key, state, plan_file, running in readiness(loaded, worktree) if running is not True]
     except Exception as error:  # the store's validator is loaded code: whatever it raises is a failed read
         return refuse(2, "ready: " + plainly(error))
     for line in lines:
