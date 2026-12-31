@@ -56,6 +56,8 @@ of another key is skipped as unreadable and a folder whose real path is outside 
 `dispatcher: <path>: outside the evidence tree: skipped`. Standard library only, beside the pipeline's modules.
 `run_bounded` (not called by `list`) runs a command with no shell in a new session under a bound over the turn tool's
 tries and waits, and on expiry ends every process of that session; 124 on expiry, else its exit or 128 plus a signal.
+`bind_words`, `start_command`, `pick_start` and `begin` are not called by `list`; `bind_words` leaves a `sh -c` script as
+written, as pipeline/gates.py does.
 `run KEY` restarts a stalled turn once: under a lock `<paths.scratch>/dispatch-KEY.lock` it takes KEY's line as `list`
 prints it, and when its why is `turn stopped: ...` and its next command is this folder's `pi-review.sh --turn ...` it
 runs that command, no shell, adding no argument or variable, through `run_bounded`, then prints `run KEY: exit N` and
@@ -119,6 +121,7 @@ from pathlib import Path  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import delivery_status  # noqa: E402
+import gates  # noqa: E402
 import next_packet  # noqa: E402
 import plan_state  # noqa: E402
 import pr_title  # noqa: E402
@@ -662,6 +665,38 @@ def launch(argv):
     """Start ARGV, no shell, in a new session with the null device for stdin, stdout and stderr; the process."""
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             start_new_session=True)
+
+
+def bind_words(argv, words):
+    """ARGV as a new list with each `$FACTORY_NAME` word replaced in one pass by WORDS[FACTORY_NAME], but the script
+    `gates.shell_script` names, which is kept as written; ValueError `FACTORY_X is not bound` for any other word."""
+    def value(found):
+        if found.group(1) not in words:
+            raise ValueError("%s is not bound" % found.group(1))
+        return words[found.group(1)]
+    script = gates.shell_script(argv)
+    return [word if index == script else gates.VARIABLE.sub(value, word) for index, word in enumerate(argv)]
+
+
+def start_command(loaded, entry, worktree):
+    """The profile's `dispatch.start` argv for the ready-list ENTRY, bound; [] when the setting is empty."""
+    kind, item, key, state, plan_file, _live = entry
+    return bind_words(loaded["dispatch"]["start"], {
+        "FACTORY_KIND": kind, "FACTORY_ITEM": item, "FACTORY_SLUG": key, "FACTORY_STATE": str(state),
+        "FACTORY_PLAN_FILE": plan_file, "FACTORY_WORKTREE": os.path.realpath(worktree)})
+
+
+def pick_start(entries):
+    """The first of ENTRIES that is not live (False; True is running, None unknown) and whose key is one plain word."""
+    return next((entry for entry in entries if entry[5] is False and KEY.fullmatch(entry[2])), None)
+
+
+def begin(argv):
+    """(child, "") for ARGV launched, or (None, why) when it could not start; it binds, writes and waits for nothing."""
+    try:
+        return launch(argv), ""
+    except (OSError, ValueError) as error:  # a missing program; a NUL byte in an argument
+        return None, plainly(error)
 
 
 def ended(held):

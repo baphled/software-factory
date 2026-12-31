@@ -1957,5 +1957,71 @@ class BlockerTest(unittest.TestCase):
             os.close(held)
 
 
+class StartPartsTest(unittest.TestCase):
+    """The parts of the start command (PLAN-SF-149/DSI1): `bind_words`, `start_command`, `pick_start` and `begin`."""
+
+    PACKET = ("packet", "PLAN-SF-9/ABC1", "abc-slug", 2, "plan-abc.md", False)
+    JOB = ("job", "2026-12-30-a-job", "2026-12-30-a-job", 0, "-", False)
+
+    def command(self, entry, argv, worktree="."):
+        return dispatcher.start_command({"dispatch": {"start": tuple(argv)}}, entry, worktree)
+
+    def test_start_command_binds_the_six_words_of_a_packet_and_of_a_job_in_place_and_the_worktree_as_its_real_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            real = os.path.join(os.path.realpath(folder), "real")
+            os.mkdir(real)
+            os.symlink(real, os.path.join(folder, "link"))
+            argv = ["go", "$FACTORY_KIND", "$FACTORY_ITEM", "$FACTORY_SLUG", "$FACTORY_STATE", "$FACTORY_PLAN_FILE",
+                    "$FACTORY_WORKTREE", "--item=$FACTORY_ITEM"]
+            self.assertEqual(self.command(self.PACKET, argv, os.path.join(folder, "link")),
+                             ["go", "packet", "PLAN-SF-9/ABC1", "abc-slug", "2", "plan-abc.md", real,
+                              "--item=PLAN-SF-9/ABC1"])
+            self.assertEqual(self.command(self.JOB, argv[:6], real),
+                             ["go", "job", self.JOB[1], self.JOB[1], "0", "-"])
+
+    def test_bind_words_binds_in_one_pass_never_into_a_sh_c_script_and_leaves_one_argument_whole(self):
+        item = ("packet", "P/$FACTORY_SLUG", "slug", 1, "a b;c", False)
+        self.assertEqual(self.command(item, ["x", "$FACTORY_ITEM", "$FACTORY_PLAN_FILE"]),
+                         ["x", "P/$FACTORY_SLUG", "a b;c"])
+        self.assertEqual(dispatcher.bind_words(["x", "y"], {}), ["x", "y"])
+        script = ["sh", "-c", "run \"$1\" $FACTORY_PLAN_FILE", "sh", "$FACTORY_PLAN_FILE"]
+        self.assertEqual(self.command(item, script), script[:4] + ["a b;c"])
+        other = ["env", "A=1", "bash", "-lc", "echo $FACTORY_OTHER", "x"]
+        self.assertEqual(dispatcher.bind_words(other, {"FACTORY_SLUG": "s"}), other)
+
+    def test_bind_words_refuses_an_unbound_factory_word_and_leaves_a_bare_prefix_and_lower_case_alone(self):
+        with self.assertRaises(ValueError) as raised:
+            dispatcher.bind_words(["x", "a$FACTORY_OTHER"], {"FACTORY_SLUG": "s"})
+        self.assertEqual(str(raised.exception), "FACTORY_OTHER is not bound")
+        words = ["x", "$FACTORY_", "$factory_slug"]
+        self.assertEqual(dispatcher.bind_words(words, {"FACTORY_SLUG": "s"}), words)
+
+    def test_start_command_of_an_empty_setting_is_an_empty_list(self):
+        self.assertEqual(self.command(self.PACKET, []), [])
+
+    def test_pick_start_gives_the_first_entry_whose_liveness_is_false_and_whose_key_is_one_plain_word(self):
+        def entry(key, live):
+            return ("packet", "P/" + key, key, 0, "-", live)
+        found = [entry("a", True), entry("b", None), entry("c/d", False), entry("e", False), entry("f", False)]
+        self.assertEqual(dispatcher.pick_start(found), found[3])
+        self.assertIsNone(dispatcher.pick_start(found[:3]))
+        self.assertIsNone(dispatcher.pick_start([]))
+
+    def test_begin_starts_a_command_and_gives_the_why_of_a_missing_program_and_of_a_nul_byte(self):
+        child, why = dispatcher.begin([sys.executable, "-c", "pass"])
+        try:
+            self.assertEqual((child.wait(timeout=30), why), (0, ""))
+        finally:
+            child.kill()
+            child.wait()
+        missing = "no-such-program-" + uuid.uuid4().hex
+        found = dispatcher.begin([missing])
+        self.assertEqual(found[0], None)
+        self.assertIn(missing, found[1])
+        found = dispatcher.begin([sys.executable, "-c", "pass\0"])
+        self.assertEqual(found[0], None)
+        self.assertTrue(found[1])
+
+
 if __name__ == "__main__":
     unittest.main()
