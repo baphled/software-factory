@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""List the work that has stalled and its next command, from the files of the work, store and jobs folders alone, and
-restart one stopped turn. `list` starts nothing.
+"""List the work that has stalled and its next command, or the packets that can start now, from the files of the work,
+store and jobs folders alone, and restart one stopped turn. `list` and `ready` start nothing.
 
     python3 -I pipeline/dispatcher.py list [--worktree DIR]
     python3 -I pipeline/dispatcher.py run KEY [--worktree DIR]
     python3 -I pipeline/dispatcher.py watch [--every SECONDS] [--status FILE] [--worktree DIR]
+    python3 -I pipeline/dispatcher.py ready [--worktree DIR]
 
 DIR is the worktree whose profile is read, the current folder by default. An item is a delivery the status tool
 lists (pipeline/delivery_status.py: not finished, stale or of another project) or a job folder of the profile's
@@ -31,7 +32,12 @@ One that cannot be read, does not parse or is not its name is skipped with one s
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
 written, anywhere (`run`, `watch`: lock files; `watch --status` also writes FILE; a restart writes what `run` and its
-turn write).
+turn write; `ready`: only the refs the profile's own fetch of a branch updates; no verb writes a bytecode cache).
+`ready` lists the packets the next-packet answer calls ready, as it reads them with the start check
+(pipeline/next_packet.py, `answer`): a packet the check refuses, or an attempt has begun, is not listed. One
+tab-separated line each, in the answer's order, `ready<TAB>packet<TAB>full id<TAB>key<TAB>attempt state<TAB>plan
+file`. It starts nothing and takes no lock. Exit 0 after the lines (none is fine); 2 for a usage error or a read that
+fails, one stderr line `dispatcher: ready: <why>` last and nothing on stdout; 4 for the profile's refusal.
 In store mode (`evidence.deliveries = "store"`) a delivery's records
 are read from its own store folder
 `<tree>/<attempts>/KEY/work` (`<tree>` the real path of `<evidence.root>/<evidence.tree>`, joined as
@@ -82,24 +88,29 @@ signal). A first write that fails is exit 2 with nothing on stdout; a later one 
 while its text lasts, after the round's lines; the last one's is `dispatcher: watch: FILE: cannot write: <why>` on
 stderr.
 """
-import contextlib
-import fcntl
-import importlib.util
-import json
-import os
-import re
-import select
-import shlex
-import signal
-import stat
-import subprocess
 import sys
-import time
-from pathlib import Path
+
+sys.dont_write_bytecode = True  # a read leaves no bytecode cache: set before every other import
+
+import contextlib  # noqa: E402
+import fcntl  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import select  # noqa: E402
+import shlex  # noqa: E402
+import signal  # noqa: E402
+import stat  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import delivery_status  # noqa: E402
+import next_packet  # noqa: E402
+import plan_state  # noqa: E402
 import pr_title  # noqa: E402
 import profile  # noqa: E402
 import stage_note  # noqa: E402
@@ -119,7 +130,7 @@ TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # what ends a watch, as a stop
 USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
-         "watch [--every SECONDS] [--status FILE] [--worktree DIR]")
+         "watch [--every SECONDS] [--status FILE] [--worktree DIR] | ready [--worktree DIR]")
 
 
 def job_steps(folder, name, old, listed):
@@ -647,6 +658,35 @@ def restarts(rows, held, retries, worktree):
     return lines
 
 
+def readiness(loaded, worktree, status=None):
+    """The listed items, packets in the answer's order, each (kind, item, key, state, plan file): the packets
+    next_packet.packet_states still calls `ready` with the start check (LOADED, WORKTREE), as `answer` reads them.
+    STATUS is the job reader, not read yet. A slug that is not one plain word is skipped with one stderr line."""
+    values = loaded.values
+    found = []
+    for full, word, _why, _title, plan_file, state, slug in next_packet.packet_states(
+            values, plan_state.jobs_of(values), None, (loaded, worktree))[0]:
+        if word != "ready":
+            continue
+        if not KEY.fullmatch(slug):
+            print("dispatcher: %s is not a plain word: skipped" % plainly(slug), file=sys.stderr)
+            continue
+        found.append(("packet", full, slug, state, plan_file))
+    return found
+
+
+def ready(loaded, worktree):
+    """Print the lines of `readiness` once all are read; 0, or 2 with nothing printed when the read fails."""
+    try:
+        lines = ["ready\t%s\t%s\t%s\t%s\t%s" % (kind, item, key, state, plan_file)
+                 for kind, item, key, state, plan_file in readiness(loaded, worktree)]
+    except Exception as error:  # the store's validator is loaded code: whatever it raises is a failed read
+        return refuse(2, "ready: " + plainly(error))
+    for line in lines:
+        print(line)
+    return 0
+
+
 def refuse(code, message):
     """CODE, after the line `dispatcher: MESSAGE` on stderr."""
     print("dispatcher: %s" % message, file=sys.stderr)
@@ -738,7 +778,7 @@ def main(argv):
             print(USAGE, file=sys.stderr)
             return 2
         del args[at:at + 2]
-    if args not in (["list"], ["watch"]) and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
+    if args not in (["list"], ["watch"], ["ready"]) and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
         print(USAGE, file=sys.stderr)
         return 2
     worktree = worktree or "."  # the current folder, as the plan's contract defaults it
@@ -751,6 +791,8 @@ def main(argv):
         return run(args[1], loaded, worktree)
     if args[0] == "watch":
         return watch(loaded, worktree, every, beat_file=beat_file)
+    if args[0] == "ready":
+        return ready(loaded, worktree)
     for line in read(loaded, worktree):
         print("\t".join(line))
     settings = loaded["dispatch"]
