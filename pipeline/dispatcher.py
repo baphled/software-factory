@@ -40,8 +40,10 @@ One tab-separated line each, in the answer's order, `ready<TAB>packet<TAB>full i
 file`, and `<TAB>live=unknown` after the last cell when /proc cannot be listed. Then, in name order, one line
 `ready<TAB>job<TAB>FOLDER<TAB>FOLDER<TAB>0<TAB>-` (the same live cell) for each unfinished job, as `list` reads one,
 whose first `Blocked by:` line names a job folder that holds a merged `landed.md`, which a live process that names
-the job hides. `ready` reads the jobs folder `FACTORY_PLAN_HOME` or `evidence.root` names, plus `jobs`, not
-`evidence.jobs` as `list` does. A job folder that is a link or not one plain word is skipped with one stderr line, and
+the job hides. A job with a fresh claim, a stage of `waiting for the owner` or a top-level file newer than that
+`landed.md` is not listed; files that cannot be listed give none newer. `ready` reads the jobs folder
+`FACTORY_PLAN_HOME` or `evidence.root` names, plus `jobs`, not `evidence.jobs` as `list` does. A job folder that is a
+link or not one plain word is skipped with one stderr line, and
 with no job reader beside pipeline/ one stderr line says so and no job is listed. It starts nothing and takes no
 lock. Exit 0 after the lines (none is fine); 2 for a usage error or a read that
 fails, one stderr line `dispatcher: ready: <why>` last and nothing on stdout; 4 for the profile's refusal.
@@ -702,10 +704,11 @@ def restarts(rows, held, retries, worktree):
 
 def released(loaded, status):
     """The unfinished jobs, as `jobs` reads them, in name order, each (kind, item, key, state, plan file, live), whose
-    first `Blocked by:` line names a job folder that holds a merged landing. STATUS is the job reader. A folder that is
-    a link or whose name is not one plain word is skipped with one stderr line, and no file is opened through it."""
+    first `Blocked by:` line names a job folder that holds a merged landing, and that is not held: not claimed, not
+    `waiting for the owner` and with no top-level file newer than that landing. STATUS is the job reader. A folder that
+    is a link or whose name is not one plain word is skipped with one stderr line, and no file is opened through it."""
     folder, found = plan_state.jobs_of(loaded.values), []
-    for name, _stage, _next, _files, _claimed in jobs(status, folder, time.time()):
+    for name, stage, _next, files, claimed in jobs(status, folder, time.time()):
         home = os.path.join(folder, name)
         if os.path.islink(home):
             print("dispatcher: %s is a link: skipped" % plainly(name), file=sys.stderr)
@@ -713,7 +716,9 @@ def released(loaded, status):
             print("dispatcher: %s is not a plain word: skipped" % plainly(name), file=sys.stderr)
         else:
             held = blocker(head(os.path.join(home, "decide.md")))
-            if held is not None and landed_at(folder, held) is not None:
+            landing = None if held is None else landed_at(folder, held)
+            if landing is not None and not claimed and not stage.startswith("waiting for the owner") \
+                    and max(files.values(), default=0) <= landing:
                 found.append(("job", name, name, 0, "-", live(name, PROC, home)))
     return found
 
