@@ -1736,6 +1736,99 @@ class ReadyTest(HarnessTest):
         self.held(answered, landed, 90, "\nOwner decision: pick\nOwner-only: a secret\nOwner's answer: the first\n")
         self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(default) + self.jobline(answered), ""))
 
+    def closer(self, name, text, minutes=60, merge="Merge commit: abc1234\n"):
+        """A job NAME whose landing and decide.md, which holds TEXT, are MINUTES old; the path of its decide.md."""
+        folder = os.path.join(self.h.home, "evidence", "jobs", name)
+        self.write(os.path.join(folder, "landed.md"), "# %s: landed\n\n%s" % (name, merge), minutes)
+        return self.write(os.path.join(folder, "decide.md"), "# %s: a job\n\n%s\n" % (name, text), minutes)
+
+    def test_a_job_blocked_by_a_name_with_no_landed_folder_is_listed_once_a_landed_job_closes_it_and_one_blocked_by_an_unclosed_name_is_not(self):
+        b, waits, other = self.key(), self.key(), self.key()
+        self.job(b, 150)  # a folder B with a decide note and no landing: it has not landed
+        self.closer(self.key(), "Closes: %s (the dispatcher)" % b)
+        self.held(waits, b, 150)
+        self.held(self.key(), other, 150)
+        self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(waits), ""))
+
+    def test_a_closes_line_that_is_not_exactly_the_name_or_a_closer_with_no_merge_line_closes_nothing_beside_a_plain_closer_that_does(self):
+        b, c, waits, control = (self.key() for _ in range(4))
+        for text in ("Closes: %sx", "Closes: %s-more", "Closes:%s", " Closes: %s", "Closes: %s\r\n"):
+            self.closer(self.key(), text % b)
+        self.closer(self.key(), "Closes: " + b, merge="No merge here\n")
+        self.closer(self.key(), "Closes: " + c)
+        self.held(waits, b, 150)
+        self.held(control, c, 150)
+        self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(control), ""))
+
+    def test_the_earliest_landing_of_the_jobs_that_close_a_name_counts_whichever_job_name_holds_it(self):
+        b, c, k1, k2, k3, k4 = (self.key() for _ in range(6))
+        self.closer("a-" + k1, "Closes: " + b, 60)
+        self.closer("z-" + k2, "Closes: " + b, 120)
+        self.closer("a-" + k3, "Closes: " + c, 120)
+        self.closer("z-" + k4, "Closes: " + c, 60)
+        listed = sorted(self.key() for _ in range(2))
+        self.held(self.key(), b, 90)
+        self.held(self.key(), c, 90)
+        self.held(listed[0], b, 150)
+        self.held(listed[1], c, 150)
+        self.assertEqual(self.verb("ready", entries=[]), (0, "".join(map(self.jobline, listed)), ""))
+
+    def test_a_closing_job_whose_decide_note_or_folder_is_a_link_closes_nothing_and_a_failed_listing_closes_nothing_and_the_verb_goes_on(self):
+        c, e, f, landed, home = self.key(), self.key(), self.key(), self.key(), self.h.home
+        waits_c, waits_e, waits_f, waits_l = sorted(self.key() for _ in range(4))
+        self.closer(self.key(), "Closes: " + c)
+        note = self.closer(self.key(), "")
+        os.remove(note)
+        os.symlink(self.write(os.path.join(home, "e.md"), "Closes: %s\n" % e), note)
+        self.write(os.path.join(home, "outside", "landed.md"), "Merge commit: abc1234\n", 60)
+        self.write(os.path.join(home, "outside", "decide.md"), "Closes: %s\n" % f, 60)
+        os.symlink(os.path.join(home, "outside"), os.path.join(home, "evidence", "jobs", self.key()))
+        self.landed(landed)
+        for name, by in ((waits_c, c), (waits_e, e), (waits_f, f), (waits_l, landed)):
+            self.held(name, by, 150)
+        self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(waits_c) + self.jobline(waits_l), ""))
+        real, seen, jobs = os.listdir, [], os.path.realpath(os.path.join(home, "evidence", "jobs"))
+
+        def listing(path="."):  # the second listing of the jobs folder is the closers'
+            if os.path.realpath(path) == jobs:
+                seen.append(path)
+                if len(seen) == 2:
+                    raise OSError("busy")
+            return real(path)
+        with mock.patch.object(os, "listdir", listing):
+            self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(waits_l), ""))
+        self.assertEqual(len(seen), 2)
+
+    def test_a_closing_scan_is_read_once_a_call_never_when_a_landed_folder_decides_and_a_second_call_scans_afresh(self):
+        b, d, landed, w_l, w_b, w_d = (self.key() for _ in range(6))
+        v, x1, x2, y = sorted(self.key() for _ in range(4))
+        decide = lambda name: os.path.join(self.h.home, "evidence", "jobs", name, "decide.md")
+
+        def run(closing):  # the verb's output and the opens of the decide.md of the job CLOSING
+            with mock.patch.object(os, "open", wraps=os.open) as seen:
+                found = self.verb("ready", entries=[])
+            return found, [call.args[0] for call in seen.call_args_list if call.args[0] == decide(closing)]
+        self.landed(landed)
+        self.closer(w_l, "Closes: " + landed, 120)  # an earlier landing that the landed folder must outweigh
+        self.held(v, landed, 90)
+        self.job(self.key(), 90)  # a job with no blocker scans nothing
+        self.assertEqual(run(w_l), ((0, self.jobline(v), ""), []))
+        self.closer(w_b, "Closes: " + b)
+        for name, by in ((x1, b), (x2, b), (y, d)):
+            self.held(name, by, 150)
+        self.assertEqual(run(w_b), ((0, "".join(map(self.jobline, (v, x1, x2))), ""), [decide(w_b)]))
+        self.closer(w_d, "Closes: " + d)
+        self.assertEqual(run(w_d), ((0, "".join(map(self.jobline, (v, x1, x2, y))), ""), [decide(w_d)]))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file of mode 0")
+    def test_a_closing_job_whose_decide_note_cannot_be_read_closes_nothing_beside_a_plain_closer_that_does(self):
+        c, g, waits_c, waits_g = (self.key() for _ in range(4))
+        self.closer(self.key(), "Closes: " + c)
+        os.chmod(self.closer(self.key(), "Closes: " + g), 0)
+        self.held(waits_c, c, 150)
+        self.held(waits_g, g, 150)
+        self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(waits_c), ""))
+
 
 class BlockerTest(unittest.TestCase):
     LANDED = "# %s: landed\n\nPull request: 7\n\nMerge commit: abc1234\n\nDate: 2026-12-31\n"  # as record_merge.py writes it
