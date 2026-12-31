@@ -1491,6 +1491,13 @@ class ReadyTest(HarnessTest):
     def line(self, entry):
         return "\t".join(("ready", "packet", entry[0], entry[6], str(entry[5]), entry[4]))
 
+    def delivery(self, slug, minutes):
+        """A delivery row for SLUG: its reply, the newest file, MINUTES old."""
+        path = os.path.join(self.h.pipeline, slug + "-review.out")
+        with open(path, "w") as handle:
+            handle.write(REPLY)
+        os.utime(path, (time.time() - minutes * 60,) * 2)
+
     def verb(self, name, *args, entries=None, plan_home=None):
         """(exit code, stdout, stderr) of `dispatcher.py NAME ARGS` in this process under the harness's HOME, with
         --worktree added unless ARGS hold one; ENTRIES, a list or a function, replaces packet_states (kept in
@@ -1568,6 +1575,40 @@ class ReadyTest(HarnessTest):
         want = self.verb("list", "--worktree", self.h.home)
         self.assertEqual(want[:2], (4, ""))
         self.assertEqual(self.verb("ready", "--worktree", self.h.home), want)
+
+    def test_a_packet_with_a_delivery_row_shown_or_hidden_is_not_listed_and_a_row_for_a_blocked_one_changes_nothing(self):
+        a, b, c, d, e = (self.key() for _ in range(5))
+        self.delivery(a, 5000)  # stale: `rows` hides it unless told
+        self.delivery(b, 5)
+        self.delivery(e, 5)
+        entries = [self.entry(a), self.entry(b), self.entry(c), self.entry(e, "blocked"), self.entry(d)]
+        self.assertEqual(self.verb("ready", entries=entries),
+                         (0, "\n".join(map(self.line, (entries[2], entries[4]))) + "\n", ""))
+
+    def test_a_failing_read_of_the_delivery_rows_exits_2_with_one_ready_line_and_nothing_on_stdout(self):
+        with mock.patch.object(dispatcher.delivery_status, "rows", side_effect=OSError("no rows")):
+            self.assertEqual(self.verb("ready", entries=[self.entry(self.key())]),
+                             (2, "", "dispatcher: ready: no rows\n"))
+
+    def test_a_packet_a_live_process_names_is_not_listed_while_it_runs_and_is_listed_again_when_it_has_exited(self):
+        c, d, f = self.entry(self.key()), self.entry(self.key()), self.entry(self.key())
+        sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+        carriers = [subprocess.Popen(sleeper + [c[6]]),  # its prompt in the work folder names F, as `list` reads it
+                    subprocess.Popen(sleeper + [os.path.join(self.h.pipeline, f[6] + "-review.txt")])]
+        try:
+            self.assertEqual(self.verb("ready", entries=[c, d, f]), (0, self.line(d) + "\n", ""))
+        finally:
+            for carrier in carriers:
+                carrier.kill()
+                carrier.wait()
+        want = "".join(self.line(each) + "\n" for each in (c, d, f))
+        self.assertEqual(self.verb("ready", entries=[c, d, f]), (0, want, ""))
+
+    def test_a_missing_process_table_lists_every_ready_packet_with_live_unknown_after_its_last_cell(self):
+        entries = [self.entry(self.key()) for _ in range(4)]
+        with mock.patch.object(dispatcher, "PROC", os.path.join(self.h.home, "no-proc")):
+            found = self.verb("ready", entries=entries)
+        self.assertEqual(found, (0, "".join(self.line(each) + "\tlive=unknown\n" for each in entries), ""))
 
 
 if __name__ == "__main__":
