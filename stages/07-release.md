@@ -12,7 +12,7 @@ nothing is released unless a release set is complete or a person runs it.
   (`RELEASE-SETS.json`, optional: absent means no set is due);
   `.releaserc.json` (the expected assets); the release worktree, on the release branch,
   clean and at its remote tip; the integration tip, its check runs completed and green.
-- Profile keys (`factory.toml`; the gate and the tool both read it; braces expand): `FACTORY_PROJECT_ROOT`,
+- Profile keys (the profile file; the gate and the tool both read it; braces expand): `FACTORY_PROJECT_ROOT`,
   `FACTORY_REPOSITORY_{SLUG,REMOTE,INTEGRATION_BRANCH,RELEASE_BRANCH,RELEASE_WORKTREE}`,
   `FACTORY_EVIDENCE_{ROOT,TREE,PLANS,RELEASE_SETS,ATTEMPTS}`, `FACTORY_PATHS_{LINKS,SCRATCH}`,
   `FACTORY_CHECKS_{REQUIRED,ADMISSION_CONTEXT}` (the required checks when the forge cannot protect the branch),

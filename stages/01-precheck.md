@@ -11,7 +11,7 @@ Command: `pipeline/precheck.sh WORKTREE BASE_SHA [SLUG]`; give SLUG when the del
 - With SLUG: its packet record (`FACTORY_EVIDENCE_ROOT`, `FACTORY_EVIDENCE_TREE`, `FACTORY_EVIDENCE_ATTEMPTS`,
   `FACTORY_RECORDS_PACKET_FILE`), the policy file (`FACTORY_ADMISSION_POLICY`) and the profile file
   (`FACTORY_PROFILE_PATH`).
-- Profile keys (`factory.toml`, loaded by `profile.sh`): `FACTORY_PATHS_SCRATCH` (the throwaway worktree's folder,
+- Profile keys (the profile file, loaded by `profile.sh`): `FACTORY_PATHS_SCRATCH` (the throwaway worktree's folder,
   removed on exit) and the `[[gates]]` whose `phase` is `precheck`, each with its `argv`, `blocking`, `timeout`,
   `filter`, `output`, `strip_colour`, `on_timeout`, `on_error` and `when_paths`. `gates.py` runs them; no gate
   means none run. A gate's `argv` may name `$FACTORY_BASE_SHA` (BASE_SHA), `$FACTORY_REPORT` (a path under the
