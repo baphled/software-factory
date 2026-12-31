@@ -1501,6 +1501,24 @@ class ReadyTest(HarnessTest):
             handle.write(REPLY)
         os.utime(path, (time.time() - minutes * 60,) * 2)
 
+    job = DispatcherTest.job  # a job under <evidence root>/jobs: its decide note and reply, MINUTES old
+    write = DispatcherTest.write
+
+    def blocked(self, name, line=None, by=None, extra=()):
+        """A job NAME whose decide.md has LINE, else `Blocked by: BY`, and whose files are all 90 minutes old."""
+        folder = self.job(name, 90, *extra)
+        text = "# %s: a job\n\n%s\n" % (name, line or "Blocked by: %s" % by)
+        self.write(os.path.join(folder, "decide.md"), text, 90)
+        return folder
+
+    def landed(self, name, merge="Merge commit: abc1234\n"):
+        """The landing of the job folder NAME, 60 minutes old."""
+        path = os.path.join(self.h.home, "evidence", "jobs", name, "landed.md")
+        return self.write(path, "# %s: landed\n\n%s" % (name, merge), 60)
+
+    def jobline(self, name, tail=""):
+        return "ready\tjob\t%s\t%s\t0\t-%s\n" % (name, name, tail)
+
     def verb(self, name, *args, entries=None, plan_home=None):
         """(exit code, stdout, stderr) of `dispatcher.py NAME ARGS` in this process under the harness's HOME, with
         --worktree added unless ARGS hold one; ENTRIES, a list or a function, replaces packet_states (kept in
@@ -1612,6 +1630,75 @@ class ReadyTest(HarnessTest):
         with mock.patch.object(dispatcher, "PROC", os.path.join(self.h.home, "no-proc")):
             found = self.verb("ready", entries=entries)
         self.assertEqual(found, (0, "".join(self.line(each) + "\tlive=unknown\n" for each in entries), ""))
+
+
+    def test_a_job_whose_first_blocked_by_line_names_a_landed_job_folder_is_listed_after_the_packets_in_name_order(self):
+        packet, (a, b, c), other = self.entry(self.key()), sorted(self.key() for _ in range(3)), self.key()
+        self.landed(BlockerTest.BUG_CYCLE.split()[2])  # the id the bug-cycle line names
+        self.landed(other)
+        self.blocked(c, by=other)
+        self.blocked(b, line=BlockerTest.BUG_CYCLE)
+        self.job(a, 90)  # a decide note with no Blocked by line
+        found = self.verb("ready", entries=[packet])
+        self.assertEqual(found, (0, self.line(packet) + "\n" + self.jobline(b) + self.jobline(c), ""))
+
+    def test_a_job_whose_blocker_has_no_merge_line_or_is_missing_or_that_is_stopped_or_landed_by_packets_is_not_listed(self):
+        landed, bare, gone, control = (self.key() for _ in range(4))
+        self.landed(landed)
+        self.landed(bare, "No merge here\n")
+        self.blocked(self.key(), by=bare)
+        self.blocked(self.key(), by=gone)
+        self.blocked(self.key(), by=landed, extra=("stopped.md",))
+        self.blocked(self.key(), by=landed, extra=("change-x.md", "landed-x.md"))
+        self.blocked(control, by=landed)
+        self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(control), ""))
+
+    def test_a_folder_that_is_not_one_plain_word_or_a_blocker_that_climbs_out_is_not_read_and_a_plain_job_is_listed(self):
+        landed, plain, outside = self.key(), self.key(), self.key()
+        self.landed(landed)
+        self.write(os.path.join(self.h.home, "evidence", "x", "landed.md"), "Merge commit: abc1234\n", 60)
+        self.blocked("a;b", by=landed)
+        self.blocked(outside, by="../x")
+        self.blocked(plain, by=landed)
+        self.assertEqual(self.verb("ready", entries=[]),
+                         (0, self.jobline(plain), "dispatcher: a;b is not a plain word: skipped\n"))
+
+    def test_a_missing_jobs_folder_lists_no_job_and_a_missing_job_reader_prints_its_line_first_and_a_failed_read_last(self):
+        packet, name, landed = self.entry(self.key()), self.key(), self.key()
+        self.assertEqual(self.verb("ready", entries=[packet]), (0, self.line(packet) + "\n", ""))
+        self.landed(landed)
+        self.blocked(name, by=landed)
+        self.assertEqual(self.verb("ready", entries=[packet]), (0, self.line(packet) + "\n" + self.jobline(name), ""))
+        reader = "dispatcher: workflow/tools/status.py is not beside pipeline/: no job is listed\n"
+        with mock.patch.object(dispatcher, "job_reader", return_value=None):
+            self.assertEqual(self.verb("ready", entries=[packet]), (0, self.line(packet) + "\n", reader))
+            self.assertEqual(self.verb("ready", entries=mock.Mock(side_effect=OSError("late"))),
+                             (2, "", reader + "dispatcher: ready: late\n"))
+
+    def test_a_job_a_live_process_names_is_not_listed_while_it_runs_and_a_missing_process_table_says_live_unknown(self):
+        name, landed = self.key(), self.key()
+        self.landed(landed)
+        self.blocked(name, by=landed)
+        carrier = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", name])
+        try:
+            self.assertEqual(self.verb("ready", entries=[]), (0, "", ""))
+        finally:
+            carrier.kill()
+            carrier.wait()
+        self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(name), ""))
+        with mock.patch.object(dispatcher, "PROC", os.path.join(self.h.home, "no-proc")):
+            self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(name, "\tlive=unknown"), ""))
+
+    def test_a_job_folder_that_is_a_link_or_whose_decide_note_is_a_link_is_not_read_beside_a_plain_job_that_is_listed(self):
+        landed, plain, linked, noted, text = (self.key() for _ in range(5))
+        self.landed(landed)
+        folder = self.blocked(plain, by=landed)
+        os.symlink(folder, os.path.join(os.path.dirname(folder), linked))
+        note = self.blocked(noted, by=landed)
+        os.replace(os.path.join(note, "decide.md"), os.path.join(self.h.home, text))
+        os.symlink(os.path.join(self.h.home, text), os.path.join(note, "decide.md"))
+        self.assertEqual(self.verb("ready", entries=[]),
+                         (0, self.jobline(plain), "dispatcher: %s is a link: skipped\n" % linked))
 
 
 class BlockerTest(unittest.TestCase):
