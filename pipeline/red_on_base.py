@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""red_on_base.py BASE HEAD [SECONDS]: ship.sh's red-on-base check (stages/02-ship.md). A spec file is a path of the
-diff BASE..HEAD whose last part matches test_*.py; each of its new or changed cases (a method named test* of a
-top-level class, by the AST digest of its arguments, decorators and body, matching no case at BASE) runs on HEAD and
-on BASE with the head's spec file, in throwaway worktrees, and is refused unless it fails on the base and passes on
-the head. Findings are stderr lines, `red-on-base: PATH: CASE ...`; exit 0 passes, 1 is refused, 2 cannot check or
-usage; SIGTERM and SIGHUP exit 128 plus the signal; the scratch and the worktrees go on every exit."""
+"""red_on_base.py BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD: ship.sh's red-on-base check
+(stages/02-ship.md). A spec file is a path of the diff BASE..HEAD whose last part matches test_*.py; each of its new or
+changed cases (a method named test* of a top-level class, by the AST digest of its arguments, decorators and body,
+matching no case at BASE) runs on HEAD and on BASE with the head's spec file, in throwaway worktrees, and is refused
+unless it fails on the base and passes on the head. Findings are stderr lines, `red-on-base: PATH: CASE ...`; exit 0
+passes, 1 is refused, 2 cannot check or usage, a `git` that cannot start included; SIGTERM and SIGHUP exit 128 plus the
+signal; the scratch and the worktrees go on every exit. `--count BASE HEAD` takes exactly two arguments, neither
+starting with `-`, and runs no case: it prints `red-on-base: count: N new or changed cases`, the cases a run would
+judge, and exits 0, or prints one stderr line, `red-on-base: cannot count: WHY`, and exits 2; it makes no scratch or
+worktree and reads no profile."""
 import ast, fnmatch, importlib, json, os, shutil, signal, subprocess, sys, tempfile, unittest
 from contextlib import suppress
 
 LIMIT = 900  # seconds one child may run, as run_tests.py allows one spec process
-USAGE = "usage: red_on_base.py BASE HEAD [SECONDS]"
+USAGE = "usage: red_on_base.py BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD"
 
 class Cannot(Exception):
     """The check could not finish: its one line, never a pass."""
@@ -21,8 +25,12 @@ def bail(number, _frame):
     raise SystemExit(128 + number)
 
 def git(*argv):
-    """`git ARGV...` in the cwd: its output, or Cannot `git SUBCOMMAND: ...` (stderr's first line) on a failure."""
-    done = subprocess.run(["git", *argv], capture_output=True)
+    """`git ARGV...` in the cwd: its output, or Cannot `git SUBCOMMAND: ...` (stderr's first line) on a failure, or
+    `git cannot start: ...` (the system's words) when it cannot start."""
+    try:
+        done = subprocess.run(["git", *argv], capture_output=True)
+    except OSError as why:
+        raise Cannot("git cannot start: %s" % why.strerror) from None
     if done.returncode:
         lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
         raise Cannot("git %s: %s" % (argv[2] if argv[0] == "-c" else argv[0],  # past a -c KEY=VALUE pair
@@ -112,6 +120,30 @@ def run(tree, path, top, wanted, seconds, out):
         raise Cannot("%s stopped before its result (exit %d)" % (path, proc.returncode))
     return statuses
 
+def judge(base, head):
+    """`{path: [case, ...]}`: the new or changed cases of each spec file of BASE..HEAD, by git and the AST alone."""
+    changed, was = specs(base, head)
+    old = {digest for path in was for digest in cases(base, path).values()}
+    judged = {}
+    for path in sorted(changed):
+        wanted = [case for case, digest in cases(head, path).items() if digest not in old]
+        if wanted:
+            judged[path] = wanted
+    return judged
+
+def count(argv):
+    """`--count BASE HEAD`: one line, the number of cases `judge` finds; exit 0, else one line and exit 2."""
+    if len(argv) != 2 or any(arg.startswith("-") for arg in argv):
+        print(USAGE, file=sys.stderr)
+        return 2
+    try:
+        total = sum(len(wanted) for wanted in judge(*argv).values())
+    except Cannot as why:
+        print("red-on-base: cannot count: %s" % why, file=sys.stderr)
+        return 2
+    print("red-on-base: count: %d new or changed cases" % total)
+    return 0
+
 def main(argv):
     if not 2 <= len(argv) <= 3 or any(arg.startswith("-") for arg in argv) or (len(argv) == 3 and not argv[2].isdecimal()):
         print(USAGE, file=sys.stderr)
@@ -124,13 +156,7 @@ def main(argv):
     scratch = tempfile.mkdtemp(prefix="tmp.")  # under TMPDIR, which ship.sh sets under its scratch
     trees = [os.path.join(scratch, name) for name in ("head", "base")]
     try:
-        changed, was = specs(base, head)
-        old = {digest for path in was for digest in cases(base, path).values()}
-        judged = {}
-        for path in sorted(changed):
-            wanted = [case for case, digest in cases(head, path).items() if digest not in old]
-            if wanted:
-                judged[path] = wanted
+        judged = judge(base, head)
         if not judged:
             return 0
         for tree, rev in zip(trees, (head, base)):
@@ -167,4 +193,5 @@ def main(argv):
         shutil.rmtree(scratch, ignore_errors=True)
 
 if __name__ == "__main__":
-    sys.exit(child(*sys.argv[2:5], sys.argv[5:]) if sys.argv[1:2] == ["--child"] else main(sys.argv[1:]))
+    sys.exit(child(*sys.argv[2:5], sys.argv[5:]) if sys.argv[1:2] == ["--child"] else
+             count(sys.argv[2:]) if sys.argv[1:2] == ["--count"] else main(sys.argv[1:]))
