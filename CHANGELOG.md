@@ -1,5 +1,12 @@
 # Software Factory Changelog
 
+## [1.67.0](https://github.com/baphled/software-factory/compare/v1.66.0...v1.67.0) (2026-12-31)
+
+### Features
+
+* **dispatcher:** list jobs that a landed job closes (PLAN-SF-148 RDL6) ([#397](https://github.com/baphled/software-factory/issues/397)) ([d968b40](https://github.com/baphled/software-factory/commit/d968b4064a97a58f288e4a27b0f8133aeb576334))
+* **pipeline:** count new spec cases unrun (PLAN-SF-154 CNT1) ([#396](https://github.com/baphled/software-factory/issues/396)) ([559460e](https://github.com/baphled/software-factory/commit/559460eeb03fb3197925868e30082f9a5cd87a7a))
+
 ## [1.66.0](https://github.com/baphled/software-factory/compare/v1.65.0...v1.66.0) (2026-12-31)
 
 ### Features
