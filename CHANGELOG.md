@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.68.0](https://github.com/baphled/software-factory/compare/v1.67.0...v1.68.0) (2026-12-31)
+
+### Features
+
+* **pipeline:** refuse a body with a bad case count (PLAN-SF-154 BCN1) ([#399](https://github.com/baphled/software-factory/issues/399)) ([f90b723](https://github.com/baphled/software-factory/commit/f90b7233ca3c092124e882afba892432529b906b))
+
 ## [1.67.0](https://github.com/baphled/software-factory/compare/v1.66.0...v1.67.0) (2026-12-31)
 
 ### Features
