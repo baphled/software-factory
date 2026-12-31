@@ -1700,6 +1700,42 @@ class ReadyTest(HarnessTest):
         self.assertEqual(self.verb("ready", entries=[]),
                          (0, self.jobline(plain), "dispatcher: %s is a link: skipped\n" % linked))
 
+    def held(self, name, by, minutes, text="", **claim):
+        """A job NAME blocked by BY, its files MINUTES old, its decide.md holding TEXT after the blocker line."""
+        folder = self.job(name, minutes, **claim)
+        self.write(os.path.join(folder, "decide.md"), "# %s: a job\n\nBlocked by: %s\n%s" % (name, by, text), minutes)
+
+    def test_a_job_with_a_file_newer_than_its_blockers_landing_is_not_listed_equal_a_sub_folder_file_or_no_listing_is(self):
+        packet, landed = self.entry(self.key()), self.key()
+        new, equal, old, empty = sorted(self.key() for _ in range(4))
+        at = os.stat(self.landed(landed)).st_mtime_ns
+        self.blocked(new, by=landed)
+        self.write(os.path.join(self.h.home, "evidence", "jobs", new, "new.txt"), "", 30)
+        folder = self.blocked(equal, by=landed)
+        os.utime(self.write(os.path.join(folder, "edge.txt"), ""), ns=(at, at))
+        self.write(os.path.join(folder, "sub", "deep.txt"), "", 10)
+        self.blocked(old, by=landed)
+        self.blocked(empty, by=landed)
+        real = dispatcher.stamps
+        with mock.patch.object(dispatcher, "stamps", lambda path: {} if os.path.basename(path) == empty else real(path)):
+            found = self.verb("ready", entries=[packet])
+        self.assertEqual(found, (0, self.line(packet) + "\n" + "".join(map(self.jobline, (equal, old, empty))), ""))
+
+    def test_a_job_with_a_claim_under_120_minutes_old_is_not_listed_and_one_with_a_stale_claim_is(self):
+        landed, fresh, stale = self.key(), self.key(), self.key()
+        self.landed(landed)
+        self.held(fresh, landed, 130, held=100)
+        self.held(stale, landed, 130, held=121)
+        self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(stale), ""))
+
+    def test_a_job_waiting_for_the_owner_is_not_listed_and_one_on_a_default_or_with_the_owner_s_answer_is(self):
+        landed, owner, default, answered = sorted(self.key() for _ in range(4))
+        self.landed(landed)
+        self.held(owner, landed, 90, "\nOwner decision: pick\nOwner-only: a secret\n")
+        self.held(default, landed, 90, "\nOwner decision: pick\nDefault: the first\n")
+        self.held(answered, landed, 90, "\nOwner decision: pick\nOwner-only: a secret\nOwner's answer: the first\n")
+        self.assertEqual(self.verb("ready", entries=[]), (0, self.jobline(default) + self.jobline(answered), ""))
+
 
 class BlockerTest(unittest.TestCase):
     LANDED = "# %s: landed\n\nPull request: 7\n\nMerge commit: abc1234\n\nDate: 2026-12-31\n"  # as record_merge.py writes it

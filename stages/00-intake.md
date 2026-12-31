@@ -53,7 +53,8 @@ Do NOT load: the plans' bodies, a job folder's contents, a findings file, `.fact
    in the store's betting table. A pitch not bet goes back to the board. Source: shaped kanban method decision 14.
 8. Held work (no command): held work goes through on its own once its blocker is gone. No command starts it yet:
    `python3 -I pipeline/dispatcher.py ready` lists held work whose blocker job has landed, and the dispatcher
-   restarts a stalled turn and starts nothing. Source: delivery workflow decision 10.
+   restarts a stalled turn and starts nothing. A job that is claimed, waiting for the owner or changed since the
+   landing is not listed. Source: delivery workflow decision 10.
 
 ## Outputs
 - `add` writes one item file, named by its id, in the intake folder, with `status: awaiting-bet`. `bet` adds
