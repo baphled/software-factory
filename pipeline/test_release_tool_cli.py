@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import signal
@@ -533,7 +534,7 @@ class _MainBase(unittest.TestCase):
         so that only what main() does around them is exercised."""
         out, err = io.StringIO(), io.StringIO()
         if isinstance(ctx, mock.Mock):
-            ctx.work = self.work
+            ctx.work, ctx.sets = self.work, ""
             ctx.repo = ctx.repo if isinstance(ctx.repo, str) else "o/r"
         cut = mock.Mock(return_value=cut_result, side_effect=cut_error)
         dry_run = mock.Mock(return_value="/dry")
@@ -1079,6 +1080,9 @@ class BuildContextSpec(unittest.TestCase):
         self.assertEqual((ctx.required, ctx.pr_only), (("unit",), ("blank/admission",)))
         self.assertEqual(ctx.attempts, self.project.evidence_path(self.project.values["evidence"]["attempts"]))
         self.assertEqual(ctx.work, self.project.load()["paths.work"])
+        evidence = self.project.values["evidence"]
+        self.assertEqual(ctx.sets, self.project.evidence_path(evidence["plans"] + "/" + evidence["release_sets"]))
+        self.assertEqual(ctx.records, self.project.load()["records"])
         self.assertEqual(ctx.git(["rev-parse", "--show-toplevel"]).stdout, self.project.worktree)
         self.assertEqual(ctx.now().utcoffset(), timedelta(0))
 
@@ -1087,6 +1091,153 @@ class BuildContextSpec(unittest.TestCase):
         self.addCleanup(project.remove)
         with self.assertRaises(profile.Refusal):
             cli.build_context(project.worktree, project.home)
+
+
+RECORDS = {"delivery_type": "packet-delivery-v1", "delivery_file": "delivery.json"}
+RELEASE_REF = "refs/remotes/origin/main"
+D1, D2, D3 = "1" * 40, "2" * 40, "3" * 40
+def delivery(packet, commit):
+    return {"record_type": RECORDS["delivery_type"], "packet_id": packet, "commit": commit}
+
+
+PAIR = [{"id": "pair", "packets": ["p1", "p2"]}]
+ONE, BOTH = {"p1": delivery("p1", D1)}, {"p1": delivery("p1", D1), "p2": delivery("p2", D2)}
+
+
+class SetGit(FakeGit):
+    """FakeGit whose merge-base answers from `at` ({commit: its refs}), 128 for `unknown`; a fetch exits `fetch_rc`."""
+
+    def __init__(self, at=(), unknown=(), fetch_rc=0):
+        super().__init__()
+        self.at, self.unknown, self.fetch_rc = dict(at), set(unknown), fetch_rc
+
+    def __call__(self, args):
+        fetch = args[0] == "fetch" and self.fetch_rc
+        if not fetch and not (args[0] == "merge-base" and args[2] in self.unknown | set(self.at)):
+            return super().__call__(args)
+        self.calls.append(args)
+        code = self.fetch_rc if fetch else 128 if args[2] in self.unknown else int(args[3] not in self.at[args[2]])
+        return rgit.Result(code, "", "fatal: no remote" if fetch else "fatal: bad object")
+
+
+class _SetsBase(_MainBase):
+    def sets_ctx(self, sets, delivered=(), at=(), raw=None, **git):
+        """A context over `sets` (`raw` text if given; no file if None; a dangling link) with a `delivered` folder."""
+        shutil.rmtree(self.attempts, ignore_errors=True)
+        path = os.path.join(self.tmp, "sets.json")
+        pathlib.Path(path).unlink(missing_ok=True)
+        if sets == "dangling":
+            os.symlink("nowhere", path)
+        elif sets is not None:
+            pathlib.Path(path).write_text(json.dumps({"sets": sets}) if raw is None else raw)
+        if delivered is not None:
+            os.makedirs(self.attempts)
+        for folder, body in dict(delivered or {}).items():
+            os.makedirs(os.path.join(self.attempts, folder))
+            text = body if isinstance(body, str) else json.dumps(body)
+            pathlib.Path(self.attempts, folder, "delivery.json").write_text(text)
+        self.transport, self.git = FakeTransport(), SetGit(at, **git)
+        return cli.with_work(context(self.transport, self.git, self.attempts), self.work, path, RECORDS)
+
+
+class HalfSetMainSpec(_SetsBase):
+    def test_a_cut_that_would_leave_a_release_set_half_merged_is_refused_and_leaves_nothing(self):
+        ctx = self.sets_ctx(PAIR, ONE, {D1: [CANDIDATE]})
+        for argv in ([], ["--dry-run"]):
+            with self.subTest(argv=argv):
+                code, _, out, err = self._main(argv, ctx, real=True)
+                self.assertEqual((code, out), (2, ""))
+                self.assertEqual(err, "release refused: release set pair would be left half-merged: p1 without p2; "
+                                      "deliver the rest of the set first\n")
+                self.assertEqual([call for call in self.git.calls if call[0] in ("merge", "push")], [])
+                self.assertEqual((self.transport.puts, os.listdir(self.attempts)), ([], ["p1"]))
+        sealed = os.path.join(self.attempts, "2026-11-29-release-v1.15.0")
+        os.makedirs(sealed)
+        write_json(os.path.join(sealed, BACKUP), _backup())
+        self.assertEqual(self._main(["--restore", sealed], ctx, real=True)[::3], (0, ""))
+        code, _, out, err = self._main([], self.sets_ctx(PAIR, BOTH, {D1: [CANDIDATE], D2: [CANDIDATE]}), real=True)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("release record:", out)
+
+
+class RequireWholeSetsSpec(_SetsBase):
+    HALF = "release set %s would be left half-merged: %s without %s; deliver the rest of the set first"
+
+    def test_only_a_cut_that_splits_a_set_is_refused(self):
+        two = [{"id": "a", "packets": ["p1", "p2"]}, {"id": "b", "packets": ["p3", "p4"]}]
+        trio = [{"id": "trio", "packets": ["p1", "p2", "p3", "p4", "p5"]}]
+        bad = {p: delivery(p, c) for p, c in zip(trio[0]["packets"], ("--output=x", D2, 5, D3, D1))}
+        pair, fetch = self.HALF % ("pair", "p1", "p2"), ["fetch", "-q", "origin", "next", "main"]
+        refused = (("its partner is undelivered", PAIR, ONE, {D1: [CANDIDATE]}, pair),
+                   ("its partner is not at the candidate", PAIR, BOTH, {D1: [CANDIDATE], D2: []}, pair),
+                   ("two sets are split", two, {"p1": delivery("p1", D1), "p3": delivery("p3", D3)},
+                    {D1: [CANDIDATE], D3: [CANDIDATE]},
+                    "; ".join((self.HALF % ("a", "p1", "p2"), self.HALF % ("b", "p3", "p4")))),
+                   ("a commit not a SHA", trio, bad, {D2: [CANDIDATE], D3: [CANDIDATE], D1: [CANDIDATE, RELEASE_REF]},
+                    self.HALF % ("trio", "p2, p4", "p1, p3")))
+        for name, sets, delivered, at, message in refused:
+            with self.subTest(refused=name):
+                ctx = self.sets_ctx(sets, delivered, at)
+                with self.assertRaises(rc.ReleaseError) as raised:
+                    cli.require_whole_sets(ctx, CANDIDATE)
+                self.assertEqual((str(raised.exception), self.git.calls[0]), (message, fetch))
+                self.assertEqual([arg for call in self.git.calls for arg in call if "--output" in arg], [])
+        passes = (("it is already on main", ONE, {D1: [CANDIDATE, RELEASE_REF]}),
+                  ("no packet is at the candidate", ONE, {D1: []}),
+                  ("both are at the candidate", BOTH, {D1: [CANDIDATE], D2: [CANDIDATE]}),
+                  ("one is released", BOTH, {D1: [CANDIDATE, RELEASE_REF], D2: [CANDIDATE]}))
+        for name, delivered, at in passes:
+            with self.subTest(passes=name):
+                self.assertIsNone(cli.require_whole_sets(self.sets_ctx(PAIR, delivered, at), CANDIDATE))
+        small = [{"id": "solo", "packets": ["p1"]}, {"id": "none", "packets": []}]
+        quiet = (("sets of one packet or none", small, ONE, CANDIDATE), ("no sets file", None, ONE, CANDIDATE),
+                 ("a link to no file", "dangling", ONE, CANDIDATE), ("no attempts folder", PAIR, None, CANDIDATE),
+                 ("no record is read", small, {"p1": "oops"}, CANDIDATE), ("a candidate not a SHA", PAIR, ONE, "HEAD"),
+                 ("no delivered packet", PAIR, {"x": delivery("x", D1)}, CANDIDATE))
+        for name, sets, delivered, candidate in quiet:  # nothing here reaches git, whatever the records say
+            with self.subTest(quiet=name):
+                ctx = self.sets_ctx(sets, delivered, {D1: [CANDIDATE]})
+                self.assertIsNone(cli.require_whole_sets(ctx, candidate))
+                self.assertEqual(self.git.calls, [])
+
+    def test_what_the_set_check_cannot_read_or_ask_is_a_refusal(self):
+        read, ask = "^release sets cannot be read: ", "^release sets cannot be checked: "
+        no_id = {"commit": D1, "record_type": RECORDS["delivery_type"]}
+        cases = (("not JSON", dict(sets=[], raw="{not json"), read + "Expecting"),
+                 ("no sets", dict(sets=[], raw="{}"), read + "'sets'$"),
+                 ("an entry not an object", dict(sets=["p1"]), read + "string indices"),
+                 ("no id", dict(sets=[{"packets": []}]), read + "'id'$"),
+                 ("no packets", dict(sets=[{"id": "x"}]), read + "'packets'$"),
+                 ("packets not a list", dict(sets=[{"id": "x", "packets": "p1p2"}]), read + "a set's packets"),
+                 ("a packet not a string", dict(sets=[{"id": "x", "packets": ["p1", 2]}]), read + "a set's packets"),
+                 ("a record not JSON", dict(sets=PAIR, delivered={"p1": "oops"}), read + "Expecting"),
+                 ("a record not an object", dict(sets=PAIR, delivered={"p1": "[]"}), read + "'list' object"),
+                 ("a record without packet_id", dict(sets=PAIR, delivered={"p1": no_id}), read + "'packet_id'$"),
+                 ("a failed fetch", dict(sets=PAIR, delivered=ONE, fetch_rc=1), ask + "fetch failed: fatal: no"),
+                 ("a commit git does not know", dict(sets=PAIR, delivered=ONE, unknown=[D1]),
+                  ask + "p1 " + D1[:12] + ": fatal: bad object$"))
+        for name, arguments, message in cases:
+            with self.subTest(case=name), self.assertRaisesRegex(rc.ReleaseError, message):
+                cli.require_whole_sets(self.sets_ctx(**arguments), CANDIDATE)
+        ctx = self.sets_ctx(PAIR, ONE)
+        with self.assertRaisesRegex(rc.ReleaseError, read + r"\[Errno 21\]"):  # a sets file that is a folder
+            cli.require_whole_sets(dataclasses.replace(ctx, sets=self.tmp), CANDIDATE)
+        record = os.path.join(self.attempts, "p1", "delivery.json")
+        os.remove(record)
+        for target, errno_text in (("nowhere", "2"), (self.tmp, "21")):  # a record that is a dangling link, a folder
+            os.symlink(target, record)
+            with self.assertRaisesRegex(rc.ReleaseError, read + r"\[Errno %s\]" % errno_text):
+                cli.require_whole_sets(ctx, CANDIDATE)
+            os.remove(record)
+
+
+class HalfSetPromiseSpec(unittest.TestCase):
+    def test_the_release_page_and_the_tool_s_docstring_promise_the_half_set_refusal(self):
+        page = " ".join(pathlib.Path(__file__).parent.parent.joinpath("stages", "07-release.md").read_text().split())
+        step, check = page.split(" 5. A dry run")[0].split(" 4. The tool")[1], page.split("## Check")[1]
+        for where, text in (("step 4", step), ("the Check", check), ("the docstring", " ".join(cli.__doc__.split()))):
+            with self.subTest(where=where):
+                self.assertIn("leave a release set half-merged", text)
 
 
 if __name__ == "__main__":
