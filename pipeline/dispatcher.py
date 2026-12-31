@@ -119,9 +119,10 @@ import stage_note  # noqa: E402
 
 STATUS = os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "workflow", "tools", "status.py")
 PROC = "/proc"  # the process table
-TAIL = 256 * 1024  # bytes at the end of a reply that are read
+TAIL = 256 * 1024  # bytes of a file that are read: the end of a reply, the start of a job's note
 WIDTH = 120  # columns of the last line that is shown
 KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")  # one plain word, as pipeline/pi-review.sh accepts a slug
+BLOCKED = re.compile(r"Blocked by:[ \t]+(%s)(?:[ \t]|\Z)" % KEY.pattern)  # a job's blocker: one plain word
 EXIT = re.compile(r"[1-9][0-9]{0,2}")  # a stopped turn's exit, as a rerun record's first line holds it: 1 to 255
 WHOLE = re.compile(r"[1-9][0-9]*")  # whole seconds from 1
 FAILED_STEP = re.compile(r"(?<!\S)(?:failed exit [1-9][0-9]*|exit=[1-9][0-9]*)(?!\S)")  # a line that records an error
@@ -199,6 +200,40 @@ def tail(path, size):
         handle.seek(0, os.SEEK_END)
         handle.seek(-min(size, handle.tell()), os.SEEK_END)
         return handle.read(size).decode("utf-8", "replace")
+
+
+def head(path, size=TAIL):
+    """The first SIZE bytes of the regular file PATH as text; an empty string for a link, a pipe or any file that
+    cannot be read, and a pipe is never waited on."""
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        return os.read(fd, size).decode("utf-8", "replace") if stat.S_ISREG(os.fstat(fd).st_mode) else ""
+    except OSError:
+        return ""
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def blocker(text):
+    """The job named by the first line of TEXT that starts `Blocked by:`, or None when that line names no plain word."""
+    found = BLOCKED.match(next((line for line in text.split("\n") if line.startswith("Blocked by:")), ""))
+    return found and found.group(1)
+
+
+def landed_at(folder, name):
+    """The time (ns) of the `landed.md` of the job folder NAME in FOLDER when it holds a merge commit line near its
+    start, else None: also None for a NAME that is not one plain word and for a folder or a file that is a link."""
+    if not KEY.fullmatch(name):
+        return None
+    try:
+        if stat.S_ISLNK(os.lstat(os.path.join(folder, name)).st_mode):
+            return None
+        seen = os.lstat(os.path.join(folder, name, "landed.md"))
+    except OSError:
+        return None
+    return seen.st_mtime_ns if next_packet.MERGED.search(head(os.path.join(folder, name, "landed.md"))) else None
 
 
 def shown(path, word=""):
