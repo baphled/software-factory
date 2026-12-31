@@ -5,7 +5,8 @@ other specs leave behind are never read. The cases are the oracle's (PLAN-SF-097
 WatchTest's are the watch's stall report (PLAN-SF-119): `watch` prints a start line, each new stall, each item that
 moves again and a stop line, each flushed at once; its step cases (PLAN-SF-119/WCH3) add a `step` or `stopped` line for
 each line a job's timing.md gains. RestartTest's (PLAN-SF-133/WRS1): the watch starts `run KEY` for a stopped turn.
-RunTest's verdict cases and VerdictPatternTest (PLAN-SF-137/SRC2): `run` exits 5 when a turn exits 0, no verdict."""
+RunTest's verdict cases and VerdictPatternTest (PLAN-SF-137/SRC2): `run` exits 5 when a turn exits 0, no verdict.
+ReadyTest's (PLAN-SF-148/RDL1): `ready` lists the packets the next-packet answer calls ready, and starts nothing."""
 import contextlib
 import fcntl
 import io
@@ -29,6 +30,7 @@ from unittest import mock
 from test_delivery_dir import store_profile
 from test_support import HERE, HarnessTest, write_executable, yaml_path
 import dispatcher
+import next_packet
 import pr_title
 import profile
 
@@ -39,7 +41,7 @@ RUNNING = "%s\tdelivery\treview running\t31m\treview running\tpipeline/review-st
 REPLY = "01a200bb\nthinking\nthe last line\n"
 NO_VERDICT = "dispatcher: %s: the turn exited 0 but its reply holds no verdict line"
 WATCH_USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
-               "watch [--every SECONDS] [--status FILE] [--worktree DIR]")
+               "watch [--every SECONDS] [--status FILE] [--worktree DIR] | ready [--worktree DIR]")
 SETTINGS = "settings: stall_minutes=%d retries=%d wait_minutes=%d"
 
 
@@ -1476,6 +1478,96 @@ class RunnerTest(unittest.TestCase):
             while self.alive(late) and time.monotonic() < end:  # init reaps it later
                 time.sleep(0.05)
             self.assertFalse(self.alive(late))
+
+
+class ReadyTest(HarnessTest):
+    def key(self):
+        return uuid.uuid4().hex[:16]
+
+    def entry(self, slug, word="ready", state=0):
+        """A packet_states entry: (full id, word, why, title, plan file, attempt state, slug)."""
+        return ("PLAN-SF-9/" + slug, word, "", "a title", "plan-%s.md" % slug, state, slug)
+
+    def line(self, entry):
+        return "\t".join(("ready", "packet", entry[0], entry[6], str(entry[5]), entry[4]))
+
+    def verb(self, name, *args, entries=None, plan_home=None):
+        """(exit code, stdout, stderr) of `dispatcher.py NAME ARGS` in this process under the harness's HOME, with
+        --worktree added unless ARGS hold one; ENTRIES, a list or a function, replaces packet_states (kept in
+        self.states) and PLAN_HOME is FACTORY_PLAN_HOME."""
+        argv = ["dispatcher.py", name, *args] + ([] if "--worktree" in args else ["--worktree", self.h.wt])
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"HOME": self.h.home}), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err), contextlib.ExitStack() as stack:
+            os.environ.pop("FACTORY_PLAN_HOME", None)
+            if plan_home:
+                os.environ["FACTORY_PLAN_HOME"] = plan_home
+            if entries is not None:
+                self.states = stack.enter_context(mock.patch.object(
+                    next_packet, "packet_states", side_effect=entries if callable(entries) else (lambda *a: (entries, []))))
+            code = dispatcher.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_ready_prints_a_line_for_each_ready_packet_in_the_answer_s_order_and_a_second_run_prints_the_same(self):
+        first, second = self.entry(self.key() + ".a-b"), self.entry(self.key(), state=1)
+        want = (0, "\n".join(map(self.line, (first, second))) + "\n", "")
+        self.assertEqual(self.verb("ready", entries=[first, second]), want)
+        self.assertEqual(self.verb("ready", entries=[first, second]), want)
+
+    def test_ready_prints_nothing_for_a_packet_that_is_blocked_landed_archived_or_started_nor_for_no_packet(self):
+        ready = self.entry(self.key())
+        others = [self.entry(self.key(), word) for word in ("blocked", "landed", "archived", "started")]
+        self.assertEqual(self.verb("ready", entries=others + [ready] + others), (0, self.line(ready) + "\n", ""))
+        self.assertEqual(self.verb("ready", entries=[]), (0, "", ""))
+
+    def test_a_packet_the_start_check_refuses_is_not_listed_and_the_check_gets_the_loaded_profile_and_worktree(self):
+        ready, refused = self.entry(self.key()), self.entry(self.key(), "refused")
+        found = self.verb("ready", entries=lambda values, jobs, only, start=None: (
+            [ready, refused if start else self.entry(refused[6])], []))
+        self.assertEqual(found, (0, self.line(ready) + "\n", ""))
+        values, jobs, only, start = self.states.call_args.args
+        self.assertEqual((only, start[1], start[0].values), (None, self.h.wt, values))
+
+    def test_a_read_that_fails_exits_2_with_one_ready_line_and_nothing_on_stdout_even_after_a_ready_entry(self):
+        def broken(*args):
+            yield self.entry(self.key())
+            raise next_packet.Unreadable("late")
+        for error in (next_packet.Unreadable("the page\nis gone"), NameError("a validator fault")):
+            self.assertEqual(self.verb("ready", entries=mock.Mock(side_effect=error)),
+                             (2, "", "dispatcher: ready: %s\n" % dispatcher.plainly(error)))
+        self.assertEqual(self.verb("ready", entries=lambda *a: (broken(), [])), (2, "", "dispatcher: ready: late\n"))
+
+    def test_a_slug_that_is_not_one_plain_word_is_skipped_with_one_stderr_line_beside_a_plain_slug_that_prints(self):
+        plain = self.entry(self.key())
+        bad = [self.entry("a;b"), self.entry("a\nb")]
+        self.assertEqual(self.verb("ready", entries=bad + [plain]), (0, self.line(plain) + "\n", (
+            "dispatcher: a;b is not a plain word: skipped\ndispatcher: a b is not a plain word: skipped\n")))
+
+    def test_the_jobs_folder_is_the_plan_home_s_jobs_when_it_is_set_else_the_evidence_root_s(self):
+        home = os.path.join(self.h.home, "plans-" + self.key())
+        self.assertEqual(self.verb("ready", entries=[], plan_home=home), (0, "", ""))
+        self.assertEqual(self.states.call_args.args[1], os.path.join(home, "jobs"))
+        self.assertEqual(self.verb("ready", entries=[]), (0, "", ""))
+        self.assertEqual(self.states.call_args.args[1], os.path.join(self.h.home, "evidence", "jobs"))
+
+    def test_ready_writes_no_bytecode_cache_for_the_pipeline_the_validator_or_a_standard_library_module(self):
+        cache, env = tempfile.mkdtemp(dir=self.h.home), self.h.env()
+        del env["PYTHONDONTWRITEBYTECODE"]  # the harness's own flag must not do the work
+        done = subprocess.run([sys.executable, "-I", "-X", "pycache_prefix=" + cache, TOOL, "ready", "--worktree",
+                               self.h.wt], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout, len(done.stderr.splitlines())), (2, "", 1))
+        self.assertIn("PLAN-INDEX.md", done.stderr)
+        written = [os.path.join(folder, name) for folder, _, names in os.walk(cache) for name in names]
+        for source in (PIPELINE, os.path.join(self.h.tree, "Knowledge", "Plans"), os.path.dirname(json.__file__)):
+            self.assertEqual([path for path in written if path.startswith(cache + os.path.realpath(source) + os.sep)], [])
+
+    def test_ready_takes_no_other_argument_exits_2_with_the_usage_line_and_a_refused_profile_exits_4(self):
+        for args in (("extra",), ("--every", "5"), ("--worktree",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.verb("ready", *args), (2, "", WATCH_USAGE + "\n"))
+        want = self.verb("list", "--worktree", self.h.home)
+        self.assertEqual(want[:2], (4, ""))
+        self.assertEqual(self.verb("ready", "--worktree", self.h.home), want)
 
 
 if __name__ == "__main__":

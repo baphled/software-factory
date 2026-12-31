@@ -68,4 +68,4 @@ the profile fetch ran out of its own three tries (5 s, then 20 s; every loader w
 too), the turn exits 75 and prints `next: rerun: ...`, the command that runs it again as printed.
 A stopped turn with a slug also leaves `$W/$K-ROLE.rerun`, its exit and arguments, which a passed turn removes;
 `python3 -I pipeline/dispatcher.py list` shows why it stopped, and `python3 -I pipeline/dispatcher.py run K` runs it
-again, once a call.
+again, once a call. `python3 -I pipeline/dispatcher.py ready` lists the packets the next-packet answer calls ready.
