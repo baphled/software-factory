@@ -20,6 +20,7 @@ environment, so their text (RUNS_PARSE, JOBS_PARSE) names the variables. test_se
 """
 import os
 import json
+import shlex
 import subprocess
 import unittest
 
@@ -369,6 +370,16 @@ REFUSAL = ("red-on-base: tests/test_fixture.py: FixtureTest.test_already_true pa
            "red-on-base: refused: 1 of 2 new or changed cases\n"
            "ship: the red-on-base check did not pass; not pushing\n")
 
+# What ship says when the work of a worktree on an older next cannot be carried, and when the carry fails after the
+# move, as a normalised run shows it (the scratch folder's name is the profile's).
+CARRY_REFUSED = ("ship: the uncommitted work cannot be carried onto the current next, which moved (see above): the "
+                 "worktree, its index and HEAD are as they were; bring the work onto next by hand, then ship again "
+                 "(nothing committed)\n")
+CARRY_KEPT = ("ship: the uncommitted work was not carried onto the current next: it is kept in "
+              "~/.cache/example-scratch/carry.XXXXXX (git reset --hard NEXT, then git apply --index "
+              "~/.cache/example-scratch/carry.XXXXXX restores it; nothing committed)\n")
+NOT_ON_NEXT = "worktree is not on current next\n"
+
 
 class SpecHarness(test_support.Harness):
     """The fixture with a spec file on its branches: the base of a change that adds cases to it."""
@@ -533,6 +544,124 @@ output = "quiet"
         run = self.ship()
         self.assertEqual((run.code, [line for line in run.trace if "red_on_base.py" in line]), (0, [RED_ON_BASE]), run.pin())
         self.assertTrue(self.pushed())
+
+    def move_next(self, path, text):
+        """Another delivery merges PATH to next while the build runs: a clone with -b next (the origin's HEAD is main)
+        commits it and pushes. The old tip is named OLD_NEXT in a run's record; the new tip is returned."""
+        clone = os.path.join(self.h.home, "mover")
+        self.h.git(self.h.home, "clone", "-q", "-b", "next", os.path.join(self.h.home, "Projects", "origin.git"), clone)
+        self.h._write("mover/" + path, text)
+        self.h.git(clone, "add", "-A")
+        self.h.git(clone, "commit", "-q", "-m", "moved")
+        self.h.git(clone, "push", "-q", "origin", "HEAD:refs/heads/next")
+        self.h.names["OLD_NEXT"] = self.h.next_sha
+        return self.h.git(clone, "rev-parse", "HEAD")
+
+    def fail_tool(self, name, pattern, partial=""):
+        """A bin/NAME that prints PARTIAL and exits 1 when its arguments match the case PATTERN, else runs the real one."""
+        real = self.h.real["git"] if name == "git" else test_support.tool(name)
+        write_executable(os.path.join(self.h.home, "bin", name), "#!/bin/bash\ncase \"$*\" in\n  %s) printf %%s %s; exit 1;;\nesac\n"
+                         "exec %s \"$@\"\n" % (pattern.replace(" ", "\\ "), shlex.quote(partial), real))
+
+    def patches(self):
+        """The patch files left at the top of the scratch folder (the scratch index stays in ship's own folder)."""
+        return [n for n in os.listdir(self.h.scratch) if n.startswith("carry.")]
+
+    def unpushed(self):
+        """The origin's feature/x, listed: empty when nothing was pushed."""
+        return self.h.git(os.path.join(self.h.home, "Projects", "origin.git"), "branch", "--list", "feature/x")
+
+    def state(self):
+        """What a refusal must leave as it was: the status, with the index's column, and HEAD."""
+        return self.h.git(self.h.wt, "status", "--porcelain"), self.h.git(self.h.wt, "rev-parse", "HEAD")
+
+    def refused(self, run, before, line=CARRY_REFUSED):
+        """A run that stopped on LINE, with the worktree as it was, no patch left and nothing pushed."""
+        self.assertEqual((run.code, run.stderr.endswith(line)), (1, True), run.pin())
+        self.assertEqual((self.state(), self.patches()), (before, []))
+        self.assertEqual(self.unpushed(), "")
+
+    def test_new_mode_carries_uncommitted_work_onto_a_moved_next_and_ships(self):
+        tip = self.move_next("docs/MOVED.md", "# Moved\n\nAnother delivery.\n")
+        run = self.ship()
+        self.assertEqual(run.code, 0, run.pin())
+        wt = self.h.wt
+        self.assertEqual(self.h.git(wt, "rev-parse", "HEAD^"), tip)
+        self.assertTrue(self.h.git(wt, "show", "HEAD:README.md").endswith("An edit to ship."))
+        for page in ("docs/NEW.md", "docs/MOVED.md"):
+            self.h.git(wt, "cat-file", "-e", "HEAD:" + page)
+        self.assertEqual((self.pushed(), self.h.git(wt, "status", "--porcelain"), self.patches()), (True, "", []))
+
+    def test_new_mode_refuses_work_that_does_not_apply_to_a_moved_next_and_changes_nothing(self):
+        self.move_next("README.md", "# Fixture\n\nRead me twice.\n")
+        before = self.state()
+        red = "ship: next is red; not starting new work (see above)\n"
+        self.refused(self.ship(GH_RUNS=RED_RUN, GH_JOBS=RED_JOB), before, red)  # the red refusal comes before the carry
+        run = self.ship()
+        self.refused(run, before)
+        self.assertIn("README.md", run.stderr)
+        self.h.git(self.h.wt, "add", "-A")
+        self.h.git(self.h.wt, "commit", "-q", "-m", "its own")
+        run = self.ship()  # a commit of its own: refused as before
+        self.assertEqual((run.code, run.stderr), (1, NOT_ON_NEXT), run.pin())
+
+    def test_new_mode_refuses_an_untracked_file_the_moved_next_also_adds(self):
+        self.move_next("docs/NEW.md", "# New\n\nAdded by another delivery.\n")
+        before = self.state()
+        self.refused(self.ship(), before)
+
+    def test_the_carry_keeps_an_edit_to_a_tracked_file_the_work_also_ignores(self):
+        self.h._write("Projects/example.git/wt-ship/.gitignore", "README.md\n")  # tracked, so still the work's
+        self.move_next("docs/MOVED.md", "# Moved\n\nAnother delivery.\n")
+        run = self.ship()
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertTrue(self.h.git(self.h.wt, "show", "HEAD:README.md").endswith("An edit to ship."))
+
+    def test_the_carry_ships_a_file_added_by_force_at_an_ignored_path_and_a_removal_from_the_index(self):
+        wt = self.h.wt
+        self.h._write("Projects/example.git/wt-ship/.gitignore", "docs/FORCED.md\ndocs/RULES.md\n")
+        self.h._write("Projects/example.git/wt-ship/docs/FORCED.md", "# Forced\n")
+        self.h.git(wt, "add", "-f", "docs/FORCED.md")  # staged at an ignored path: only the real index holds it
+        self.h.git(wt, "rm", "-q", "--cached", "docs/RULES.md")  # tracked, now ignored: its removal is staged
+        self.move_next("docs/MOVED.md", "# Moved\n\nAnother delivery.\n")
+        run = self.ship()
+        self.assertEqual(run.code, 0, run.pin())
+        self.h.git(wt, "cat-file", "-e", "HEAD:docs/FORCED.md")
+        self.assertEqual(self.h.git(wt, "ls-tree", "--name-only", "HEAD", "docs/RULES.md"), "")
+        self.assertTrue(os.path.exists(os.path.join(wt, "docs", "FORCED.md")))
+
+    def test_a_failure_after_the_move_keeps_the_work_in_a_named_patch(self):
+        tip = self.move_next("docs/MOVED.md", "# Moved\n\nAnother delivery.\n")
+        self.fail_tool("git", "apply --index *")
+        run = self.ship()
+        self.assertEqual((run.code, run.stderr.endswith(CARRY_KEPT)), (1, True), run.pin())
+        kept = self.patches()
+        self.assertEqual((len(kept), self.h.git(self.h.wt, "rev-parse", "HEAD")), (1, tip))
+        self.assertEqual(self.unpushed(), "")
+        self.h.git(self.h.wt, "apply", "--index", os.path.join(self.h.scratch, kept[0]))
+        self.assertTrue(self.h.git(self.h.wt, "show", ":README.md").endswith("An edit to ship."))
+        self.h.git(self.h.wt, "cat-file", "-e", ":docs/NEW.md")
+
+    def test_a_clean_worktree_on_an_older_next_is_moved_without_a_patch(self):
+        self.h.git(self.h.wt, "checkout", "--", "README.md")
+        os.remove(os.path.join(self.h.wt, "docs", "NEW.md"))
+        tip = self.move_next("docs/MOVED.md", "# Moved\n\nAnother delivery.\n")
+        run = self.ship()
+        self.assertEqual((run.code, self.h.git(self.h.wt, "rev-parse", "HEAD"), self.patches()), (1, tip, []), run.pin())
+        self.assertIn("commit failed", run.stderr)  # the stub commit makes no empty commit
+        self.assertNotIn("carried", run.stderr)
+
+    def test_a_failed_scratch_step_removes_its_partial_patch_and_changes_nothing(self):
+        self.move_next("docs/MOVED.md", "# Moved\n\nAnother delivery.\n")
+        before = self.state()
+        self.fail_tool("git", "diff --cached --binary *", partial="diff --git a/README.md")
+        self.refused(self.ship(), before)
+
+    def test_a_patch_file_that_cannot_be_made_refuses_and_changes_nothing(self):
+        self.move_next("docs/MOVED.md", "# Moved\n\nAnother delivery.\n")
+        before = self.state()
+        self.fail_tool("mktemp", "*carry.*")
+        self.refused(self.ship(), before)
 
 
 class NoProfileTest(HarnessTest):

@@ -7,7 +7,8 @@ Command: `pipeline/ship.sh WORKTREE SLUG MSGFILE SOURCE [amend]`. A new delivery
 says which step each delivery in `W` is at, from the files alone.
 
 ## Inputs
-- Arguments: the worktree, HEAD at the integration branch's tip on the profile's remote (after stage 01); SLUG,
+- Arguments: the worktree, HEAD at the integration branch's tip on the profile's remote (after stage 01), or in
+  new mode at an older commit of the branch (one with no commit of its own), when it moved during the build; SLUG,
   the delivery's name; the message file; SOURCE, the record's attribution label; `amend` for an in-flight pull
   request.
 - Files: the message file (`$W/$slug-msg.txt`, from `new-delivery.sh`); the evidence pack sealed and every
@@ -37,12 +38,17 @@ Do NOT load: the last delivery's files in `paths.work` (copy no glue file from t
    under 5 GB free, runs `commands.free_disk`; fetches the integration branch
    from the profile's remote; `BASE` is its tip.
 2. `amend`: when `BASE` has moved, rebases onto it carrying uncommitted edits as a patch, then
-   `git reset --soft BASE`; without `amend`, HEAD must equal `BASE`.
+   `git reset --soft BASE`; without `amend`, HEAD must equal `BASE` or be an ancestor of it (every commit it
+   holds is on the branch).
 3. New mode only: `next_red.sh` (the newest push run of `checks.workflow`, its jobs named with
    `checks.red_job_prefix`); a red integration branch stops unless the repair variable is set (its value becomes
    the repair note under `<attempts>/SLUG/`). When the profile names packets and the repair variable is
    empty, a missing packet record or plan approval refuses here too (exit 1, nothing committed, naming
-   `pipeline/new_packet.py` and `pipeline/approve.sh`); a repair delivery ships without them.
+   `pipeline/new_packet.py` and `pipeline/approve.sh`); a repair delivery ships without them. Then, when HEAD is an
+   older commit of the branch, the uncommitted work is carried onto `BASE` as a plain patch (as `amend` carries it,
+   built from the real index too, and stricter than a three-way merge), checked first in a scratch index. Work
+   that does not apply, or a scratch step that fails, stops ship (exit 1) with the worktree, its index and HEAD as
+   they were and no patch left. A failure after the move keeps the patch in the scratch folder and names it.
 4. `git add -A`; `docs_precheck.py`; `build_record.py --pending`: the pending admission record.
 5. The `pre-commit` gates (a blocking failure stops here: nothing committed), then `commands.commit` with
    MSGFILE, the pending admission record and its reference: the built-in commit ends its message with the profile's
@@ -68,9 +74,10 @@ Toolbox: start from `templates/`.
 
 ## Check
 Exit 0, the last line `HEAD=<sha> BASE=<sha>`, the remote branch at `HEAD`. Exit 1: not on the current
-integration branch; it is red; a packet delivery without its packet record or plan approval (above); a docs
-line over the limit; the commit, a blocking gate or the push failed (its log is named). The remote and the
-branch are the profile's `repository.remote` and `repository.integration_branch`.
+integration branch; the uncommitted work cannot be carried onto it, or was not carried (above); it is red; a packet
+delivery without its packet record or plan approval (above); a docs line over the limit; the commit, a blocking gate
+or the push failed (its log is named). The remote and the branch are the profile's `repository.remote` and
+`repository.integration_branch`.
 Exit 1 too when the delivery has merged: its delivery note names a merge commit or cannot be read (before the fetch;
 nothing staged or written).
 Exit 1 too when a new or changed spec case passed on the base or failed on the head, or that run could not finish
