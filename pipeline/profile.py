@@ -233,7 +233,8 @@ SCHEMA = {
     'queue': Opt({'speculative_depth': Opt(QUEUE_DEPTH, 0), 'head_timeout_minutes': Opt(QUEUE_TIMEOUT, 60)}, {}),
     # The dispatcher's settings (pipeline/dispatcher.py); the defaults are its built-in.
     'dispatch': Opt({'stall_minutes': Opt(DISPATCH_STALL, 30), 'retries': Opt(DISPATCH_RETRIES, 3),
-                     'wait_minutes': Opt(DISPATCH_WAIT, 5)}, {}),
+                     'wait_minutes': Opt(DISPATCH_WAIT, 5),
+                     'start': Opt(List(STR), ())}, {}),
     # Optional, so a project that does not declare it (and every older loader) is unchanged: the planning method the
     # plan lint holds a plan to (checks/plan_method.py). No line names a method, so the check is off by default.
     # `breaker_revisions` is the method's circuit breaker (plans_install.py): 0, the default, is none; above 0, with
