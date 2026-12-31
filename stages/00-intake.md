@@ -52,7 +52,8 @@ Do NOT load: the plans' bodies, a job folder's contents, a findings file, `.fact
 7. The betting table (no command): shaped pitches are bet together at a sitting every cycle, 3 days by default, set
    in the store's betting table. A pitch not bet goes back to the board. Source: shaped kanban method decision 14.
 8. Held work (no command): held work goes through on its own once its blocker is gone. No command starts it yet:
-   `python3 -I pipeline/dispatcher.py ready` lists held work whose blocker job has landed, and the dispatcher
+   `python3 -I pipeline/dispatcher.py ready` lists held work whose blocker B is a job that has landed, or a name
+   that a landed job closes with a `Closes: B` line in its `decide.md`, and the dispatcher
    restarts a stalled turn and starts nothing. A job that is claimed, waiting for the owner or changed since the
    landing is not listed. Source: delivery workflow decision 10.
 
