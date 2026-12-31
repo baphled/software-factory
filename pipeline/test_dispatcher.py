@@ -6,8 +6,10 @@ WatchTest's are the watch's stall report (PLAN-SF-119): `watch` prints a start l
 moves again and a stop line, each flushed at once; its step cases (PLAN-SF-119/WCH3) add a `step` or `stopped` line for
 each line a job's timing.md gains. RestartTest's (PLAN-SF-133/WRS1): the watch starts `run KEY` for a stopped turn.
 RunTest's verdict cases and VerdictPatternTest (PLAN-SF-137/SRC2): `run` exits 5 when a turn exits 0, no verdict.
-ReadyTest's (PLAN-SF-148/RDL1): `ready` lists the packets the next-packet answer calls ready, and starts nothing."""
+ReadyTest's (PLAN-SF-148/RDL1): `ready` lists the packets the next-packet answer calls ready, and starts nothing.
+BlockerTest's (PLAN-SF-148/RDL3): `head`, `blocker` and `landed_at` read a job's note, its blocker and its landing."""
 import contextlib
+import errno
 import fcntl
 import io
 import json
@@ -22,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -1609,6 +1612,133 @@ class ReadyTest(HarnessTest):
         with mock.patch.object(dispatcher, "PROC", os.path.join(self.h.home, "no-proc")):
             found = self.verb("ready", entries=entries)
         self.assertEqual(found, (0, "".join(self.line(each) + "\tlive=unknown\n" for each in entries), ""))
+
+
+class BlockerTest(unittest.TestCase):
+    LANDED = "# %s: landed\n\nPull request: 7\n\nMerge commit: abc1234\n\nDate: 2026-12-31\n"  # as record_merge.py writes it
+    MERGE = "Merge commit: abc1234\n"
+    BUG_CYCLE = ("Blocked by: 2026-12-25-the-factory-has-no-dispatcher-that-picks-up (the dispatcher). Goes on its own "
+                 "when that lands (Decisions/delivery-workflow.md, entries 10 and 11).")
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.jobs = os.path.join(self.root, "jobs")
+
+    def key(self):
+        return uuid.uuid4().hex[:16]
+
+    def file(self, *parts, text=""):
+        path = os.path.join(self.root, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(text.encode() if isinstance(text, str) else text)
+        return path
+
+    def landed(self, name, text=None):
+        return self.file("jobs", name, "landed.md", text=self.LANDED % name if text is None else text)
+
+    def pipe(self, *parts):
+        path = os.path.join(self.root, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.mkfifo(path)
+        return path
+
+    def test_head_gives_the_first_bytes_of_a_regular_file_all_of_a_short_or_exact_one_and_replacement_text_for_a_bad_byte(self):
+        size = dispatcher.TAIL
+        for text, want in (("a" * size + "0123456789", "a" * size), ("b" * size, "b" * size), ("short\n", "short\n"),
+                           ("", ""), (b"a\xffb", "a\ufffdb")):
+            with self.subTest(len(text)):
+                self.assertEqual(dispatcher.head(self.file("f", text=text)), want)
+        self.assertEqual(dispatcher.head(self.file("g", text="0123456789"), 3), "012")
+
+    def test_head_gives_an_empty_string_for_a_link_a_dangling_link_and_a_missing_file_but_the_target_gives_its_text(self):
+        target, missing = self.file("target", text="text\n"), os.path.join(self.root, "none")
+        os.symlink(target, os.path.join(self.root, "link"))
+        os.symlink(missing, os.path.join(self.root, "dangling"))
+        self.assertEqual([dispatcher.head(os.path.join(self.root, name)) for name in ("target", "link", "dangling", "none")],
+                         ["text\n", "", "", ""])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file of mode 0")
+    def test_head_gives_an_empty_string_for_a_file_that_cannot_be_read(self):
+        path = self.file("closed", text="text\n")
+        os.chmod(path, 0)
+        self.assertEqual(dispatcher.head(path), "")
+
+    def test_head_opens_without_following_a_link_or_waiting_and_closes_every_descriptor_for_a_file_a_folder_a_link_and_a_gap(self):
+        paths = [self.file("f", text="text\n"), self.root, os.path.join(self.root, "none")]
+        os.symlink(paths[0], os.path.join(self.root, "l"))
+        before = len(os.listdir(dispatcher.PROC + "/self/fd"))
+        with mock.patch.object(os, "open", wraps=os.open) as opened:
+            for each in paths + [os.path.join(self.root, "l")]:
+                dispatcher.head(each)
+        self.assertEqual(len(os.listdir(dispatcher.PROC + "/self/fd")), before)
+        wanted = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        self.assertEqual([call.args[1] & wanted for call in opened.call_args_list], [wanted] * 4)
+
+    def test_blocker_gives_the_word_of_the_first_line_that_starts_blocked_by_and_none_when_that_line_does_not_fit(self):
+        for text, want in (
+                ("# a job\n\n" + self.BUG_CYCLE + "\n", "2026-12-25-the-factory-has-no-dispatcher-that-picks-up"),
+                (self.BUG_CYCLE, "2026-12-25-the-factory-has-no-dispatcher-that-picks-up"),
+                ("Blocked by: B", "B"), ("Blocked by:\tB", "B"), ("Blocked by: \tB x", "B"), ("x\nBlocked by: B\ny", "B"),
+                ("Blocked by:B", None), ("  Blocked by: B", None), ("see Blocked by: B", None), ("Blocked by: B\r\n", None),
+                ("Blocked by:", None), ("Blocked by: ", None), ("", None), ("Blocked by: ../x", None),
+                ("Blocked by: a/b", None), ("Blocked by: a;b", None), ("Blocked by: .hidden", None),
+                ("x Blocked by: A\nBlocked by: B", "B"), ("Blocked by: A\nBlocked by: a;b", "A"), ("Blocked by: a;b\nBlocked by: B", None)):
+            with self.subTest(text):
+                self.assertEqual(dispatcher.blocker(text), want)
+
+    def test_landed_at_gives_the_time_of_a_landed_file_that_holds_a_merge_line_wherever_it_sits_and_none_otherwise(self):
+        job, brief, bare, wrong = self.key(), self.key(), self.key(), self.key()
+        for name, text in ((job, None), (brief, self.MERGE), (bare, "# landed\n\nNo merge here\n"),
+                           (wrong, "# landed\n\nMerge commit: xyz\n")):
+            path = self.landed(name, text)
+            os.utime(path, ns=(1_700_000_000_000_000_001,) * 2)
+        want = os.lstat(os.path.join(self.jobs, job, "landed.md")).st_mtime_ns
+        self.assertEqual(want, 1_700_000_000_000_000_001)
+        self.assertEqual([dispatcher.landed_at(self.jobs, name) for name in (job, brief, bare, wrong, self.key())],
+                         [want, want, None, None, None])
+
+    def test_landed_at_gives_none_for_a_landed_file_that_is_a_link_or_in_a_folder_that_is_a_link(self):
+        out, linked, folder = self.file("out", text=self.MERGE), self.key(), self.key()
+        self.landed(self.key())
+        os.makedirs(os.path.join(self.jobs, linked))
+        os.symlink(out, os.path.join(self.jobs, linked, "landed.md"))
+        self.landed("real")
+        os.symlink(os.path.join(self.jobs, "real"), os.path.join(self.jobs, folder))
+        self.assertEqual([dispatcher.landed_at(self.jobs, name) for name in (linked, folder)], [None, None])
+        self.assertIsNotNone(dispatcher.landed_at(self.jobs, "real"))
+
+    def test_landed_at_gives_none_for_a_name_that_is_not_one_plain_word_even_where_a_landed_file_waits_for_it(self):
+        job = self.key()
+        self.landed(job)
+        self.file("x", "landed.md", text=self.MERGE)
+        self.file("jobs", "a;b", "landed.md", text=self.MERGE)
+        self.assertEqual([dispatcher.landed_at(self.jobs, name) for name in ("../x", "a;b", "", ".", "..")], [None] * 5)
+        self.assertIsNotNone(dispatcher.landed_at(self.jobs, job))
+
+    def test_head_gives_an_empty_string_at_once_for_a_named_pipe_with_no_writer(self):
+        path, found = self.pipe("p"), []
+        reader = threading.Thread(target=lambda: found.append(dispatcher.head(path)), daemon=True)
+        reader.start()
+        reader.join(5)
+        stuck = reader.is_alive()
+        if stuck:  # free a reader blocked in its open
+            try:
+                os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError as error:
+                self.assertEqual(error.errno, errno.ENXIO)
+        self.assertEqual((stuck, found), (False, [""]))
+
+    def test_head_gives_an_empty_string_and_landed_at_none_for_a_pipe_that_holds_a_merge_line(self):
+        job = self.key()
+        path = self.pipe("jobs", job, "landed.md")
+        held = os.open(path, os.O_RDWR)
+        try:
+            os.write(held, self.MERGE.encode())
+            self.assertEqual((dispatcher.head(path), dispatcher.landed_at(self.jobs, job)), ("", None))
+        finally:
+            os.close(held)
 
 
 if __name__ == "__main__":
