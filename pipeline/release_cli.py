@@ -34,6 +34,13 @@ a pending record is all or nothing: what it adds is written into a copy of the r
 the copy takes the record's place only once it is complete, so an OSError part-way leaves the record pending and
 as it was.
 
+A cut that would leave a release set half-merged is refused too, in a release and a dry run, before ``prepare``: exit 2,
+one ``release refused:`` line, no record, nothing lifted, merged or pushed, the automatic policy not paused. It reads
+the release sets file and the delivery records: a set is half-merged when a packet's delivered commit is at the
+candidate and not on the release branch while another packet has none there. A set of one packet is never checked and,
+with no such set, no git call is added; what it cannot read, a failed fetch and an ancestry git cannot answer are
+refusals. ``--restore`` and ``--resume`` are not checked; no option skips the check.
+
 One run at a time: a release, a dry run and a restore of one project share an exclusive, non-blocking ``flock`` on
 ``<paths.work>/<slug>-release.lock`` (the slug with ``/`` replaced by ``-``), taken once the profile has loaded and
 before anything is read, and given back after the seal (after the restore of protection) on every path. The kernel
@@ -61,6 +68,7 @@ from datetime import datetime, timedelta, timezone
 
 import profile
 import release_cut as rc
+import release_gate
 import release_git as rgit
 import release_protection as prot
 import release_record as rec
@@ -82,14 +90,16 @@ class LockError(RuntimeError):
 
 @dataclasses.dataclass(frozen=True)
 class LockedContext(rc.Context):
-    """The release context with the folder the run lock lives in (the profile's ``paths.work``)."""
+    """The release context with the run lock's folder (``paths.work``), the ``sets`` file and the ``records`` table."""
     work: str = ""
+    sets: str = ""
+    records: object = None
 
 
-def with_work(ctx, work):
-    """``ctx`` as a ``LockedContext`` over the folder ``work``."""
+def with_work(ctx, work, sets="", records=None):
+    """``ctx`` as a ``LockedContext`` over the folder ``work``, with the release sets file and records table."""
     return LockedContext(**{field.name: getattr(ctx, field.name) for field in dataclasses.fields(rc.Context)},
-                         work=work)
+                         work=work, sets=sets, records=records)
 
 
 def _holder(fd):
@@ -188,11 +198,55 @@ def wait_for_release(ctx, merge_sha, sleep, interval=POLL_INTERVAL, timeout=POLL
 
 def build_context(worktree, home=None, now=None):
     """A release ``Context`` for the release worktree: its profile (the loader's refusal propagates, exit 4),
-    the live transport over gh, the git runner bound to the worktree, the UTC clock and the run lock's folder."""
+    the live transport over gh, the git runner bound to the worktree, the UTC clock, the lock's folder, the sets."""
     loaded = profile.load(worktree, home)
     clock = now or (lambda: datetime.now(timezone.utc))
     ctx = rc.Context.from_profile(loaded, Transport(gh_runner()), rgit.git_runner(worktree), clock)
-    return with_work(ctx, loaded["paths.work"])
+    evidence = loaded["evidence"]
+    sets = os.path.join(evidence["root"], evidence["tree"], evidence["plans"], evidence["release_sets"])
+    return with_work(ctx, loaded["paths.work"], sets, loaded["records"])
+
+
+def require_whole_sets(ctx, candidate):
+    """Refuse (``rc.ReleaseError``) a cut of ``candidate`` that would leave a release set half-merged: a packet of a
+    set of two or more has its delivered commit at the candidate and not on the release branch while another has none
+    at the candidate. No sets file, no such set with a delivered packet, or a candidate that is not a full SHA adds no
+    git call; what cannot be read or asked of git is a refusal. Writes nothing."""
+    if not rc.COMMIT_SHA.fullmatch(candidate) or not os.path.exists(ctx.sets):  # no file, or a dangling link: no sets
+        return
+    try:
+        with open(ctx.sets, encoding="utf-8") as handle:
+            sets = [(entry["id"], entry["packets"]) for entry in json.load(handle)["sets"]]
+        if not all(isinstance(names, list) and all(isinstance(name, str) for name in names) for _, names in sets):
+            raise ValueError("a set's packets are not a list of names")
+        sets = [(name, packets) for name, packets in sets if len(packets) > 1]
+        found = release_gate.deliveries(ctx.attempts, ctx.records) if sets else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise rc.ReleaseError("release sets cannot be read: %s" % error) from None
+    delivered = {p: c for p, c in found.items() if rc.COMMIT_SHA.fullmatch(str(c))}
+    sets = [(name, packets) for name, packets in sets if any(p in delivered for p in packets)]
+    if not sets:
+        return
+    fetched = ctx.git(["fetch", "-q", ctx.remote, ctx.integration_branch, ctx.release_branch])
+    if fetched.returncode != 0:
+        raise rc.ReleaseError("release sets cannot be checked: fetch failed: %s" % fetched.stderr.strip())
+
+    def at(packet, ref):
+        asked = ctx.git(["merge-base", "--is-ancestor", delivered[packet], ref])
+        if asked.returncode not in (0, 1):
+            raise rc.ReleaseError("release sets cannot be checked: %s %s: %s"
+                                  % (packet, delivered[packet][:12], asked.stderr.strip()))
+        return asked.returncode == 0
+
+    half = []
+    for name, packets in sets:
+        reached = [p for p in packets if p in delivered and at(p, candidate)]
+        entering = [p for p in reached if not at(p, ctx.release_ref)]
+        if entering and len(reached) < len(packets):
+            half.append("release set %s would be left half-merged: %s without %s; deliver the rest of the set first"
+                        % (name, ", ".join(entering), ", ".join(p for p in packets if p not in reached)))
+    if half:
+        raise rc.ReleaseError("; ".join(half))
 
 
 def _finalize_dry(ctx, staging, candidate, failed):
@@ -419,6 +473,7 @@ def _run(args, ctx):
             print("live checkout: python3 -B pipeline/live_sync.py --tag " + tag)
             return 0
         candidate = args.boundary or ctx.transport.api(ctx.repo, ctx.integration_branch)[1]
+        require_whole_sets(ctx, candidate)
         if args.dry_run:
             path = dry_run(ctx, candidate)
         else:

@@ -49,8 +49,8 @@ BY_NAME = re.compile(r'\bnpm\s+(?:install|i|add)\s+[^\n]*[\w"\']@')  # a package
 # A step that uses an action: the action, the commit it is pinned to and, in a comment, the release that is.
 PINNED = re.compile(r'\s*(?:- )?uses:\s*[\w.-]+/[\w.-]+@(?P<sha>[0-9a-f]{40})\s+#\s*(?P<release>v\d+\.\d+\.\d+)\s*$')
 MERGE_MESSAGE = "Merge branch 'next' into main for release"
-TOOL = ('release_cli.py', 'release_cut.py', 'release_git.py', 'release_protection.py', 'release_record.py',
-        'release_transport.py', 'release_verify.py', 'profile.py')  # what `make release` needs in the checkout
+TOOL = ('release_cli.py', 'release_cut.py', 'release_gate.py', 'release_git.py', 'release_protection.py',
+        'release_record.py', 'release_transport.py', 'release_verify.py', 'profile.py')  # what `make release` needs
 SYNC_STUB = ('import os, sys\nopen(os.environ["SYNC_LOG"], "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
              'sys.exit(int(os.environ.get("SYNC_EXIT", "0")))\n')  # stands in for live_sync.py: logs its arguments
 STUB_TOOL = ('import os, subprocess, sys\n'  # stands in for release_cli.py: cut a tag, or break the remote, then exit
