@@ -1,5 +1,6 @@
 """red_on_base.py run as a command, `python3 SCRIPT BASE HEAD`, on a git repository of its own in a temporary
-folder: what it prints, how it exits and what it leaves, case by case, as stages/02-ship.md states them."""
+folder: what it prints, how it exits and what it leaves, case by case, as stages/02-ship.md states them; and the
+`--count BASE HEAD` form, which prints how many cases the run would judge and runs none."""
 import os, signal, subprocess, sys, tempfile, time, unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "red_on_base.py")  # beside the spec, never in the repository
@@ -7,7 +8,8 @@ LEFT = ([], 1)  # an empty scratch folder and the repository's one worktree
 OK = "red-on-base: ok: %d new or changed cases, none passed on the base, all passed on the head\n"
 ONE = "red-on-base: refused: 1 of 1 new or changed cases\n"
 TWO = "red-on-base: refused: 1 of 2 new or changed cases\n"
-USAGE = "usage: red_on_base.py BASE HEAD [SECONDS]\n"
+USAGE = "usage: red_on_base.py BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD\n"
+COUNT = "red-on-base: count: %d new or changed cases\n"
 
 def case(name, body=None):
     """A case of a spec class, as text appended to its body: passing unless `body` says otherwise; the default body names
@@ -228,6 +230,47 @@ class RedOnBaseTest(unittest.TestCase):
         self.put("NEW", "")
         self.assertEqual(self.seen(self.base, self.commit()), (0, OK % 1, "", LEFT))
         self.assertFalse(os.path.exists(marker), "the hook ran")
+
+    def marked(self, name):
+        """A case body that creates a marker file of its own under the temporary folder when it runs."""
+        return "open(%r, 'w').close()" % os.path.join(self.tmp.name, name)
+
+    def test_count_names_the_new_or_changed_cases_and_runs_none(self):
+        self.put("specs/test_a.py", spec("ATest") + case("test_old", self.marked("old")) + case("test_new", self.marked("new")))
+        self.put("specs/test_b.py", spec("BTest") + case("test_b", self.marked("b")))
+        self.assertEqual(self.seen("--count", self.base, self.commit()), (0, COUNT % 3, "", LEFT))
+        self.assertEqual([name for name in os.listdir(self.tmp.name) if name in ("old", "new", "b")], [])
+
+    def test_count_is_zero_when_no_spec_case_is_new_or_changed(self):
+        self.put("README", "changed")
+        readme = self.commit()
+        self.git("reset", "-q", "--hard", self.base)
+        os.remove(os.path.join(self.root, "specs/test_a.py"))
+        for label, head in (("README only", readme), ("the base itself", self.base), ("a deleted spec", self.commit())):
+            with self.subTest(label):
+                self.assertEqual(self.seen("--count", self.base, head), (0, COUNT % 0, "", LEFT))
+
+    def test_count_takes_two_arguments_none_starting_with_a_dash(self):
+        for args in ((), (self.base,), (self.base, "HEAD", "5"), ("-x", "HEAD"), (self.base, "-x")):
+            with self.subTest(args):
+                self.assertEqual(self.seen("--count", *args), (2, "", USAGE, LEFT))
+
+    def test_count_cannot_count_is_one_line_and_exit_2(self):
+        self.put("specs/test_a.py", "def (:\n")
+        head = self.commit()
+        for label, base, why in (("a spec that does not parse", self.base, "specs/test_a.py does not parse at " + head),
+                                 ("an unknown base", "0000000", "git diff:")):
+            with self.subTest(label):
+                code, out, err, left = self.seen("--count", base, head)
+                self.assertEqual((code, out, len(err.splitlines()), left), (2, "", 1, LEFT))
+                self.assertTrue(err.startswith("red-on-base: cannot count: " + why), err)
+
+    def test_git_that_cannot_start_is_one_cannot_line_for_the_count_and_the_run(self):
+        nowhere = os.path.join(self.tmp.name, "nowhere")
+        os.mkdir(nowhere)
+        why = "git cannot start: No such file or directory\n"
+        self.assertEqual(self.seen("--count", self.base, self.base, leak={"PATH": nowhere}), (2, "", "red-on-base: cannot count: " + why, LEFT))
+        self.assertEqual(self.seen(self.base, self.base, leak={"PATH": nowhere}), (2, "", "red-on-base: cannot check: " + why, LEFT))
 
 
 if __name__ == "__main__":
