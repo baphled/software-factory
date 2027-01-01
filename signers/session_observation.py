@@ -14,7 +14,8 @@ harnesses, each known by its own name -- the `flowstate` harness, the Pi coding-
 
 A session that does not exist locally, or whose transcript never mentions the
 candidate, cannot be attested and nothing is signed; a queue's re-attest of a clean
-rebase is the signer's one exception (attest.py).
+rebase, and an implementer naming a head git proves the signed head an amend of, are
+the signer's two exceptions (attest.py).
 
 Store dispatch is by session-id shape, never by configuration, so evidence
 always names the store it was observed in:
