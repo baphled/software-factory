@@ -34,7 +34,7 @@ One that cannot be read, does not parse or is not its name is skipped with one s
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
 written, anywhere (`run`, `watch`: lock files; `watch --status` also writes FILE; a restart writes what `run` and its
-turn write; `start`: what the project's start command writes; `ready`: only the refs the profile's own fetch of a branch
+turn write; `start`: its lock file and what the project's start command writes; `ready`: only the refs the profile's own fetch of a branch
 updates; no verb writes a bytecode cache).
 `ready` lists the packets the next-packet answer calls ready, as it reads them with the start check
 (pipeline/next_packet.py, `answer`): a packet the check refuses, or an attempt has begun, is not listed, nor is one
@@ -66,8 +66,10 @@ written, as pipeline/gates.py does.
 DIR, and waits for nothing:
 it prints `start<TAB>KEY<TAB>started` and exits 0. Nothing startable prints `start: nothing ready`, exit 0. Refused
 with nothing run and its line `dispatcher: ...` last on stderr: 2 for a usage error, a read that fails (any exception,
-`start: <why>`), an unbound word (`dispatch.start: FACTORY_X is not bound`) or a command that did not start
-(`KEY: the start command did not start: <why>`); 3 when `dispatch.start` is empty; 4 for the profile's refusal.
+`start: <why>`), an unbound word (`dispatch.start: FACTORY_X is not bound`), a command that did not start
+(`KEY: the start command did not start: <why>`), the start lock held (`a start is running for this project`) or not
+opened or taken (`start: no lock: <why>`); 3 when `dispatch.start` is empty; 4 for the profile's refusal.
+`start` holds `<paths.scratch>/dispatcher-start-ID.lock` (ID: a hash of the repository slug) from before the read to its exit.
 `run KEY` restarts a stalled turn once: under a lock `<paths.scratch>/dispatch-KEY.lock` it takes KEY's line as `list`
 prints it, and when its why is `turn stopped: ...` and its next command is this folder's `pi-review.sh --turn ...` it
 runs that command, no shell, adding no argument or variable, through `run_bounded`, then prints `run KEY: exit N` and
@@ -116,6 +118,7 @@ sys.dont_write_bytecode = True  # a read leaves no bytecode cache: set before ev
 
 import contextlib  # noqa: E402
 import fcntl  # noqa: E402
+import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
@@ -835,10 +838,24 @@ def refuse(code, message):
 
 
 def start(loaded, worktree):
-    """Start the first ready item with `dispatch.start` (`start_first`); 3 and nothing run if it is empty."""
+    """Start the first ready item with `dispatch.start` (`start_first`), under the project's start lock; 3 and nothing
+    run if it is empty, 2 with no lock or with it held."""
     if not loaded["dispatch"]["start"]:
         return refuse(3, "dispatch.start is empty: nothing run")
-    return start_first(loaded, worktree)
+    try:
+        name = "dispatcher-start-%s.lock" % hashlib.sha256(loaded["repository.slug"].encode()).hexdigest()[:12]
+        lock = os.open(os.path.join(loaded["paths"]["scratch"], name), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        return refuse(2, "start: no lock: %s" % error)
+    try:  # flock holds per open file; closing it frees it, and the file stays
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:  # held, or ENOLCK, or a filesystem with no locking
+            return refuse(2, "a start is running for this project" if isinstance(error, BlockingIOError)
+                          else "start: no lock: %s" % error)
+        return start_first(loaded, worktree)
+    finally:
+        os.close(lock)
 
 
 def start_first(loaded, worktree):
