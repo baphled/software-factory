@@ -78,6 +78,7 @@ One or two lines of plain text before the fields.
   Doc impact: the pages, comments and messages the change touches, or none.
 - **Test oracle:** The cases that prove it, the negative cases included.
   Edge cases: the empty, missing and boundary inputs and what each does, or none.
+  Guards: `path/to/test_file.py::ATest.test_case`, a case green on the base by design (drop the line if none).
 - **Required checks:** The checks that must pass.
 - **Evidence:** What the reviewer is shown.
 - **Budget:** 1–2 agent-hours; one pull request, 1 path, at most 100 added and deleted lines
