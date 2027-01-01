@@ -1,5 +1,11 @@
 # Software Factory Changelog
 
+## [1.70.0](https://github.com/baphled/software-factory/compare/v1.69.0...v1.70.0) (2027-01-01)
+
+### Features
+
+* **signer:** sign an amend of the named head (PLAN-SF-152 AAH1) ([#404](https://github.com/baphled/software-factory/issues/404)) ([7db41e8](https://github.com/baphled/software-factory/commit/7db41e8ecf9b2562a3433424b3e3dfe9b0d72f11))
+
 ## [1.69.0](https://github.com/baphled/software-factory/compare/v1.68.0...v1.69.0) (2027-01-01)
 
 ### Features
