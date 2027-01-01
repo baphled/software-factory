@@ -1,5 +1,13 @@
 # Software Factory Changelog
 
+## [1.69.0](https://github.com/baphled/software-factory/compare/v1.68.0...v1.69.0) (2027-01-01)
+
+### Features
+
+* **dispatcher:** add the start command parts (PLAN-SF-149 DSI1) ([#400](https://github.com/baphled/software-factory/issues/400)) ([65cf7dc](https://github.com/baphled/software-factory/commit/65cf7dc2c912dc8465363e5ae3bc8438fd1a9b43))
+* **dispatcher:** add the start verb (PLAN-SF-149 DSI2) ([#401](https://github.com/baphled/software-factory/issues/401)) ([f300611](https://github.com/baphled/software-factory/commit/f30061104b26b796be16d4a4250c703f924c0a6d))
+* **gates:** report two precheck gates in CI (PLAN-SF-155 CIG1) ([#402](https://github.com/baphled/software-factory/issues/402)) ([1b5f924](https://github.com/baphled/software-factory/commit/1b5f9241054be8a04116014847c4a9cddeefb8ad))
+
 ## [1.68.0](https://github.com/baphled/software-factory/compare/v1.67.0...v1.68.0) (2026-12-31)
 
 ### Features
