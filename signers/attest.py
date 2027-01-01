@@ -19,7 +19,8 @@ Both identities are corroborated against a local harness session store (one of t
 three agent harnesses session_observation.py knows) before any key touches data: a
 claimed session that does not exist locally, or whose transcript never references the
 candidate head SHA / PR number, fails loudly and nothing is signed (a queue's re-attest of a clean
-rebase alone excepted: attest.py observes the reviewed head that git proves). Records are
+rebase, and an implementer naming a head git proves the signed head an amend of, alone excepted: attest.py
+observes the head that git proves). Records are
 written into the attempts tree of the project's evidence root and must exist there
 before admission runs.
 
@@ -41,6 +42,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 
@@ -58,6 +60,7 @@ ATTEMPTS = common.ATTEMPTS  # <evidence root>/<tree>/<attempts>: the only tree r
 REVIEW_TYPE = common.PROFILE["records.agent_review_type"]
 EXECUTION_TYPE = common.PROFILE["records.review_execution_type"]
 SIGNER_AGENTS = frozenset(common.PROFILE["review"]["signers"])  # the agents a signing turn may be launched as
+NAMED = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")  # a commit id a transcript names
 RECORD_BOUND = 131072  # the bound of a record, in bytes, as the admission code reads it
 SIGNATURE_DOMAIN = common.PROFILE["records.signature_domain"]  # empty: nothing is signed or verified
 
@@ -126,8 +129,7 @@ def load_json(path):
 
 def reviewed_head(head, base, out):
     """Return the reviewed head that the rebased `head` on `base` is the clean rebase of, or None when no entry asks.
-    Git proves it in the working folder: one parent each, the base descending from the reviewed one, equal raw diffs.
-    A refusal raises SystemExit naming the first fact that fails."""
+    The proof is `clean_rebase`'s: a refusal raises SystemExit naming the first fact that fails."""
     try:
         with open(os.path.join(os.path.dirname(out), "queue-entry.json"), "rb") as handle:
             entry = json.loads(handle.read(RECORD_BOUND))
@@ -136,7 +138,13 @@ def reviewed_head(head, base, out):
             return None
     except (OSError, ValueError, RecursionError):  # absent, unreadable, not JSON, cut by the bound or too deep
         return None
-    reviewed = entry["head"]
+    return clean_rebase(entry["head"], head, base)
+
+
+def clean_rebase(reviewed, head, base):
+    """Return `reviewed` when git proves `head` on `base` its clean rebase, in the working folder: one parent each, the
+    base descending from the reviewed one, equal raw diffs. A refusal raises SystemExit naming the first fact that
+    fails."""
 
     def run(*args, ok=(0,)):  # one git call, bounded: git that cannot run or fails is the refusal, naming git
         try:
@@ -164,16 +172,39 @@ def reviewed_head(head, base, out):
     return reviewed
 
 
+def amended_head(head, base, session_id):
+    """Return the commit id the session's transcript names that git proves `head` an amend of (the queue's proof,
+    `clean_rebase`), else None: also when `head` or `base` is no commit id or the store cannot read the session.
+    Each id is tried once, in order; a refusal is passed over, except git that cannot run."""
+    if not all(isinstance(x, str) and common.COMMIT.fullmatch(x) for x in (head, base)):
+        return None
+    try:
+        transcript = session_observation.session_transcript(session_id)
+    except ValueError:  # the store cannot read it: the observation's own refusal stands
+        return None
+    for named in dict.fromkeys(NAMED.findall(transcript)):
+        try:
+            return clean_rebase(named, head, base)
+        except SystemExit as refusal:
+            if str(refusal).endswith("git cannot run"):
+                raise
+    return None
+
+
 def observe_implementer(session_id, head, base, out):
-    """The implementer observed with the head and None, or with the reviewed head git proves and that head."""
+    """The implementer observed with the head and None, or with the head git proves (the queue's reviewed head, or an
+    amended one the transcript names) and, for the first alone, that head."""
     try:
         return session_observation.observe("implementer", session_id, [head]), None
-    except ValueError:
+    except ValueError as refusal:
         reviewed = reviewed_head(head, base, out)
-        if reviewed is None:
-            raise
-    implementer = session_observation.observe("implementer", session_id, [reviewed])
-    implementer["identity_evidence"] += "; git proves {0} the clean rebase of reviewed head {1}".format(head, reviewed)
+        named = None if reviewed else amended_head(head, base, session_id)
+        if not (reviewed or named):
+            raise refusal
+    implementer = session_observation.observe("implementer", session_id, [reviewed or named])
+    implementer["identity_evidence"] += (
+        "; git proves {0} the clean rebase of reviewed head {1}".format(head, reviewed) if reviewed
+        else "; git proves {0} the amend of named head {1}".format(head, named))
     return implementer, reviewed
 
 
