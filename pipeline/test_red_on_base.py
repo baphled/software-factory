@@ -1,6 +1,7 @@
 """red_on_base.py run as a command, `python3 SCRIPT BASE HEAD`, on a git repository of its own in a temporary
 folder: what it prints, how it exits and what it leaves, case by case, as stages/02-ship.md states them; and the
-`--count BASE HEAD` form, which prints how many cases the run would judge and runs none."""
+`--count BASE HEAD` form, which prints how many cases the run would judge and runs none; and the `--guards=FILE` option,
+which lets a listed new or changed case pass on the base, and stops the check on a FILE it cannot use."""
 import os, signal, subprocess, sys, tempfile, time, unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "red_on_base.py")  # beside the spec, never in the repository
@@ -8,7 +9,9 @@ LEFT = ([], 1)  # an empty scratch folder and the repository's one worktree
 OK = "red-on-base: ok: %d new or changed cases, none passed on the base, all passed on the head\n"
 ONE = "red-on-base: refused: 1 of 1 new or changed cases\n"
 TWO = "red-on-base: refused: 1 of 2 new or changed cases\n"
-USAGE = "usage: red_on_base.py BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD\n"
+USAGE = "usage: red_on_base.py [--guards=FILE] BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD\n"
+GUARDED = ("red-on-base: ok: %d new or changed cases, none passed on the base but %d declared guards, all passed on the head\n")
+GUARD, GUARD_RED = "specs/test_a.py::ATest.test_guard", "specs/test_a.py::ATest.test_red"
 COUNT = "red-on-base: count: %d new or changed cases\n"
 
 def case(name, body=None):
@@ -22,6 +25,7 @@ def spec(cls, *names):
 
 NEEDS_NEW = 'self.assertTrue(__import__("os").path.exists("NEW"))'  # passes only where the head's file NEW is
 RED = case("test_red", NEEDS_NEW)
+GONE = 'self.assertFalse(__import__("os").path.exists("NEW"))'  # passes on the base, fails on a head that holds NEW
 
 class RedOnBaseTest(unittest.TestCase):
     """The base commit holds `specs/test_a.py` with `ATest.test_old`; every head is a commit on it."""
@@ -234,6 +238,105 @@ class RedOnBaseTest(unittest.TestCase):
     def marked(self, name):
         """A case body that creates a marker file of its own under the temporary folder when it runs."""
         return "open(%r, 'w').close()" % os.path.join(self.tmp.name, name)
+
+    def guards(self, *lines, raw=None):
+        """The option for a guards file of `lines` (or the bytes `raw`), kept under the temporary folder, not the scratch."""
+        path = os.path.join(self.tmp.name, "guards")
+        with open(path, "wb") as handle:
+            handle.write("".join(line + "\n" for line in lines).encode() if raw is None else raw)
+        return "--guards=" + path
+
+    def test_a_declared_guard_green_on_the_base_is_accepted(self):
+        self.put("specs/test_a.py", spec("ATest", "test_old") + RED + case("test_guard"))
+        self.put("NEW", "")
+        head = self.commit()
+        self.assertEqual(self.seen(self.guards(GUARD, GUARD_RED), self.base, head), (0, GUARDED % (2, 1), "", LEFT))
+        refused = (1, "", "red-on-base: specs/test_a.py: ATest.test_guard passed on the base\n" + TWO, LEFT)
+        self.assertEqual(self.seen(self.base, head), refused)
+        self.assertEqual(self.seen(self.guards(GUARD_RED), self.base, head), refused)
+        self.git("reset", "-q", "--hard", self.base)
+        self.put("specs/test_a.py", spec("ATest", "test_old") + RED)
+        self.put("NEW", "")
+        self.assertEqual(self.seen(self.guards(GUARD_RED), self.base, self.commit()), (0, OK % 1, "", LEFT))
+
+    def test_an_undeclared_case_green_on_the_base_is_still_refused_beside_a_declared_guard(self):
+        self.put("specs/test_a.py", spec("ATest", "test_old", "test_guard", "test_other"))
+        head = self.commit()
+        listed = self.guards("# a comment", "  # indented", "", "  " + GUARD + "\t", "specs/test_a.py::ATest.test_old", "specs/test_b.py::ATest.test_other")
+        self.assertEqual(self.seen(listed, self.base, head), (1, "", "red-on-base: specs/test_a.py: ATest.test_other "
+                         "passed on the base\n" + TWO, LEFT))
+        self.assertEqual(self.seen(self.guards(raw=b""), self.base, head), (1, "", "red-on-base: specs/test_a.py: ATest.test_guard "
+                         "passed on the base\nred-on-base: specs/test_a.py: ATest.test_other passed on the base\n"
+                         "red-on-base: refused: 2 of 2 new or changed cases\n", LEFT))
+
+    def test_a_declared_guard_at_a_path_with_a_space_is_accepted(self):
+        self.put("odd dir/test_odd.py", spec("OddTest", "test_here"))
+        base = self.commit()
+        self.put("odd dir/test_odd.py", spec("OddTest", "test_here", "test_naïve_file"))
+        self.assertEqual(self.seen(self.guards("odd dir/test_odd.py::OddTest.test_naïve_file", "t.py::TTest.test_x"), base, self.commit()),
+                         (0, GUARDED % (1, 1), "", LEFT))
+
+    def test_a_declared_guard_named_with_a_combining_mark_is_accepted(self):
+        self.put("specs/test_a.py", spec("ATest", "test_old", "test_हि"))
+        self.assertEqual(self.seen(self.guards("specs/test_a.py::ATest.test_हि"), self.base, self.commit()),
+                         (0, GUARDED % (1, 1), "", LEFT))
+
+    def test_a_declared_guard_spelled_as_the_source_does_matches_the_name_the_parser_gives(self):
+        self.put("specs/test_a.py", spec("ATest", "test_old", "test_ﬁle"))  # the parser records test_file
+        self.put("specs/test_ﬁ.py", spec("BTest", "test_b"))  # a path is not normalised: the file is named so
+        listed = self.guards("specs/test_a.py::ATest.test_ﬁle", "specs/test_ﬁ.py::BTest.test_b")
+        self.assertEqual(self.seen(listed, self.base, self.commit()), (0, GUARDED % (2, 2), "", LEFT))
+
+    def test_a_declared_guard_whose_prefix_the_parser_normalises_is_accepted(self):
+        self.put("specs/test_a.py", spec("ATest", "test_old", "ｔest_guard"))  # the parser records test_guard
+        self.assertEqual(self.seen(self.guards("specs/test_a.py::ATest.ｔest_guard"), self.base, self.commit()),
+                         (0, GUARDED % (1, 1), "", LEFT))
+
+    def test_a_declared_guard_at_a_path_with_a_space_before_the_extension_is_accepted(self):
+        self.put("specs/test_sp .py", spec("SpTest", "test_here"))
+        self.assertEqual(self.seen(self.guards("specs/test_sp .py::SpTest.test_here"), self.base, self.commit()),
+                         (0, GUARDED % (1, 1), "", LEFT))
+        bom = self.guards(raw=b"\xef\xbb\xbfspecs/test_sp .py::SpTest.test_here\n")  # a byte order mark is no part of the path
+        self.assertEqual(self.seen(bom, self.base, self.git("rev-parse", "HEAD")), (0, GUARDED % (1, 1), "", LEFT))
+
+    def test_a_declared_guard_failing_on_the_head_or_skipped_on_the_base_is_refused(self):
+        self.put("specs/test_a.py", spec("ATest", "test_old") + case("test_guard", GONE))
+        self.put("NEW", "")
+        self.assertEqual(self.seen(self.guards(GUARD), self.base, self.commit()), (1, "", "red-on-base: specs/test_a.py: "
+                         "ATest.test_guard did not pass on the head (fail)\n" + ONE, LEFT))
+        self.git("reset", "-q", "--hard", self.base)
+        self.put("specs/test_a.py", spec("ATest", "test_old") + '    @unittest.skip("later")\n' + case("test_guard"))
+        self.assertEqual(self.seen(self.guards(GUARD), self.base, self.commit()), (1, "", "red-on-base: specs/test_a.py: "
+                         "ATest.test_guard was skipped on the base\n" + ONE, LEFT))
+
+    def test_a_guards_file_that_cannot_be_used_stops_the_check_with_one_line(self):
+        self.put("specs/test_a.py", spec("ATest", "test_old", "test_guard"))
+        head = self.commit()
+        missing = os.path.join(self.tmp.name, "missing")
+        why = "red-on-base: cannot check: guards file %s" % os.path.join(self.tmp.name, "guards")
+        for label, option, args, line in (
+                ("missing", lambda: "--guards=" + missing, (self.base, head), "red-on-base: cannot check: guards file %s: No such file or directory" % missing),
+                ("missing, unknown base", lambda: "--guards=" + missing, ("0000000", head), "red-on-base: cannot check: guards file %s: No such file or directory" % missing),
+                ("a line of another form", lambda: self.guards("specs/test_a.py ATest.test_guard"), (self.base, head), why + " line 1 is not PATH::Class.method"),
+                ("a method that is no test", lambda: self.guards("specs/test_a.py::ATest.helper"), (self.base, head), why + " line 1 is not PATH::Class.method"),
+                ("a class that is no name", lambda: self.guards("specs/test_a.py::1Test.test_a"), (self.base, head), why + " line 1 is not PATH::Class.method"),
+                ("a method with a dot", lambda: self.guards("specs/test_a.py::ATest.test_a.b"), (self.base, head), why + " line 1 is not PATH::Class.method"),
+                ("blank and # lines count", lambda: self.guards("# a", "", "bad"), (self.base, head), why + " line 3 is not PATH::Class.method"),
+                ("not UTF-8", lambda: self.guards(raw=b"\xff\n"), (self.base, head), why + ": not UTF-8")):
+            with self.subTest(label):
+                self.assertEqual(self.seen(option(), *args), (2, "", line + "\n", LEFT))
+        for bad in ("specs/test_a.txt::ATest.test_guard", "specs/test_a.py.txt::ATest.test_guard", "specs/test_apy::ATest.test_guard",
+                    "a:b.py::ATest.test_guard", ":a.py::ATest.test_guard",
+                    "specs/test_a.py::ATest．test_guard", "specs/test_a.py::ATest.test_²",
+                    ".py::ATest.test_guard", "specs/test_a.py::ATest.tes_a"):
+            with self.subTest(bad):
+                self.assertEqual(self.seen(self.guards(bad), self.base, head), (2, "", why + " line 1 is not PATH::Class.method\n", LEFT))
+        for label, args in (("empty name", ("--guards=", self.base, head)), ("twice", ("--guards=" + missing, "--guards=" + missing, self.base, head)),
+                            ("with --count", ("--guards=" + missing, "--count", self.base, head)),
+                            ("after --count", ("--count", "--guards=" + missing, self.base, head)),
+                            ("no equals sign", ("--guards" + missing, self.base, head)), ("alone", ("--guards=" + missing,)), ("one argument", ("--guards=" + missing, self.base))):
+            with self.subTest(label):
+                self.assertEqual(self.seen(*args), (2, "", USAGE, LEFT))
 
     def test_count_names_the_new_or_changed_cases_and_runs_none(self):
         self.put("specs/test_a.py", spec("ATest") + case("test_old", self.marked("old")) + case("test_new", self.marked("new")))

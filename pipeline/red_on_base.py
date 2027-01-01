@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
-"""red_on_base.py BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD: ship.sh's red-on-base check
+"""red_on_base.py [--guards=FILE] BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD: ship.sh's red-on-base check
 (stages/02-ship.md). A spec file is a path of the diff BASE..HEAD whose last part matches test_*.py; each of its new or
 changed cases (a method named test* of a top-level class, by the AST digest of its arguments, decorators and body,
 matching no case at BASE) runs on HEAD and on BASE with the head's spec file, in throwaway worktrees, and is refused
-unless it fails on the base and passes on the head. Findings are stderr lines, `red-on-base: PATH: CASE ...`; exit 0
+unless it fails on the base and passes on the head. A leading `--guards=FILE` (one `PATH::Class.method` a line, blank
+and `#` lines skipped) lets a listed case that passes on the base go on to the head check; a listed case that skips on
+the base, or does not pass on the head, is refused as any case is, and an unlisted case is judged as before; a FILE
+that cannot be read or holds a line of another form is one stderr line and exit 2, before any git command.
+The ends of each line are stripped, so a path with a leading or trailing space cannot be listed and is never freed.
+Findings are stderr lines, `red-on-base: PATH: CASE ...`; exit 0
 passes, 1 is refused, 2 cannot check or usage, a `git` that cannot start included; SIGTERM and SIGHUP exit 128 plus the
 signal; the scratch and the worktrees go on every exit. `--count BASE HEAD` takes exactly two arguments, neither
 starting with `-`, and runs no case: it prints `red-on-base: count: N new or changed cases`, the cases a run would
 judge, and exits 0, or prints one stderr line, `red-on-base: cannot count: WHY`, and exits 2; it makes no scratch or
 worktree and reads no profile."""
-import ast, fnmatch, importlib, json, os, shutil, signal, subprocess, sys, tempfile, unittest
+import ast, fnmatch, importlib, json, os, re, shutil, signal, subprocess, sys, tempfile, unicodedata, unittest
 from contextlib import suppress
 
 LIMIT = 900  # seconds one child may run, as run_tests.py allows one spec process
-USAGE = "usage: red_on_base.py BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD"
+USAGE = "usage: red_on_base.py [--guards=FILE] BASE HEAD [SECONDS] | red_on_base.py --count BASE HEAD"
+
+PATH = re.compile(r"[^\s:][^:]*\.py")  # a spec path; spaces inside it, even before `.py`; its ends are stripped with the line
 
 class Cannot(Exception):
     """The check could not finish: its one line, never a pass."""
@@ -144,9 +151,42 @@ def count(argv):
     print("red-on-base: count: %d new or changed cases" % total)
     return 0
 
+def is_guard(line):
+    """`PATH::Class.method`: a spec path, a class name and a method name that starts `test`, each a Python identifier."""
+    path, _, rest = line.partition("::")
+    cls, _, method = rest.partition(".")
+    return (bool(PATH.fullmatch(path)) and cls.isidentifier() and method.isidentifier()
+            and unicodedata.normalize("NFKC", method).startswith("test"))  # as the parser reads the name
+
+def guards_of(name):
+    """The guards FILE lists, a set of `PATH::Class.method`; Cannot when it cannot be read, is not UTF-8 or holds a line
+    (counted from 1, blank and `#` lines too) of another form."""
+    try:
+        with open(name, encoding="utf-8-sig") as handle:
+            lines = handle.read().split("\n")
+    except OSError as why:
+        raise Cannot("guards file %s: %s" % (name, why.strerror)) from None
+    except UnicodeDecodeError:
+        raise Cannot("guards file %s: not UTF-8" % name) from None
+    listed = set()
+    for number, line in enumerate(lines, 1):
+        if line.strip() and not line.strip().startswith("#"):
+            if not is_guard(line.strip()):  # as written: a name NFKC would make valid is no guard
+                raise Cannot("guards file %s line %d is not PATH::Class.method" % (name, number))
+            path, sep, rest = line.strip().partition("::")
+            listed.add(path + sep + unicodedata.normalize("NFKC", rest))  # as the parser spells a name; the path stays
+    return listed
+
 def main(argv):
+    option = argv[0][len("--guards="):] if argv[:1] and argv[0].startswith("--guards=") else ""
+    argv = argv[1:] if option else argv  # `--guards=` with no name stays a leading dash: usage
     if not 2 <= len(argv) <= 3 or any(arg.startswith("-") for arg in argv) or (len(argv) == 3 and not argv[2].isdecimal()):
         print(USAGE, file=sys.stderr)
+        return 2
+    try:
+        guards = guards_of(option) if option else set()  # after the usage, before the handlers, the scratch and git
+    except Cannot as why:
+        print("red-on-base: cannot check: %s" % why, file=sys.stderr)
         return 2
     base, head = argv[:2]
     seconds = int(argv[2]) if len(argv) == 3 else LIMIT
@@ -164,7 +204,7 @@ def main(argv):
         for path in judged:  # the base side runs the head's spec files, a file new at the head put there too
             os.makedirs(os.path.dirname(os.path.join(trees[1], path)), exist_ok=True)
             shutil.copyfile(os.path.join(trees[0], path), os.path.join(trees[1], path))
-        findings, total = [], 0
+        findings, total, freed = [], 0, 0
         for path, wanted in judged.items():
             total += len(wanted)
             folder = os.path.dirname(path)
@@ -173,15 +213,22 @@ def main(argv):
             on_base = run(trees[1], path, top, wanted, seconds, os.path.join(scratch, "base.json"))
             for case in wanted:
                 here, there = set(on_head.get(case, [])), set(on_base.get(case, []))
-                if there and not there & {"fail", "error"}:
+                guarded = there == {"ok"} and "%s::%s" % (path, case) in guards
+                if there and not there & {"fail", "error"} and not guarded:
                     findings.append("%s: %s %s" % (path, case, "passed on the base" if there == {"ok"} else "was skipped on the base"))
                 elif here != {"ok"}:
                     findings.append("%s: %s did not pass on the head (%s)" % (path, case, ", ".join(sorted(here)) or "no result"))
+                else:
+                    freed += guarded
         if findings:
             print("\n".join("red-on-base: " + finding for finding in findings), file=sys.stderr)
             print("red-on-base: refused: %d of %d new or changed cases" % (len(findings), total), file=sys.stderr)
             return 1
-        print("red-on-base: ok: %d new or changed cases, none passed on the base, all passed on the head" % total)
+        if freed:
+            print("red-on-base: ok: %d new or changed cases, none passed on the base but %d declared guards, "
+                  "all passed on the head" % (total, freed))
+        else:
+            print("red-on-base: ok: %d new or changed cases, none passed on the base, all passed on the head" % total)
         return 0
     except Cannot as why:
         print("red-on-base: cannot check: %s" % why, file=sys.stderr)
