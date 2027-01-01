@@ -271,6 +271,9 @@ A project's git hooks and CI jobs hold no gate list: they call the factory, so t
   push to `next` (`github.event.before`; all zeros fails, since `next` exists). The job `Test (gates)` runs
   `gates.py` from a worktree of that base. The factory has no hooks, and `workflow/tools/land-pr.sh` pushes
   without `ship.sh`, so on that route CI is the only ADR control.
+  The job also runs two reported gates before `adr`, each limited to 120 s: `gate-integrity`, whose list of removed
+  or disabled tests and weakened workflow lines is for the pull request's reviewer, and `profile-compat`. A reported
+  gate that fails or runs out of time prints its own output and a `not blocking` line, and the job goes on.
 - Exit rule: 0 every blocking gate passed; 1 a blocking gate failed, timed out or could not start (a missing tool is
   exit 127: a gate is never skipped); 2 usage (an unknown phase or job, a bad `--base`, `--msgfile` misuse); 4 the
   profile cannot be read at SHA, or a gate names a variable that is not bound. Anything but 0 stops the hook or job.
@@ -477,7 +480,7 @@ list the keys to set and the commands to supply from this page and `AGENTS.md` a
   content, only its length (2); 7 is a byte proxy, not tokens; one home per fact and no wikilinks outside a declared
   vault (8); that status lives on disk, and generated indexes only for projects that list `icm.indexes` (9); 6 only
   for a project that sets `icm.check_globs`, which this repository does not. These stay with the walk test in review.
-- This repository sets no `icm.step_max_bytes`: its stage page `00-project-contract.md` (about 79,600 bytes with its
+- This repository sets no `icm.step_max_bytes`: its stage page `00-project-contract.md` (about 99,800 bytes with its
   inputs) is alone over upstream's 32,000, so a cap tuned to pass would not be a budget. `test_check_icm` records
   that page; splitting it is a later job.
 - F1, script literals the profile has keys for: closed for the branch and remote, the commit, gate, push, free-disk

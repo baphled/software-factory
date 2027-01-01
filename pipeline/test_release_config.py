@@ -1061,6 +1061,26 @@ class ProfileTest(unittest.TestCase):
             if isinstance(value, str):
                 self.assertNotIn('one pull request at a time', ' '.join(value.split()).lower(), key)
 
+    def test_the_gates_job_reports_gate_integrity_and_profile_compat_as_copies_of_their_precheck_gates(self):
+        with open(PROFILE, 'rb') as handle:
+            gates = tomllib.load(handle)['gates']
+        for name in ('gate-integrity', 'profile-compat'):
+            with self.subTest(gate=name):
+                ci = [gate for gate in gates if gate['name'] == name and gate['phase'] == 'ci']
+                self.assertEqual(len(ci), 1, name)
+                precheck = next(gate for gate in gates if gate['name'] == name and gate['phase'] == 'precheck')
+                self.assertEqual((ci[0].get('job'), ci[0]['blocking'], ci[0].get('timeout')), ('gates', False, 120))
+                self.assertEqual([ci[0][key] for key in ('argv', 'trusted', 'trusted_from')],
+                                 [precheck[key] for key in ('argv', 'trusted', 'trusted_from')])
+
+    def test_the_gates_job_runs_the_two_reported_gates_before_adr_and_the_icm_row_stays_one(self):
+        with open(PROFILE, 'rb') as handle:
+            gates = tomllib.load(handle)['gates']
+        self.assertEqual([gate['name'] for gate in gates if gate['phase'] == 'ci' and gate.get('job') == 'gates'],
+                         ['gate-integrity', 'profile-compat', 'adr'])
+        self.assertNotIn('research', [gate['name'] for gate in gates if gate['phase'] == 'ci'])
+        self.assertEqual([gate['name'] for gate in gates].count('icm'), 1)
+
 
 class TrackedTest(unittest.TestCase):
     def test_the_new_files_and_the_release_bot_s_files_are_not_ignored(self):
