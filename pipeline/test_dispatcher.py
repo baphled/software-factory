@@ -44,7 +44,8 @@ RUNNING = "%s\tdelivery\treview running\t31m\treview running\tpipeline/review-st
 REPLY = "01a200bb\nthinking\nthe last line\n"
 NO_VERDICT = "dispatcher: %s: the turn exited 0 but its reply holds no verdict line"
 WATCH_USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
-               "watch [--every SECONDS] [--status FILE] [--worktree DIR] | ready [--worktree DIR]")
+               "watch [--every SECONDS] [--status FILE] [--worktree DIR] | ready [--worktree DIR] | "
+               "start [--worktree DIR]")
 SETTINGS = "settings: stall_minutes=%d retries=%d wait_minutes=%d"
 
 
@@ -1955,6 +1956,184 @@ class BlockerTest(unittest.TestCase):
             self.assertEqual((dispatcher.head(path), dispatcher.landed_at(self.jobs, job)), ("", None))
         finally:
             os.close(held)
+
+
+class StartVerbTest(HarnessTest):
+    """The `start` verb (PLAN-SF-149/DSI2): it runs `dispatch.start` for the first ready item and prints one line."""
+
+    def setUp(self):
+        super().setUp()
+        self.script = os.path.join(self.h.home, "stub.py")
+        self.out = os.path.join(self.h.home, "stub.out")
+        with open(self.script, "w") as handle:  # one line a run: the arguments it was given
+            handle.write("import json, sys\nopen(%r, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n" % self.out)
+
+    def stub(self, extra="", start=None):
+        """One profile whose single [dispatch] table holds START (TOML text of an argv; by default the stub, given
+        the six words) and EXTRA."""
+        words = ", ".join('"$FACTORY_%s"' % word for word in ("KIND", "ITEM", "SLUG", "STATE", "PLAN_FILE", "WORKTREE"))
+        start = start or "[%s, %s, %s]" % (json.dumps(sys.executable), json.dumps(self.script), words)
+        self.h.use_profile(extra="\n[dispatch]\nstart = %s\n%s" % (start, extra))
+
+    def starting(self, *args, entries=()):
+        """(exit code, stdout, stderr) of `start` in this process under the harness's HOME, `readiness` patched to
+        give ENTRIES (or raise it, an exception; None leaves it), each child it starts waited for before this returns."""
+        children, real = [], dispatcher.launch
+        out, err = io.StringIO(), io.StringIO()
+
+        def keep(argv, *where):
+            children.append(real(argv, *where))
+            return children[-1]
+        try:
+            with mock.patch.dict(os.environ, {"HOME": self.h.home}), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err), mock.patch.object(dispatcher, "launch", keep), \
+                    contextlib.ExitStack() as stack:
+                os.environ.pop("FACTORY_PLAN_HOME", None)
+                if entries is not None:
+                    self.readiness = stack.enter_context(mock.patch.object(dispatcher, "readiness", **{
+                        "side_effect" if isinstance(entries, Exception) else "return_value": entries}))
+                code = dispatcher.main(["dispatcher.py", "start", "--worktree", self.h.wt, *args])
+            for child in children:
+                child.wait(timeout=30)
+        finally:
+            for child in children:
+                child.kill()
+                child.wait()
+        return code, out.getvalue(), err.getvalue()
+
+    def packet(self, slug, live=False):
+        return ("packet", "PLAN-SF-9/" + slug, slug, 2, "plan-%s.md" % slug, live)
+
+    def ran(self):
+        """The argument lists the stub was run with, one a run."""
+        if not os.path.exists(self.out):
+            return []
+        with open(self.out) as handle:
+            return [json.loads(line) for line in handle]
+
+    def test_start_runs_the_command_for_the_first_startable_entry_only_and_prints_its_one_line(self):
+        self.stub()
+        first, second = self.packet("a-" + uuid.uuid4().hex[:8]), self.packet("b-" + uuid.uuid4().hex[:8])
+        self.assertEqual(self.starting(entries=[first, second]), (0, "start\t%s\tstarted\n" % first[2], ""))
+        self.assertEqual(self.ran(), [["packet", first[1], first[2], "2", first[4], os.path.realpath(self.h.wt)]])
+        os.remove(self.out)
+        job = ("job", "2026-12-30-a-job", "2026-12-30-a-job", 0, "-", False)
+        self.assertEqual(self.starting(entries=[job, first]), (0, "start\t%s\tstarted\n" % job[2], ""))
+        self.assertEqual(self.ran(), [["job", job[1], job[1], "0", "-", os.path.realpath(self.h.wt)]])
+
+    def test_the_command_runs_in_the_real_path_of_the_worktree_and_not_in_the_folder_the_verb_was_run_from(self):
+        code = "import os; open(%r, 'a').write(os.getcwd())" % self.out
+        self.stub(start=json.dumps([sys.executable, "-c", code]))
+        self.assertNotEqual(os.path.realpath(self.h.wt), os.path.realpath(os.getcwd()))
+        self.assertEqual(self.starting(entries=[self.packet("abc")]), (0, "start\tabc\tstarted\n", ""))
+        with open(self.out) as handle:
+            self.assertEqual(handle.read(), os.path.realpath(self.h.wt))
+
+    def test_an_unbound_word_or_a_missing_program_refuses_with_exit_2_after_the_pick_and_nothing_started(self):
+        missing = "/no/such-program-" + uuid.uuid4().hex
+        entries = [self.packet("abc")]
+        for start, line in ((json.dumps([sys.executable, self.script, "$FACTORY_OTHER"]),
+                             "dispatcher: dispatch.start: FACTORY_OTHER is not bound"),
+                            (json.dumps([missing]), "dispatcher: abc: the start command did not start: ")):
+            with self.subTest(start=start):
+                self.stub(start=start)
+                code, out, err = self.starting(entries=entries)
+                self.assertEqual((code, out, err.splitlines()[-1].startswith(line), self.ran()), (2, "", True, []))
+                self.assertEqual(len(err.splitlines()), 1)
+        self.assertIn(missing, err)
+
+    def test_an_empty_start_command_exits_3_runs_nothing_and_never_reads_the_ready_list(self):
+        self.assertEqual(self.starting(entries=NameError("not read")),
+                         (3, "", "dispatcher: dispatch.start is empty: nothing run\n"))
+        self.readiness.assert_not_called()
+
+    def test_a_failed_read_exits_2_with_one_start_line_and_nothing_on_stdout_for_any_exception(self):
+        self.stub()
+        code, out, err = self.starting(entries=None)  # the harness has no PLAN-INDEX.md
+        self.assertEqual((code, out, err.splitlines()[-1].startswith("dispatcher: start: ")), (2, "", True))
+        self.assertIn("PLAN-INDEX.md", err)
+        self.assertEqual(self.starting(entries=NameError("x")), (2, "", "dispatcher: start: x\n"))
+        self.assertEqual(self.ran(), [])
+
+    def test_entries_that_are_running_or_unknown_and_an_empty_list_start_nothing_and_print_nothing_ready(self):
+        self.stub()
+        for entries in ([], [self.packet("a", True), self.packet("b", None)]):
+            with self.subTest(entries=entries):
+                self.assertEqual(self.starting(entries=entries), (0, "start: nothing ready\n", ""))
+        self.assertEqual(self.ran(), [])
+
+    def test_start_takes_no_other_argument_and_prints_the_usage_line_and_runs_nothing(self):
+        self.stub()
+        for args in (("junk",), ("--bogus",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.starting(*args, entries=[self.packet("abc")]), (2, "", WATCH_USAGE + "\n"))
+        self.assertEqual(self.ran(), [])
+
+
+class StartPartsTest(unittest.TestCase):
+    """The parts of the start command (PLAN-SF-149/DSI1): `bind_words`, `start_command`, `pick_start` and `begin`."""
+
+    PACKET = ("packet", "PLAN-SF-9/ABC1", "abc-slug", 2, "plan-abc.md", False)
+    JOB = ("job", "2026-12-30-a-job", "2026-12-30-a-job", 0, "-", False)
+
+    def command(self, entry, argv, worktree="."):
+        return dispatcher.start_command({"dispatch": {"start": tuple(argv)}}, entry, worktree)
+
+    def test_start_command_binds_the_six_words_of_a_packet_and_of_a_job_in_place_and_the_worktree_as_its_real_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            real = os.path.join(os.path.realpath(folder), "real")
+            os.mkdir(real)
+            os.symlink(real, os.path.join(folder, "link"))
+            argv = ["go", "$FACTORY_KIND", "$FACTORY_ITEM", "$FACTORY_SLUG", "$FACTORY_STATE", "$FACTORY_PLAN_FILE",
+                    "$FACTORY_WORKTREE", "--item=$FACTORY_ITEM"]
+            self.assertEqual(self.command(self.PACKET, argv, os.path.join(folder, "link")),
+                             ["go", "packet", "PLAN-SF-9/ABC1", "abc-slug", "2", "plan-abc.md", real,
+                              "--item=PLAN-SF-9/ABC1"])
+            self.assertEqual(self.command(self.JOB, argv[:6], real),
+                             ["go", "job", self.JOB[1], self.JOB[1], "0", "-"])
+
+    def test_bind_words_binds_in_one_pass_never_into_a_sh_c_script_and_leaves_one_argument_whole(self):
+        item = ("packet", "P/$FACTORY_SLUG", "slug", 1, "a b;c", False)
+        self.assertEqual(self.command(item, ["x", "$FACTORY_ITEM", "$FACTORY_PLAN_FILE"]),
+                         ["x", "P/$FACTORY_SLUG", "a b;c"])
+        self.assertEqual(dispatcher.bind_words(["x", "y"], {}), ["x", "y"])
+        script = ["sh", "-c", "run \"$1\" $FACTORY_PLAN_FILE", "sh", "$FACTORY_PLAN_FILE"]
+        self.assertEqual(self.command(item, script), script[:4] + ["a b;c"])
+        other = ["env", "A=1", "bash", "-lc", "echo $FACTORY_OTHER", "x"]
+        self.assertEqual(dispatcher.bind_words(other, {"FACTORY_SLUG": "s"}), other)
+
+    def test_bind_words_refuses_an_unbound_factory_word_and_leaves_a_bare_prefix_and_lower_case_alone(self):
+        with self.assertRaises(ValueError) as raised:
+            dispatcher.bind_words(["x", "a$FACTORY_OTHER"], {"FACTORY_SLUG": "s"})
+        self.assertEqual(str(raised.exception), "FACTORY_OTHER is not bound")
+        words = ["x", "$FACTORY_", "$factory_slug"]
+        self.assertEqual(dispatcher.bind_words(words, {"FACTORY_SLUG": "s"}), words)
+
+    def test_start_command_of_an_empty_setting_is_an_empty_list(self):
+        self.assertEqual(self.command(self.PACKET, []), [])
+
+    def test_pick_start_gives_the_first_entry_whose_liveness_is_false_and_whose_key_is_one_plain_word(self):
+        def entry(key, live):
+            return ("packet", "P/" + key, key, 0, "-", live)
+        found = [entry("a", True), entry("b", None), entry("c/d", False), entry("e", False), entry("f", False)]
+        self.assertEqual(dispatcher.pick_start(found), found[3])
+        self.assertIsNone(dispatcher.pick_start(found[:3]))
+        self.assertIsNone(dispatcher.pick_start([]))
+
+    def test_begin_starts_a_command_and_gives_the_why_of_a_missing_program_and_of_a_nul_byte(self):
+        child, why = dispatcher.begin([sys.executable, "-c", "pass"])
+        try:
+            self.assertEqual((child.wait(timeout=30), why), (0, ""))
+        finally:
+            child.kill()
+            child.wait()
+        missing = "no-such-program-" + uuid.uuid4().hex
+        found = dispatcher.begin([missing])
+        self.assertEqual(found[0], None)
+        self.assertIn(missing, found[1])
+        found = dispatcher.begin([sys.executable, "-c", "pass\0"])
+        self.assertEqual(found[0], None)
+        self.assertTrue(found[1])
 
 
 if __name__ == "__main__":

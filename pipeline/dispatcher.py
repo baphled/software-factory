@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """List the work that has stalled and its next command, or the packets that can start now, from the files of the work,
-store and jobs folders alone, and restart one stopped turn. `list` and `ready` start nothing.
+store and jobs folders alone, restart one stopped turn, and start the first ready item. `list` and `ready` start
+nothing.
 
     python3 -I pipeline/dispatcher.py list [--worktree DIR]
     python3 -I pipeline/dispatcher.py run KEY [--worktree DIR]
     python3 -I pipeline/dispatcher.py watch [--every SECONDS] [--status FILE] [--worktree DIR]
     python3 -I pipeline/dispatcher.py ready [--worktree DIR]
+    python3 -I pipeline/dispatcher.py start [--worktree DIR]
 
 DIR is the worktree whose profile is read, the current folder by default. An item is a delivery the status tool
 lists (pipeline/delivery_status.py: not finished, stale or of another project) or a job folder of the profile's
@@ -32,7 +34,8 @@ One that cannot be read, does not parse or is not its name is skipped with one s
 `dispatcher: <path>: rerun record unreadable: skipped`. Without /proc the why ends `live=unknown`. A key that is not
 one plain word is skipped with one stderr line. Exit 0; 2 for a usage error; 4 for the profile's refusal. Nothing is
 written, anywhere (`run`, `watch`: lock files; `watch --status` also writes FILE; a restart writes what `run` and its
-turn write; `ready`: only the refs the profile's own fetch of a branch updates; no verb writes a bytecode cache).
+turn write; `start`: what the project's start command writes; `ready`: only the refs the profile's own fetch of a branch
+updates; no verb writes a bytecode cache).
 `ready` lists the packets the next-packet answer calls ready, as it reads them with the start check
 (pipeline/next_packet.py, `answer`): a packet the check refuses, or an attempt has begun, is not listed, nor is one
 whose key has a delivery row, shown or hidden, however stale, or that a live process names (as `list` tests it).
@@ -56,6 +59,15 @@ of another key is skipped as unreadable and a folder whose real path is outside 
 `dispatcher: <path>: outside the evidence tree: skipped`. Standard library only, beside the pipeline's modules.
 `run_bounded` (not called by `list`) runs a command with no shell in a new session under a bound over the turn tool's
 tries and waits, and on expiry ends every process of that session; 124 on expiry, else its exit or 128 plus a signal.
+`bind_words`, `start_command`, `pick_start` and `begin` are not called by `list`; `bind_words` leaves a `sh -c` script as
+written, as pipeline/gates.py does.
+`start` runs the profile's `dispatch.start`, bound by `start_command`, no shell, for the first entry `ready` reads
+(`readiness`) that is startable (its liveness False, its key one plain word), in a new session and in the real path of
+DIR, and waits for nothing:
+it prints `start<TAB>KEY<TAB>started` and exits 0. Nothing startable prints `start: nothing ready`, exit 0. Refused
+with nothing run and its line `dispatcher: ...` last on stderr: 2 for a usage error, a read that fails (any exception,
+`start: <why>`), an unbound word (`dispatch.start: FACTORY_X is not bound`) or a command that did not start
+(`KEY: the start command did not start: <why>`); 3 when `dispatch.start` is empty; 4 for the profile's refusal.
 `run KEY` restarts a stalled turn once: under a lock `<paths.scratch>/dispatch-KEY.lock` it takes KEY's line as `list`
 prints it, and when its why is `turn stopped: ...` and its next command is this folder's `pi-review.sh --turn ...` it
 runs that command, no shell, adding no argument or variable, through `run_bounded`, then prints `run KEY: exit N` and
@@ -119,6 +131,7 @@ from pathlib import Path  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import delivery_status  # noqa: E402
+import gates  # noqa: E402
 import next_packet  # noqa: E402
 import plan_state  # noqa: E402
 import pr_title  # noqa: E402
@@ -142,7 +155,8 @@ TRIES, WAIT, KILL_AFTER = 3, 30, 30  # pi-review.sh's tries, the wait (times the
 LOADS, KILL_WAIT = 120, 30  # seconds for the loads and the session check of a try; between SIGTERM and SIGKILL
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # what ends a watch, as a stop
 USAGE = ("usage: dispatcher.py list [--worktree DIR] | run KEY [--worktree DIR] | "
-         "watch [--every SECONDS] [--status FILE] [--worktree DIR] | ready [--worktree DIR]")
+         "watch [--every SECONDS] [--status FILE] [--worktree DIR] | ready [--worktree DIR] | "
+         "start [--worktree DIR]")
 
 
 def job_steps(folder, name, old, listed):
@@ -658,10 +672,43 @@ def watch(loaded, worktree, every, rounds=None, sleep=time.sleep, beat_file=None
     return code
 
 
-def launch(argv):
-    """Start ARGV, no shell, in a new session with the null device for stdin, stdout and stderr; the process."""
+def launch(argv, cwd=None):
+    """Start ARGV, no shell, in a new session with the null device for stdin, stdout and stderr, in the folder CWD
+    (the caller's own when None); the process."""
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
+                            start_new_session=True, **({"cwd": cwd} if cwd else {}))
+
+
+def bind_words(argv, words):
+    """ARGV as a new list with each `$FACTORY_NAME` word replaced in one pass by WORDS[FACTORY_NAME], but the script
+    `gates.shell_script` names, which is kept as written; ValueError `FACTORY_X is not bound` for any other word."""
+    def value(found):
+        if found.group(1) not in words:
+            raise ValueError("%s is not bound" % found.group(1))
+        return words[found.group(1)]
+    script = gates.shell_script(argv)
+    return [word if index == script else gates.VARIABLE.sub(value, word) for index, word in enumerate(argv)]
+
+
+def start_command(loaded, entry, worktree):
+    """The profile's `dispatch.start` argv for the ready-list ENTRY, bound; [] when the setting is empty."""
+    kind, item, key, state, plan_file, _live = entry
+    return bind_words(loaded["dispatch"]["start"], {
+        "FACTORY_KIND": kind, "FACTORY_ITEM": item, "FACTORY_SLUG": key, "FACTORY_STATE": str(state),
+        "FACTORY_PLAN_FILE": plan_file, "FACTORY_WORKTREE": os.path.realpath(worktree)})
+
+
+def pick_start(entries):
+    """The first of ENTRIES that is not live (False; True is running, None unknown) and whose key is one plain word."""
+    return next((entry for entry in entries if entry[5] is False and KEY.fullmatch(entry[2])), None)
+
+
+def begin(argv, cwd=None):
+    """(child, "") for ARGV launched in CWD, or (None, why) on a failed start; it binds, writes, waits for nothing."""
+    try:
+        return launch(argv, cwd), ""
+    except (OSError, ValueError) as error:  # a missing program; a NUL byte in an argument
+        return None, plainly(error)
 
 
 def ended(held):
@@ -787,6 +834,34 @@ def refuse(code, message):
     return code
 
 
+def start(loaded, worktree):
+    """Start the first ready item with `dispatch.start` (`start_first`); 3 and nothing run if it is empty."""
+    if not loaded["dispatch"]["start"]:
+        return refuse(3, "dispatch.start is empty: nothing run")
+    return start_first(loaded, worktree)
+
+
+def start_first(loaded, worktree):
+    """Read the ready list as `ready` does, run the command for its first startable entry, print `start<TAB>KEY<TAB>
+    started`; 0, or 2 with nothing run and one stderr line when the read, the binding or the launch fails."""
+    try:
+        entry = pick_start(readiness(loaded, worktree, reader()))
+    except Exception as error:  # the store's validator is loaded code: whatever it raises is a failed read
+        return refuse(2, "start: " + plainly(error))
+    if entry is None:
+        print("start: nothing ready")
+        return 0
+    try:
+        argv = start_command(loaded, entry, worktree)
+    except ValueError as error:
+        return refuse(2, "dispatch.start: %s" % error)
+    child, why = begin(argv, os.path.realpath(worktree))
+    if child is None:
+        return refuse(2, "%s: the start command did not start: %s" % (entry[2], why))
+    print("start\t%s\tstarted" % entry[2])
+    return 0
+
+
 def restart(key, loaded, worktree, timeout, ci_wait):
     """Run KEY's next command, as `list` prints it, when it is a stopped turn's `pi-review.sh --turn`."""
     row = next((row for row in read(loaded, worktree) if row[0] == key), None)  # a delivery's line before a job's
@@ -872,7 +947,8 @@ def main(argv):
             print(USAGE, file=sys.stderr)
             return 2
         del args[at:at + 2]
-    if args not in (["list"], ["watch"], ["ready"]) and not (len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
+    if args not in (["list"], ["watch"], ["ready"], ["start"]) and not (
+            len(args) == 2 and args[0] == "run" and KEY.fullmatch(args[1])):
         print(USAGE, file=sys.stderr)
         return 2
     worktree = worktree or "."  # the current folder, as the plan's contract defaults it
@@ -887,6 +963,8 @@ def main(argv):
         return watch(loaded, worktree, every, beat_file=beat_file)
     if args[0] == "ready":
         return ready(loaded, worktree)
+    if args[0] == "start":
+        return start(loaded, worktree)
     for line in read(loaded, worktree):
         print("\t".join(line))
     settings = loaded["dispatch"]

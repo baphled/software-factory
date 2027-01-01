@@ -260,13 +260,20 @@ class JobTest(Fixture):
         self.assertNotIn('commit-subjects', done.stdout + done.stderr)
         self.assertNotIn('adr', done.stdout + done.stderr)
 
-    def test_e2_the_job_runs_the_adr_gate_alone_never_commit_subjects(self):
-        self.branch('badsubject', lambda: (self.write('NOTES.txt', 'x\n'),
-                                           self.relog('Bad Subject Without Type')))
+    def test_e2_the_job_runs_the_two_reported_gates_and_adr_never_commit_subjects(self):
+        def make():
+            self.write('NOTES.txt', 'x\n')
+            self.edit('pipeline/test_layout.py', lambda text: text.replace('    def test_', '    def kept_', 1))
+            self.relog('Bad Subject Without Type')
+        self.branch('badsubject', make)
         done = self.job('ci.yml')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('adr', done.stdout + done.stderr)
-        self.assertNotIn('commit-subjects', done.stdout + done.stderr)
+        output = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 0, output)
+        self.assertIn('adr', output)
+        self.assertNotIn('commit-subjects', output)
+        self.assertRegex(output, r'pipeline/test_layout\.py:\d+ RH-1 def test_')
+        self.assertIn('1 hunks listed', output)
+        self.assertIn('gate profile-compat: exit 2 (not blocking)', output)
 
     def pre_push(self, make):
         """(f): ship.sh's own form, in a worktree holding the head unmerged."""

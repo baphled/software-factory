@@ -1457,13 +1457,22 @@ class DispatchKeysTest(unittest.TestCase):
         return profile.validate(tomllib.loads(fixture_text() + extra), profile.SCHEMA)
 
     def test_defaults_set_values_and_bad_values(self):
-        self.assertEqual(self.load()['dispatch'], {'stall_minutes': 30, 'retries': 3, 'wait_minutes': 5})
+        self.assertEqual(self.load()['dispatch'], {'stall_minutes': 30, 'retries': 3, 'wait_minutes': 5, 'start': ()})
         self.assertEqual(self.load('\n[dispatch]\nstall_minutes = 5\nretries = 2\nwait_minutes = 9\n')['dispatch'],
-                         {'stall_minutes': 5, 'retries': 2, 'wait_minutes': 9})
+                         {'stall_minutes': 5, 'retries': 2, 'wait_minutes': 9, 'start': ()})
         for key, bad in (('stall_minutes', '"soon"'), ('retries', '0'), ('wait_minutes', '-1'), ('retries', 'true')):
             with self.subTest(key=key, value=bad), self.assertRaises(profile.Bad) as raised:
                 self.load('\n[dispatch]\n%s = %s\n' % (key, bad))
             self.assertIn('dispatch.' + key, '\n'.join(raised.exception.lines))
+
+    def test_start_is_an_argv_of_strings_that_defaults_to_empty(self):
+        self.assertEqual(self.load()['dispatch']['start'], ())
+        self.assertEqual(self.load('\n[dispatch]\nstart = ["a", "$FACTORY_SLUG"]\n')['dispatch']['start'],
+                         ('a', '$FACTORY_SLUG'))
+        for bad in ('"x"', '[1]'):
+            with self.subTest(value=bad), self.assertRaises(profile.Bad) as raised:
+                self.load('\n[dispatch]\nstart = %s\n' % bad)
+            self.assertIn('dispatch.start', '\n'.join(raised.exception.lines))
 
 
 class SignersTest(unittest.TestCase):
