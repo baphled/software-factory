@@ -18,6 +18,7 @@ only: the two `bash -c` gates (the dependency check and the linter) log the bash
 program the script runs, and the two Python snippets of next_red.sh read the workflow and the job prefix from the
 environment, so their text (RUNS_PARSE, JOBS_PARSE) names the variables. test_second_profile.py runs other values.
 """
+import hashlib
 import os
 import json
 import shlex
@@ -332,7 +333,7 @@ def packet_check():
     return lines, start, end
 
 
-def work_model_profile(h):
+def work_model_profile(h, required_read=None):  # `required_read`: a path first among the profile's required reads
     """The example profile with the three work-model commands set, as text: `use_profile`'s `extra` cannot re-open
     the fixture's [source] table after its [[gates]], so the keys go where test_profile.py's source_text puts them
     and the file is installed by name."""
@@ -344,6 +345,8 @@ def work_model_profile(h):
     text = text.replace("[source]\n", '[source]\npacket_ids = ["scripts/workmodel.py", "ids"]\n'
                         'load_packet = ["scripts/workmodel.py", "load"]\n'
                         'check_approval = ["scripts/workmodel.py", "check"]\n')
+    if required_read:
+        text = text.replace("required_reads = [", 'required_reads = ["%s", ' % required_read)
     path = os.path.join(h.home, "tmp", "factory-work-model.toml")
     with open(path, "w") as handle:
         handle.write(text)
@@ -369,6 +372,19 @@ RED_ON_BASE = "python3 ~/Projects/software-factory/pipeline/red_on_base.py NEXT 
 REFUSAL = ("red-on-base: tests/test_fixture.py: FixtureTest.test_already_true passed on the base\n"
            "red-on-base: refused: 1 of 2 new or changed cases\n"
            "ship: the red-on-base check did not pass; not pushing\n")
+# A plan whose packet `fixture` declares the guard of ALREADY_TRUE in its Test oracle, and the record naming that plan
+# by the sha256 of its bytes: ship runs the reader on both before the check, which takes its list as `--guards=`.
+PLAN = '''# PLAN-P
+## 9. Delivery packets
+### fixture — the fixture's packet
+- **Test oracle:** `pipeline/test_ship_sh.py`, its cases.
+  Guards: `tests/test_fixture.py::FixtureTest.test_already_true` holds a rule page that is on the base.
+'''
+READER = ("python3 -I ~/Projects/software-factory/pipeline/checks/declared_guards.py "
+          "~/evidence/example/Metadata/attempts/fixture-packet/packet.json ~/evidence/example/Knowledge/Plans")
+GUARDED = RED_ON_BASE.replace("red_on_base.py ", "red_on_base.py --guards=~/.cache/example-scratch/ship.XXXXXX/guards ")
+PLAN_CHANGED = "declared-guards: refused: plan does not match the record's plan_sha256\n"
+NOT_READ = "ship: the packet's declared guards cannot be read; not pushing\n"
 
 # What ship says when the work of a worktree on an older next cannot be carried, and when the carry fails after the
 # move, as a normalised run shows it (the scratch folder's name is the profile's).
@@ -544,6 +560,78 @@ output = "quiet"
         run = self.ship()
         self.assertEqual((run.code, [line for line in run.trace if "red_on_base.py" in line]), (0, [RED_ON_BASE]), run.pin())
         self.assertTrue(self.pushed())
+
+    def checks(self, run):
+        """The reader's and the check's calls in a run's trace, in order."""
+        return [line for line in run.trace if "red_on_base.py" in line or "declared_guards.py" in line]
+
+    def amend(self):
+        """An in-flight delivery shipped again, with a trace of this run's alone."""
+        self.h.forget_trace()
+        return self.h.run("ship.sh", self.h.wt, test_support.SLUG, self.h.message, "Pi", "amend")
+
+    def declare_guard(self, approval=True, work_model=True, cases=(NEW_PAGE, ALREADY_TRUE)):
+        """A change whose spec file gains `cases` (none: no spec case); its record names PLAN, declaring ALREADY_TRUE a guard."""
+        self.with_spec(*cases)
+        if work_model:
+            self.with_work_model()
+        plan = self.h._write("evidence/example/Knowledge/Plans/PLAN-P.md", PLAN)
+        self.h._write("evidence/example/Metadata/attempts/%s/packet.json" % test_support.SLUG, json.dumps({"packet_id": test_support.PACKET,
+             "plan_ref": "local:/example/Knowledge/Plans/PLAN-P.md", "plan_sha256": hashlib.sha256(PLAN.encode()).hexdigest()}) + "\n")
+        if approval:
+            self.h._write("evidence/example/Metadata/attempts/%s/plan-approval.json" % test_support.SLUG, "{}\n")
+        return plan
+
+    def test_ship_passes_the_guards_the_approved_plan_declares_and_stops_when_the_plan_changed(self):
+        """(f) A case the packet's approved plan declares a guard reaches the check as `--guards=` and ships though it
+        passes on the base; a reader fault (a changed plan, a missing reader) stops ship before the check, and a
+        record that is no regular file gives none. The `+` form of the array is read as written (a bash before 4.4
+        needs it). Only an approval behind the packet frees a case: the blank profile, a repair without one and an
+        exported `guards` keep the check strict, as does a change with no spec file of its own."""
+        plan = self.declare_guard()
+        open(plan, "a").write("\n")  # one byte after the approval
+        run = self.ship()
+        self.assertEqual((run.code, run.stderr, self.checks(run), self.unpushed()),
+                         (1, PLAN_CHANGED + NOT_READ, [READER], ""), run.pin())
+        self.h._write("evidence/example/Knowledge/Plans/PLAN-P.md", PLAN)  # the approved bytes again
+        run = self.amend()
+        self.assertEqual(run.code, 0, run.pin())
+        self.assertIn("red-on-base: ok: 2 new or changed cases, none passed on the base but 1 declared guards, "
+                      "all passed on the head\n", run.stdout)
+        self.assertEqual((self.checks(run), self.pushed()), ([READER, GUARDED], True), run.pin())
+        os.remove(os.path.join(self.h.tool, "pipeline", "checks", "declared_guards.py"))  # a checkout without it
+        run = self.amend()
+        self.assertEqual((run.code, run.stderr.endswith(NOT_READ), self.checks(run)), (1, True, [READER]), run.pin())
+        os.remove(os.path.join(self.h.attempt, "packet.json"))  # no packet record: no guards, the call of today
+        run = self.amend()
+        self.assertEqual((run.code, run.stderr, self.checks(run)), (1, REFUSAL, [RED_ON_BASE]), run.pin())
+        with open(os.path.join(test_support.HERE, "ship.sh"), encoding="utf-8") as handle:
+            self.assertIn('red_on_base.py" "${guards[@]+${guards[@]}}" "$BASE" "$HEAD"', handle.read())
+        blank, repair = {"work_model": False}, {"EXAMPLE_REPAIR_NEXT": "x"}
+        for label, kwargs, extra in (("blank profile", blank, {}), ("no approval", {"approval": False}, repair),
+                                     ("exported guards", dict(blank, approval=False), {"guards": "--count"})):
+            with self.subTest(label):
+                self.declare_guard(**kwargs)
+                run = self.ship(**extra)
+                self.assertEqual((run.code, run.stderr, self.checks(run), self.unpushed()),
+                                 (1, REFUSAL, [RED_ON_BASE], ""), run.pin())
+        self.declare_guard(cases=())  # no spec case: a name with `test_` inside is no spec file, so no reader runs
+        self.h._write("Projects/example.git/wt-ship/src/unit_test_support.py", "X = 1\n")
+        run = self.ship()
+        self.assertEqual((run.code, self.checks(run), self.pushed()), (0, [RED_ON_BASE], True), run.pin())
+        self.h.use_profile(name=work_model_profile(self.h, "/example/Knowledge/test_rules.py"))  # a required read named like a spec
+        self.h._write("evidence/example/Knowledge/test_rules.py", "RULES = 1\n")
+        self.h._write("Projects/example.git/wt-ship/README.md", "# Example\n\nNo spec file in this change.\n")
+        run = self.amend()
+        self.assertEqual((run.code, self.checks(run), self.pushed()), (0, [RED_ON_BASE], True), run.pin())
+
+    def test_the_ship_page_names_the_guard_reader_and_the_guards_line(self):
+        """(g) The page names the reader from the repository root (the form test_stages resolves to a file), the
+        plan's `Guards:` lines it reads, the line ship stops a reader fault with, and the plans folder's key."""
+        with open(os.path.join(test_support.HERE, os.pardir, "stages", "02-ship.md")) as handle:
+            page = handle.read()
+        for wanted in ("pipeline/checks/declared_guards.py", "`Guards:`", NOT_READ.strip(), "FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX,PLANS}"):
+            self.assertIn(wanted, page)
 
     def move_next(self, path, text):
         """Another delivery merges PATH to next while the build runs: a clone with -b next (the origin's HEAD is main)

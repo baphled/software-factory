@@ -9,8 +9,10 @@ RunTest's verdict cases and VerdictPatternTest (PLAN-SF-137/SRC2): `run` exits 5
 ReadyTest's (PLAN-SF-148/RDL1): `ready` lists the packets the next-packet answer calls ready, and starts nothing.
 BlockerTest's (PLAN-SF-148/RDL3): `head`, `blocker` and `landed_at` read a job's note, its blocker and its landing."""
 import contextlib
+import dataclasses
 import errno
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -2068,6 +2070,67 @@ class StartVerbTest(HarnessTest):
             with self.subTest(args=args):
                 self.assertEqual(self.starting(*args, entries=[self.packet("abc")]), (2, "", WATCH_USAGE + "\n"))
         self.assertEqual(self.ran(), [])
+
+    def lock(self, slug=None):
+        return os.path.join(self.h.scratch, "dispatcher-start-%s.lock" % hashlib.sha256((slug or profile.load(self.h.wt)["repository.slug"]).encode()).hexdigest()[:12])
+
+    def locked(self):  # whether another open file finds the start lock held (flock holds per open file)
+        with open(self.lock()) as handle, contextlib.suppress(BlockingIOError):
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        return True
+
+    def test_a_held_start_lock_refuses_a_second_start_of_its_slug_not_another_slug_and_the_empty_check_comes_first(self):
+        self.stub()
+        real = profile.load
+
+        def other(*a, **k):  # the project's profile under another repository slug
+            loaded = real(*a, **k)
+            values = {**loaded.values, "repository": {**loaded["repository"], "slug": "other/slug"}}
+            return dataclasses.replace(loaded, values=values)
+        with open(self.lock(), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_SH)  # EX is refused beside SH
+            self.assertEqual(self.starting(entries=[self.packet("abc")]), (2, "", "dispatcher: a start is running for this project\n"))
+            self.readiness.assert_not_called()
+            self.assertEqual(self.ran(), [])
+            with mock.patch.object(profile, "load", other):
+                self.assertEqual(self.starting(entries=[self.packet("abc")]), (0, "start\tabc\tstarted\n", ""))
+            self.assertTrue(os.path.exists(self.lock("other/slug")))  # its own file, beside this one's
+            self.stub(start="[]")
+            self.assertEqual(self.starting(entries=[self.packet("abc")])[0], 3)
+        with mock.patch.object(dispatcher, "start_first", side_effect=BlockingIOError), self.assertRaises(BlockingIOError), \
+                mock.patch.object(os, "open", wraps=os.open) as opened:
+            self.stub()
+            self.starting(entries=[])
+        self.assertIn(mock.call(self.lock(), os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600), opened.call_args_list)
+
+    def test_no_lock_refuses_with_exit_2_and_the_raw_error_and_runs_nothing(self):
+        self.stub()
+        with mock.patch.object(fcntl, "flock", side_effect=OSError(errno.ENOLCK, "No locks available")):
+            self.assertEqual(self.starting(entries=[self.packet("abc")]), (2, "", "dispatcher: start: no lock: [Errno 37] No locks available\n"))
+        shutil.rmtree(self.h.scratch)
+        open(self.h.scratch, "w").close()
+        self.assertEqual(self.starting(entries=[self.packet("abc")]), (2, "", "dispatcher: start: no lock: [Errno 20] Not a directory: %r\n" % self.lock()))
+        self.readiness.assert_not_called()
+        self.assertEqual(self.ran(), [])
+
+    def test_the_lock_is_held_from_before_the_read_to_the_exit_and_freed_with_its_file_kept_on_every_exit(self):
+        held, launched, begin = [], [], dispatcher.begin  # launched: the lock held at the launch, failed or not
+        for want, start, result in (
+                (2, None, NameError("x")), (0, None, []),
+                (2, json.dumps([sys.executable, self.script, "$FACTORY_OTHER"]), [self.packet("b")]),
+                (2, "[\"/no/such-program-%s\"]" % uuid.uuid4().hex, [self.packet("c")]),
+                (0, None, [self.packet("d")])):
+            read = lambda *a, **k: (held.append(self.locked()), mock.Mock(side_effect=[result])())[1]  # noqa: E731
+            with self.subTest(result=result), mock.patch.object(dispatcher, "readiness", side_effect=read), \
+                    mock.patch.object(dispatcher, "begin", side_effect=lambda *a: (launched.append(self.locked()), begin(*a))[1]):
+                self.stub(start=start)
+                self.assertEqual(self.starting(entries=None)[0], want)
+                self.assertEqual(os.stat(self.lock()).st_mode & 0o777, 0o600)
+                self.assertFalse(self.locked())  # the exit left it free
+        self.assertEqual((held, launched), ([True] * 5, [True] * 2))  # the failed launch and the successful one
+        for phrase in ("`start`: its lock file and", "lock held (`a start is running for this project`)", "(`start: no lock: <why>`)"):
+            self.assertIn(phrase, " ".join(dispatcher.__doc__.split()))  # the write contract and the exit 2 list name them
 
 
 class StartPartsTest(unittest.TestCase):
