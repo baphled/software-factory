@@ -136,10 +136,23 @@ HEAD=$(git rev-parse HEAD); [[ $HEAD != "$BASE" ]] || { echo "commit failed" >&2
 python3 "$L/build_record.py" "$wt" "$HEAD" "$BASE" "$REF" "$A" "$source" "$D/$slug-records.json"
 export "$FACTORY_COMMANDS_RECORDS_ENV=$D/$slug-records.json"  # the profile's variable names the records file for the pre-push gates and the push
 # A change holding a spec file (a records-map path ending test_*.py; grep starts no logged process) has its new or
-# changed spec cases run on BASE and on HEAD: one not red on BASE or not green on HEAD stops here. The checker is
+# changed spec cases run on BASE and on HEAD: one not red on BASE or not green on HEAD stops here, unless the
+# packet's approved plan declares it a guard: checks/declared_guards.py beside the checker reads the `Guards:` lines
+# of the plan the packet record names, by its sha256, and the check takes the list as `--guards=`, only in a profile
+# with work-model commands and an approval record beside the packet's (else the check is strict). Both tools are
 # beside this script, as profile.sh is, never in $L: the links folder has none until a release installs it.
+guards=()  # only the reader below fills it: a `guards` in the caller's environment is never the check's option
 if grep -q 'test_[^/]*\.py"' -- "$D/$slug-records.json"; then
-  python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/red_on_base.py" "$BASE" "$HEAD" || {
+  # The reader needs a spec file among the record's own paths (the trigger above reads every string of the map), work-model commands and an approval record present
+  work_model=${FACTORY_SOURCE_PACKET_IDS[*]+${#FACTORY_SOURCE_PACKET_IDS[@]}}
+  if (( ${work_model:-0} )) && python3 -I -c 'import fnmatch, json, sys; sys.exit(0 if any(fnmatch.fnmatchcase(p.rsplit("/", 1)[-1], "test_*.py") for r in json.load(sys.stdin).values() for p in r["local_candidate"]["paths"]) else 1)' < "$D/$slug-records.json" \
+     && [[ -f $A/$FACTORY_RECORDS_PACKET_FILE && -f $A/$FACTORY_RECORDS_PLAN_APPROVAL_FILE ]]; then
+    python3 -I "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/checks/declared_guards.py" "$A/$FACTORY_RECORDS_PACKET_FILE" \
+      "$FACTORY_EVIDENCE_ROOT/$FACTORY_EVIDENCE_TREE/$FACTORY_EVIDENCE_PLANS" > "$TMPDIR/guards" \
+      || { echo "ship: the packet's declared guards cannot be read; not pushing" >&2; exit 1; }
+    [[ ! -s $TMPDIR/guards ]] || guards=(--guards="$TMPDIR/guards")
+  fi
+  python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/red_on_base.py" "${guards[@]+${guards[@]}}" "$BASE" "$HEAD" || {
     echo "ship: the red-on-base check did not pass; not pushing" >&2; exit 1; }
 fi
 # The profile's pre-push gates, in order: the blocking ones stop here, the advisory ones (the security scan, the
