@@ -1,5 +1,17 @@
 # Software Factory Changelog
 
+## [1.71.0](https://github.com/baphled/software-factory/compare/v1.70.0...v1.71.0) (2027-01-02)
+
+### Features
+
+* **dispatcher:** hold a lock for each start (PLAN-SF-149 DSI3) ([#403](https://github.com/baphled/software-factory/issues/403)) ([a0e78b9](https://github.com/baphled/software-factory/commit/a0e78b957c8a92a415adaf92baebb1bea29d5f0b))
+
+### Bug Fixes
+
+* **gates:** let a declared guard pass on the base (PLAN-SF-157 GRD1) ([#405](https://github.com/baphled/software-factory/issues/405)) ([f3c13df](https://github.com/baphled/software-factory/commit/f3c13df75f9b3be14b7e3944d0525b17d421a81d))
+* **gates:** let ship pass a plan's declared guards (PLAN-SF-157 GRD3) ([#407](https://github.com/baphled/software-factory/issues/407)) ([b55ad81](https://github.com/baphled/software-factory/commit/b55ad81396dba9f8b49df296f40322e65dcb3d5f))
+* **gates:** list the guards a packet's plan declares (PLAN-SF-157 GRD2) ([#406](https://github.com/baphled/software-factory/issues/406)) ([5f298d3](https://github.com/baphled/software-factory/commit/5f298d3226981788cab1fe8f1303a6c6e2324058))
+
 ## [1.70.0](https://github.com/baphled/software-factory/compare/v1.69.0...v1.70.0) (2027-01-01)
 
 ### Features
