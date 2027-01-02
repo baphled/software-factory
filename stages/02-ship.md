@@ -14,9 +14,10 @@ says which step each delivery in `W` is at, from the files alone.
 - Files: the message file (`$W/$slug-msg.txt`, from `new-delivery.sh`); the evidence pack sealed and every
   required read present (else no record is built);
   `<attempts>/SLUG/packet.json` and `<attempts>/SLUG/plan-approval.json` when the delivery has a packet:
-  the profile names work-model commands, and stage 00 wrote both (else ship refuses, below).
+  the profile names work-model commands, and stage 00 wrote both (else ship refuses, below); the plan the packet
+  record names (`plan_ref`: a file of the plans folder, its bytes the record's `plan_sha256`).
 - Profile keys (the profile file, by `profile.sh`; braces expand): `FACTORY_PATHS_{LINKS,WORK,TOOLS,SCRATCH}`,
-  `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX}`, `FACTORY_RECORDS_ADMISSION_FILE`,
+  `FACTORY_EVIDENCE_{ROOT,TREE,ATTEMPTS,REF_PREFIX,PLANS}`, `FACTORY_RECORDS_ADMISSION_FILE`,
   `FACTORY_RECORDS_{PACKET_FILE,PLAN_APPROVAL_FILE,DELIVERY_FILE}`, `FACTORY_SOURCE_PACKET_IDS`,
   `FACTORY_REPOSITORY_SLUG`, `FACTORY_CHECKS_{REPAIR_ENV,REPAIR_NOTE,WORKFLOW,RED_JOB_PREFIX}`,
   `FACTORY_COMMANDS_RECORDS_ENV`, `FACTORY_REPOSITORY_{REMOTE,INTEGRATION_BRANCH}`, `FACTORY_HOME` (its `venv` is on
@@ -56,8 +57,13 @@ Do NOT load: the last delivery's files in `paths.work` (copy no glue file from t
    then `build_record.py` writes the committed record and the records map.
    When the map names a spec file (a path whose last part matches `test_*.py`), the `red_on_base.py` beside
    `ship.sh` runs each new or changed spec case in two throwaway worktrees, on `BASE` with the head's spec file
-   and on `HEAD`; a case that does not fail on `BASE`, or does not pass on `HEAD`, stops ship here (not pushing).
-   No spec file: nothing runs.
+   and on `HEAD`; a case that does not fail on `BASE`, or does not pass on `HEAD`, stops ship here (not pushing),
+   with one exception: a guard the packet's approved plan declares. Before the check, and only with a spec file among
+   the record's own paths, in a profile naming work-model commands (`FACTORY_SOURCE_PACKET_IDS`) with `packet.json`
+   and `plan-approval.json` regular files, `pipeline/checks/declared_guards.py` reads the `Guards:` lines of the
+   packet's Test oracle in the plan the record names, and the check takes it as `--guards=`: such a case may pass
+   on `BASE` and must pass on `HEAD`; else the check is strict. A reader fault (a changed plan, a missing one) stops
+   ship here before the check; a `packet.json` that is no regular file gives no guards. No spec file: nothing runs.
 6. The `pre-push` gates in the profile's order (a blocking failure stops: not pushing; a gate with `blocking =
    false` is reported), then `commands.push`, the records map exported for the pre-push hook under
    `FACTORY_COMMANDS_RECORDS_ENV`.
@@ -81,6 +87,8 @@ or the push failed (its log is named). The remote and the branch are the profile
 Exit 1 too when the delivery has merged: its delivery note names a merge commit or cannot be read (before the fetch;
 nothing staged or written).
 Exit 1 too when a new or changed spec case passed on the base or failed on the head, or that run could not finish
-(the `red-on-base:` lines name each case).
+(the `red-on-base:` lines name each case), or the packet's declared guards cannot be read: the reader refused the
+plan the record names, is missing from the tool's checkout or could not run. Its own line comes first, then
+`ship: the packet's declared guards cannot be read; not pushing`; the check does not run.
 Exit 3: `build_record.py` refused a delivery note written while ship ran, or one ship's text check let pass; it wrote
 nothing, but ship may have staged and, in the committed form, written the pending record and committed.
